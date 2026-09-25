@@ -1,0 +1,22 @@
+[package]
+name = "portkit-cli"
+description = "CLI for listing and managing processes on localhost ports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "portkit"
+path = "src/main.rs"
+
+[dependencies]
+portkit-core = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+comfy-table = "7"
+serde_json = { workspace = true }
+anyhow = "1"
+
+[lints]
+workspace = true

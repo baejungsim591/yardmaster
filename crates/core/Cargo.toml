@@ -1,0 +1,20 @@
+[package]
+name = "portkit-core"
+description = "Discover, identify, and safely stop processes listening on localhost ports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+listeners = "0.6"
+sysinfo = "0.38"
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
