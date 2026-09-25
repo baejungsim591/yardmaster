@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/baristanriverdi/portkit"
-rust-version = "1.80"
+rust-version = "1.85"
 
 [workspace.dependencies]
 portkit-core = { path = "crates/core" }
@@ -26,6 +26,8 @@ unwrap_used = "warn"
 expect_used = "warn"
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
+# Product names (Next.js, SvelteKit) in docs trip this lint constantly.
+doc_markdown = "allow"
 
 [profile.release]
 lto = "thin"

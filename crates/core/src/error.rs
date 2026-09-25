@@ -10,6 +10,15 @@ pub enum Error {
     /// The current operating system is not supported for socket discovery.
     #[error("socket discovery is not supported on this operating system")]
     UnsupportedPlatform,
+
+    /// An OS-level failure while terminating a process (not a permission problem;
+    /// those are reported inside [`crate::KillReport`]).
+    #[error("failed to terminate process: {0}")]
+    Kill(String),
+
+    /// No free port could be found in the requested range.
+    #[error("no free port in range {0}-{1}")]
+    NoFreePort(u16, u16),
 }
 
 /// Convenience alias used throughout the crate.

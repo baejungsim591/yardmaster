@@ -1,4 +1,4 @@
-//! Enumerate listening sockets and enrich them with process information.
+//! Enumerate listening sockets and enrich them with everything the core knows.
 //!
 //! Socket enumeration uses the OS socket tables directly (via the `listeners` crate)
 //! rather than shelling out to `lsof`/`netstat`, which keeps polling cheap enough to run
@@ -6,11 +6,16 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::System;
 
+use crate::agent;
+use crate::classify::{self, ClassifyInput};
 use crate::error::{Error, Result};
 use crate::model::{scope_of, PortEntry, Protocol, Snapshot};
+use crate::process::{ProcessFacts, ProcessTable};
+use crate::project::{self, ProjectInput};
 
 /// Stateful discovery engine.
 ///
@@ -18,6 +23,7 @@ use crate::model::{scope_of, PortEntry, Protocol, Snapshot};
 /// so a fresh instance always reports `0.0` on its first snapshot.
 pub struct Discovery {
     system: System,
+    home: Option<PathBuf>,
 }
 
 impl Default for Discovery {
@@ -32,6 +38,7 @@ impl Discovery {
     pub fn new() -> Self {
         Self {
             system: System::new(),
+            home: home_dir(),
         }
     }
 
@@ -46,45 +53,22 @@ impl Discovery {
         if !listeners::IS_OS_SUPPORTED {
             return Err(Error::UnsupportedPlatform);
         }
-
         let raw = listeners::get_all().map_err(|e| Error::Discovery(e.to_string()))?;
+        let grouped = group(raw);
 
-        // Merge (pid, port, protocol) so dual-stack binds become one entry.
-        let mut grouped: BTreeMap<(u16, Protocol, u32), Merged> = BTreeMap::new();
-        for listener in raw {
-            let protocol = match listener.protocol {
-                listeners::Protocol::TCP => Protocol::Tcp,
-                listeners::Protocol::UDP => Protocol::Udp,
-            };
-            if protocol == Protocol::Tcp && listener.state != listeners::SocketState::Listen {
-                continue;
-            }
-            let port = listener.socket.port();
-            if port == 0 {
-                continue;
-            }
-            let entry = grouped
-                .entry((port, protocol, listener.process.pid))
-                .or_insert_with(|| Merged {
-                    name: listener.process.name.clone(),
-                    path: listener.process.path.clone(),
-                    addrs: Vec::new(),
-                });
-            let addr = listener.socket.ip();
-            if !entry.addrs.contains(&addr) {
-                entry.addrs.push(addr);
-            }
-        }
-
-        let pids: Vec<Pid> = grouped
-            .keys()
-            .map(|(_, _, pid)| Pid::from_u32(*pid))
+        let roots: Vec<u32> = grouped.keys().map(|(_, _, pid)| *pid).collect();
+        let mut table = ProcessTable::collect(&mut self.system, &roots);
+        let referenced: Vec<u32> = roots
+            .iter()
+            .flat_map(|pid| agent::referenced_pids(&table, *pid))
             .collect();
-        self.refresh_processes(&pids);
+        table.ensure(&mut self.system, &referenced);
 
         let entries = grouped
             .into_iter()
-            .map(|((port, protocol, pid), merged)| self.build_entry(port, protocol, pid, merged))
+            .map(|((port, protocol, pid), merged)| {
+                self.build_entry(&table, port, protocol, pid, merged)
+            })
             .collect();
 
         Ok(Snapshot {
@@ -93,29 +77,68 @@ impl Discovery {
         })
     }
 
-    fn refresh_processes(&mut self, pids: &[Pid]) {
-        let kind = ProcessRefreshKind::nothing()
-            .with_cpu()
-            .with_memory()
-            .with_cmd(UpdateKind::OnlyIfNotSet)
-            .with_cwd(UpdateKind::OnlyIfNotSet)
-            .with_exe(UpdateKind::OnlyIfNotSet);
-        self.system
-            .refresh_processes_specifics(ProcessesToUpdate::Some(pids), true, kind);
-    }
-
-    fn build_entry(&self, port: u16, protocol: Protocol, pid: u32, merged: Merged) -> PortEntry {
+    fn build_entry(
+        &self,
+        table: &ProcessTable,
+        port: u16,
+        protocol: Protocol,
+        pid: u32,
+        merged: Merged,
+    ) -> PortEntry {
         let scope = scope_of(&merged.addrs);
-        let process = self.system.process(Pid::from_u32(pid));
+        let facts = table.get(pid);
+        let ancestors = table.ancestors(pid);
+        let parent = ancestors.first().copied();
 
-        let process_name = process
-            .map(|p| p.name().to_string_lossy().into_owned())
+        let process_name = facts
+            .map(|f| f.name.clone())
             .filter(|n| !n.is_empty())
             .unwrap_or(merged.name);
+        let exe = facts
+            .and_then(|f| f.exe.clone())
+            .or_else(|| (!merged.path.is_empty()).then(|| PathBuf::from(&merged.path)));
+        let cwd = facts.and_then(|f| f.cwd.clone());
+        let cwd_exists = cwd.as_deref().is_none_or(Path::exists);
+        let empty: &[String] = &[];
 
-        let exe = process
-            .and_then(|p| p.exe().map(std::path::Path::to_path_buf))
-            .or_else(|| (!merged.path.is_empty()).then(|| merged.path.into()));
+        let project = project::infer(&ProjectInput {
+            cwd: cwd.as_deref(),
+            exe: exe.as_deref(),
+            parent_cwd: parent.and_then(|p| p.cwd.as_deref()),
+            cmdline: facts.map_or(empty, |f| f.cmdline.as_slice()),
+            parent_cmdline: parent.map_or(empty, |p| p.cmdline.as_slice()),
+            process_name: &process_name,
+            home: self.home.as_deref(),
+        });
+
+        let owner = agent::attribute(table, pid);
+        let same_user = table.is_current_user(facts.and_then(|f| f.user.as_deref()));
+        let parent_pid = facts.and_then(|f| f.parent_pid);
+        let parent_is_init = parent.is_some_and(is_init);
+
+        let mut classify_input = ClassifyInput {
+            process_name: &process_name,
+            exe: exe.as_deref(),
+            port,
+            same_user,
+            has_project: project.as_ref().is_some_and(|p| p.manifest.is_some()),
+            is_orphan: false,
+        };
+        let provisional = classify::classify(&classify_input);
+        let is_dev_runtime = classify::is_dev_runtime(&process_name, exe.as_deref());
+        let orphan = agent::orphan_reason(
+            cwd_exists,
+            owner.as_ref(),
+            parent_pid,
+            parent_is_init,
+            is_dev_runtime,
+        );
+        classify_input.is_orphan = orphan.is_some();
+        let classification = if orphan.is_some() {
+            classify::classify(&classify_input)
+        } else {
+            provisional
+        };
 
         PortEntry {
             port,
@@ -123,23 +146,76 @@ impl Discovery {
             bind_addrs: merged.addrs,
             scope,
             pid,
-            parent_pid: process.and_then(sysinfo::Process::parent).map(Pid::as_u32),
+            parent_pid,
             process_name,
             exe,
-            cmdline: process
-                .map(|p| {
-                    p.cmd()
-                        .iter()
-                        .map(|a| a.to_string_lossy().into_owned())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            cwd: process.and_then(|p| p.cwd().map(std::path::Path::to_path_buf)),
-            started_at: process.map(sysinfo::Process::start_time).filter(|t| *t > 0),
-            cpu_percent: process.map_or(0.0, sysinfo::Process::cpu_usage),
-            memory_bytes: process.map_or(0, sysinfo::Process::memory),
+            cmdline: facts.map_or_else(Vec::new, |f| crate::redact::redact_cmdline(&f.cmdline)),
+            cwd,
+            cwd_exists,
+            started_at: facts.and_then(|f| f.started_at),
+            cpu_percent: facts.map_or(0.0, |f| f.cpu_percent),
+            memory_bytes: facts.map_or(0, |f| f.memory_bytes),
+            user: facts.and_then(|f| f.user.clone()),
+            same_user,
+            project,
+            agent: owner,
+            orphan,
+            classification,
         }
     }
+}
+
+fn is_init(facts: &ProcessFacts) -> bool {
+    facts.pid == 1
+        || matches!(
+            facts.exe_basename().as_str(),
+            "launchd" | "systemd" | "init"
+        )
+}
+
+struct Merged {
+    name: String,
+    path: String,
+    addrs: Vec<IpAddr>,
+}
+
+/// Merge `(port, protocol, pid)` so dual-stack binds become one entry; keep only
+/// TCP listeners and UDP sockets with a real port.
+fn group(
+    raw: std::collections::HashSet<listeners::Listener>,
+) -> BTreeMap<(u16, Protocol, u32), Merged> {
+    let mut grouped: BTreeMap<(u16, Protocol, u32), Merged> = BTreeMap::new();
+    for listener in raw {
+        let protocol = match listener.protocol {
+            listeners::Protocol::TCP => Protocol::Tcp,
+            listeners::Protocol::UDP => Protocol::Udp,
+        };
+        if protocol == Protocol::Tcp && listener.state != listeners::SocketState::Listen {
+            continue;
+        }
+        let port = listener.socket.port();
+        if port == 0 {
+            continue;
+        }
+        let entry = grouped
+            .entry((port, protocol, listener.process.pid))
+            .or_insert_with(|| Merged {
+                name: listener.process.name.clone(),
+                path: listener.process.path.clone(),
+                addrs: Vec::new(),
+            });
+        let addr = listener.socket.ip();
+        if !entry.addrs.contains(&addr) {
+            entry.addrs.push(addr);
+        }
+    }
+    grouped
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
 }
 
 #[allow(clippy::cast_possible_truncation)] // u64 ms will not overflow for ~584 million years
@@ -147,12 +223,6 @@ fn unix_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
-}
-
-struct Merged {
-    name: String,
-    path: String,
-    addrs: Vec<IpAddr>,
 }
 
 /// One-shot convenience wrapper around [`Discovery::snapshot`].
@@ -168,7 +238,6 @@ pub fn snapshot() -> Result<Snapshot> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)] // tests may panic on setup failure
     use super::*;
     use std::net::TcpListener;
 
@@ -185,5 +254,13 @@ mod tests {
         assert_eq!(entry.pid, std::process::id());
         assert_eq!(entry.scope, crate::BindScope::Loopback);
         assert!(!entry.process_name.is_empty());
+        assert!(
+            entry.same_user,
+            "the test process must be recognised as ours"
+        );
+        assert!(entry.cwd_exists);
+        // The test binary runs from the workspace, so the project should be this crate.
+        let project = entry.project.as_ref().expect("project for the test binary");
+        assert_eq!(project.kind, crate::ProjectKind::Rust);
     }
 }

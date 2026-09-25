@@ -8,6 +8,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent::{AgentOwner, OrphanReason};
+use crate::classify::Classification;
+use crate::project::ProjectInfo;
+
 /// Transport protocol of a listening socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,7 +41,7 @@ pub enum BindScope {
     Network,
 }
 
-/// One process listening on one port.
+/// One process listening on one port, enriched with everything the core knows about it.
 ///
 /// If a process binds the same port on several addresses (for example `0.0.0.0:3000`
 /// and `[::]:3000`), those are merged into a single entry with multiple `bind_addrs`.
@@ -59,10 +63,13 @@ pub struct PortEntry {
     pub process_name: String,
     /// Full path of the executable, when readable.
     pub exe: Option<PathBuf>,
-    /// Command line arguments, including argv[0].
+    /// Command line arguments, including argv[0], with secrets redacted.
     pub cmdline: Vec<String>,
     /// Current working directory of the process, when readable.
     pub cwd: Option<PathBuf>,
+    /// `false` when the working directory has been deleted since the process started
+    /// (the strongest "stale worktree" signal).
+    pub cwd_exists: bool,
     /// Unix timestamp (seconds) when the process started, when known.
     pub started_at: Option<u64>,
     /// CPU usage in percent of one core since the previous snapshot.
@@ -72,6 +79,18 @@ pub struct PortEntry {
     pub cpu_percent: f32,
     /// Resident memory in bytes.
     pub memory_bytes: u64,
+    /// Owning user as an opaque identifier (uid on Unix, SID on Windows), when known.
+    pub user: Option<String>,
+    /// `true` when the process belongs to the user running this tool.
+    pub same_user: bool,
+    /// Project the process appears to belong to, inferred from its working directory.
+    pub project: Option<ProjectInfo>,
+    /// AI coding agent or editor that started the process, when detectable.
+    pub agent: Option<AgentOwner>,
+    /// Why this process looks abandoned, if it does.
+    pub orphan: Option<OrphanReason>,
+    /// Coarse category used for default filtering and kill protection.
+    pub classification: Classification,
 }
 
 impl PortEntry {
@@ -79,6 +98,14 @@ impl PortEntry {
     #[must_use]
     pub fn is_network_reachable(&self) -> bool {
         self.scope == BindScope::Network
+    }
+
+    /// Display title: project name when known, otherwise the process name.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        self.project
+            .as_ref()
+            .map_or(self.process_name.as_str(), |p| p.name.as_str())
     }
 }
 
@@ -98,6 +125,14 @@ impl Snapshot {
         self.entries
             .iter()
             .find(|e| e.port == port && e.protocol == Protocol::Tcp)
+    }
+
+    /// `true` when some process listens on `port` with `protocol`.
+    #[must_use]
+    pub fn is_in_use(&self, port: u16, protocol: Protocol) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.port == port && e.protocol == protocol)
     }
 }
 

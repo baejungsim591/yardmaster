@@ -1,9 +1,15 @@
 //! `portkit` command line interface.
 
-use anyhow::Context;
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
-use portkit_core::{PortEntry, Snapshot};
+use portkit_core::{
+    free_port, kill_safely, BindScope, Confidence, KillOptions, KillOutcome, OrphanReason,
+    PortEntry, Protocol, Snapshot,
+};
 
 #[derive(Parser)]
 #[command(
@@ -12,6 +18,10 @@ use portkit_core::{PortEntry, Snapshot};
     about = "See what is listening on your local ports"
 )]
 struct Cli {
+    /// Emit JSON instead of human-readable output
+    #[arg(long, global = true)]
+    json: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -20,39 +30,294 @@ struct Cli {
 enum Command {
     /// List listening ports (default when no subcommand is given)
     List {
-        /// Emit JSON instead of a table
+        /// Include system daemons, editors, and other users' processes
         #[arg(long)]
-        json: bool,
+        all: bool,
         /// Include UDP sockets as well as TCP listeners
         #[arg(long)]
         udp: bool,
+    },
+    /// Show everything known about the process on a port
+    Whois {
+        /// TCP port number
+        port: u16,
+    },
+    /// Stop the process listening on a port (graceful, then forceful)
+    Kill {
+        /// TCP port number
+        port: u16,
+        /// Seconds to wait after the graceful signal before forcing
+        #[arg(long, default_value = "3")]
+        grace: u64,
+        /// Never escalate to a forceful signal
+        #[arg(long)]
+        no_force: bool,
+        /// Only signal the listener, not its child processes
+        #[arg(long)]
+        no_tree: bool,
+        /// Allow killing databases, Docker, editors, and other protected processes
+        #[arg(long)]
+        allow_protected: bool,
+    },
+    /// Print a port nobody is listening on
+    FreePort {
+        /// Start of the search range
+        #[arg(long, default_value_t = free_port::DEFAULT_RANGE.0)]
+        from: u16,
+        /// End of the search range
+        #[arg(long, default_value_t = free_port::DEFAULT_RANGE.1)]
+        to: u16,
     },
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let json = cli.json;
     match cli.command.unwrap_or(Command::List {
-        json: false,
+        all: false,
         udp: false,
     }) {
-        Command::List { json, udp } => list(json, udp),
+        Command::List { all, udp } => list(json, all, udp),
+        Command::Whois { port } => whois(json, port),
+        Command::Kill {
+            port,
+            grace,
+            no_force,
+            no_tree,
+            allow_protected,
+        } => {
+            let options = KillOptions {
+                grace: Duration::from_secs(grace),
+                force_after_grace: !no_force,
+                kill_tree: !no_tree,
+                allow_protected,
+                protected: Vec::new(),
+            };
+            kill(json, port, &options)
+        }
+        Command::FreePort { from, to } => {
+            if from > to {
+                bail!("--from must not exceed --to");
+            }
+            let snapshot = take_snapshot()?;
+            let port = free_port::find(&snapshot, from, to)?;
+            if json {
+                println!("{}", serde_json::json!({ "port": port }));
+            } else {
+                println!("{port}");
+            }
+            Ok(())
+        }
     }
 }
 
-fn list(json: bool, include_udp: bool) -> anyhow::Result<()> {
-    let mut snapshot = portkit_core::snapshot().context("could not read listening sockets")?;
-    if !include_udp {
-        snapshot
-            .entries
-            .retain(|e| e.protocol == portkit_core::Protocol::Tcp);
-    }
+fn take_snapshot() -> anyhow::Result<Snapshot> {
+    portkit_core::snapshot().context("could not read listening sockets")
+}
+
+fn list(json: bool, all: bool, udp: bool) -> anyhow::Result<()> {
+    let mut snapshot = take_snapshot()?;
+    snapshot.entries.retain(|e| {
+        (udp || e.protocol == Protocol::Tcp) && (all || !e.classification.hidden_by_default)
+    });
 
     if json {
         println!("{}", serde_json::to_string_pretty(&snapshot)?);
+    } else if snapshot.entries.is_empty() {
+        println!(
+            "No listening ports{}.",
+            if all { "" } else { " (try --all)" }
+        );
     } else {
         println!("{}", render_table(&snapshot));
     }
     Ok(())
+}
+
+fn whois(json: bool, port: u16) -> anyhow::Result<()> {
+    let snapshot = take_snapshot()?;
+    let Some(entry) = snapshot.tcp(port) else {
+        if json {
+            println!("null");
+            return Ok(());
+        }
+        bail!("nothing is listening on tcp/{port}");
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(entry)?);
+    } else {
+        print!("{}", describe(entry));
+    }
+    Ok(())
+}
+
+fn kill(json: bool, port: u16, options: &KillOptions) -> anyhow::Result<()> {
+    let snapshot = take_snapshot()?;
+    let Some(entry) = snapshot.tcp(port) else {
+        bail!("nothing is listening on tcp/{port}");
+    };
+    let report = kill_safely(entry, options)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("{}", summarize_kill(&report));
+    }
+    let ok = matches!(
+        report.outcome,
+        KillOutcome::Terminated | KillOutcome::Forced | KillOutcome::AlreadyGone
+    );
+    if ok {
+        Ok(())
+    } else {
+        std::process::exit(1)
+    }
+}
+
+fn summarize_kill(report: &portkit_core::KillReport) -> String {
+    let target = format!(
+        "{} (pid {}) on tcp/{}",
+        report.process_name, report.pid, report.port
+    );
+    let mut out = match &report.outcome {
+        KillOutcome::AlreadyGone => format!("{target}: already gone"),
+        KillOutcome::Terminated => {
+            format!("{target}: stopped gracefully in {} ms", report.elapsed_ms)
+        }
+        KillOutcome::Forced => format!(
+            "{target}: needed a forceful kill ({} ms)",
+            report.elapsed_ms
+        ),
+        KillOutcome::StillRunning => {
+            format!("{target}: still running after {} ms", report.elapsed_ms)
+        }
+        KillOutcome::PermissionDenied => format!("{target}: permission denied"),
+        KillOutcome::Refused { reason } => {
+            format!("{target}: refused ({})", describe_refusal(reason))
+        }
+    };
+    let survivors: Vec<String> = report
+        .children
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.outcome,
+                KillOutcome::StillRunning | KillOutcome::PermissionDenied
+            )
+        })
+        .map(|c| format!("{} ({})", c.name, c.pid))
+        .collect();
+    if !survivors.is_empty() {
+        let _ = write!(out, "\n  children still running: {}", survivors.join(", "));
+    }
+    if let Some(hint) = &report.supervisor_hint {
+        let _ = write!(out, "\n  note: {hint}");
+    }
+    if !report.port_free && !matches!(report.outcome, KillOutcome::Refused { .. }) {
+        out.push_str("\n  port is still in use");
+    }
+    out
+}
+
+fn describe_refusal(reason: &portkit_core::RefuseReason) -> String {
+    use portkit_core::RefuseReason as R;
+    match reason {
+        R::Protected { matched } => {
+            format!("protected process matching '{matched}'; pass --allow-protected")
+        }
+        R::OwnProcess => "that is portkit itself".into(),
+        R::SystemPid => "system process".into(),
+        R::OtherUser => "owned by another user".into(),
+        R::IdentityMismatch { expected, actual } => {
+            format!("pid now belongs to '{actual}', expected '{expected}'")
+        }
+    }
+}
+
+fn describe(entry: &PortEntry) -> String {
+    let mut lines = vec![
+        format!(
+            "port      tcp/{} ({})",
+            entry.port,
+            scope_label(entry.scope)
+        ),
+        format!(
+            "process   {} (pid {}{})",
+            entry.process_name,
+            entry.pid,
+            entry
+                .parent_pid
+                .map(|p| format!(", parent {p}"))
+                .unwrap_or_default()
+        ),
+    ];
+    if !entry.cmdline.is_empty() {
+        lines.push(format!("command   {}", entry.cmdline.join(" ")));
+    }
+    if let Some(cwd) = &entry.cwd {
+        let missing = if entry.cwd_exists { "" } else { "  (deleted)" };
+        lines.push(format!("cwd       {}{missing}", cwd.display()));
+    }
+    if let Some(project) = &entry.project {
+        lines.push(format!(
+            "project   {} [{}]",
+            project.name,
+            kind_label(project.kind)
+        ));
+        if let Some(framework) = &project.framework {
+            lines.push(format!("framework {}", framework.display()));
+        }
+        if let Some(git) = &project.git {
+            let branch = git
+                .branch()
+                .map_or_else(|| "detached".to_owned(), str::to_owned);
+            let worktree = git
+                .worktree
+                .as_ref()
+                .map(|w| {
+                    format!(
+                        " (worktree {}{})",
+                        w.name,
+                        if w.agent_managed {
+                            ", agent-managed"
+                        } else {
+                            ""
+                        }
+                    )
+                })
+                .unwrap_or_default();
+            lines.push(format!("git       {branch}{worktree}"));
+        }
+    }
+    if let Some(agent) = &entry.agent {
+        lines.push(format!("agent     {}", agent_label(agent)));
+    }
+    if let Some(orphan) = &entry.orphan {
+        lines.push(format!("orphan    {}", orphan_label(orphan)));
+    }
+    lines.push(format!(
+        "resources {} RAM, {:.1}% CPU{}",
+        human_bytes(entry.memory_bytes),
+        entry.cpu_percent,
+        entry
+            .started_at
+            .map(|s| format!(", up {}", human_uptime(s)))
+            .unwrap_or_default()
+    ));
+    lines.push(format!(
+        "category  {:?}{}{}",
+        entry.classification.category,
+        if entry.classification.protected_by_default {
+            ", protected"
+        } else {
+            ""
+        },
+        if entry.classification.hidden_by_default {
+            ", hidden by default"
+        } else {
+            ""
+        }
+    ));
+    lines.join("\n") + "\n"
 }
 
 fn render_table(snapshot: &Snapshot) -> Table {
@@ -60,8 +325,17 @@ fn render_table(snapshot: &Snapshot) -> Table {
     table
         .load_preset(UTF8_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(["PORT", "PROTO", "SCOPE", "PID", "PROCESS", "MEM", "CWD"]);
-
+        .set_header([
+            "PORT",
+            "PID",
+            "PROCESS",
+            "PROJECT",
+            "FRAMEWORK",
+            "BRANCH",
+            "AGENT",
+            "MEM",
+            "SCOPE",
+        ]);
     for entry in &snapshot.entries {
         table.add_row(row(entry));
     }
@@ -69,27 +343,80 @@ fn render_table(snapshot: &Snapshot) -> Table {
 }
 
 fn row(entry: &PortEntry) -> Vec<Cell> {
+    let project = entry.project.as_ref();
+    let mut process = entry.process_name.clone();
+    if let Some(orphan) = &entry.orphan {
+        let _ = write!(process, " ⚠ {}", orphan_label(orphan));
+    }
     vec![
         Cell::new(entry.port),
-        Cell::new(entry.protocol),
-        Cell::new(match entry.scope {
-            portkit_core::BindScope::Loopback => "local",
-            portkit_core::BindScope::Network => "LAN",
-        }),
         Cell::new(entry.pid),
-        Cell::new(&entry.process_name),
-        Cell::new(human_bytes(entry.memory_bytes)),
+        Cell::new(process),
+        Cell::new(project.map(|p| p.name.as_str()).unwrap_or_default()),
         Cell::new(
-            entry
-                .cwd
-                .as_deref()
-                .map(|p| p.display().to_string())
+            project
+                .and_then(|p| p.framework.as_ref())
+                .map(portkit_core::FrameworkTag::display)
                 .unwrap_or_default(),
         ),
+        Cell::new(
+            project
+                .and_then(|p| p.git.as_ref())
+                .and_then(|g| g.branch())
+                .unwrap_or_default(),
+        ),
+        Cell::new(entry.agent.as_ref().map(agent_label).unwrap_or_default()),
+        Cell::new(human_bytes(entry.memory_bytes)),
+        Cell::new(scope_label(entry.scope)),
     ]
 }
 
-#[allow(clippy::cast_precision_loss)]
+fn scope_label(scope: BindScope) -> &'static str {
+    match scope {
+        BindScope::Loopback => "local",
+        BindScope::Network => "LAN",
+    }
+}
+
+fn kind_label(kind: portkit_core::ProjectKind) -> &'static str {
+    use portkit_core::ProjectKind as K;
+    match kind {
+        K::Node => "node",
+        K::Rust => "rust",
+        K::Go => "go",
+        K::Python => "python",
+        K::Ruby => "ruby",
+        K::Php => "php",
+        K::DotNet => "dotnet",
+        K::Java => "java",
+        K::Elixir => "elixir",
+        K::Unknown => "unknown",
+    }
+}
+
+fn agent_label(agent: &portkit_core::AgentOwner) -> String {
+    let mut label = agent.agent.label();
+    if agent.confidence == Confidence::EditorTerminal {
+        label.push_str(" terminal");
+    }
+    if let Some(id) = &agent.session_id {
+        let _ = write!(label, " #{id}");
+    }
+    if agent.session_alive == Some(false) {
+        label.push_str(" (session ended)");
+    }
+    label
+}
+
+fn orphan_label(reason: &OrphanReason) -> &'static str {
+    match reason {
+        OrphanReason::CwdDeleted => "cwd deleted",
+        OrphanReason::AgentSessionEnded => "agent session ended",
+        OrphanReason::LauncherGone => "launcher gone",
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // display only
 fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
@@ -105,14 +432,36 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
+fn human_uptime(started_at: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let secs = now.saturating_sub(started_at);
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h {}m", s / 3600, (s % 3600) / 60),
+        s => format!("{}d {}h", s / 86_400, (s % 86_400) / 3600),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::human_bytes;
+    use super::{human_bytes, human_uptime};
 
     #[test]
     fn formats_bytes() {
         assert_eq!(human_bytes(512), "512 B");
         assert_eq!(human_bytes(1536), "1.5 KB");
         assert_eq!(human_bytes(5 * 1024 * 1024), "5.0 MB");
+    }
+
+    #[test]
+    fn formats_uptime_relative_to_now() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        assert_eq!(human_uptime(now - 5), "5s");
+        assert_eq!(human_uptime(now - 3 * 3600 - 120), "3h 2m");
     }
 }

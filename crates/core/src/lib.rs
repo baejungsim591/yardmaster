@@ -14,10 +14,23 @@
 //! # Ok::<(), portkit_core::Error>(())
 //! ```
 
+pub mod agent;
+pub mod classify;
 pub mod discovery;
 pub mod error;
+pub mod free_port;
+pub mod kill;
 pub mod model;
+pub mod process;
+pub mod project;
+pub mod redact;
 
+pub use agent::{Agent, AgentOwner, Confidence, Evidence, OrphanReason};
+pub use classify::{Category, Classification};
 pub use discovery::{snapshot, Discovery};
 pub use error::{Error, Result};
+pub use kill::{kill_safely, ChildOutcome, KillOptions, KillOutcome, KillReport, RefuseReason};
 pub use model::{BindScope, PortEntry, Protocol, Snapshot};
+pub use project::framework::{Framework, FrameworkTag};
+pub use project::git::{GitInfo, Head, WorktreeInfo};
+pub use project::{ProjectInfo, ProjectKind};
