@@ -5,8 +5,9 @@
 
 **Status: pre-alpha.** The cross-platform CLI lists ports with project, framework,
 git branch, and AI-agent attribution, and stops processes safely. The tray app shows the
-same list live from the menu bar with open, copy, reveal, and stop actions. MCP server,
-pins, notifications, and packaging are next.
+same list live from the menu bar with pins, labels, notifications, a global shortcut,
+launch-at-login, and open, copy, reveal, and stop actions. MCP server and packaging are
+next.
 
 ## Why
 
@@ -35,6 +36,7 @@ cargo run -p portkit-cli -- whois 3000      # everything known about one port
 cargo run -p portkit-cli -- kill 3000       # SIGTERM, verify, then SIGKILL; refuses databases etc.
 cargo run -p portkit-cli -- free-port       # first free port in 3000-3999
 cargo run -p portkit-cli -- --json list     # machine-readable, secrets redacted
+cargo run -p portkit-cli -- config          # where labels, pins, and extra protected names live
 ```
 
 Example:
@@ -56,8 +58,10 @@ Requires Rust (stable), Node 22+, pnpm, and the
 cd app && pnpm install && pnpm tauri dev
 ```
 
-A menu-bar icon appears with the number of listening ports. Click it for the list; press
-Escape to hide it.
+A menu-bar icon appears with the number of listening ports. Click it or press
+`Alt+Shift+P` for the list; Escape hides it. Pin ports to the top, give them labels, hide
+the noisy ones, and get a notification when a new dev server appears or an agent leaves
+one behind. Everything is stored in one JSON config file shared with the CLI.
 
 ## Development
 

@@ -1,6 +1,12 @@
-import { useEffect, useMemo, useReducer } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import { getSnapshot, subscribe } from "../lib/ipc";
-import { rowId, type Diff, type PortRow, type SnapshotPayload } from "../types";
+import {
+  rowId,
+  type ConfigPayload,
+  type Diff,
+  type PortRow,
+  type SnapshotPayload,
+} from "../types";
 
 interface State {
   rows: ReadonlyMap<string, PortRow>;
@@ -35,12 +41,18 @@ export function reduce(state: State, action: Action): State {
 }
 
 function byPort(a: PortRow, b: PortRow): number {
-  return a.key.port - b.key.port || a.key.protocol.localeCompare(b.key.protocol) || a.key.pid - b.key.pid;
+  return (
+    Number(b.display.pinned) - Number(a.display.pinned) ||
+    a.key.port - b.key.port ||
+    a.key.protocol.localeCompare(b.key.protocol) ||
+    a.key.pid - b.key.pid
+  );
 }
 
 /** Rows as pushed by the Rust poller; the hook never computes port facts itself. */
 export function usePorts() {
   const [state, dispatch] = useReducer(reduce, initial);
+  const [config, setConfig] = useState<ConfigPayload | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -52,6 +64,7 @@ export function usePorts() {
         onSnapshot: (payload) => dispatch({ type: "snapshot", payload }),
         onChanged: (diff) => dispatch({ type: "changed", diff }),
         onError: (e) => dispatch({ type: "error", message: e.message }),
+        onConfig: setConfig,
       });
       if (cancelled) return;
       try {
@@ -68,5 +81,5 @@ export function usePorts() {
   }, []);
 
   const rows = useMemo(() => [...state.rows.values()].sort(byPort), [state.rows]);
-  return { rows, takenAtMs: state.takenAtMs, error: state.error, ready: state.ready };
+  return { rows, takenAtMs: state.takenAtMs, error: state.error, ready: state.ready, config };
 }

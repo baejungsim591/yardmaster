@@ -109,6 +109,9 @@ export interface RowKey {
 
 export interface RowDisplay {
   title: string;
+  label: string | null;
+  pinned: boolean;
+  user_hidden: boolean;
   project: string | null;
   framework: string | null;
   branch: string | null;
@@ -172,6 +175,27 @@ export interface KillReport {
   port_free: boolean;
   supervisor_hint: string | null;
   elapsed_ms: number;
+}
+
+export interface AppSettings {
+  shortcut: string | null;
+  notify_new_ports: boolean;
+  notify_orphans: boolean;
+  show_hidden: boolean;
+}
+
+export interface Config {
+  protected: string[];
+  labels: Record<string, string>;
+  pins: string[];
+  hidden: string[];
+  app: AppSettings;
+}
+
+export interface ConfigPayload {
+  config: Config;
+  path: string | null;
+  error: string | null;
 }
 
 export function rowId(key: RowKey): string {

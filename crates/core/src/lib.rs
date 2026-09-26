@@ -16,6 +16,7 @@
 
 pub mod agent;
 pub mod classify;
+pub mod config;
 pub mod discovery;
 pub mod error;
 pub mod free_port;
@@ -27,6 +28,7 @@ pub mod redact;
 
 pub use agent::{Agent, AgentOwner, Confidence, Evidence, OrphanReason};
 pub use classify::{Category, Classification};
+pub use config::{port_key, AppSettings, Config};
 pub use discovery::{snapshot, Discovery};
 pub use error::{Error, Result};
 pub use kill::{kill_safely, ChildOutcome, KillOptions, KillOutcome, KillReport, RefuseReason};

@@ -1,7 +1,8 @@
 # Architecture
 
-Status: week 3 complete (core discovery, project detection, agent attribution, safe
-kill, CLI, Tauri tray app). This document grows as modules land.
+Status: week 4 complete (core discovery, project detection, agent attribution, safe
+kill, config, CLI, Tauri tray app with pins/labels/notifications/shortcut/autostart).
+This document grows as modules land.
 
 ## Principles
 
@@ -33,7 +34,7 @@ kill, CLI, Tauri tray app). This document grows as modules land.
 | `redact` | Secret masking (`KEY=…`, `--flag=…`, URL credentials, bearer tokens) and control-character stripping. | done |
 | `free_port` | First free TCP port in a range, checked against the snapshot and a real bind. | done |
 | `error` | `Error` / `Result`. | done |
-| `config` | User config (protected list, pins, labels, hidden ports) in the OS config dir. | week 4 |
+| `config` | One JSON file in the OS config dir (`~/Library/Application Support/portkit/config.json`, `$XDG_CONFIG_HOME/portkit/`, `%APPDATA%\portkit\`; override with `PORTKIT_CONFIG_DIR`). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles, show-hidden). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `portkit config` prints it) and app. | done |
 
 ### Data flow
 
@@ -136,10 +137,11 @@ the workspace (CI does this).
 | Module | Role |
 |---|---|
 | `view` | `PortRow { key, display, entry }` sent to the WebView. `display` holds every label the UI shows (title, `Next.js 14`, branch, agent label, orphan text, URL, memory), all computed from core methods. Keyed diff `(pid, port, protocol)` gated by a stable signature (name, cwd, scope, bind addrs, memory in whole MB, project/branch/agent/orphan) so CPU jitter emits nothing. |
-| `poller` | One thread owns one `Discovery` for the app's lifetime. Cadence: 2 s visible, 10 s hidden, ×1.5 after 6 unchanged ticks, ×2 after 12, cap 30 s. Sleeps in 100 ms slices and wakes early on a rescan request or when the popover opens (which also forces a full `ports://snapshot`). Emits `ports://snapshot`, `ports://changed` (a `Diff`), `ports://error`. Updates the tray title with the count of non-hidden rows. |
+| `poller` | One thread owns one `Discovery` for the app's lifetime. Cadence: 2 s visible, 10 s hidden, ×1.5 after 6 unchanged ticks, ×2 after 12, cap 30 s. Sleeps in 100 ms slices and wakes early on a rescan request or when the popover opens (which also forces a full `ports://snapshot`). Emits `ports://snapshot`, `ports://changed` (a `Diff`), `ports://error`, and `config://changed`. `Shared` also owns the `Config`: `update_config` mutates, saves, requests a full re-derive of rows, and emits; a save error is kept in the payload so the UI can show "config not saved". Notifications are decided here by the pure `notifications()`: new shown ports only while the popover is hidden (bursts above 3 collapse to one summary), orphan transitions once per row, both gated by `AppSettings`, first scan suppressed. |
 | `tray` | Template glyph, title = count, tooltip, right-click menu (Open, Rescan, Quit). Left click toggles the popover positioned under the icon on the icon's monitor (or above it for bottom taskbars), clamped to the work area. Pure `popover_origin` is unit-tested. |
-| `commands` | `get_snapshot`, `rescan`, `hide_window`, `set_pinned`, `reveal_cwd`, `stop_port`. `stop_port` runs `kill_safely` in `spawn_blocking`; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. Protected targets are refused by core and shown as such. |
-| `lib` | Builder: opener + clipboard plugins, `ActivationPolicy::Accessory` on macOS, hide on blur unless pinned, close → hide. |
+| `commands` | `get_snapshot`, `rescan`, `hide_window`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`. `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` registers the new shortcut before saving and restores the old one if the OS rejects it. |
+| `shortcut` | Global hotkey (default `Alt+Shift+P`, chosen to avoid editor command palettes) registered from Rust via `tauri-plugin-global-shortcut`; bare keys without a modifier are rejected. Toggles the popover at the last tray-click position, or top-centre of the monitor under the cursor before any click. |
+| `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS; hide on blur unless pinned; close → hide. |
 
 Window: 400×520 logical, undecorated, transparent (`macOSPrivateApi` for the rounded
 popover), always on top, hidden from the Dock and taskbar, hidden until the tray is
@@ -153,7 +155,16 @@ hand; `src/lib/ipc.ts` is the only file that talks to Tauri. In `pnpm dev` insid
 plain browser (no Tauri internals) it swaps in `src/lib/mock.ts`, a fixture backend, so
 the UI can be developed and screenshotted without launching the tray app.
 
-Dependencies added in week 3 (all Apache-2.0 OR MIT, Tauri working group):
-`tauri` (features `tray-icon`, `image-png`, `macos-private-api`), `tauri-build`,
-`tauri-plugin-opener`, `tauri-plugin-clipboard-manager`. Week 4 adds `autostart` and
-`global-shortcut`; pins/labels will be a plain JSON file in the app data dir.
+Rows carry `display.label`, `display.pinned`, `display.user_hidden` derived from the
+config in `view::row`, so pinning or renaming is a config change followed by a full
+re-derive; the frontend only sorts pinned rows first and renders. Keyboard: ↑/↓ select,
+Enter expands, ⌘O opens, ⌘⇧C copies the port, ⌘P pins, ⌘, opens settings, Esc collapses,
+clears the filter, then hides.
+
+Dependencies (all Apache-2.0 OR MIT, Tauri working group): `tauri` (features
+`tray-icon`, `image-png`, `macos-private-api`), `tauri-build`, `tauri-plugin-opener`,
+`tauri-plugin-clipboard-manager`, `tauri-plugin-notification`,
+`tauri-plugin-global-shortcut`, `tauri-plugin-autostart`. All plugin calls happen on the
+Rust side, so the WebView capability set did not grow. Note: macOS shows notifications
+only from a bundled `.app` with a bundle identifier; in `tauri dev` they are silently
+dropped.

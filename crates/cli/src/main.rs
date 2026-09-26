@@ -7,8 +7,8 @@ use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
 use portkit_core::{
-    free_port, kill_safely, BindScope, Confidence, KillOptions, KillOutcome, PortEntry, Protocol,
-    Snapshot,
+    free_port, kill_safely, BindScope, Confidence, Config, KillOptions, KillOutcome, PortEntry,
+    Protocol, Snapshot,
 };
 
 #[derive(Parser)]
@@ -68,6 +68,8 @@ enum Command {
         #[arg(long, default_value_t = free_port::DEFAULT_RANGE.1)]
         to: u16,
     },
+    /// Print the config file path and its contents (labels, pins, protected names)
+    Config,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -91,7 +93,7 @@ fn main() -> anyhow::Result<()> {
                 force_after_grace: !no_force,
                 kill_tree: !no_tree,
                 allow_protected,
-                protected: Vec::new(),
+                protected: Config::load()?.protected,
             };
             kill(json, port, &options)
         }
@@ -106,6 +108,17 @@ fn main() -> anyhow::Result<()> {
             } else {
                 println!("{port}");
             }
+            Ok(())
+        }
+        Command::Config => {
+            let config = Config::load()?;
+            if !json {
+                match portkit_core::config::config_path() {
+                    Some(path) => println!("# {}", path.display()),
+                    None => println!("# no config directory known"),
+                }
+            }
+            println!("{}", serde_json::to_string_pretty(&config)?);
             Ok(())
         }
     }
@@ -129,7 +142,7 @@ fn list(json: bool, all: bool, udp: bool) -> anyhow::Result<()> {
             if all { "" } else { " (try --all)" }
         );
     } else {
-        println!("{}", render_table(&snapshot));
+        println!("{}", render_table(&snapshot, &Config::load()?));
     }
     Ok(())
 }
@@ -314,7 +327,7 @@ fn describe(entry: &PortEntry) -> String {
     lines.join("\n") + "\n"
 }
 
-fn render_table(snapshot: &Snapshot) -> Table {
+fn render_table(snapshot: &Snapshot, config: &Config) -> Table {
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL_CONDENSED)
@@ -331,13 +344,14 @@ fn render_table(snapshot: &Snapshot) -> Table {
             "SCOPE",
         ]);
     for entry in &snapshot.entries {
-        table.add_row(row(entry));
+        table.add_row(row(entry, config));
     }
     table
 }
 
-fn row(entry: &PortEntry) -> Vec<Cell> {
+fn row(entry: &PortEntry, config: &Config) -> Vec<Cell> {
     let project = entry.project.as_ref();
+    let label = config.label(entry.protocol, entry.port);
     let mut process = entry.process_name.clone();
     if let Some(orphan) = &entry.orphan {
         let _ = write!(process, " ⚠ {}", orphan.label());
@@ -346,7 +360,11 @@ fn row(entry: &PortEntry) -> Vec<Cell> {
         Cell::new(entry.port),
         Cell::new(entry.pid),
         Cell::new(process),
-        Cell::new(project.map(|p| p.name.as_str()).unwrap_or_default()),
+        Cell::new(
+            label
+                .or_else(|| project.map(|p| p.name.as_str()))
+                .unwrap_or_default(),
+        ),
         Cell::new(
             project
                 .and_then(|p| p.framework.as_ref())

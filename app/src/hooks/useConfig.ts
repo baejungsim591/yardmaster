@@ -1,0 +1,40 @@
+import { useEffect, useState } from "react";
+import { getConfig } from "../lib/ipc";
+import type { AppSettings, ConfigPayload } from "../types";
+
+export const defaultSettings: AppSettings = {
+  shortcut: "Alt+Shift+P",
+  notify_new_ports: true,
+  notify_orphans: true,
+  show_hidden: false,
+};
+
+const empty: ConfigPayload = {
+  config: { protected: [], labels: {}, pins: [], hidden: [], app: defaultSettings },
+  path: null,
+  error: null,
+};
+
+/**
+ * Config as owned by the Rust side. `onConfig` from the ports subscription feeds updates
+ * in; this hook only fetches the initial value.
+ */
+export function useConfig(latest: ConfigPayload | null) {
+  const [initial, setInitial] = useState<ConfigPayload>(empty);
+
+  useEffect(() => {
+    let cancelled = false;
+    getConfig()
+      .then((c) => {
+        if (!cancelled) setInitial(c);
+      })
+      .catch(() => {
+        /* the Rust side reports config errors through the payload */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return latest ?? initial;
+}

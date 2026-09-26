@@ -3,23 +3,26 @@
 //! One thread owns one [`Discovery`] for the lifetime of the app (CPU percentages are a
 //! delta between two refreshes, so the engine must persist). It scans on a cadence that
 //! depends on whether the popover is visible, backs off while nothing changes, and emits
-//! only diffs to the WebView.
+//! only diffs to the WebView. The same thread decides which changes deserve a desktop
+//! notification.
 //!
 //! Cadence ideas: foreground/background intervals and sliced sleeps so a tray click takes
 //! effect at once (`portsy`, ideas only), adaptive backoff after unchanged ticks
 //! (`port-killer`, MIT), first-scan suppression (`portiye`, MIT).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use portkit_core::{Discovery, PortEntry};
+use portkit_core::{Config, Discovery, PortEntry};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Rect};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::tray;
-use crate::view::{self, PortRow, RowKey, SnapshotPayload};
+use crate::view::{self, Diff, PortRow, RowKey, SnapshotPayload};
 
 /// Event carrying a full row list.
 pub const EVENT_SNAPSHOT: &str = "ports://snapshot";
@@ -27,6 +30,8 @@ pub const EVENT_SNAPSHOT: &str = "ports://snapshot";
 pub const EVENT_CHANGED: &str = "ports://changed";
 /// Event carrying an error message when a scan failed.
 pub const EVENT_ERROR: &str = "ports://error";
+/// Event carrying the full [`ConfigPayload`] after any change.
+pub const EVENT_CONFIG: &str = "config://changed";
 
 /// Poll interval while the popover is visible.
 pub const VISIBLE_INTERVAL: Duration = Duration::from_secs(2);
@@ -36,6 +41,20 @@ pub const HIDDEN_INTERVAL: Duration = Duration::from_secs(10);
 pub const MAX_INTERVAL: Duration = Duration::from_secs(30);
 /// Sleep granularity; mode changes and rescan requests are noticed within one slice.
 const SLICE: Duration = Duration::from_millis(100);
+/// Never fire more than this many notifications per tick (a burst of ports from one
+/// `docker compose up` becomes a single summary).
+const MAX_NOTIFICATIONS_PER_TICK: usize = 3;
+
+/// Config plus where it lives and whether loading it failed.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigPayload {
+    /// Current config (defaults when the file is missing or broken).
+    pub config: Config,
+    /// File path, when a config directory is known.
+    pub path: Option<String>,
+    /// Load error, if the file exists but could not be parsed.
+    pub error: Option<String>,
+}
 
 /// State shared between the poll thread, the tray, and IPC commands.
 #[derive(Debug)]
@@ -46,6 +65,9 @@ pub struct Shared {
     scan_now: AtomicBool,
     full_next: AtomicBool,
     pinned: AtomicBool,
+    config: Mutex<Config>,
+    config_error: Mutex<Option<String>>,
+    last_anchor: Mutex<Option<Rect>>,
 }
 
 impl Default for Shared {
@@ -55,9 +77,14 @@ impl Default for Shared {
 }
 
 impl Shared {
-    /// Empty state; nothing scanned yet.
+    /// Empty state; nothing scanned yet. Loads the config file (defaults on error, with
+    /// the error kept for the UI).
     #[must_use]
     pub fn new() -> Self {
+        let (config, config_error) = match Config::load() {
+            Ok(c) => (c, None),
+            Err(e) => (Config::default(), Some(e.to_string())),
+        };
         Self {
             rows: Mutex::new(Vec::new()),
             taken_at_ms: AtomicU64::new(0),
@@ -65,6 +92,9 @@ impl Shared {
             scan_now: AtomicBool::new(false),
             full_next: AtomicBool::new(true),
             pinned: AtomicBool::new(false),
+            config: Mutex::new(config),
+            config_error: Mutex::new(config_error),
+            last_anchor: Mutex::new(None),
         }
     }
 
@@ -99,12 +129,17 @@ impl Shared {
         self.scan_now.store(true, Ordering::Relaxed);
     }
 
+    /// Ask the loop to scan and emit a full snapshot (used after config changes).
+    pub fn request_full_scan(&self) {
+        self.full_next.store(true, Ordering::Relaxed);
+        self.request_scan();
+    }
+
     /// Record whether the popover is visible; showing it triggers an immediate full scan.
     pub fn set_visible(&self, visible: bool) {
         let was = self.visible.swap(visible, Ordering::Relaxed);
         if visible && !was {
-            self.full_next.store(true, Ordering::Relaxed);
-            self.request_scan();
+            self.request_full_scan();
         }
     }
 
@@ -121,6 +156,75 @@ impl Shared {
     /// Whether the popover stays open on blur.
     pub fn is_pinned(&self) -> bool {
         self.pinned.load(Ordering::Relaxed)
+    }
+
+    /// Copy of the current config.
+    pub fn config(&self) -> Config {
+        self.config
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Config plus path and load error, for the UI.
+    pub fn config_payload(&self) -> ConfigPayload {
+        ConfigPayload {
+            config: self.config(),
+            path: portkit_core::config::config_path().map(|p| p.display().to_string()),
+            error: self
+                .config_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        }
+    }
+
+    /// Mutate the config, persist it, and re-derive rows. Returns the closure's value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the save error message; the in-memory change is kept so the UI stays
+    /// consistent and the error is surfaced in the config payload.
+    pub fn update_config<T>(
+        &self,
+        app: &AppHandle,
+        f: impl FnOnce(&mut Config) -> T,
+    ) -> Result<T, String> {
+        let saved = {
+            let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+            let out = f(&mut config);
+            (out, config.save())
+        };
+        let (out, save_result) = saved;
+        let error = save_result.as_ref().err().map(ToString::to_string);
+        error.clone_into(
+            &mut self
+                .config_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        self.request_full_scan();
+        emit(app, EVENT_CONFIG, &self.config_payload());
+        match error {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
+    }
+
+    /// Remember where the tray icon was last clicked so the shortcut can reuse it.
+    pub fn set_anchor(&self, rect: Rect) {
+        *self
+            .last_anchor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(rect);
+    }
+
+    /// Last known tray icon rect.
+    pub fn anchor(&self) -> Option<Rect> {
+        *self
+            .last_anchor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn replace(&self, rows: Vec<PortRow>, taken_at_ms: u64) {
@@ -162,11 +266,13 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
 fn run(app: &AppHandle, shared: &Shared) {
     let mut discovery = Discovery::new();
     let mut unchanged: u32 = 0;
+    let mut first = true;
 
     loop {
         match discovery.snapshot() {
             Ok(snapshot) => {
-                let next = view::rows(&snapshot);
+                let config = shared.config();
+                let next = view::rows(&snapshot, &config);
                 let prev = shared.rows();
                 let diff = view::diff(&prev, &next);
                 let count = view::visible_count(&next);
@@ -181,6 +287,12 @@ fn run(app: &AppHandle, shared: &Shared) {
                     emit(app, EVENT_CHANGED, &diff);
                     unchanged = 0;
                 }
+                if !first {
+                    for n in notifications(&prev, &diff, &config.app, shared.is_visible()) {
+                        notify(app, &n);
+                    }
+                }
+                first = false;
                 tray::set_count(app, count);
             }
             Err(e) => {
@@ -196,6 +308,96 @@ fn run(app: &AppHandle, shared: &Shared) {
         }
 
         sleep_until_due(shared, unchanged);
+    }
+}
+
+/// A desktop notification to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// Title line.
+    pub title: String,
+    /// Body line.
+    pub body: String,
+}
+
+/// Decide which notifications a tick deserves.
+///
+/// New ports are announced only while the popover is hidden (the user is already looking
+/// otherwise) and only for rows shown by default. Orphans are announced when a row's
+/// orphan hint appears; those fire even while visible because the list does not shout.
+#[must_use]
+pub fn notifications(
+    prev: &[PortRow],
+    diff: &Diff,
+    settings: &portkit_core::AppSettings,
+    visible: bool,
+) -> Vec<Notice> {
+    let mut out = Vec::new();
+
+    if settings.notify_new_ports && !visible {
+        let fresh: Vec<&PortRow> = diff.added.iter().filter(|r| view::is_shown(r)).collect();
+        if fresh.len() > MAX_NOTIFICATIONS_PER_TICK {
+            let ports: Vec<String> = fresh.iter().map(|r| r.key.port.to_string()).collect();
+            out.push(Notice {
+                title: format!("{} new ports", fresh.len()),
+                body: ports.join(", "),
+            });
+        } else {
+            for r in fresh {
+                out.push(Notice {
+                    title: format!("Port {} opened", r.key.port),
+                    body: describe(r),
+                });
+            }
+        }
+    }
+
+    if settings.notify_orphans {
+        let before: HashMap<RowKey, Option<portkit_core::OrphanReason>> =
+            prev.iter().map(|r| (r.key, r.entry.orphan)).collect();
+        let newly_orphaned = diff
+            .added
+            .iter()
+            .chain(diff.updated.iter())
+            .filter(|r| r.entry.orphan.is_some() && view::is_shown(r))
+            .filter(|r| before.get(&r.key).copied().flatten().is_none());
+        for r in newly_orphaned.take(MAX_NOTIFICATIONS_PER_TICK) {
+            let reason = r
+                .entry
+                .orphan
+                .map(portkit_core::OrphanReason::label)
+                .unwrap_or_default();
+            out.push(Notice {
+                title: format!("Port {} looks orphaned", r.key.port),
+                body: format!("{} · {reason}", describe(r)),
+            });
+        }
+    }
+
+    out
+}
+
+fn describe(r: &PortRow) -> String {
+    let d = &r.display;
+    let mut parts = vec![d.title.clone()];
+    if let Some(f) = &d.framework {
+        parts.push(f.clone());
+    }
+    if let Some(a) = &d.agent {
+        parts.push(a.clone());
+    }
+    parts.join(" · ")
+}
+
+fn notify(app: &AppHandle, notice: &Notice) {
+    let result = app
+        .notification()
+        .builder()
+        .title(&notice.title)
+        .body(&notice.body)
+        .show();
+    if let Err(e) = result {
+        eprintln!("portkit: notification failed: {e}");
     }
 }
 
@@ -227,6 +429,41 @@ fn emit<T: Serialize + Clone>(app: &AppHandle, event: &str, payload: &T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use portkit_core::{AppSettings, BindScope, Category, Classification, OrphanReason, Protocol};
+
+    fn entry(port: u16, pid: u32) -> PortEntry {
+        PortEntry {
+            port,
+            protocol: Protocol::Tcp,
+            bind_addrs: vec![],
+            scope: BindScope::Loopback,
+            pid,
+            parent_pid: None,
+            process_name: "node".into(),
+            exe: None,
+            cmdline: vec![],
+            cwd: None,
+            cwd_exists: true,
+            started_at: None,
+            cpu_percent: 0.0,
+            memory_bytes: 0,
+            user: None,
+            same_user: true,
+            project: None,
+            agent: None,
+            orphan: None,
+            classification: Classification {
+                category: Category::Dev,
+                hidden_by_default: false,
+                helper_port: false,
+                protected_by_default: false,
+            },
+        }
+    }
+
+    fn row(e: &PortEntry) -> PortRow {
+        view::row(e, &Config::default())
+    }
 
     #[test]
     fn interval_backs_off_and_caps() {
@@ -241,6 +478,7 @@ mod tests {
 
     #[test]
     fn showing_the_popover_requests_a_full_scan() {
+        std::env::set_var("PORTKIT_CONFIG_DIR", "/nonexistent/portkit-test");
         let s = Shared::new();
         s.full_next.store(false, Ordering::Relaxed);
         s.set_visible(true);
@@ -254,10 +492,77 @@ mod tests {
 
     #[test]
     fn rescan_request_wakes_the_sleep_early() {
+        std::env::set_var("PORTKIT_CONFIG_DIR", "/nonexistent/portkit-test");
         let s = Shared::new();
         s.request_scan();
         let t = Instant::now();
         sleep_until_due(&s, 0);
         assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn new_ports_notify_only_while_hidden() {
+        let added = row(&entry(3000, 1));
+        let diff = Diff {
+            added: vec![added],
+            removed: vec![],
+            updated: vec![],
+        };
+        let settings = AppSettings::default();
+        assert_eq!(notifications(&[], &diff, &settings, false).len(), 1);
+        assert!(notifications(&[], &diff, &settings, true).is_empty());
+        let muted = AppSettings {
+            notify_new_ports: false,
+            ..AppSettings::default()
+        };
+        assert!(notifications(&[], &diff, &muted, false).is_empty());
+    }
+
+    #[test]
+    fn bursts_collapse_into_one_summary() {
+        let diff = Diff {
+            added: (0..5).map(|i| row(&entry(3000 + i, i.into()))).collect(),
+            removed: vec![],
+            updated: vec![],
+        };
+        let n = notifications(&[], &diff, &AppSettings::default(), false);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].title, "5 new ports");
+    }
+
+    #[test]
+    fn orphan_transition_notifies_once() {
+        let before = row(&entry(3000, 1));
+        let mut e = entry(3000, 1);
+        e.orphan = Some(OrphanReason::AgentSessionEnded);
+        let after = row(&e);
+        let diff = Diff {
+            added: vec![],
+            removed: vec![],
+            updated: vec![after.clone()],
+        };
+        let n = notifications(&[before], &diff, &AppSettings::default(), true);
+        assert_eq!(n.len(), 1);
+        assert!(n[0].body.contains("agent session ended"));
+        // Already orphaned before: no repeat.
+        assert!(notifications(
+            std::slice::from_ref(&after),
+            &diff,
+            &AppSettings::default(),
+            true
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn hidden_rows_never_notify() {
+        let mut e = entry(5000, 1);
+        e.classification.hidden_by_default = true;
+        let diff = Diff {
+            added: vec![row(&e)],
+            removed: vec![],
+            updated: vec![],
+        };
+        assert!(notifications(&[], &diff, &AppSettings::default(), false).is_empty());
     }
 }

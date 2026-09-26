@@ -7,9 +7,11 @@
 use std::sync::Arc;
 
 use tauri::{Manager, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
 
 pub mod commands;
 pub mod poller;
+pub mod shortcut;
 pub mod tray;
 pub mod view;
 
@@ -20,6 +22,13 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .macos_launcher(MacosLauncher::LaunchAgent)
+                .build(),
+        )
         .manage(Arc::clone(&shared))
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
@@ -28,12 +37,23 @@ pub fn run() {
             commands::set_pinned,
             commands::reveal_cwd,
             commands::stop_port,
+            commands::get_config,
+            commands::set_label,
+            commands::toggle_pin,
+            commands::toggle_hidden,
+            commands::update_settings,
+            commands::autostart_enabled,
+            commands::set_autostart,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             tray::build(app.handle())?;
+            let binding = shared.config().app.shortcut;
+            if let Err(e) = shortcut::apply(app.handle(), binding.as_deref()) {
+                eprintln!("portkit: {e}");
+            }
             poller::spawn(app.handle().clone(), Arc::clone(&shared));
             Ok(())
         })

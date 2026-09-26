@@ -2,7 +2,16 @@
 // and tested without launching the tray app. Never bundled into production builds:
 // `ipc.ts` only imports it when `import.meta.env.DEV` and Tauri internals are absent.
 
-import type { Diff, KillReport, PortRow, RowKey, SnapshotPayload } from "../types";
+import type {
+  AppSettings,
+  Config,
+  ConfigPayload,
+  Diff,
+  KillReport,
+  PortRow,
+  RowKey,
+  SnapshotPayload,
+} from "../types";
 
 function row(partial: {
   port: number;
@@ -28,6 +37,9 @@ function row(partial: {
     key: { pid: partial.pid, port: partial.port, protocol: "tcp" },
     display: {
       title: partial.title,
+      label: null,
+      pinned: false,
+      user_hidden: false,
       project: partial.project ?? null,
       framework: partial.framework ?? null,
       branch: partial.branch ?? null,
@@ -147,6 +159,51 @@ const fixture: PortRow[] = [
 
 let rows = [...fixture];
 let onChanged: ((d: Diff) => void) | undefined;
+let onConfig: ((c: ConfigPayload) => void) | undefined;
+let onSnapshot: ((s: SnapshotPayload) => void) | undefined;
+
+const config: Config = {
+  protected: [],
+  labels: {},
+  pins: [],
+  hidden: [],
+  app: { shortcut: "Alt+Shift+P", notify_new_ports: true, notify_orphans: true, show_hidden: false },
+};
+let autostart = false;
+
+function keyOf(key: RowKey): string {
+  return `${key.protocol}:${key.port}`;
+}
+
+/** Re-derive display fields from the config the way the Rust `view::row` does. */
+function applyConfig(): void {
+  rows = rows.map((r) => {
+    const k = keyOf(r.key);
+    const label = config.labels[k] ?? null;
+    return {
+      ...r,
+      display: {
+        ...r.display,
+        label,
+        title: label ?? r.display.project ?? r.entry.process_name,
+        pinned: config.pins.includes(k),
+        user_hidden: config.hidden.includes(k),
+      },
+    };
+  });
+  onConfig?.({ config: structuredClone(config), path: "/Users/me/Library/Application Support/portkit/config.json", error: null });
+  onSnapshot?.({ taken_at_ms: Date.now(), rows });
+}
+
+function toggleIn(list: string[], k: string): boolean {
+  const i = list.indexOf(k);
+  if (i >= 0) {
+    list.splice(i, 1);
+    return false;
+  }
+  list.push(k);
+  return true;
+}
 
 export const mockBackend = {
   getSnapshot(): Promise<SnapshotPayload> {
@@ -195,10 +252,52 @@ export const mockBackend = {
   copyText(text: string): Promise<void> {
     return navigator.clipboard.writeText(text);
   },
-  subscribe(handlers: { onChanged: (d: Diff) => void }): Promise<() => void> {
+  getConfig(): Promise<ConfigPayload> {
+    return Promise.resolve({ config: structuredClone(config), path: "/Users/me/Library/Application Support/portkit/config.json", error: null });
+  },
+  setLabel(key: RowKey, label: string | null): Promise<void> {
+    if (label) config.labels[keyOf(key)] = label;
+    else delete config.labels[keyOf(key)];
+    applyConfig();
+    return Promise.resolve();
+  },
+  togglePin(key: RowKey): Promise<boolean> {
+    const on = toggleIn(config.pins, keyOf(key));
+    applyConfig();
+    return Promise.resolve(on);
+  },
+  toggleHidden(key: RowKey): Promise<boolean> {
+    const on = toggleIn(config.hidden, keyOf(key));
+    applyConfig();
+    return Promise.resolve(on);
+  },
+  updateSettings(settings: AppSettings): Promise<void> {
+    if (settings.shortcut && !/\+/.test(settings.shortcut)) {
+      return Promise.reject(new Error(`'${settings.shortcut}' needs a modifier such as Alt, Shift, or CmdOrCtrl`));
+    }
+    config.app = settings;
+    applyConfig();
+    return Promise.resolve();
+  },
+  autostartEnabled(): Promise<boolean> {
+    return Promise.resolve(autostart);
+  },
+  setAutostart(enabled: boolean): Promise<void> {
+    autostart = enabled;
+    return Promise.resolve();
+  },
+  subscribe(handlers: {
+    onChanged: (d: Diff) => void;
+    onConfig: (c: ConfigPayload) => void;
+    onSnapshot: (s: SnapshotPayload) => void;
+  }): Promise<() => void> {
     onChanged = handlers.onChanged;
+    onConfig = handlers.onConfig;
+    onSnapshot = handlers.onSnapshot;
     return Promise.resolve(() => {
       onChanged = undefined;
+      onConfig = undefined;
+      onSnapshot = undefined;
     });
   },
 };

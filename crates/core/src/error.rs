@@ -19,6 +19,10 @@ pub enum Error {
     /// No free port could be found in the requested range.
     #[error("no free port in range {0}-{1}")]
     NoFreePort(u16, u16),
+
+    /// The config file could not be read, parsed, or written.
+    #[error("config error: {0}")]
+    Config(String),
 }
 
 /// Convenience alias used throughout the crate.

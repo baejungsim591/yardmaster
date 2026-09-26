@@ -9,13 +9,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use portkit_core::{kill_safely, KillOptions, KillReport};
+use portkit_core::{kill_safely, AppSettings, KillOptions, KillReport};
 use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::poller::Shared;
-use crate::tray;
+use crate::poller::{ConfigPayload, Shared};
 use crate::view::{RowKey, SnapshotPayload};
+use crate::{shortcut, tray};
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
 
@@ -83,7 +84,7 @@ pub async fn stop_port(
         force_after_grace: force,
         kill_tree: true,
         allow_protected: false,
-        protected: Vec::new(),
+        protected: shared.config().protected,
     };
     let report = tauri::async_runtime::spawn_blocking(move || kill_safely(&entry, &options))
         .await
@@ -91,4 +92,97 @@ pub async fn stop_port(
         .map_err(|e| e.to_string())?;
     shared.request_scan();
     Ok(report)
+}
+
+/// Current config, its path, and any load or save error.
+#[tauri::command]
+pub fn get_config(shared: SharedState<'_>) -> ConfigPayload {
+    shared.config_payload()
+}
+
+/// Set or clear (empty string / null) the label of a port.
+///
+/// # Errors
+///
+/// Returns the save error message; the change is still applied in memory.
+#[tauri::command]
+pub fn set_label(
+    app: AppHandle,
+    shared: SharedState<'_>,
+    key: RowKey,
+    label: Option<String>,
+) -> Result<(), String> {
+    shared.update_config(&app, |c| {
+        c.set_label(key.protocol, key.port, label.as_deref());
+    })
+}
+
+/// Pin or unpin a port. Returns the new state.
+///
+/// # Errors
+///
+/// Returns the save error message; the change is still applied in memory.
+#[tauri::command]
+pub fn toggle_pin(app: AppHandle, shared: SharedState<'_>, key: RowKey) -> Result<bool, String> {
+    shared.update_config(&app, |c| c.toggle_pin(key.protocol, key.port))
+}
+
+/// Hide or unhide a port. Returns the new state.
+///
+/// # Errors
+///
+/// Returns the save error message; the change is still applied in memory.
+#[tauri::command]
+pub fn toggle_hidden(app: AppHandle, shared: SharedState<'_>, key: RowKey) -> Result<bool, String> {
+    shared.update_config(&app, |c| c.toggle_hidden(key.protocol, key.port))
+}
+
+/// Replace the app settings. The shortcut is registered first; if the OS rejects it the
+/// previous settings stay and the error is returned.
+///
+/// # Errors
+///
+/// Returns a message when the shortcut is invalid or the config cannot be saved.
+#[tauri::command]
+pub fn update_settings(
+    app: AppHandle,
+    shared: SharedState<'_>,
+    settings: AppSettings,
+) -> Result<(), String> {
+    let previous = shared.config().app;
+    if settings.shortcut != previous.shortcut {
+        if let Err(e) = shortcut::apply(&app, settings.shortcut.as_deref()) {
+            // Restore the old binding so the user is never left without one.
+            let _ = shortcut::apply(&app, previous.shortcut.as_deref());
+            return Err(e);
+        }
+    }
+    shared.update_config(&app, |c| c.app = settings)
+}
+
+/// Whether the app is registered to start at login.
+///
+/// # Errors
+///
+/// Returns the OS error message.
+#[tauri::command]
+pub fn autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+/// Register or unregister start-at-login (LaunchAgent on macOS, registry on Windows,
+/// XDG autostart entry on Linux).
+///
+/// # Errors
+///
+/// Returns the OS error message.
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let manager = app.autolaunch();
+    if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    }
+    .map_err(|e| e.to_string())
 }

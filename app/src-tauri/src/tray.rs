@@ -55,7 +55,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                toggle(tray.app_handle(), Some(rect));
+                let app = tray.app_handle();
+                if let Some(shared) = app.try_state::<std::sync::Arc<Shared>>() {
+                    shared.set_anchor(rect);
+                }
+                toggle(app, Some(rect));
             }
         })
         .build(app)?;
@@ -103,14 +107,21 @@ pub fn toggle(app: &AppHandle, anchor: Option<Rect>) {
 }
 
 /// Show and focus the popover, positioned relative to the tray icon when known.
+///
+/// Without an anchor (menu item, global shortcut) the last clicked tray rect is reused;
+/// before any click the popover opens at the top centre of the monitor under the cursor.
 pub fn show(app: &AppHandle, anchor: Option<Rect>) {
     let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
         return;
     };
-    if let Some(rect) = anchor {
-        if let Some(pos) = position_for(app, &window, &rect) {
-            let _ = window.set_position(pos);
-        }
+    let shared = app.try_state::<std::sync::Arc<Shared>>();
+    let anchor = anchor.or_else(|| shared.as_ref().and_then(|s| s.anchor()));
+    let pos = match anchor {
+        Some(rect) => position_for(app, &window, &rect),
+        None => fallback_position(app, &window),
+    };
+    if let Some(pos) = pos {
+        let _ = window.set_position(pos);
     }
     let _ = window.show();
     let _ = window.set_focus();
@@ -159,6 +170,32 @@ fn position_for(
 
     let size = window.outer_size().ok()?.to_logical::<f64>(scale);
     let (x, y) = popover_origin(icon, (size.width, size.height), work);
+    Some(LogicalPosition::new(x, y))
+}
+
+/// Top centre of the monitor under the cursor (or the primary one).
+fn fallback_position(app: &AppHandle, window: &WebviewWindow) -> Option<LogicalPosition<f64>> {
+    let cursor = app.cursor_position().ok();
+    let monitors = app.available_monitors().ok()?;
+    let monitor = cursor
+        .and_then(|c| {
+            monitors.into_iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                c.x >= f64::from(p.x)
+                    && c.x < f64::from(p.x) + f64::from(s.width)
+                    && c.y >= f64::from(p.y)
+                    && c.y < f64::from(p.y) + f64::from(s.height)
+            })
+        })
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let scale = monitor.scale_factor();
+    let work = monitor.work_area();
+    let work_pos = work.position.to_logical::<f64>(scale);
+    let work_size = work.size.to_logical::<f64>(scale);
+    let size = window.outer_size().ok()?.to_logical::<f64>(scale);
+    let x = work_pos.x + (work_size.width - size.width) / 2.0;
+    let y = work_pos.y + MARGIN;
     Some(LogicalPosition::new(x, y))
 }
 

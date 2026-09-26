@@ -1,10 +1,22 @@
-import { useEffect, useState } from "react";
-import { copyText, openInBrowser, revealCwd, stopPort } from "../lib/ipc";
-import type { KillReport, PortRow } from "../types";
+import { useEffect, useRef, useState } from "react";
+import {
+  copyText,
+  openInBrowser,
+  revealCwd,
+  setLabel,
+  stopPort,
+  toggleHidden,
+  togglePin,
+} from "../lib/ipc";
+import type { KillReport, PortRow, RefuseReason } from "../types";
 
 interface Props {
   row: PortRow;
+  /** Section header rendered above this row, if it starts a group. */
+  header: string | null;
+  selected: boolean;
   expanded: boolean;
+  onSelect: () => void;
   onToggle: () => void;
 }
 
@@ -17,7 +29,7 @@ const categoryDot: Record<PortRow["entry"]["classification"]["category"], string
   other: "bg-amber-500",
 };
 
-export function PortRowItem({ row, expanded, onToggle }: Props) {
+export function PortRowItem({ row, header, selected, expanded, onSelect, onToggle }: Props) {
   const { display: d, entry: e, key } = row;
   const subtitle = [
     e.process_name !== d.title ? e.process_name : null,
@@ -29,14 +41,25 @@ export function PortRowItem({ row, expanded, onToggle }: Props) {
     .join(" · ");
 
   return (
-    <li
-      className={`rounded-lg transition-colors ${
-        expanded ? "bg-black/5 dark:bg-white/10" : "hover:bg-black/[.035] dark:hover:bg-white/[.06]"
-      }`}
-    >
+    <li data-row={`${key.pid}:${key.port}:${key.protocol}`} className="group">
+      {header && (
+        <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+          {header}
+        </div>
+      )}
+      <div
+        className={`rounded-lg transition-colors ${
+          expanded
+            ? "bg-black/5 dark:bg-white/10"
+            : selected
+              ? "bg-sky-50 ring-1 ring-sky-300/60 dark:bg-sky-950/40 dark:ring-sky-700/60"
+              : "hover:bg-black/[.035] dark:hover:bg-white/[.06]"
+        } ${d.user_hidden ? "opacity-60" : ""}`}
+      >
       <button
         type="button"
         onClick={onToggle}
+        onMouseEnter={onSelect}
         aria-expanded={expanded}
         className="flex w-full items-center gap-2.5 px-2.5 py-2 text-left"
       >
@@ -69,8 +92,26 @@ export function PortRowItem({ row, expanded, onToggle }: Props) {
           </span>
         </span>
         <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">{d.memory}</span>
+        <span
+          role="button"
+          tabIndex={-1}
+          title={d.pinned ? "Unpin" : "Pin to top"}
+          aria-label={d.pinned ? "Unpin" : "Pin to top"}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            void togglePin(key);
+          }}
+          className={`shrink-0 text-sm leading-none transition-opacity ${
+            d.pinned
+              ? "text-amber-500"
+              : "text-slate-400 opacity-0 group-hover:opacity-100 hover:text-amber-500"
+          }`}
+        >
+          {d.pinned ? "★" : "☆"}
+        </span>
       </button>
       {expanded && <Detail row={row} />}
+      </div>
     </li>
   );
 }
@@ -102,6 +143,20 @@ function Detail({ row }: { row: PortRow }) {
   const { display: d, entry: e, key } = row;
   const [stop, setStop] = useState<StopState>({ phase: "idle" });
   const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(d.label ?? "");
+  const labelInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (editing) labelInput.current?.select();
+  }, [editing]);
+
+  const commitLabel = () => {
+    setEditing(false);
+    const next = draft.trim();
+    if (next === (d.label ?? "")) return;
+    void setLabel(key, next === "" ? null : next);
+  };
 
   useEffect(() => {
     if (!copied) return;
@@ -124,6 +179,41 @@ function Detail({ row }: { row: PortRow }) {
   return (
     <div className="flex flex-col gap-2 px-2.5 pb-2.5 text-[11px]">
       <dl className="grid grid-cols-[64px_1fr] gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
+        <dt className="text-slate-400">label</dt>
+        <dd>
+          {editing ? (
+            <input
+              ref={labelInput}
+              type="text"
+              value={draft}
+              onChange={(ev) => setDraft(ev.target.value)}
+              onBlur={commitLabel}
+              onKeyDown={(ev) => {
+                ev.stopPropagation();
+                if (ev.key === "Enter") commitLabel();
+                if (ev.key === "Escape") {
+                  setDraft(d.label ?? "");
+                  setEditing(false);
+                }
+              }}
+              placeholder={d.project ?? e.process_name}
+              spellCheck={false}
+              className="w-full rounded border border-sky-400 bg-white px-1 py-0.5 text-[11px] outline-none dark:bg-slate-800"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(d.label ?? "");
+                setEditing(true);
+              }}
+              className="rounded px-1 -mx-1 text-left hover:bg-black/5 dark:hover:bg-white/10"
+              title="Rename"
+            >
+              {d.label ?? <span className="text-slate-400">add a label…</span>}
+            </button>
+          )}
+        </dd>
         <dt className="text-slate-400">process</dt>
         <dd className="truncate font-mono">
           {e.process_name} · pid {key.pid}
@@ -176,6 +266,7 @@ function Detail({ row }: { row: PortRow }) {
         {e.cwd && e.cwd_exists && (
           <Action onClick={() => void revealCwd(key)}>Reveal folder</Action>
         )}
+        <Action onClick={() => void toggleHidden(key)}>{d.user_hidden ? "Unhide" : "Hide"}</Action>
         <div className="flex-1" />
         {stop.phase === "idle" && (
           <StopControls state={stop} row={row} onConfirm={() => setStop({ phase: "confirm" })} onCancel={() => setStop({ phase: "idle" })} onRun={runStop} />
@@ -289,7 +380,7 @@ function Outcome({
   }
 }
 
-function describeRefusal(r: KillReport["outcome"] extends infer _ ? Extract<KillReport["outcome"], { state: "refused" }>["reason"] : never): string {
+function describeRefusal(r: RefuseReason): string {
   switch (r.kind) {
     case "protected":
       return `protected process (${r.matched})`;

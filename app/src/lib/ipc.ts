@@ -6,18 +6,28 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { Diff, ErrorPayload, KillReport, RowKey, SnapshotPayload } from "../types";
+import type {
+  AppSettings,
+  ConfigPayload,
+  Diff,
+  ErrorPayload,
+  KillReport,
+  RowKey,
+  SnapshotPayload,
+} from "../types";
 
 export const EVENTS = {
   snapshot: "ports://snapshot",
   changed: "ports://changed",
   error: "ports://error",
+  config: "config://changed",
 } as const;
 
 export interface PortListeners {
   onSnapshot: (payload: SnapshotPayload) => void;
   onChanged: (diff: Diff) => void;
   onError: (error: ErrorPayload) => void;
+  onConfig: (config: ConfigPayload) => void;
 }
 
 interface Backend {
@@ -29,6 +39,13 @@ interface Backend {
   stopPort(key: RowKey, force: boolean): Promise<KillReport>;
   openInBrowser(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
+  getConfig(): Promise<ConfigPayload>;
+  setLabel(key: RowKey, label: string | null): Promise<void>;
+  togglePin(key: RowKey): Promise<boolean>;
+  toggleHidden(key: RowKey): Promise<boolean>;
+  updateSettings(settings: AppSettings): Promise<void>;
+  autostartEnabled(): Promise<boolean>;
+  setAutostart(enabled: boolean): Promise<void>;
   /** Subscribe to poller events. Resolves to a function that removes every listener. */
   subscribe(handlers: PortListeners): Promise<UnlistenFn>;
 }
@@ -42,11 +59,19 @@ const tauriBackend: Backend = {
   stopPort: (key, force) => invoke<KillReport>("stop_port", { key, force }),
   openInBrowser: (url) => openUrl(url),
   copyText: (text) => writeText(text),
+  getConfig: () => invoke<ConfigPayload>("get_config"),
+  setLabel: (key, label) => invoke("set_label", { key, label }),
+  togglePin: (key) => invoke<boolean>("toggle_pin", { key }),
+  toggleHidden: (key) => invoke<boolean>("toggle_hidden", { key }),
+  updateSettings: (settings) => invoke("update_settings", { settings }),
+  autostartEnabled: () => invoke<boolean>("autostart_enabled"),
+  setAutostart: (enabled) => invoke("set_autostart", { enabled }),
   async subscribe(handlers) {
     const unlisteners = await Promise.all([
       listen<SnapshotPayload>(EVENTS.snapshot, (e) => handlers.onSnapshot(e.payload)),
       listen<Diff>(EVENTS.changed, (e) => handlers.onChanged(e.payload)),
       listen<ErrorPayload>(EVENTS.error, (e) => handlers.onError(e.payload)),
+      listen<ConfigPayload>(EVENTS.config, (e) => handlers.onConfig(e.payload)),
     ]);
     return () => {
       for (const un of unlisteners) un();
@@ -68,5 +93,12 @@ export const {
   stopPort,
   openInBrowser,
   copyText,
+  getConfig,
+  setLabel,
+  togglePin,
+  toggleHidden,
+  updateSettings,
+  autostartEnabled,
+  setAutostart,
   subscribe,
 } = backend;

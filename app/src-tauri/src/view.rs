@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use portkit_core::{PortEntry, Protocol, Snapshot};
+use portkit_core::{Config, PortEntry, Protocol, Snapshot};
 use serde::{Deserialize, Serialize};
 
 /// Identity of a row across polls.
@@ -41,8 +41,15 @@ impl RowKey {
 /// Pre-rendered labels for one row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowDisplay {
-    /// Best short name for the process (project name, framework, or process name).
+    /// Best short name: the user label when set, else project name, framework, or
+    /// process name.
     pub title: String,
+    /// User label from the config, if any.
+    pub label: Option<String>,
+    /// Pinned to the top by the user.
+    pub pinned: bool,
+    /// Hidden explicitly by the user (independent of `classification.hidden_by_default`).
+    pub user_hidden: bool,
     /// Project name when detected.
     pub project: Option<String>,
     /// `Next.js 14` style framework label.
@@ -105,21 +112,25 @@ impl Diff {
     }
 }
 
-/// Convert a snapshot into sorted rows.
+/// Convert a snapshot into rows sorted with pinned ports first, then by port.
 #[must_use]
-pub fn rows(snapshot: &Snapshot) -> Vec<PortRow> {
-    let mut out: Vec<PortRow> = snapshot.entries.iter().map(row).collect();
-    out.sort_by_key(|r| (r.key.port, r.key.protocol, r.key.pid));
+pub fn rows(snapshot: &Snapshot, config: &Config) -> Vec<PortRow> {
+    let mut out: Vec<PortRow> = snapshot.entries.iter().map(|e| row(e, config)).collect();
+    out.sort_by_key(|r| (!r.display.pinned, r.key.port, r.key.protocol, r.key.pid));
     out
 }
 
 /// Build one row.
 #[must_use]
-pub fn row(entry: &PortEntry) -> PortRow {
+pub fn row(entry: &PortEntry, config: &Config) -> PortRow {
     let project = entry.project.as_ref();
     let git = project.and_then(|p| p.git.as_ref());
+    let label = config.label(entry.protocol, entry.port).map(str::to_string);
     let display = RowDisplay {
-        title: entry.title().to_string(),
+        title: label.clone().unwrap_or_else(|| entry.title().to_string()),
+        label,
+        pinned: config.is_pinned(entry.protocol, entry.port),
+        user_hidden: config.is_hidden(entry.protocol, entry.port),
         project: project.map(|p| p.name.clone()),
         framework: project
             .and_then(|p| p.framework.as_ref())
@@ -136,7 +147,7 @@ pub fn row(entry: &PortEntry) -> PortRow {
     };
     PortRow {
         key: RowKey::of(entry),
-        signature: signature(entry),
+        signature: signature(entry, &display),
         display,
         entry: entry.clone(),
     }
@@ -157,8 +168,11 @@ fn http_url(entry: &PortEntry) -> Option<String> {
 }
 
 /// Hash of the fields the list renders, rounded so noise does not count as a change.
-fn signature(entry: &PortEntry) -> u64 {
+fn signature(entry: &PortEntry, display: &RowDisplay) -> u64 {
     let mut h = DefaultHasher::new();
+    display.label.hash(&mut h);
+    display.pinned.hash(&mut h);
+    display.user_hidden.hash(&mut h);
     entry.process_name.hash(&mut h);
     entry.cwd.hash(&mut h);
     entry.cwd_exists.hash(&mut h);
@@ -205,12 +219,16 @@ pub fn diff(prev: &[PortRow], next: &[PortRow]) -> Diff {
     out
 }
 
-/// Number of rows shown by default (system and editor helpers are hidden).
+/// Whether a row is shown without the "show hidden" toggle.
+#[must_use]
+pub fn is_shown(row: &PortRow) -> bool {
+    !row.entry.classification.hidden_by_default && !row.display.user_hidden
+}
+
+/// Number of rows shown by default (system, editor helpers, and user-hidden excluded).
 #[must_use]
 pub fn visible_count(rows: &[PortRow]) -> usize {
-    rows.iter()
-        .filter(|r| !r.entry.classification.hidden_by_default)
-        .count()
+    rows.iter().filter(|r| is_shown(r)).count()
 }
 
 #[allow(clippy::cast_precision_loss)] // display only
@@ -228,6 +246,10 @@ fn human_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
     use portkit_core::{BindScope, Category, Classification};
+
+    fn cfg() -> Config {
+        Config::default()
+    }
 
     fn entry(port: u16, pid: u32, mem: u64) -> PortEntry {
         PortEntry {
@@ -262,12 +284,12 @@ mod tests {
     #[test]
     fn diff_reports_added_removed_updated() {
         let prev = vec![
-            row(&entry(3000, 1, 10 << 20)),
-            row(&entry(4000, 2, 10 << 20)),
+            row(&entry(3000, 1, 10 << 20), &cfg()),
+            row(&entry(4000, 2, 10 << 20), &cfg()),
         ];
         let next = vec![
-            row(&entry(3000, 1, 40 << 20)),
-            row(&entry(5000, 3, 10 << 20)),
+            row(&entry(3000, 1, 40 << 20), &cfg()),
+            row(&entry(5000, 3, 10 << 20), &cfg()),
         ];
         let d = diff(&prev, &next);
         assert_eq!(d.added.len(), 1);
@@ -283,12 +305,15 @@ mod tests {
         let mut b = entry(3000, 1, (10 << 20) + 4096);
         a.cpu_percent = 0.0;
         b.cpu_percent = 12.5;
-        assert!(diff(&[row(&a)], &[row(&b)]).is_empty());
+        assert!(diff(&[row(&a, &cfg())], &[row(&b, &cfg())]).is_empty());
     }
 
     #[test]
     fn pid_change_on_same_port_is_remove_plus_add() {
-        let d = diff(&[row(&entry(3000, 1, 0))], &[row(&entry(3000, 2, 0))]);
+        let d = diff(
+            &[row(&entry(3000, 1, 0), &cfg())],
+            &[row(&entry(3000, 2, 0), &cfg())],
+        );
         assert_eq!(d.added.len(), 1);
         assert_eq!(d.removed.len(), 1);
         assert!(d.updated.is_empty());
@@ -298,14 +323,14 @@ mod tests {
     fn url_only_for_web_like_tcp_ports() {
         let mut e = entry(5432, 1, 0);
         assert_eq!(
-            row(&e).display.url.as_deref(),
+            row(&e, &cfg()).display.url.as_deref(),
             Some("http://localhost:5432")
         );
         e.classification.category = Category::Database;
-        assert!(row(&e).display.url.is_none());
+        assert!(row(&e, &cfg()).display.url.is_none());
         e.classification.category = Category::Dev;
         e.protocol = Protocol::Udp;
-        assert!(row(&e).display.url.is_none());
+        assert!(row(&e, &cfg()).display.url.is_none());
     }
 
     #[test]
@@ -320,7 +345,36 @@ mod tests {
             taken_at_ms: 0,
             entries: vec![entry(8080, 1, 0), entry(3000, 2, 0)],
         };
-        let ports: Vec<u16> = rows(&snap).iter().map(|r| r.key.port).collect();
+        let ports: Vec<u16> = rows(&snap, &cfg()).iter().map(|r| r.key.port).collect();
         assert_eq!(ports, vec![3000, 8080]);
+    }
+
+    #[test]
+    fn pinned_rows_sort_first_and_labels_replace_titles() {
+        let snap = Snapshot {
+            taken_at_ms: 0,
+            entries: vec![entry(3000, 1, 0), entry(8080, 2, 0)],
+        };
+        let mut config = Config::default();
+        config.toggle_pin(Protocol::Tcp, 8080);
+        config.set_label(Protocol::Tcp, 8080, Some("API"));
+        config.toggle_hidden(Protocol::Tcp, 3000);
+        let rows = rows(&snap, &config);
+        assert_eq!(rows[0].key.port, 8080);
+        assert!(rows[0].display.pinned);
+        assert_eq!(rows[0].display.title, "API");
+        assert_eq!(rows[0].display.label.as_deref(), Some("API"));
+        assert!(rows[1].display.user_hidden);
+        assert_eq!(visible_count(&rows), 1);
+    }
+
+    #[test]
+    fn config_changes_count_as_updates() {
+        let e = entry(3000, 1, 0);
+        let mut config = Config::default();
+        let before = row(&e, &config);
+        config.toggle_pin(Protocol::Tcp, 3000);
+        let after = row(&e, &config);
+        assert_eq!(diff(&[before], &[after]).updated.len(), 1);
     }
 }
