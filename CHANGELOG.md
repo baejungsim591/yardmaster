@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-09-26
+
+First public pre-release. `portkit` is a placeholder name.
+
+### Added
+
+- **Core** (`portkit-core`): socket discovery from OS tables (no `lsof`), project
+  detection (manifest, monorepo workspace, git branch and linked worktrees), framework
+  labels, AI-agent attribution (Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI,
+  OpenCode, Aider, Windsurf, Zed, VS Code, Conductor, Amp, Crush, Warp) with session
+  liveness, orphan hints, safe kill (`kill_safely`: refuse → identify → graceful → wait →
+  verify → optional force), command-line redaction, one shared JSON config file.
+- **CLI** (`portkit`): `list`, `whois`, `kill`, `free-port`, `clean`, `config`, `--json`
+  everywhere. `whois` bind-probes ports with no visible listener; `clean` dry-runs
+  orphaned dev servers. Graceful by default, `--force` to escalate.
+- **MCP server** (`portkit-mcp`): `list_ports`, `whois`, `get_free_port`, `kill_port`,
+  `wait_for_port`. Refuses protected processes and servers owned by another live agent
+  session.
+- **Tray app** (macOS, Windows, Linux): live list with diffs, popover under the tray
+  icon, project/framework/branch/agent badges, open/copy/reveal/stop, pins, labels,
+  hidden ports, notifications, global shortcut (`Alt+Shift+P`), launch at login,
+  keyboard navigation, dark/light.
+- Release workflow producing CLI archives for five targets, app bundles for three
+  OSes, and Homebrew formula/cask templates.
+
+[Unreleased]: https://github.com/baristanriverdi/portkit/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/baristanriverdi/portkit/releases/tag/v0.1.0

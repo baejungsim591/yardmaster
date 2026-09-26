@@ -42,16 +42,16 @@ enum Command {
         /// TCP port number
         port: u16,
     },
-    /// Stop the process listening on a port (graceful, then forceful)
+    /// Stop the process listening on a port (graceful; add --force to escalate)
     Kill {
         /// TCP port number
         port: u16,
-        /// Seconds to wait after the graceful signal before forcing
+        /// Seconds to wait after the graceful signal before giving up (or forcing)
         #[arg(long, default_value = "3")]
         grace: u64,
-        /// Never escalate to a forceful signal
+        /// Escalate to SIGKILL / taskkill /F when the process ignores the graceful stop
         #[arg(long)]
-        no_force: bool,
+        force: bool,
         /// Only signal the listener, not its child processes
         #[arg(long)]
         no_tree: bool,
@@ -97,13 +97,13 @@ fn main() -> anyhow::Result<()> {
         Command::Kill {
             port,
             grace,
-            no_force,
+            force,
             no_tree,
             allow_protected,
         } => {
             let options = KillOptions {
                 grace: Duration::from_secs(grace),
-                force_after_grace: !no_force,
+                force_after_grace: force,
                 kill_tree: !no_tree,
                 allow_protected,
                 protected: Config::load()?.protected,
@@ -311,7 +311,10 @@ fn summarize_kill(report: &portkit_core::KillReport) -> String {
             report.elapsed_ms
         ),
         KillOutcome::StillRunning => {
-            format!("{target}: still running after {} ms", report.elapsed_ms)
+            format!(
+                "{target}: still running after {} ms (re-run with --force to escalate)",
+                report.elapsed_ms
+            )
         }
         KillOutcome::PermissionDenied => format!("{target}: permission denied"),
         KillOutcome::Refused { reason } => {

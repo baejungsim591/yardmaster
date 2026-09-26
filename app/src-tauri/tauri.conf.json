@@ -48,7 +48,27 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "12.0"
+      "minimumSystemVersion": "12.0",
+      "entitlements": null,
+      "signingIdentity": null,
+      "providerShortName": null
+    },
+    "publisher": "Baris Tanriverdi",
+    "copyright": "Copyright © 2026 Baris Tanriverdi. MIT License.",
+    "homepage": "https://github.com/baristanriverdi/portkit",
+    "longDescription": "PortKit lives in the menu bar and shows every port something is listening on, which project owns it, which framework and git branch it runs, and which AI coding agent started it. Stop processes safely with a graceful signal first, pin and label ports, and get notified when a dev server appears or is left behind.",
+    "linux": {
+      "deb": {
+        "section": "devel"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   }
 }

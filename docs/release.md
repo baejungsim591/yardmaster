@@ -1,0 +1,99 @@
+# Releasing
+
+Everything below is driven by `.github/workflows/release.yml`; the maintainer's manual
+part is bumping versions, tagging, and publishing the draft.
+
+## 1. Bump and tag
+
+```bash
+scripts/bump-version.sh 0.2.0        # Cargo.toml, app crate, tauri.conf.json, package.json
+# update CHANGELOG.md: move Unreleased into a 0.2.0 section with today's date
+git commit -am "chore: release v0.2.0"
+git tag v0.2.0
+git push && git push --tags
+```
+
+The workflow builds:
+
+| Job | Output |
+|---|---|
+| `cli` × 5 targets | `portkit-vX.Y.Z-<target>.tar.gz` (`.zip` on Windows) with `portkit`, `portkit-mcp`, LICENSE, README, plus a `.sha256` |
+| `app` × 3 OSes | macOS universal `.dmg` + `.app.tar.gz`, Windows `.msi` + `.exe` (NSIS), Linux `.deb` + `.AppImage` |
+| `publish` | attaches the CLI archives and rendered `portkit.rb` / `portkit-app.rb` to the same draft release |
+
+Everything lands on a **draft** GitHub Release named after the tag. Review the assets,
+paste the changelog section into the body, then publish. A tag containing `-` (e.g.
+`v0.2.0-beta.1`) is marked pre-release.
+
+## 2. macOS signing and notarization (optional, recommended before launch)
+
+Unsigned builds work but Gatekeeper shows "unidentified developer"; users must
+right-click → Open. To sign and notarize, add these repository secrets. The workflow
+skips signing when they are absent.
+
+| Secret | Value |
+|---|---|
+| `APPLE_CERTIFICATE` | base64 of the `Developer ID Application` `.p12` (`base64 -i cert.p12 \| pbcopy`) |
+| `APPLE_CERTIFICATE_PASSWORD` | the `.p12` password |
+| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: Name (TEAMID)` |
+| `APPLE_ID` | Apple ID email used for notarization |
+| `APPLE_PASSWORD` | an app-specific password for that Apple ID |
+| `APPLE_TEAM_ID` | ten-character team id |
+
+Requirements: an Apple Developer Program membership and a Developer ID Application
+certificate created in Xcode or the developer portal. Tauri handles hardened runtime,
+the notarization upload, and stapling. Windows Authenticode signing is not wired up;
+SmartScreen warnings are expected until it is.
+
+## 3. Homebrew
+
+The tap lives in a separate repository, `baristanriverdi/homebrew-tap`, with
+`Formula/portkit.rb` (CLI + MCP server) and `Casks/portkit-app.rb` (tray app).
+
+After publishing a release:
+
+1. Download `portkit.rb` from the release assets into the tap's `Formula/`. Its
+   checksums were filled in by the workflow.
+2. Download `portkit-app.rb`, compute `shasum -a 256 PortKit_X.Y.Z_universal.dmg`, put it
+   in the `sha256` line, and copy into `Casks/`.
+3. Commit and push the tap. Users then run:
+
+```bash
+brew tap baristanriverdi/tap
+brew install portkit             # CLI + MCP server
+brew install --cask portkit-app  # tray app
+```
+
+Once the project is renamed, update the class/cask names in `packaging/homebrew/`.
+
+## 4. Other install paths
+
+- `cargo install --git https://github.com/baristanriverdi/portkit portkit-cli portkit-mcp`
+  works today; crates.io publishing waits for the final name.
+- Linux: the `.deb` installs to `/usr/bin/portkit-app`; the AppImage is self-contained.
+  A tray icon requires an AppIndicator-capable desktop (GNOME needs the AppIndicator
+  extension).
+- Windows: the NSIS installer is per-user and needs no admin rights.
+
+## 5. Recording the README GIF
+
+Screen recording is a human step (the tool cannot capture the screen for you):
+
+1. `pnpm tauri build` and run `target/release/bundle/macos/PortKit.app`.
+2. Start a dev server or two so the list is not empty, plus something Claude Code
+   started so the agent badge shows.
+3. Record with QuickTime (File → New Screen Recording, select just the popover), or
+   `cmd+shift+5`, keep it under 10 s: click the tray icon, expand a row, press Stop.
+4. Convert: `ffmpeg -i rec.mov -vf "fps=15,scale=800:-1" -loop 0 docs/demo.gif` or use
+   `gifski --fps 15 --width 800 -o docs/demo.gif rec.mov`.
+5. Reference it from the README as `![PortKit demo](docs/demo.gif)`.
+
+## 6. Checklist before the first public release
+
+- [ ] Final project name chosen; rename crates, binary, identifier `dev.portkit.app`,
+      Homebrew templates, `repository` URLs.
+- [ ] LICENSE holder name spelled as intended.
+- [ ] `CHANGELOG.md` has a dated section.
+- [ ] Apple secrets configured (or accept the Gatekeeper warning for v0.x).
+- [ ] Tap repository created.
+- [ ] README GIF recorded.

@@ -1,7 +1,7 @@
 # Architecture
 
-Status: week 5 complete (core discovery, project detection, agent attribution, safe
-kill, config, CLI, Tauri tray app, MCP server). This document grows as modules land.
+Status: week 6 complete (core, CLI, tray app, MCP server, release pipeline). This
+document grows as modules land.
 
 ## Principles
 
@@ -113,12 +113,16 @@ OS socket tables ──listeners──▶ raw Listener set
 ```
 portkit [--json] list [--all] [--udp]
 portkit [--json] whois <port>
-portkit [--json] kill <port> [--grace N] [--no-force] [--no-tree] [--allow-protected]
+portkit [--json] kill <port> [--grace N] [--force] [--no-tree] [--allow-protected]
 portkit [--json] free-port [--from N] [--to N]
 ```
 
 `list` hides `hidden_by_default` rows (system daemons, editors, other users) unless
 `--all`; orphans are never hidden. `kill` exits 1 when the port is not free afterwards.
+
+All three clients stop processes the same way since week 6: graceful signal, wait,
+verify; escalation to SIGKILL / `taskkill /F` only with an explicit `--force` (CLI,
+`clean`), a second click (app), or `force: true` (MCP).
 
 Week 5 additions to the CLI: `whois` on a port with no visible listener now bind-probes it
 (`free_port::probe`) and says "free" or "bound by something you cannot see" with a
@@ -215,3 +219,19 @@ Dependencies (all Apache-2.0 OR MIT, Tauri working group): `tauri` (features
 Rust side, so the WebView capability set did not grow. Note: macOS shows notifications
 only from a bundled `.app` with a bundle identifier; in `tauri dev` they are silently
 dropped.
+
+## Packaging and release
+
+`.github/workflows/release.yml` runs on `v*` tags: CLI + MCP archives for five targets,
+tray-app bundles for three OSes via `tauri-action` (macOS universal DMG, Windows MSI +
+NSIS, Linux deb + AppImage), all attached to a draft GitHub Release together with
+rendered Homebrew files from `packaging/homebrew/`. `scripts/bump-version.sh` keeps the
+four version fields in sync. Apple signing/notarization is driven by repository secrets
+and skipped when absent. Details and the pre-launch checklist: `docs/release.md`.
+
+`app/src-tauri/Info.plist` sets `LSUIElement` so the bundled app never shows a Dock
+icon; the runtime `ActivationPolicy::Accessory` covers `tauri dev`.
+
+Measured on an Apple Silicon Mac, release build, 2026-09-26: tray app 7.7 MB on disk,
+about 33 MB physical footprint and 0.4 % average CPU while hidden (10 s cadence before
+backoff); CLI 1.3 MB, MCP server 2.4 MB, a full `list --json` scan in 0.36 s wall time.
