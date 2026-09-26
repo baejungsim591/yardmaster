@@ -1,0 +1,179 @@
+// Mirrors the serde shapes of `portkit-core` and `portkit-app`. Keep in sync by hand;
+// the Rust side is the source of truth and the UI never derives port facts itself.
+
+export type Protocol = "tcp" | "udp";
+export type BindScope = "loopback" | "network";
+export type Category = "dev" | "database" | "docker" | "editor" | "system" | "other";
+
+export interface Classification {
+  category: Category;
+  hidden_by_default: boolean;
+  helper_port: boolean;
+  protected_by_default: boolean;
+}
+
+/** Unit variants serialise as kebab-case strings, `Other(String)` as `{ other }`. */
+export type Agent = string | { other: string };
+
+export interface AgentOwner {
+  agent: Agent;
+  confidence: "agent" | "editor_terminal";
+  evidence: "declared" | "environment" | "ancestry";
+  session_id: string | null;
+  session_pid: number | null;
+  session_alive: boolean | null;
+  entrypoint: string | null;
+}
+
+export type OrphanReason = "cwd_deleted" | "agent_session_ended" | "launcher_gone";
+
+export type GitHead =
+  | { kind: "branch"; value: string }
+  | { kind: "detached"; value: string }
+  | { kind: "unknown" };
+
+export interface WorktreeInfo {
+  name: string;
+  main_root: string | null;
+  agent_managed: boolean;
+  gitdir_missing: boolean;
+}
+
+export interface GitInfo {
+  repo_root: string;
+  git_dir: string;
+  common_dir: string;
+  head: GitHead;
+  worktree: WorktreeInfo | null;
+}
+
+export interface FrameworkTag {
+  framework: string;
+  version_major: number | null;
+  source: "cmdline" | "dependency";
+}
+
+export interface Manifest {
+  path: string;
+  kind: string;
+  name: string | null;
+  deps: Record<string, string>;
+  workspace_root: boolean;
+}
+
+export interface Workspace {
+  root: string;
+  root_name: string;
+  package_label: string;
+}
+
+export interface ProjectInfo {
+  name: string;
+  name_source: string;
+  root: string;
+  manifest: Manifest | null;
+  kind: string;
+  framework: FrameworkTag | null;
+  git: GitInfo | null;
+  workspace: Workspace | null;
+}
+
+export interface PortEntry {
+  port: number;
+  protocol: Protocol;
+  bind_addrs: string[];
+  scope: BindScope;
+  pid: number;
+  parent_pid: number | null;
+  process_name: string;
+  exe: string | null;
+  cmdline: string[];
+  cwd: string | null;
+  cwd_exists: boolean;
+  started_at: number | null;
+  cpu_percent: number;
+  memory_bytes: number;
+  user: string | null;
+  same_user: boolean;
+  project: ProjectInfo | null;
+  agent: AgentOwner | null;
+  orphan: OrphanReason | null;
+  classification: Classification;
+}
+
+export interface RowKey {
+  pid: number;
+  port: number;
+  protocol: Protocol;
+}
+
+export interface RowDisplay {
+  title: string;
+  project: string | null;
+  framework: string | null;
+  branch: string | null;
+  worktree: string | null;
+  agent: string | null;
+  agent_alive: boolean | null;
+  orphan: string | null;
+  url: string | null;
+  memory: string;
+}
+
+export interface PortRow {
+  key: RowKey;
+  display: RowDisplay;
+  entry: PortEntry;
+}
+
+export interface SnapshotPayload {
+  taken_at_ms: number;
+  rows: PortRow[];
+}
+
+export interface Diff {
+  added: PortRow[];
+  removed: RowKey[];
+  updated: PortRow[];
+}
+
+export interface ErrorPayload {
+  message: string;
+}
+
+export type RefuseReason =
+  | { kind: "protected"; matched: string }
+  | { kind: "own_process" }
+  | { kind: "system_pid" }
+  | { kind: "other_user" }
+  | { kind: "identity_mismatch"; expected: string; actual: string };
+
+export type KillOutcome =
+  | { state: "already_gone" }
+  | { state: "refused"; reason: RefuseReason }
+  | { state: "terminated" }
+  | { state: "forced" }
+  | { state: "still_running" }
+  | { state: "permission_denied" };
+
+export interface ChildOutcome {
+  pid: number;
+  name: string;
+  outcome: KillOutcome;
+}
+
+export interface KillReport {
+  port: number;
+  protocol: Protocol;
+  pid: number;
+  process_name: string;
+  outcome: KillOutcome;
+  children: ChildOutcome[];
+  port_free: boolean;
+  supervisor_hint: string | null;
+  elapsed_ms: number;
+}
+
+export function rowId(key: RowKey): string {
+  return `${key.pid}:${key.port}:${key.protocol}`;
+}

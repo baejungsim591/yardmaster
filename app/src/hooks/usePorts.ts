@@ -1,0 +1,72 @@
+import { useEffect, useMemo, useReducer } from "react";
+import { getSnapshot, subscribe } from "../lib/ipc";
+import { rowId, type Diff, type PortRow, type SnapshotPayload } from "../types";
+
+interface State {
+  rows: ReadonlyMap<string, PortRow>;
+  takenAtMs: number;
+  error: string | null;
+  ready: boolean;
+}
+
+type Action =
+  | { type: "snapshot"; payload: SnapshotPayload }
+  | { type: "changed"; diff: Diff }
+  | { type: "error"; message: string };
+
+const initial: State = { rows: new Map(), takenAtMs: 0, error: null, ready: false };
+
+export function reduce(state: State, action: Action): State {
+  switch (action.type) {
+    case "snapshot": {
+      const rows = new Map(action.payload.rows.map((r) => [rowId(r.key), r]));
+      return { rows, takenAtMs: action.payload.taken_at_ms, error: null, ready: true };
+    }
+    case "changed": {
+      const rows = new Map(state.rows);
+      for (const key of action.diff.removed) rows.delete(rowId(key));
+      for (const row of action.diff.added) rows.set(rowId(row.key), row);
+      for (const row of action.diff.updated) rows.set(rowId(row.key), row);
+      return { ...state, rows, takenAtMs: Date.now(), error: null, ready: true };
+    }
+    case "error":
+      return { ...state, error: action.message };
+  }
+}
+
+function byPort(a: PortRow, b: PortRow): number {
+  return a.key.port - b.key.port || a.key.protocol.localeCompare(b.key.protocol) || a.key.pid - b.key.pid;
+}
+
+/** Rows as pushed by the Rust poller; the hook never computes port facts itself. */
+export function usePorts() {
+  const [state, dispatch] = useReducer(reduce, initial);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | undefined;
+
+    (async () => {
+      // Register listeners before asking for the snapshot so no diff is lost in between.
+      unsubscribe = await subscribe({
+        onSnapshot: (payload) => dispatch({ type: "snapshot", payload }),
+        onChanged: (diff) => dispatch({ type: "changed", diff }),
+        onError: (e) => dispatch({ type: "error", message: e.message }),
+      });
+      if (cancelled) return;
+      try {
+        dispatch({ type: "snapshot", payload: await getSnapshot() });
+      } catch (e) {
+        dispatch({ type: "error", message: String(e) });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, []);
+
+  const rows = useMemo(() => [...state.rows.values()].sort(byPort), [state.rows]);
+  return { rows, takenAtMs: state.takenAtMs, error: state.error, ready: state.ready };
+}

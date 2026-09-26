@@ -161,6 +161,22 @@ pub enum RefuseReason {
     },
 }
 
+impl RefuseReason {
+    /// Human-readable sentence fragment, e.g. `protected process matching 'postgres'`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Protected { matched } => format!("protected process matching '{matched}'"),
+            Self::OwnProcess => "that is portkit itself".into(),
+            Self::SystemPid => "system process".into(),
+            Self::OtherUser => "owned by another user".into(),
+            Self::IdentityMismatch { expected, actual } => {
+                format!("pid now belongs to '{actual}', expected '{expected}'")
+            }
+        }
+    }
+}
+
 /// Outcome for one descendant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChildOutcome {

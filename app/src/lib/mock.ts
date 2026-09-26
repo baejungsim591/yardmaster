@@ -1,0 +1,204 @@
+// Fixture backend for `pnpm dev` in a plain browser (no Tauri). Lets the UI be styled
+// and tested without launching the tray app. Never bundled into production builds:
+// `ipc.ts` only imports it when `import.meta.env.DEV` and Tauri internals are absent.
+
+import type { Diff, KillReport, PortRow, RowKey, SnapshotPayload } from "../types";
+
+function row(partial: {
+  port: number;
+  pid: number;
+  name: string;
+  title: string;
+  project?: string;
+  framework?: string;
+  branch?: string;
+  agent?: string;
+  agentAlive?: boolean | null;
+  orphan?: string;
+  scope?: "loopback" | "network";
+  category?: PortRow["entry"]["classification"]["category"];
+  hidden?: boolean;
+  protectedRow?: boolean;
+  cwd?: string;
+  cmd?: string[];
+  mem?: number;
+}): PortRow {
+  const category = partial.category ?? "dev";
+  return {
+    key: { pid: partial.pid, port: partial.port, protocol: "tcp" },
+    display: {
+      title: partial.title,
+      project: partial.project ?? null,
+      framework: partial.framework ?? null,
+      branch: partial.branch ?? null,
+      worktree: null,
+      agent: partial.agent ?? null,
+      agent_alive: partial.agentAlive ?? null,
+      orphan: partial.orphan ?? null,
+      url: category === "dev" || category === "other" ? `http://localhost:${partial.port}` : null,
+      memory: `${Math.round((partial.mem ?? 40 << 20) / (1 << 20))} MB`,
+    },
+    entry: {
+      port: partial.port,
+      protocol: "tcp",
+      bind_addrs: [partial.scope === "network" ? "::" : "127.0.0.1"],
+      scope: partial.scope ?? "loopback",
+      pid: partial.pid,
+      parent_pid: 1,
+      process_name: partial.name,
+      exe: `/opt/homebrew/bin/${partial.name}`,
+      cmdline: partial.cmd ?? [partial.name],
+      cwd: partial.cwd ?? null,
+      cwd_exists: partial.orphan !== "cwd deleted",
+      started_at: Math.floor(Date.now() / 1000) - 3600,
+      cpu_percent: 0.4,
+      memory_bytes: partial.mem ?? 40 << 20,
+      user: "501",
+      same_user: true,
+      project: null,
+      agent: partial.agent
+        ? {
+            agent: "claude-code",
+            confidence: "agent",
+            evidence: "environment",
+            session_id: "062ad61d",
+            session_pid: 14961,
+            session_alive: partial.agentAlive ?? null,
+            entrypoint: "cli",
+          }
+        : null,
+      orphan: partial.orphan === "cwd deleted" ? "cwd_deleted" : partial.orphan ? "agent_session_ended" : null,
+      classification: {
+        category,
+        hidden_by_default: partial.hidden ?? false,
+        helper_port: false,
+        protected_by_default: partial.protectedRow ?? false,
+      },
+    },
+  };
+}
+
+const fixture: PortRow[] = [
+  row({
+    port: 3000,
+    pid: 33746,
+    name: "node",
+    title: "istanbul-travel-blog",
+    project: "istanbul-travel-blog",
+    framework: "Next.js 14",
+    branch: "main",
+    agent: "Claude Code",
+    agentAlive: false,
+    orphan: "agent session ended",
+    scope: "network",
+    cwd: "/Users/me/repos/istanbul-blog",
+    cmd: ["next-server (v14.2.3)"],
+    mem: 92_667_904,
+  }),
+  row({
+    port: 5173,
+    pid: 41002,
+    name: "node",
+    title: "kolay-randevu-monorepo-app/web",
+    project: "kolay-randevu-monorepo-app/web",
+    framework: "Vite 6",
+    branch: "feat/booking-flow",
+    agent: "Cursor",
+    agentAlive: true,
+    cwd: "/Users/me/repos/kolay/apps/web",
+    cmd: ["node", "node_modules/vite/bin/vite.js"],
+    mem: 61 << 20,
+  }),
+  row({
+    port: 5432,
+    pid: 812,
+    name: "postgres",
+    title: "postgres",
+    category: "database",
+    protectedRow: true,
+    mem: 24 << 20,
+  }),
+  row({
+    port: 8000,
+    pid: 51230,
+    name: "python3.12",
+    title: "api",
+    project: "api",
+    framework: "FastAPI",
+    branch: "main",
+    cwd: "/Users/me/repos/api",
+    cmd: ["uvicorn", "app.main:app", "--reload"],
+    mem: 130 << 20,
+  }),
+  row({
+    port: 1420,
+    pid: 35900,
+    name: "node",
+    title: "portkit-app",
+    project: "portkit-app",
+    framework: "Vite 8",
+    branch: "main",
+    cwd: "/Users/me/repos/portkit/app",
+    mem: 70 << 20,
+  }),
+  row({ port: 5000, pid: 640, name: "ControlCenter", title: "ControlCenter", category: "system", hidden: true, protectedRow: true, mem: 30 << 20 }),
+  row({ port: 7000, pid: 640, name: "ControlCenter", title: "ControlCenter", category: "system", hidden: true, protectedRow: true, mem: 30 << 20 }),
+];
+
+let rows = [...fixture];
+let onChanged: ((d: Diff) => void) | undefined;
+
+export const mockBackend = {
+  getSnapshot(): Promise<SnapshotPayload> {
+    return Promise.resolve({ taken_at_ms: Date.now(), rows });
+  },
+  rescan(): Promise<void> {
+    return Promise.resolve();
+  },
+  hideWindow(): Promise<void> {
+    console.info("[mock] hide window");
+    return Promise.resolve();
+  },
+  setPinned(): Promise<void> {
+    return Promise.resolve();
+  },
+  revealCwd(key: RowKey): Promise<void> {
+    console.info("[mock] reveal", key);
+    return Promise.resolve();
+  },
+  stopPort(key: RowKey, force: boolean): Promise<KillReport> {
+    const target = rows.find((r) => r.key.pid === key.pid && r.key.port === key.port);
+    if (!target) return Promise.reject(new Error("that process is no longer listed"));
+    // Port 8000 pretends to ignore SIGTERM so the force path can be exercised.
+    const stubborn = key.port === 8000 && !force;
+    const report: KillReport = {
+      port: key.port,
+      protocol: key.protocol,
+      pid: key.pid,
+      process_name: target.entry.process_name,
+      outcome: stubborn ? { state: "still_running" } : { state: force ? "forced" : "terminated" },
+      children: [],
+      port_free: !stubborn,
+      supervisor_hint: null,
+      elapsed_ms: stubborn ? 3004 : 27,
+    };
+    if (!stubborn) {
+      rows = rows.filter((r) => r !== target);
+      setTimeout(() => onChanged?.({ added: [], removed: [key], updated: [] }), 300);
+    }
+    return new Promise((resolve) => setTimeout(() => resolve(report), 400));
+  },
+  openInBrowser(url: string): Promise<void> {
+    window.open(url, "_blank");
+    return Promise.resolve();
+  },
+  copyText(text: string): Promise<void> {
+    return navigator.clipboard.writeText(text);
+  },
+  subscribe(handlers: { onChanged: (d: Diff) => void }): Promise<() => void> {
+    onChanged = handlers.onChanged;
+    return Promise.resolve(() => {
+      onChanged = undefined;
+    });
+  },
+};

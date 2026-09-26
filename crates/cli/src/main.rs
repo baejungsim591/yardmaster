@@ -7,8 +7,8 @@ use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
 use portkit_core::{
-    free_port, kill_safely, BindScope, Confidence, KillOptions, KillOutcome, OrphanReason,
-    PortEntry, Protocol, Snapshot,
+    free_port, kill_safely, BindScope, Confidence, KillOptions, KillOutcome, PortEntry, Protocol,
+    Snapshot,
 };
 
 #[derive(Parser)]
@@ -219,17 +219,11 @@ fn summarize_kill(report: &portkit_core::KillReport) -> String {
 }
 
 fn describe_refusal(reason: &portkit_core::RefuseReason) -> String {
-    use portkit_core::RefuseReason as R;
     match reason {
-        R::Protected { matched } => {
-            format!("protected process matching '{matched}'; pass --allow-protected")
+        portkit_core::RefuseReason::Protected { .. } => {
+            format!("{}; pass --allow-protected", reason.describe())
         }
-        R::OwnProcess => "that is portkit itself".into(),
-        R::SystemPid => "system process".into(),
-        R::OtherUser => "owned by another user".into(),
-        R::IdentityMismatch { expected, actual } => {
-            format!("pid now belongs to '{actual}', expected '{expected}'")
-        }
+        _ => reason.describe(),
     }
 }
 
@@ -292,7 +286,7 @@ fn describe(entry: &PortEntry) -> String {
         lines.push(format!("agent     {}", agent_label(agent)));
     }
     if let Some(orphan) = &entry.orphan {
-        lines.push(format!("orphan    {}", orphan_label(orphan)));
+        lines.push(format!("orphan    {}", orphan.label()));
     }
     lines.push(format!(
         "resources {} RAM, {:.1}% CPU{}",
@@ -346,7 +340,7 @@ fn row(entry: &PortEntry) -> Vec<Cell> {
     let project = entry.project.as_ref();
     let mut process = entry.process_name.clone();
     if let Some(orphan) = &entry.orphan {
-        let _ = write!(process, " ⚠ {}", orphan_label(orphan));
+        let _ = write!(process, " ⚠ {}", orphan.label());
     }
     vec![
         Cell::new(entry.port),
@@ -406,14 +400,6 @@ fn agent_label(agent: &portkit_core::AgentOwner) -> String {
         label.push_str(" (session ended)");
     }
     label
-}
-
-fn orphan_label(reason: &OrphanReason) -> &'static str {
-    match reason {
-        OrphanReason::CwdDeleted => "cwd deleted",
-        OrphanReason::AgentSessionEnded => "agent session ended",
-        OrphanReason::LauncherGone => "launcher gone",
-    }
 }
 
 #[allow(clippy::cast_precision_loss)] // display only

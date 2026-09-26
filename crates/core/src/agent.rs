@@ -101,7 +101,7 @@ pub struct AgentOwner {
 }
 
 /// Why a listener looks abandoned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrphanReason {
     /// The working directory no longer exists (worktree removed).
@@ -110,6 +110,18 @@ pub enum OrphanReason {
     AgentSessionEnded,
     /// Reparented to init with no known launcher; weak signal, never auto-kill on it.
     LauncherGone,
+}
+
+impl OrphanReason {
+    /// Short human-readable label shared by every client.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CwdDeleted => "cwd deleted",
+            Self::AgentSessionEnded => "agent session ended",
+            Self::LauncherGone => "launcher gone",
+        }
+    }
 }
 
 /// Processes that end the ancestor walk.

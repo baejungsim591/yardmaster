@@ -3,9 +3,10 @@
 > See, name, and safely stop everything running on your local ports — and let your AI
 > coding agents do the same without fighting over port 3000.
 
-**Status: pre-alpha.** The cross-platform CLI already lists ports with project,
-framework, git branch, and AI-agent attribution, and stops processes safely. Tray app
-and MCP server are next.
+**Status: pre-alpha.** The cross-platform CLI lists ports with project, framework,
+git branch, and AI-agent attribution, and stops processes safely. The tray app shows the
+same list live from the menu bar with open, copy, reveal, and stop actions. MCP server,
+pins, notifications, and packaging are next.
 
 ## Why
 
@@ -46,9 +47,22 @@ Example:
 └──────┴───────┴────────────────────────────┴──────────────────────┴────────────┴────────┴───────────────────────────────────────┴─────────┴───────┘
 ```
 
+## Run the tray app from source
+
+Requires Rust (stable), Node 22+, pnpm, and the
+[Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
+
+```bash
+cd app && pnpm install && pnpm tauri dev
+```
+
+A menu-bar icon appears with the number of listening ports. Click it for the list; press
+Escape to hide it.
+
 ## Development
 
 ```bash
+(cd app && pnpm install && pnpm build)   # the app crate embeds app/dist at compile time
 cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

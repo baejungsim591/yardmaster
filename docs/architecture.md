@@ -1,7 +1,7 @@
 # Architecture
 
-Status: week 2 complete (core discovery, project detection, agent attribution, safe
-kill, CLI). This document grows as modules land.
+Status: week 3 complete (core discovery, project detection, agent attribution, safe
+kill, CLI, Tauri tray app). This document grows as modules land.
 
 ## Principles
 
@@ -51,7 +51,7 @@ OS socket tables ──listeners──▶ raw Listener set
                                    │
               ┌────────────────────┼─────────────────────┐
               ▼                    ▼                     ▼
-        CLI table / JSON      MCP tool results      Tauri events → React
+        CLI table / JSON      MCP tool results      Tauri poller → PortRow diffs → React
 ```
 
 ### Invariants
@@ -126,9 +126,34 @@ stdio MCP server exposing `list_ports`, `whois`, `get_free_port`, `kill_port`. R
 `portkit-core` types verbatim as tool result JSON. Agents get the strict path: protected
 and agent-owned targets are refused rather than warned.
 
-## Planned: `app/` (week 3)
+## Crate: `portkit-app` (`app/`)
 
-Tauri 2. Rust side runs a `Discovery` loop (2 s visible / 10 s hidden, adaptive backoff),
-diffs snapshots keyed by `(pid, port, protocol)`, and emits only changes. React renders
-the list; all actions call Tauri commands that delegate to core. Tray icon with the dev
-port count, WebView popover under the icon, `ActivationPolicy::Accessory` on macOS.
+Tauri 2 tray app. Rust in `app/src-tauri`, React + TypeScript + Vite + Tailwind in
+`app/src`. The crate is a workspace member, so `cargo clippy`/`cargo test` cover it; it
+embeds `app/dist` at compile time, so run `pnpm build` in `app/` once before building
+the workspace (CI does this).
+
+| Module | Role |
+|---|---|
+| `view` | `PortRow { key, display, entry }` sent to the WebView. `display` holds every label the UI shows (title, `Next.js 14`, branch, agent label, orphan text, URL, memory), all computed from core methods. Keyed diff `(pid, port, protocol)` gated by a stable signature (name, cwd, scope, bind addrs, memory in whole MB, project/branch/agent/orphan) so CPU jitter emits nothing. |
+| `poller` | One thread owns one `Discovery` for the app's lifetime. Cadence: 2 s visible, 10 s hidden, ×1.5 after 6 unchanged ticks, ×2 after 12, cap 30 s. Sleeps in 100 ms slices and wakes early on a rescan request or when the popover opens (which also forces a full `ports://snapshot`). Emits `ports://snapshot`, `ports://changed` (a `Diff`), `ports://error`. Updates the tray title with the count of non-hidden rows. |
+| `tray` | Template glyph, title = count, tooltip, right-click menu (Open, Rescan, Quit). Left click toggles the popover positioned under the icon on the icon's monitor (or above it for bottom taskbars), clamped to the work area. Pure `popover_origin` is unit-tested. |
+| `commands` | `get_snapshot`, `rescan`, `hide_window`, `set_pinned`, `reveal_cwd`, `stop_port`. `stop_port` runs `kill_safely` in `spawn_blocking`; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. Protected targets are refused by core and shown as such. |
+| `lib` | Builder: opener + clipboard plugins, `ActivationPolicy::Accessory` on macOS, hide on blur unless pinned, close → hide. |
+
+Window: 400×520 logical, undecorated, transparent (`macOSPrivateApi` for the rounded
+popover), always on top, hidden from the Dock and taskbar, hidden until the tray is
+clicked. Capabilities: `core:default`, window hide/is-visible, clipboard write, and
+`opener:allow-open-url` restricted to `http(s)://localhost`, `127.0.0.1`, `[::1]`.
+Everything else (reveal folder, stop) is a Rust command, so the WebView never gets a
+broad permission.
+
+Frontend rules: strict TypeScript, no `any`; `src/types.ts` mirrors the serde shapes by
+hand; `src/lib/ipc.ts` is the only file that talks to Tauri. In `pnpm dev` inside a
+plain browser (no Tauri internals) it swaps in `src/lib/mock.ts`, a fixture backend, so
+the UI can be developed and screenshotted without launching the tray app.
+
+Dependencies added in week 3 (all Apache-2.0 OR MIT, Tauri working group):
+`tauri` (features `tray-icon`, `image-png`, `macos-private-api`), `tauri-build`,
+`tauri-plugin-opener`, `tauri-plugin-clipboard-manager`. Week 4 adds `autostart` and
+`global-shortcut`; pins/labels will be a plain JSON file in the app data dir.

@@ -1,0 +1,72 @@
+// Typed wrappers around Tauri IPC. This is the only file that talks to the Rust side.
+// In `pnpm dev` inside a plain browser (no Tauri) it falls back to a fixture backend
+// so the UI can be developed without launching the tray app.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type { Diff, ErrorPayload, KillReport, RowKey, SnapshotPayload } from "../types";
+
+export const EVENTS = {
+  snapshot: "ports://snapshot",
+  changed: "ports://changed",
+  error: "ports://error",
+} as const;
+
+export interface PortListeners {
+  onSnapshot: (payload: SnapshotPayload) => void;
+  onChanged: (diff: Diff) => void;
+  onError: (error: ErrorPayload) => void;
+}
+
+interface Backend {
+  getSnapshot(): Promise<SnapshotPayload>;
+  rescan(): Promise<void>;
+  hideWindow(): Promise<void>;
+  setPinned(pinned: boolean): Promise<void>;
+  revealCwd(key: RowKey): Promise<void>;
+  stopPort(key: RowKey, force: boolean): Promise<KillReport>;
+  openInBrowser(url: string): Promise<void>;
+  copyText(text: string): Promise<void>;
+  /** Subscribe to poller events. Resolves to a function that removes every listener. */
+  subscribe(handlers: PortListeners): Promise<UnlistenFn>;
+}
+
+const tauriBackend: Backend = {
+  getSnapshot: () => invoke<SnapshotPayload>("get_snapshot"),
+  rescan: () => invoke("rescan"),
+  hideWindow: () => invoke("hide_window"),
+  setPinned: (pinned) => invoke("set_pinned", { pinned }),
+  revealCwd: (key) => invoke("reveal_cwd", { key }),
+  stopPort: (key, force) => invoke<KillReport>("stop_port", { key, force }),
+  openInBrowser: (url) => openUrl(url),
+  copyText: (text) => writeText(text),
+  async subscribe(handlers) {
+    const unlisteners = await Promise.all([
+      listen<SnapshotPayload>(EVENTS.snapshot, (e) => handlers.onSnapshot(e.payload)),
+      listen<Diff>(EVENTS.changed, (e) => handlers.onChanged(e.payload)),
+      listen<ErrorPayload>(EVENTS.error, (e) => handlers.onError(e.payload)),
+    ]);
+    return () => {
+      for (const un of unlisteners) un();
+    };
+  },
+};
+
+const hasTauri = "__TAURI_INTERNALS__" in window;
+
+const backend: Backend =
+  !hasTauri && import.meta.env.DEV ? (await import("./mock")).mockBackend : tauriBackend;
+
+export const {
+  getSnapshot,
+  rescan,
+  hideWindow,
+  setPinned,
+  revealCwd,
+  stopPort,
+  openInBrowser,
+  copyText,
+  subscribe,
+} = backend;
