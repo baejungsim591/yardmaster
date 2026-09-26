@@ -64,7 +64,7 @@ impl Discovery {
             .collect();
         table.ensure(&mut self.system, &referenced);
 
-        let entries = grouped
+        let entries: Vec<PortEntry> = grouped
             .into_iter()
             .map(|((port, protocol, pid), merged)| {
                 self.build_entry(&table, port, protocol, pid, merged)
@@ -73,8 +73,21 @@ impl Discovery {
 
         Ok(Snapshot {
             taken_at_ms: unix_now_ms(),
+            notes: platform_notes(&entries),
             entries,
         })
+    }
+
+    /// Which agent session (if any) started *this* process.
+    ///
+    /// Used by the MCP server to tell "my own dev server" from another agent's, so an
+    /// agent can stop what it started but not what a colleague's session is using.
+    pub fn self_owner(&mut self) -> Option<agent::AgentOwner> {
+        let me = std::process::id();
+        let mut table = ProcessTable::collect(&mut self.system, &[me]);
+        let referenced = agent::referenced_pids(&table, me);
+        table.ensure(&mut self.system, &referenced);
+        agent::attribute(&table, me)
     }
 
     fn build_entry(
@@ -210,6 +223,55 @@ fn group(
         }
     }
     grouped
+}
+
+/// Caveats the OS imposes on an unprivileged scan.
+///
+/// Linux: `/proc/net/tcp*` lists every listening socket, but mapping a socket to its
+/// process needs read access to that process's `/proc/<pid>/fd`, which other users'
+/// processes deny. The `listeners` crate silently drops those, so count them here and say
+/// so instead of pretending the port is free.
+fn platform_notes(entries: &[PortEntry]) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        // One /proc/net/tcp* row per bound address; a dual-stack `::` bind is one row.
+        let visible: usize = entries
+            .iter()
+            .filter(|e| e.protocol == Protocol::Tcp)
+            .map(|e| e.bind_addrs.len().max(1))
+            .sum();
+        let total = linux_listening_tcp_sockets();
+        if total > visible {
+            let missing = total - visible;
+            return vec![format!(
+                "{missing} listening TCP socket{} belong{} to processes you cannot inspect \
+                 (another user or a system service); run as root to see them",
+                if missing == 1 { "" } else { "s" },
+                if missing == 1 { "s" } else { "" }
+            )];
+        }
+        Vec::new()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = entries;
+        Vec::new()
+    }
+}
+
+/// Count LISTEN (state `0A`) rows in `/proc/net/tcp` and `/proc/net/tcp6`.
+#[cfg(target_os = "linux")]
+fn linux_listening_tcp_sockets() -> usize {
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .map(|text| {
+            text.lines()
+                .skip(1)
+                .filter(|line| line.split_whitespace().nth(3) == Some("0A"))
+                .count()
+        })
+        .sum()
 }
 
 fn home_dir() -> Option<PathBuf> {

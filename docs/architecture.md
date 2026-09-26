@@ -1,8 +1,7 @@
 # Architecture
 
-Status: week 4 complete (core discovery, project detection, agent attribution, safe
-kill, config, CLI, Tauri tray app with pins/labels/notifications/shortcut/autostart).
-This document grows as modules land.
+Status: week 5 complete (core discovery, project detection, agent attribution, safe
+kill, config, CLI, Tauri tray app, MCP server). This document grows as modules land.
 
 ## Principles
 
@@ -121,11 +120,59 @@ portkit [--json] free-port [--from N] [--to N]
 `list` hides `hidden_by_default` rows (system daemons, editors, other users) unless
 `--all`; orphans are never hidden. `kill` exits 1 when the port is not free afterwards.
 
-## Planned: `portkit-mcp` (week 5)
+Week 5 additions to the CLI: `whois` on a port with no visible listener now bind-probes it
+(`free_port::probe`) and says "free" or "bound by something you cannot see" with a
+platform hint (other user on macOS/Linux, Hyper-V/WSL reserved range on Windows);
+`clean` lists orphans (`cwd deleted`, `agent session ended`; never the weak
+`launcher gone`) as a dry run and stops them with `--yes` (graceful; `--force` escalates);
+`list` prints `Snapshot.notes` to stderr. On Linux, `notes` reports how many listening
+sockets belong to processes the current user cannot inspect (counted from
+`/proc/net/tcp*` LISTEN rows minus attributed entries), because the `listeners` crate
+silently drops those.
 
-stdio MCP server exposing `list_ports`, `whois`, `get_free_port`, `kill_port`. Reuses
-`portkit-core` types verbatim as tool result JSON. Agents get the strict path: protected
-and agent-owned targets are refused rather than warned.
+## Crate: `portkit-mcp` (`crates/mcp`)
+
+stdio MCP server on the official Rust SDK (`rmcp`, Apache-2.0). One `Discovery` behind a
+mutex, every call runs the sync core in `spawn_blocking`. Binary `portkit-mcp`; stdout is
+the protocol, stderr is logs.
+
+| Tool | Does | Annotations |
+|---|---|---|
+| `list_ports {include_hidden?, only_orphans?, include_udp?}` | `PortSummary[]` + `notes` | read-only, idempotent |
+| `whois {port}` | summary, or `listening:false` + bind probe | read-only, idempotent |
+| `get_free_port {from?, to?}` | first bindable port in range (default 3000-3999) | read-only |
+| `kill_port {port, force?, grace_ms?}` | `kill_safely` with `force_after_grace = force` | destructive |
+| `wait_for_port {port, timeout_ms?, until_free?}` | poll every 250 ms, cap 300 s | read-only |
+
+`PortSummary` (`summary.rs`) is a flat, token-cheap projection of `PortEntry` with the
+user label applied; agents never see raw bind addresses or manifest deps.
+
+Agent policy (`policy.rs`, pure and unit-tested) runs before the core's own refusals:
+
+1. **Graceful by default.** `force` is opt-in, and the tool description tells the agent to
+   pass it only after a `still_running` result. (Decision 2026-09-26.)
+2. **Protected is final.** Built-in list plus `config.protected`; no override parameter.
+   The result is `outcome: "refused"` with a sentence telling the agent to ask the user.
+3. **Other live agent sessions are off limits.** At startup the server attributes its own
+   process (`Discovery::self_owner`), which is the calling agent's session when launched by
+   Claude Code, Codex, etc. A target owned by a different session that is still alive is
+   refused; the agent's own servers, ended sessions, editor terminals, and unowned
+   processes are allowed. The core still refuses other users and system PIDs.
+
+Refusals are structured results, not JSON-RPC errors, so agents can read `detail` and act.
+`tests/stdio.rs` spawns the real binary, performs the handshake, lists tools, and calls
+`whois`/`list_ports`/`get_free_port` against a port the test holds; it also proves the
+server exits when stdin closes.
+
+Client setup:
+
+```bash
+claude mcp add portkit -- portkit-mcp          # Claude Code
+```
+
+```json
+{ "mcpServers": { "portkit": { "command": "portkit-mcp" } } }
+```
 
 ## Crate: `portkit-app` (`app/`)
 

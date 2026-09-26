@@ -31,6 +31,7 @@ pub use classify::{Category, Classification};
 pub use config::{port_key, AppSettings, Config};
 pub use discovery::{snapshot, Discovery};
 pub use error::{Error, Result};
+pub use free_port::PortProbe;
 pub use kill::{kill_safely, ChildOutcome, KillOptions, KillOutcome, KillReport, RefuseReason};
 pub use model::{BindScope, PortEntry, Protocol, Snapshot};
 pub use project::framework::{Framework, FrameworkTag};

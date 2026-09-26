@@ -6,8 +6,9 @@
 **Status: pre-alpha.** The cross-platform CLI lists ports with project, framework,
 git branch, and AI-agent attribution, and stops processes safely. The tray app shows the
 same list live from the menu bar with pins, labels, notifications, a global shortcut,
-launch-at-login, and open, copy, reveal, and stop actions. MCP server and packaging are
-next.
+launch-at-login, and open, copy, reveal, and stop actions. The MCP server gives Claude
+Code, Cursor, Codex, and friends the same view plus a kill that refuses protected
+processes and other agents' servers. Packaging and a release are next.
 
 ## Why
 
@@ -36,6 +37,7 @@ cargo run -p portkit-cli -- whois 3000      # everything known about one port
 cargo run -p portkit-cli -- kill 3000       # SIGTERM, verify, then SIGKILL; refuses databases etc.
 cargo run -p portkit-cli -- free-port       # first free port in 3000-3999
 cargo run -p portkit-cli -- --json list     # machine-readable, secrets redacted
+cargo run -p portkit-cli -- clean           # dry-run list of orphaned dev servers; --yes stops them
 cargo run -p portkit-cli -- config          # where labels, pins, and extra protected names live
 ```
 
@@ -48,6 +50,18 @@ Example:
 │ 3000 ┆ 33746 ┆ node ⚠ agent session ended ┆ istanbul-travel-blog ┆ Next.js 14 ┆ main   ┆ Claude Code #062ad61d (session ended) ┆ 76.7 MB ┆ LAN   │
 └──────┴───────┴────────────────────────────┴──────────────────────┴────────────┴────────┴───────────────────────────────────────┴─────────┴───────┘
 ```
+
+## Give your AI agent the same view (MCP)
+
+```bash
+cargo install --path crates/mcp             # installs `portkit-mcp`
+claude mcp add portkit -- portkit-mcp       # Claude Code; Cursor/Codex: {"command": "portkit-mcp"}
+```
+
+Tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`. `kill_port` is
+graceful unless the agent passes `force`, and it refuses databases, Docker, editors, OS
+services, other users' processes, and any server that a *different, still-running* agent
+session started, so two agents on one machine cannot kill each other's work.
 
 ## Run the tray app from source
 

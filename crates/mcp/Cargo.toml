@@ -1,0 +1,26 @@
+[package]
+name = "portkit-mcp"
+version = "0.1.0"
+description = "MCP server that lets AI coding agents see and safely stop local dev servers"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "portkit-mcp"
+path = "src/main.rs"
+
+[dependencies]
+portkit-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Official Rust MCP SDK (modelcontextprotocol/rust-sdk), Apache-2.0. `server` pulls in
+# schemars for tool schemas; `transport-io` is the stdio transport.
+rmcp = { version = "3", features = ["server", "transport-io", "macros"] }
+schemars = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "time"] }
+anyhow = "1"
+
+[lints]
+workspace = true

@@ -344,6 +344,7 @@ mod tests {
         let snap = Snapshot {
             taken_at_ms: 0,
             entries: vec![entry(8080, 1, 0), entry(3000, 2, 0)],
+            notes: Vec::new(),
         };
         let ports: Vec<u16> = rows(&snap, &cfg()).iter().map(|r| r.key.port).collect();
         assert_eq!(ports, vec![3000, 8080]);
@@ -354,6 +355,7 @@ mod tests {
         let snap = Snapshot {
             taken_at_ms: 0,
             entries: vec![entry(3000, 1, 0), entry(8080, 2, 0)],
+            notes: Vec::new(),
         };
         let mut config = Config::default();
         config.toggle_pin(Protocol::Tcp, 8080);

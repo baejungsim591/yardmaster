@@ -116,6 +116,10 @@ pub struct Snapshot {
     pub taken_at_ms: u64,
     /// Entries sorted by port, then protocol, then PID.
     pub entries: Vec<PortEntry>,
+    /// Human-readable caveats about this snapshot, e.g. listeners that exist but could
+    /// not be attributed to a process without elevated rights. Empty when complete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 impl Snapshot {

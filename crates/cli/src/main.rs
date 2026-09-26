@@ -7,8 +7,8 @@ use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
 use portkit_core::{
-    free_port, kill_safely, BindScope, Confidence, Config, KillOptions, KillOutcome, PortEntry,
-    Protocol, Snapshot,
+    free_port, kill_safely, BindScope, Confidence, Config, KillOptions, KillOutcome, OrphanReason,
+    PortEntry, Protocol, Snapshot,
 };
 
 #[derive(Parser)]
@@ -70,6 +70,19 @@ enum Command {
     },
     /// Print the config file path and its contents (labels, pins, protected names)
     Config,
+    /// List orphaned dev servers (agent session ended, working directory deleted) and
+    /// optionally stop them
+    Clean {
+        /// Actually stop them; without this flag only a dry run is printed
+        #[arg(long)]
+        yes: bool,
+        /// Escalate to SIGKILL / taskkill /F when a process ignores the graceful stop
+        #[arg(long)]
+        force: bool,
+        /// Seconds to wait after the graceful signal before giving up (or forcing)
+        #[arg(long, default_value_t = 3)]
+        grace: u64,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -110,6 +123,7 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Clean { yes, force, grace } => clean(json, yes, force, grace),
         Command::Config => {
             let config = Config::load()?;
             if !json {
@@ -144,17 +158,113 @@ fn list(json: bool, all: bool, udp: bool) -> anyhow::Result<()> {
     } else {
         println!("{}", render_table(&snapshot, &Config::load()?));
     }
+    if !json {
+        for note in &snapshot.notes {
+            eprintln!("note: {note}");
+        }
+    }
+    Ok(())
+}
+
+/// Orphans worth cleaning: a deleted cwd or an ended agent session. `LauncherGone` is a
+/// weak hint and is never acted on automatically.
+fn is_cleanable(entry: &PortEntry) -> bool {
+    matches!(
+        entry.orphan,
+        Some(OrphanReason::CwdDeleted | OrphanReason::AgentSessionEnded)
+    ) && !entry.classification.protected_by_default
+        && entry.same_user
+}
+
+fn clean(json: bool, yes: bool, force: bool, grace: u64) -> anyhow::Result<()> {
+    let snapshot = take_snapshot()?;
+    let config = Config::load()?;
+    let targets: Vec<&PortEntry> = snapshot
+        .entries
+        .iter()
+        .filter(|e| is_cleanable(e))
+        .collect();
+
+    if !yes {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&targets)?);
+        } else if targets.is_empty() {
+            println!("No orphaned dev servers.");
+        } else {
+            let dry = Snapshot {
+                taken_at_ms: snapshot.taken_at_ms,
+                entries: targets.iter().map(|e| (*e).clone()).collect(),
+                notes: Vec::new(),
+            };
+            println!("{}", render_table(&dry, &config));
+            println!(
+                "{} orphaned dev server{} would be stopped; re-run with --yes to do it.",
+                targets.len(),
+                if targets.len() == 1 { "" } else { "s" }
+            );
+        }
+        return Ok(());
+    }
+
+    let options = KillOptions {
+        grace: Duration::from_secs(grace),
+        force_after_grace: force,
+        kill_tree: true,
+        allow_protected: false,
+        protected: config.protected,
+    };
+    let mut reports = Vec::new();
+    let mut failed = false;
+    for entry in targets {
+        let report = kill_safely(entry, &options)?;
+        if !matches!(
+            report.outcome,
+            KillOutcome::Terminated | KillOutcome::Forced | KillOutcome::AlreadyGone
+        ) {
+            failed = true;
+        }
+        if !json {
+            println!("{}", summarize_kill(&report));
+        }
+        reports.push(report);
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&reports)?);
+    } else if reports.is_empty() {
+        println!("No orphaned dev servers.");
+    }
+    if failed {
+        std::process::exit(1);
+    }
     Ok(())
 }
 
 fn whois(json: bool, port: u16) -> anyhow::Result<()> {
     let snapshot = take_snapshot()?;
     let Some(entry) = snapshot.tcp(port) else {
+        // Nothing visible: probe the port so "free" and "owned by someone you cannot
+        // see" (other user, Windows reserved range) are told apart.
+        let probe = free_port::probe(port);
         if json {
-            println!("null");
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "port": port,
+                    "listening": false,
+                    "probe": probe,
+                }))?
+            );
             return Ok(());
         }
-        bail!("nothing is listening on tcp/{port}");
+        match probe {
+            portkit_core::PortProbe::Free => {
+                println!("nothing is listening on tcp/{port}; the port is free");
+                return Ok(());
+            }
+            portkit_core::PortProbe::Bound { error, hint } => {
+                bail!("no visible listener on tcp/{port}, but binding it failed ({error}): {hint}");
+            }
+        }
     };
     if json {
         println!("{}", serde_json::to_string_pretty(entry)?);
