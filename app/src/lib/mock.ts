@@ -48,6 +48,16 @@ function row(partial: {
       agent_alive: partial.agentAlive ?? null,
       orphan: partial.orphan ?? null,
       url: category === "dev" || category === "other" ? `http://localhost:${partial.port}` : null,
+      lan_url:
+        partial.scope === "network" && (category === "dev" || category === "other")
+          ? `http://192.168.1.24:${partial.port}`
+          : null,
+      safety:
+        category === "database"
+          ? "Database server. Protected: stopping it can lose unsaved data; use its own tooling."
+          : partial.orphan
+            ? "Nobody is driving it: started by a Claude Code session that has ended 22 hours ago. Safe to stop."
+            : "Dev server started by you 1 hour ago. Stopping sends SIGTERM first.",
       memory: `${Math.round((partial.mem ?? 40 << 20) / (1 << 20))} MB`,
     },
     entry: {
@@ -216,6 +226,10 @@ export const mockBackend = {
     console.info("[mock] hide window");
     return Promise.resolve();
   },
+  quitApp(): Promise<void> {
+    console.info("[mock] quit");
+    return Promise.resolve();
+  },
   setPinned(): Promise<void> {
     return Promise.resolve();
   },
@@ -286,14 +300,45 @@ export const mockBackend = {
     autostart = enabled;
     return Promise.resolve();
   },
+  listOpeners() {
+    return Promise.resolve([
+      { id: "cursor", name: "Cursor", kind: "editor" as const },
+      { id: "vscode", name: "VS Code", kind: "editor" as const },
+      { id: "ghostty", name: "Ghostty", kind: "terminal" as const },
+    ]);
+  },
+  openIn(key: RowKey, opener: string): Promise<void> {
+    console.info("[mock] open", opener, key);
+    return Promise.resolve();
+  },
+  stopAllDev(force: boolean): Promise<KillReport[]> {
+    const targets = rows.filter((r) => r.entry.classification.category === "dev" && !r.display.user_hidden);
+    const reports = targets.map((t) => ({
+      port: t.key.port,
+      protocol: t.key.protocol,
+      pid: t.key.pid,
+      process_name: t.entry.process_name,
+      outcome: force ? { state: "forced" as const } : { state: "terminated" as const },
+      children: [],
+      port_free: true,
+      supervisor_hint: null,
+      elapsed_ms: 31,
+    }));
+    rows = rows.filter((r) => !targets.includes(r));
+    setTimeout(() => onChanged?.({ added: [], removed: targets.map((t) => t.key), updated: [] }), 300);
+    return new Promise((resolve) => setTimeout(() => resolve(reports), 500));
+  },
   subscribe(handlers: {
     onChanged: (d: Diff) => void;
     onConfig: (c: ConfigPayload) => void;
     onSnapshot: (s: SnapshotPayload) => void;
+    onAnchor: (a: { arrow_x: number | null }) => void;
+    onNavigate: (n: { view: "list" | "settings" }) => void;
   }): Promise<() => void> {
     onChanged = handlers.onChanged;
     onConfig = handlers.onConfig;
     onSnapshot = handlers.onSnapshot;
+    setTimeout(() => handlers.onAnchor({ arrow_x: 312 }), 50);
     return Promise.resolve(() => {
       onChanged = undefined;
       onConfig = undefined;

@@ -14,8 +14,9 @@ use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
+use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
-use crate::view::{RowKey, SnapshotPayload};
+use crate::view::{self, RowKey, SnapshotPayload};
 use crate::{shortcut, tray};
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
@@ -36,6 +37,12 @@ pub fn rescan(shared: SharedState<'_>) {
 #[tauri::command]
 pub fn hide_window(app: AppHandle) {
     tray::hide(&app);
+}
+
+/// Quit the app (footer button).
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
 }
 
 /// Keep the popover open when it loses focus.
@@ -185,4 +192,61 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
         manager.disable()
     }
     .map_err(|e| e.to_string())
+}
+
+/// Editors and terminals installed on this machine.
+#[tauri::command]
+pub fn list_openers() -> Vec<Opener> {
+    openers::available()
+}
+
+/// Open the row's working directory in an editor or terminal.
+///
+/// # Errors
+///
+/// Returns a message when the row is gone, has no directory, or the app cannot be run.
+#[tauri::command]
+pub fn open_in(shared: SharedState<'_>, key: RowKey, opener: &str) -> Result<(), String> {
+    let entry = shared.find(key).ok_or("that process is no longer listed")?;
+    let cwd = entry
+        .cwd
+        .filter(|_| entry.cwd_exists)
+        .ok_or("no working directory known for that process")?;
+    openers::open(opener, &cwd)
+}
+
+/// Stop every dev server shown by default (not hidden, not protected, same user).
+/// Graceful unless `force`; the caller confirms in the UI first.
+///
+/// # Errors
+///
+/// Returns a message when the core fails for one of the targets.
+#[tauri::command]
+pub async fn stop_all_dev(shared: SharedState<'_>, force: bool) -> Result<Vec<KillReport>, String> {
+    let config = shared.config();
+    let targets: Vec<_> = shared
+        .rows()
+        .into_iter()
+        .filter(view::is_shown)
+        .map(|r| r.entry)
+        .filter(|e| e.same_user && !e.classification.protected_by_default)
+        .collect();
+    let options = KillOptions {
+        grace: Duration::from_secs(3),
+        force_after_grace: force,
+        kill_tree: true,
+        allow_protected: false,
+        protected: config.protected,
+    };
+    let reports = tauri::async_runtime::spawn_blocking(move || {
+        targets
+            .iter()
+            .map(|e| kill_safely(e, &options))
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    shared.request_scan();
+    Ok(reports)
 }

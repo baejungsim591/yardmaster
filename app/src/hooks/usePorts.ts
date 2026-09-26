@@ -2,7 +2,9 @@ import { useEffect, useMemo, useReducer, useState } from "react";
 import { getSnapshot, subscribe } from "../lib/ipc";
 import {
   rowId,
+  type AnchorPayload,
   type ConfigPayload,
+  type NavigatePayload,
   type Diff,
   type PortRow,
   type SnapshotPayload,
@@ -53,6 +55,8 @@ function byPort(a: PortRow, b: PortRow): number {
 export function usePorts() {
   const [state, dispatch] = useReducer(reduce, initial);
   const [config, setConfig] = useState<ConfigPayload | null>(null);
+  const [anchor, setAnchor] = useState<AnchorPayload>({ arrow_x: null });
+  const [navigate, setNavigate] = useState<NavigatePayload | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,6 +69,8 @@ export function usePorts() {
         onChanged: (diff) => dispatch({ type: "changed", diff }),
         onError: (e) => dispatch({ type: "error", message: e.message }),
         onConfig: setConfig,
+        onAnchor: setAnchor,
+        onNavigate: setNavigate,
       });
       if (cancelled) return;
       try {
@@ -81,5 +87,14 @@ export function usePorts() {
   }, []);
 
   const rows = useMemo(() => [...state.rows.values()].sort(byPort), [state.rows]);
-  return { rows, takenAtMs: state.takenAtMs, error: state.error, ready: state.ready, config };
+  return {
+    rows,
+    takenAtMs: state.takenAtMs,
+    error: state.error,
+    ready: state.ready,
+    config,
+    anchor,
+    navigate,
+    clearNavigate: () => setNavigate(null),
+  };
 }

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use portkit_core::{Config, Discovery, PortEntry};
 use serde::Serialize;
+use sysinfo::Networks;
 use tauri::{AppHandle, Emitter, Rect};
 use tauri_plugin_notification::NotificationExt;
 
@@ -265,14 +266,22 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
 
 fn run(app: &AppHandle, shared: &Shared) {
     let mut discovery = Discovery::new();
+    let mut networks = Networks::new();
     let mut unchanged: u32 = 0;
     let mut first = true;
+    let mut tick: u32 = 0;
+    let mut lan_ip = None;
 
     loop {
         match discovery.snapshot() {
             Ok(snapshot) => {
+                // Interface addresses change rarely; refresh every 6th tick.
+                if tick % 6 == 0 {
+                    lan_ip = lan_address(&mut networks);
+                }
+                tick = tick.wrapping_add(1);
                 let config = shared.config();
-                let next = view::rows(&snapshot, &config);
+                let next = view::rows(&snapshot, &config, lan_ip);
                 let prev = shared.rows();
                 let diff = view::diff(&prev, &next);
                 let count = view::visible_count(&next);
@@ -375,6 +384,27 @@ pub fn notifications(
     }
 
     out
+}
+
+/// First private IPv4 address of a non-loopback interface, read from the OS interface
+/// table (no socket is opened).
+fn lan_address(networks: &mut Networks) -> Option<std::net::IpAddr> {
+    networks.refresh(true);
+    let mut best: Option<std::net::IpAddr> = None;
+    for data in networks.values() {
+        for net in data.ip_networks() {
+            if let std::net::IpAddr::V4(v4) = net.addr {
+                if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
+                    continue;
+                }
+                if v4.is_private() {
+                    return Some(net.addr);
+                }
+                best.get_or_insert(net.addr);
+            }
+        }
+    }
+    best
 }
 
 fn describe(r: &PortRow) -> String {

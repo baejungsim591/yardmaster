@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { autostartEnabled, setAutostart, updateSettings } from "../lib/ipc";
 import type { AppSettings, ConfigPayload } from "../types";
+import { Button, Kbd, Switch } from "./ui";
 
 interface Props {
   payload: ConfigPayload;
@@ -37,8 +38,7 @@ export function Settings({ payload, onClose }: Props) {
       .catch((e: unknown) => setShortcutError(String(e)));
   };
 
-  const toggleAutostart = () => {
-    const next = !(autostart ?? false);
+  const toggleAutostart = (next: boolean) => {
     setAutostartError(null);
     setAutostart(next)
       .then(() => setAutostartState(next))
@@ -46,16 +46,10 @@ export function Settings({ payload, onClose }: Props) {
   };
 
   return (
-    <main className="scroll flex-1 overflow-y-auto px-3 pb-3 text-xs">
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-sm font-semibold">Settings</h2>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-md px-2 py-1 text-[11px] text-slate-500 hover:bg-black/5 dark:hover:bg-white/10"
-        >
-          Done
-        </button>
+    <main className="scroll rise flex-1 overflow-y-auto px-3 pb-3">
+      <div className="flex items-center justify-between pt-1 pb-2">
+        <h2 className="text-[13px] font-semibold tracking-[-0.01em] text-ink">Settings</h2>
+        <Button onClick={onClose}>Done</Button>
       </div>
 
       <Section title="Shortcut">
@@ -66,35 +60,38 @@ export function Settings({ payload, onClose }: Props) {
             onChange={(e) => setShortcut(e.target.value)}
             onBlur={applyShortcut}
             onKeyDown={(e) => {
+              e.stopPropagation();
               if (e.key === "Enter") (e.target as HTMLInputElement).blur();
             }}
             placeholder="Disabled"
             spellCheck={false}
-            className="flex-1 rounded-md border border-black/10 bg-black/5 px-2 py-1 font-mono text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-white/5"
+            className="h-7 flex-1 rounded-control bg-field px-2 font-mono text-[12px] text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
           />
-          <span className="text-[11px] text-slate-400">toggles the popover</span>
+          <span className="text-[11px] text-ink-3">toggles the popover</span>
         </div>
-        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+        <p className="text-[11px] leading-snug text-ink-3">
           Modifiers: Alt, Shift, Control, Super, CmdOrCtrl. Leave empty to disable.
         </p>
-        {shortcutError && <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">{shortcutError}</p>}
+        {shortcutError && <Problem>{shortcutError}</Problem>}
       </Section>
 
       <Section title="Notifications">
-        <Toggle
-          label="New dev port appears while the popover is hidden"
+        <Switch
+          label="New dev server appears"
+          hint="Only while the popover is hidden. Bursts collapse into one notice."
           checked={settings.notify_new_ports}
           onChange={(v) => save({ notify_new_ports: v })}
         />
-        <Toggle
-          label="A server looks orphaned (agent session ended, folder deleted)"
+        <Switch
+          label="A server is left behind"
+          hint="Its agent session ended or its folder was deleted."
           checked={settings.notify_orphans}
           onChange={(v) => save({ notify_orphans: v })}
         />
       </Section>
 
       <Section title="List">
-        <Toggle
+        <Switch
           label="Always show system, editor, and hidden ports"
           checked={settings.show_hidden}
           onChange={(v) => save({ show_hidden: v })}
@@ -102,36 +99,37 @@ export function Settings({ payload, onClose }: Props) {
       </Section>
 
       <Section title="Startup">
-        <Toggle
-          label="Launch PortKit at login"
+        <Switch
+          label="Launch at login"
           checked={autostart ?? false}
           disabled={autostart === null}
           onChange={toggleAutostart}
         />
-        {autostartError && <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">{autostartError}</p>}
+        {autostartError && <Problem>{autostartError}</Problem>}
       </Section>
 
       <Section title="Keyboard">
-        <dl className="grid grid-cols-[92px_1fr] gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-          <Key k="↑ ↓" v="select row" />
-          <Key k="Enter" v="expand / collapse" />
-          <Key k="⌘O" v="open in browser" />
-          <Key k="⌘⇧C" v="copy port" />
-          <Key k="⌘P" v="pin / unpin" />
-          <Key k="⌘," v="settings" />
-          <Key k="Esc" v="collapse, clear filter, hide" />
+        <dl className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5 text-[11.5px] text-ink-2">
+          <Key keys={["↑", "↓"]} v="select row" />
+          <Key keys={["↩"]} v="expand or collapse" />
+          <Key keys={["⌘", "O"]} v="open in browser" />
+          <Key keys={["⌘", "⇧", "C"]} v="copy port" />
+          <Key keys={["⌘", "P"]} v="pin or unpin" />
+          <Key keys={["⌘", "R"]} v="rescan" />
+          <Key keys={["⌘", ","]} v="settings" />
+          <Key keys={["esc"]} v="collapse, clear filter, then hide" />
         </dl>
       </Section>
 
       <Section title="Config file">
-        <p className="break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
+        <p className="font-mono text-[11px] leading-snug break-all text-ink-3">
           {payload.path ?? "no config directory known"}
         </p>
-        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-          Labels, pins, hidden ports, and extra protected process names live here and are
-          shared with the CLI.
+        <p className="text-[11px] leading-snug text-ink-3">
+          Labels, pins, hidden ports, and extra protected process names live here and are shared
+          with the CLI.
         </p>
-        {payload.error && <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">{payload.error}</p>}
+        {payload.error && <Problem>{payload.error}</Problem>}
       </Section>
     </main>
   );
@@ -139,51 +137,25 @@ export function Settings({ payload, onClose }: Props) {
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="mb-4">
-      <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">{title}</h3>
+    <section className="border-t border-line py-3 first:border-t-0">
+      <h3 className="small-caps mb-1.5 text-[12px] font-semibold text-ink-3">{title}</h3>
       <div className="flex flex-col gap-1.5">{children}</div>
     </section>
   );
 }
 
-function Toggle({
-  label,
-  checked,
-  disabled = false,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <label className={`flex items-center justify-between gap-3 ${disabled ? "opacity-50" : ""}`}>
-      <span className="text-xs">{label}</span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        disabled={disabled}
-        onClick={() => onChange(!checked)}
-        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-          checked ? "bg-sky-500" : "bg-slate-300 dark:bg-slate-600"
-        }`}
-      >
-        <span
-          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
-            checked ? "translate-x-4" : "translate-x-0.5"
-          }`}
-        />
-      </button>
-    </label>
-  );
+function Problem({ children }: { children: React.ReactNode }) {
+  return <p className="text-[11px] leading-snug text-danger">{children}</p>;
 }
 
-function Key({ k, v }: { k: string; v: string }) {
+function Key({ keys, v }: { keys: string[]; v: string }) {
   return (
     <>
-      <dt className="font-mono">{k}</dt>
+      <dt className="flex gap-1">
+        {keys.map((k) => (
+          <Kbd key={k}>{k}</Kbd>
+        ))}
+      </dt>
       <dd>{v}</dd>
     </>
   );

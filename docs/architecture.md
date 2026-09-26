@@ -192,6 +192,7 @@ the workspace (CI does this).
 | `tray` | Template glyph, title = count, tooltip, right-click menu (Open, Rescan, Quit). Left click toggles the popover positioned under the icon on the icon's monitor (or above it for bottom taskbars), clamped to the work area. Pure `popover_origin` is unit-tested. |
 | `commands` | `get_snapshot`, `rescan`, `hide_window`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`. `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` registers the new shortcut before saving and restores the old one if the OS rejects it. |
 | `shortcut` | Global hotkey (default `Alt+Shift+P`, chosen to avoid editor command palettes) registered from Rust via `tauri-plugin-global-shortcut`; bare keys without a modifier are rejected. Toggles the popover at the last tray-click position, or top-centre of the monitor under the cursor before any click. |
+| `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. |
 | `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS; hide on blur unless pinned; close → hide. |
 
 Window: 400×520 logical, undecorated, transparent (`macOSPrivateApi` for the rounded
@@ -208,7 +209,16 @@ the UI can be developed and screenshotted without launching the tray app.
 
 Rows carry `display.label`, `display.pinned`, `display.user_hidden` derived from the
 config in `view::row`, so pinning or renaming is a config change followed by a full
-re-derive; the frontend only sorts pinned rows first and renders. Keyboard: ↑/↓ select,
+re-derive; the frontend only sorts pinned rows first and renders. Two more labels are
+computed in Rust so the UI stays dumb: `display.safety`, one plain sentence on whether
+stopping the process is a good idea (category, owner session, age), and
+`display.lan_url`, present only for sockets bound to all interfaces when the machine's
+private IPv4 is known (read from the OS interface table via `sysinfo::Networks`; no
+socket is opened). Commands added with the redesign: `quit_app`, `list_openers`,
+`open_in`, `stop_all_dev` (shown, unprotected, same-user rows; graceful unless forced).
+Events: `window://anchor` (arrow x under the tray icon) and `window://navigate` (tray
+menu → Settings). The tray menu is Open · Rescan Now · Launch at Login (check item) ·
+Settings… · Quit. Visual language: `docs/design.md`. Keyboard: ↑/↓ select,
 Enter expands, ⌘O opens, ⌘⇧C copies the port, ⌘P pins, ⌘, opens settings, Esc collapses,
 clears the filter, then hides.
 

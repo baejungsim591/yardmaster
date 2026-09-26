@@ -1,12 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Header } from "./components/Header";
+import { ContextMenu } from "./components/ContextMenu";
 import { EmptyState } from "./components/EmptyState";
+import { Header } from "./components/Header";
+import { Icon } from "./components/icons";
 import { PortRowItem } from "./components/PortRow";
 import { Settings } from "./components/Settings";
+import { Button, SkeletonRows } from "./components/ui";
 import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
-import { copyText, hideWindow, openInBrowser, rescan, setPinned, togglePin } from "./lib/ipc";
-import { rowId, type PortRow } from "./types";
+import { canStop, rowActions } from "./lib/actions";
+import {
+  copyText,
+  hideWindow,
+  listOpeners,
+  openInBrowser,
+  quitApp,
+  rescan,
+  setPinned,
+  stopAllDev,
+  stopPort,
+  toggleHidden,
+  togglePin,
+} from "./lib/ipc";
+import { rowId, type Opener, type PortRow } from "./types";
+
+/** Placeholder brand name; one place to change before launch. */
+const APP_NAME = "PortKit";
 
 function matches(row: PortRow, query: string): boolean {
   if (!query) return true;
@@ -29,8 +48,17 @@ function isShown(row: PortRow): boolean {
   return !row.entry.classification.hidden_by_default && !row.display.user_hidden;
 }
 
+/** `kill 3000`, `open 5173`, `copy 8080`, `pin 3000`, `hide 5000` typed into the filter. */
+const COMMAND = /^(kill|stop|open|copy|pin|hide)\s+(\d{1,5})$/i;
+
+interface Menu {
+  x: number;
+  y: number;
+  row: PortRow;
+}
+
 export function App() {
-  const { rows, takenAtMs, error, ready, config: liveConfig } = usePorts();
+  const { rows, takenAtMs, error, ready, config: liveConfig, anchor, navigate, clearNavigate } = usePorts();
   const config = useConfig(liveConfig);
   const [query, setQuery] = useState("");
   const [showAllOverride, setShowAllOverride] = useState<boolean | null>(null);
@@ -38,18 +66,39 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [view, setView] = useState<"list" | "settings">("list");
+  const [flash, setFlash] = useState<string | null>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [openers, setOpeners] = useState<Opener[]>([]);
+  const [stopAll, setStopAll] = useState<"idle" | "confirm" | "working">("idle");
   const listRef = useRef<HTMLUListElement>(null);
 
   const showAll = showAllOverride ?? config.config.app.show_hidden;
+  const command = query.match(COMMAND);
 
-  const visible = useMemo(
-    () => rows.filter((r) => (showAll || isShown(r)) && matches(r, query)),
-    [rows, showAll, query],
-  );
+  const visible = useMemo(() => {
+    if (command?.[2]) {
+      const port = Number(command[2]);
+      return rows.filter((r) => r.key.port === port);
+    }
+    return rows.filter((r) => (showAll || isShown(r)) && matches(r, query));
+  }, [rows, showAll, query, command]);
   const hiddenCount = rows.length - rows.filter(isShown).length;
   const pinnedCount = visible.filter((r) => r.display.pinned).length;
+  const stoppable = rows.filter((r) => isShown(r) && canStop(r));
 
-  // Keep the selection on an existing row.
+  useEffect(() => {
+    listOpeners()
+      .then(setOpeners)
+      .catch(() => setOpeners([]));
+  }, []);
+
+  useEffect(() => {
+    if (navigate) {
+      setView(navigate.view);
+      clearNavigate();
+    }
+  }, [navigate, clearNavigate]);
+
   useEffect(() => {
     if (selected && !visible.some((r) => rowId(r.key) === selected)) {
       setSelected(visible[0] ? rowId(visible[0].key) : null);
@@ -58,10 +107,14 @@ export function App() {
 
   useEffect(() => {
     if (!selected) return;
-    listRef.current
-      ?.querySelector(`[data-row="${selected}"]`)
-      ?.scrollIntoView({ block: "nearest" });
+    listRef.current?.querySelector(`[data-row="${selected}"]`)?.scrollIntoView({ block: "nearest" });
   }, [selected]);
+
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), 2200);
+    return () => clearTimeout(t);
+  }, [flash]);
 
   const togglePinWindow = useCallback(() => {
     const next = !pinned;
@@ -80,14 +133,58 @@ export function App() {
     [visible, selected],
   );
 
+  const runCommand = useCallback(
+    (verb: string, port: number) => {
+      const target = rows.find((r) => r.key.port === port);
+      if (!target) {
+        setFlash(`Nothing on ${port}`);
+        return;
+      }
+      const v = verb.toLowerCase();
+      if (v === "kill" || v === "stop") {
+        if (!canStop(target)) {
+          setFlash(`${target.entry.process_name} is protected`);
+        } else {
+          stopPort(target.key, false)
+            .then((r) => setFlash(`${target.entry.process_name}: ${r.outcome.state.replace("_", " ")}`))
+            .catch((e: unknown) => setFlash(String(e)));
+        }
+      } else if (v === "open" && target.display.url) {
+        void openInBrowser(target.display.url);
+      } else if (v === "copy") {
+        void copyText(String(port)).then(() => setFlash(`Copied ${port}`));
+      } else if (v === "pin") {
+        void togglePin(target.key);
+      } else if (v === "hide") {
+        void toggleHidden(target.key);
+      }
+      setQuery("");
+    },
+    [rows],
+  );
+
+  const runStopAll = useCallback(() => {
+    setStopAll("working");
+    stopAllDev(false)
+      .then((reports) => {
+        const ok = reports.filter((r) => ["terminated", "forced", "already_gone"].includes(r.outcome.state)).length;
+        setFlash(`Stopped ${ok} of ${reports.length}`);
+      })
+      .catch((e: unknown) => setFlash(String(e)))
+      .finally(() => setStopAll("idle"));
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (menu) return; // the menu owns Escape while open
       const mod = e.metaKey || e.ctrlKey;
       const current = visible.find((r) => rowId(r.key) === selected);
+      const inField = (e.target as HTMLElement | null)?.tagName === "INPUT";
 
       if (e.key === "Escape") {
         e.preventDefault();
-        if (view === "settings") setView("list");
+        if (stopAll === "confirm") setStopAll("idle");
+        else if (view === "settings") setView("list");
         else if (expanded) setExpanded(null);
         else if (query) setQuery("");
         else void hideWindow();
@@ -98,12 +195,32 @@ export function App() {
         setView((v) => (v === "settings" ? "list" : "settings"));
         return;
       }
+      if (mod && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        void rescan();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        (document.querySelector('input[type="search"]') as HTMLInputElement | null)?.focus();
+        return;
+      }
       if (view !== "list") return;
 
+      if (mod && e.shiftKey && e.key.toLowerCase() === "k" && stoppable.length > 0) {
+        e.preventDefault();
+        setStopAll("confirm");
+        return;
+      }
+      if (e.key === "Enter" && command?.[1] && command[2]) {
+        e.preventDefault();
+        runCommand(command[1], Number(command[2]));
+        return;
+      }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         move(e.key === "ArrowDown" ? 1 : -1);
-      } else if (e.key === "Enter" && current) {
+      } else if (e.key === "Enter" && current && !(inField && query && !command)) {
         e.preventDefault();
         const id = rowId(current.key);
         setExpanded((x) => (x === id ? null : id));
@@ -112,7 +229,7 @@ export function App() {
         void openInBrowser(current.display.url);
       } else if (mod && e.shiftKey && e.key.toLowerCase() === "c" && current) {
         e.preventDefault();
-        void copyText(String(current.key.port));
+        void copyText(String(current.key.port)).then(() => setFlash(`Copied ${current.key.port}`));
       } else if (mod && e.key.toLowerCase() === "p" && current) {
         e.preventDefault();
         void togglePin(current.key);
@@ -120,100 +237,174 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [query, selected, expanded, view, visible, move]);
+  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, stopAll, stoppable.length]);
 
   let pinnedHeaderShown = false;
   let restHeaderShown = false;
+  const arrowX = anchor.arrow_x;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden rounded-xl border border-black/10 bg-white/95 text-slate-900 shadow-2xl backdrop-blur-xl dark:border-white/10 dark:bg-slate-900/95 dark:text-slate-100">
-      <Header
-        count={visible.length}
-        query={query}
-        onQuery={(q) => {
-          setQuery(q);
-          setView("list");
-        }}
-        showAll={showAll}
-        hiddenCount={hiddenCount}
-        onToggleShowAll={() => setShowAllOverride(!showAll)}
-        pinned={pinned}
-        onTogglePin={togglePinWindow}
-        onRescan={() => void rescan()}
-        settingsOpen={view === "settings"}
-        onToggleSettings={() => setView((v) => (v === "settings" ? "list" : "settings"))}
-      />
+    <div className="relative h-full pt-2">
+      {arrowX !== null && (
+        <span className="panel-arrow" style={{ "--arrow-x": `${arrowX}px` } as React.CSSProperties} aria-hidden />
+      )}
+      <div className="panel flex h-full flex-col overflow-hidden rounded-panel text-ink">
+        <Header
+          name={APP_NAME}
+          count={visible.length}
+          query={query}
+          onQuery={(q) => {
+            setQuery(q);
+            setView("list");
+          }}
+          showAll={showAll}
+          hiddenCount={hiddenCount}
+          onToggleShowAll={() => setShowAllOverride(!showAll)}
+          pinned={pinned}
+          onTogglePin={togglePinWindow}
+          onRescan={() => void rescan()}
+          settingsOpen={view === "settings"}
+          onToggleSettings={() => setView((v) => (v === "settings" ? "list" : "settings"))}
+        />
 
-      {view === "settings" ? (
-        <Settings payload={config} onClose={() => setView("list")} />
-      ) : (
-        <>
-          {error && (
-            <div className="mx-3 mt-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700 dark:bg-red-950/60 dark:text-red-300">
-              {error}
-            </div>
-          )}
-          {config.error && (
-            <div className="mx-3 mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-              Config not saved: {config.error}
-            </div>
-          )}
-
-          <main className="scroll flex-1 overflow-y-auto px-2 pb-2">
-            {!ready ? (
-              <EmptyState title="Scanning…" hint="Reading the socket table." />
-            ) : visible.length === 0 ? (
-              <EmptyState
-                title={query ? "No matches" : "Nothing listening"}
-                hint={
-                  query
-                    ? "Try a port number, project, or branch."
-                    : hiddenCount > 0
-                      ? `${hiddenCount} hidden port${hiddenCount === 1 ? "" : "s"}.`
-                      : "Start a dev server and it shows up here."
-                }
-              />
-            ) : (
-              <ul ref={listRef} className="flex flex-col gap-1 pt-1">
-                {visible.map((row) => {
-                  const id = rowId(row.key);
-                  let header: string | null = null;
-                  if (pinnedCount > 0 && row.display.pinned && !pinnedHeaderShown) {
-                    pinnedHeaderShown = true;
-                    header = "Pinned";
-                  } else if (pinnedCount > 0 && !row.display.pinned && !restHeaderShown) {
-                    restHeaderShown = true;
-                    header = "Listening";
-                  }
-                  return (
-                    <PortRowItem
-                      key={id}
-                      row={row}
-                      header={header}
-                      selected={selected === id}
-                      expanded={expanded === id}
-                      onSelect={() => setSelected(id)}
-                      onToggle={() => {
-                        setSelected(id);
-                        setExpanded((x) => (x === id ? null : id));
-                      }}
-                    />
-                  );
-                })}
-              </ul>
+        {view === "settings" ? (
+          <Settings payload={config} onClose={() => setView("list")} />
+        ) : (
+          <>
+            {error && <Notice tone="danger">{error}</Notice>}
+            {config.error && <Notice tone="warn">Config not saved: {config.error}</Notice>}
+            {command && (
+              <Notice tone="accent">
+                <span className="tnum font-mono">↩</span> {command[1]?.toLowerCase()} port{" "}
+                <span className="tnum font-mono">{command[2]}</span>
+              </Notice>
             )}
-          </main>
 
-          <footer className="flex items-center justify-between border-t border-black/5 px-3 py-1.5 text-[11px] text-slate-500 dark:border-white/10 dark:text-slate-400">
-            <span>
-              {rows.length} listening{hiddenCount > 0 && !showAll ? ` · ${hiddenCount} hidden` : ""}
-            </span>
-            <UpdatedAgo at={takenAtMs} />
-          </footer>
-        </>
+            <main className="scroll flex-1 overflow-y-auto px-1.5 pb-1.5">
+              {!ready ? (
+                <SkeletonRows />
+              ) : visible.length === 0 ? (
+                <EmptyState
+                  title={query ? "No matches" : "Nothing listening"}
+                  hint={
+                    query
+                      ? "Try a port number, project, branch, or agent name."
+                      : hiddenCount > 0
+                        ? `${hiddenCount} system or hidden port${hiddenCount === 1 ? " is" : "s are"} tucked away. Use the eye to show them.`
+                        : "Start a dev server and it shows up here within a couple of seconds."
+                  }
+                />
+              ) : (
+                <ul ref={listRef} className="flex flex-col gap-px pt-0.5">
+                  {visible.map((row) => {
+                    const id = rowId(row.key);
+                    let header: string | null = null;
+                    if (pinnedCount > 0 && row.display.pinned && !pinnedHeaderShown) {
+                      pinnedHeaderShown = true;
+                      header = "Pinned";
+                    } else if (pinnedCount > 0 && !row.display.pinned && !restHeaderShown) {
+                      restHeaderShown = true;
+                      header = "Listening";
+                    }
+                    return (
+                      <PortRowItem
+                        key={id}
+                        row={row}
+                        header={header}
+                        selected={selected === id}
+                        expanded={expanded === id}
+                        openers={openers}
+                        onSelect={() => setSelected(id)}
+                        onToggle={() => {
+                          setSelected(id);
+                          setExpanded((x) => (x === id ? null : id));
+                        }}
+                        onContextMenu={(x, y) => setMenu({ x, y, row })}
+                        onFlash={setFlash}
+                      />
+                    );
+                  })}
+                </ul>
+              )}
+            </main>
+
+            <footer className="flex h-8 items-center gap-2 border-t border-line px-3 text-[11px] text-ink-3">
+              {stopAll === "idle" ? (
+                <>
+                  <span className="tnum">
+                    {rows.length} listening
+                    {hiddenCount > 0 && !showAll ? ` · ${hiddenCount} hidden` : ""}
+                  </span>
+                  <span aria-hidden>·</span>
+                  {flash ? <span className="rise text-accent-ink">{flash}</span> : <UpdatedAgo at={takenAtMs} />}
+                  <div className="flex-1" />
+                  {stoppable.length > 1 && (
+                    <Button variant="ghost" title="Stop all dev servers (⌘⇧K)" onClick={() => setStopAll("confirm")}>
+                      Stop all
+                    </Button>
+                  )}
+                  <Button onClick={() => void quitApp()} title="Quit (⌘Q)">
+                    Quit
+                  </Button>
+                </>
+              ) : (
+                <div className="rise flex w-full items-center gap-2">
+                  <span
+                    className="flex-1 truncate text-ink-2"
+                    title="Protected and hidden ports are left alone."
+                  >
+                    {stopAll === "working"
+                      ? "Stopping…"
+                      : `Stop ${stoppable.length} dev server${stoppable.length === 1 ? "" : "s"}?`}
+                  </span>
+                  {stopAll === "confirm" && (
+                    <>
+                      <Button onClick={() => setStopAll("idle")}>Cancel</Button>
+                      <Button variant="danger" icon={<Icon.Stop />} onClick={runStopAll} autoFocus>
+                        Stop all
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
+            </footer>
+          </>
+        )}
+      </div>
+
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+          items={[
+            ...rowActions(menu.row, openers, setFlash),
+            "separator",
+            {
+              id: "stop",
+              label: canStop(menu.row) ? "Stop…" : "Protected",
+              icon: <Icon.Stop />,
+              danger: true,
+              disabled: !canStop(menu.row),
+              onSelect: () => {
+                setSelected(rowId(menu.row.key));
+                setExpanded(rowId(menu.row.key));
+              },
+            },
+          ]}
+        />
       )}
     </div>
   );
+}
+
+function Notice({ tone, children }: { tone: "danger" | "warn" | "accent"; children: React.ReactNode }) {
+  const tones = {
+    danger: "bg-danger/10 text-danger",
+    warn: "bg-accent/12 text-accent-ink",
+    accent: "bg-accent/10 text-accent-ink",
+  };
+  return <div className={`rise mx-3 mb-1 rounded-control px-2.5 py-1.5 text-[11.5px] ${tones[tone]}`}>{children}</div>;
 }
 
 function UpdatedAgo({ at }: { at: number }) {
@@ -224,5 +415,10 @@ function UpdatedAgo({ at }: { at: number }) {
   }, []);
   if (!at) return <span />;
   const s = Math.max(0, Math.round((now - at) / 1000));
-  return <span>{s < 2 ? "just now" : `${s}s ago`}</span>;
+  return (
+    <span className="tnum inline-flex items-center gap-1">
+      <span className="h-1.5 w-1.5 rounded-full bg-live/80" aria-hidden />
+      {s < 2 ? "live" : `${s}s ago`}
+    </span>
+  );
 }

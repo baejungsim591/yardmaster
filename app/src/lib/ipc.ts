@@ -7,11 +7,14 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  AnchorPayload,
   AppSettings,
   ConfigPayload,
   Diff,
   ErrorPayload,
   KillReport,
+  NavigatePayload,
+  Opener,
   RowKey,
   SnapshotPayload,
 } from "../types";
@@ -21,6 +24,8 @@ export const EVENTS = {
   changed: "ports://changed",
   error: "ports://error",
   config: "config://changed",
+  anchor: "window://anchor",
+  navigate: "window://navigate",
 } as const;
 
 export interface PortListeners {
@@ -28,12 +33,15 @@ export interface PortListeners {
   onChanged: (diff: Diff) => void;
   onError: (error: ErrorPayload) => void;
   onConfig: (config: ConfigPayload) => void;
+  onAnchor: (anchor: AnchorPayload) => void;
+  onNavigate: (nav: NavigatePayload) => void;
 }
 
 interface Backend {
   getSnapshot(): Promise<SnapshotPayload>;
   rescan(): Promise<void>;
   hideWindow(): Promise<void>;
+  quitApp(): Promise<void>;
   setPinned(pinned: boolean): Promise<void>;
   revealCwd(key: RowKey): Promise<void>;
   stopPort(key: RowKey, force: boolean): Promise<KillReport>;
@@ -46,6 +54,9 @@ interface Backend {
   updateSettings(settings: AppSettings): Promise<void>;
   autostartEnabled(): Promise<boolean>;
   setAutostart(enabled: boolean): Promise<void>;
+  listOpeners(): Promise<Opener[]>;
+  openIn(key: RowKey, opener: string): Promise<void>;
+  stopAllDev(force: boolean): Promise<KillReport[]>;
   /** Subscribe to poller events. Resolves to a function that removes every listener. */
   subscribe(handlers: PortListeners): Promise<UnlistenFn>;
 }
@@ -54,6 +65,7 @@ const tauriBackend: Backend = {
   getSnapshot: () => invoke<SnapshotPayload>("get_snapshot"),
   rescan: () => invoke("rescan"),
   hideWindow: () => invoke("hide_window"),
+  quitApp: () => invoke("quit_app"),
   setPinned: (pinned) => invoke("set_pinned", { pinned }),
   revealCwd: (key) => invoke("reveal_cwd", { key }),
   stopPort: (key, force) => invoke<KillReport>("stop_port", { key, force }),
@@ -66,12 +78,17 @@ const tauriBackend: Backend = {
   updateSettings: (settings) => invoke("update_settings", { settings }),
   autostartEnabled: () => invoke<boolean>("autostart_enabled"),
   setAutostart: (enabled) => invoke("set_autostart", { enabled }),
+  listOpeners: () => invoke<Opener[]>("list_openers"),
+  openIn: (key, opener) => invoke("open_in", { key, opener }),
+  stopAllDev: (force) => invoke<KillReport[]>("stop_all_dev", { force }),
   async subscribe(handlers) {
     const unlisteners = await Promise.all([
       listen<SnapshotPayload>(EVENTS.snapshot, (e) => handlers.onSnapshot(e.payload)),
       listen<Diff>(EVENTS.changed, (e) => handlers.onChanged(e.payload)),
       listen<ErrorPayload>(EVENTS.error, (e) => handlers.onError(e.payload)),
       listen<ConfigPayload>(EVENTS.config, (e) => handlers.onConfig(e.payload)),
+      listen<AnchorPayload>(EVENTS.anchor, (e) => handlers.onAnchor(e.payload)),
+      listen<NavigatePayload>(EVENTS.navigate, (e) => handlers.onNavigate(e.payload)),
     ]);
     return () => {
       for (const un of unlisteners) un();
@@ -88,6 +105,7 @@ export const {
   getSnapshot,
   rescan,
   hideWindow,
+  quitApp,
   setPinned,
   revealCwd,
   stopPort,
@@ -100,5 +118,8 @@ export const {
   updateSettings,
   autostartEnabled,
   setAutostart,
+  listOpeners,
+  openIn,
+  stopAllDev,
   subscribe,
 } = backend;

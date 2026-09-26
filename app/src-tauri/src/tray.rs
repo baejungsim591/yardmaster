@@ -4,10 +4,12 @@
 //! icon. Right click opens a small native menu. The icon title shows the number of
 //! listening ports so the count is visible without opening anything.
 
+use serde::Serialize;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, LogicalPosition, Manager, Monitor, Rect, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalPosition, Manager, Monitor, Rect, WebviewWindow};
+use tauri_plugin_autostart::ManagerExt;
 
 use crate::poller::Shared;
 
@@ -16,8 +18,23 @@ pub const TRAY_ID: &str = "main";
 /// Label of the popover window, as declared in `tauri.conf.json`.
 pub const WINDOW_LABEL: &str = "main";
 
+/// Event telling the WebView where, in logical pixels from the window's left edge, the
+/// tray icon's centre is, so it can draw the popover arrow there.
+pub const EVENT_ANCHOR: &str = "window://anchor";
+
+#[derive(Debug, Clone, Serialize)]
+struct AnchorPayload {
+    /// Arrow x in logical pixels, or `None` when the popover is not under an icon.
+    arrow_x: Option<f64>,
+}
+
+/// Event asking the WebView to switch view, payload `{ "view": "settings" }`.
+pub const EVENT_NAVIGATE: &str = "window://navigate";
+
 const MENU_OPEN: &str = "open";
 const MENU_RESCAN: &str = "rescan";
+const MENU_AUTOSTART: &str = "autostart";
+const MENU_SETTINGS: &str = "settings";
 const MENU_QUIT: &str = "quit";
 
 /// Gap between the icon and the popover, in logical pixels.
@@ -32,10 +49,31 @@ const MARGIN: f64 = 8.0;
 /// Returns the Tauri error when the icon or its menu cannot be created.
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open PortKit", true, None::<&str>)?;
-    let rescan = MenuItem::with_id(app, MENU_RESCAN, "Rescan now", true, None::<&str>)?;
+    let rescan = MenuItem::with_id(app, MENU_RESCAN, "Rescan Now", true, Some("CmdOrCtrl+R"))?;
+    let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
+    let autostart = CheckMenuItem::with_id(
+        app,
+        MENU_AUTOSTART,
+        "Launch at Login",
+        true,
+        autostart_on,
+        None::<&str>,
+    )?;
+    app.manage(autostart.clone());
+    let settings = MenuItem::with_id(app, MENU_SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit PortKit", true, Some("CmdOrCtrl+Q"))?;
-    let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &rescan, &separator, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &rescan,
+            &PredefinedMenuItem::separator(app)?,
+            &autostart,
+            &settings,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
 
     // 44x44 template glyph; macOS scales it to the 18pt menu-bar height itself.
     let icon = Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?;
@@ -74,9 +112,35 @@ fn on_menu(app: &AppHandle, event: &MenuEvent) {
                 shared.request_scan();
             }
         }
+        MENU_AUTOSTART => {
+            let manager = app.autolaunch();
+            let result = if manager.is_enabled().unwrap_or(false) {
+                manager.disable()
+            } else {
+                manager.enable()
+            };
+            if let Err(e) = result {
+                eprintln!("portkit: launch at login: {e}");
+            }
+            // The check mark follows the real state; re-read it rather than trusting the toggle.
+            if let Some(item) = autostart_item(app) {
+                let _ = item.set_checked(manager.is_enabled().unwrap_or(false));
+            }
+        }
+        MENU_SETTINGS => {
+            show(app, None);
+            let _ = app.emit(EVENT_NAVIGATE, serde_json::json!({ "view": "settings" }));
+        }
         MENU_QUIT => app.exit(0),
         _ => {}
     }
+}
+
+/// The "Launch at Login" check item, kept in managed state because Tauri's tray icon
+/// does not expose its menu for lookup.
+fn autostart_item(app: &AppHandle) -> Option<CheckMenuItem<tauri::Wry>> {
+    app.try_state::<CheckMenuItem<tauri::Wry>>()
+        .map(|item| item.inner().clone())
 }
 
 /// Update the count shown next to the icon. Safe to call from any thread.
@@ -116,12 +180,13 @@ pub fn show(app: &AppHandle, anchor: Option<Rect>) {
     };
     let shared = app.try_state::<std::sync::Arc<Shared>>();
     let anchor = anchor.or_else(|| shared.as_ref().and_then(|s| s.anchor()));
-    let pos = match anchor {
+    let placed = match anchor {
         Some(rect) => position_for(app, &window, &rect),
-        None => fallback_position(app, &window),
+        None => fallback_position(app, &window).map(|p| (p, None)),
     };
-    if let Some(pos) = pos {
+    if let Some((pos, arrow_x)) = placed {
         let _ = window.set_position(pos);
+        let _ = app.emit(EVENT_ANCHOR, AnchorPayload { arrow_x });
     }
     let _ = window.show();
     let _ = window.set_focus();
@@ -140,12 +205,13 @@ pub fn hide(app: &AppHandle) {
     }
 }
 
-/// Logical position that places the popover next to the icon on the icon's monitor.
+/// Logical position that places the popover next to the icon on the icon's monitor,
+/// plus the arrow offset inside the window (only when hanging below the icon).
 fn position_for(
     app: &AppHandle,
     window: &WebviewWindow,
     rect: &Rect,
-) -> Option<LogicalPosition<f64>> {
+) -> Option<(LogicalPosition<f64>, Option<f64>)> {
     let monitor = monitor_containing(app, rect)?;
     let scale = monitor.scale_factor();
 
@@ -170,7 +236,9 @@ fn position_for(
 
     let size = window.outer_size().ok()?.to_logical::<f64>(scale);
     let (x, y) = popover_origin(icon, (size.width, size.height), work);
-    Some(LogicalPosition::new(x, y))
+    let below = y > icon.y;
+    let arrow_x = below.then(|| (icon.x + icon.w / 2.0 - x).clamp(16.0, size.width - 16.0));
+    Some((LogicalPosition::new(x, y), arrow_x))
 }
 
 /// Top centre of the monitor under the cursor (or the primary one).

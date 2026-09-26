@@ -1,4 +1,9 @@
+import { useRef } from "react";
+import { Icon } from "./icons";
+import { IconButton, Kbd } from "./ui";
+
 interface Props {
+  name: string;
   count: number;
   query: string;
   onQuery: (q: string) => void;
@@ -13,11 +18,21 @@ interface Props {
 }
 
 export function Header(p: Props) {
+  const input = useRef<HTMLInputElement>(null);
+
   return (
-    <header className="flex flex-col gap-2 px-3 pt-3 pb-2">
+    <header className="flex flex-col gap-2 px-3 pt-3.5 pb-2">
       <div className="flex items-center gap-2">
-        <span className="text-sm font-semibold tracking-tight">PortKit</span>
-        <span className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
+        <span className="flex items-center gap-1.5">
+          <span className="text-accent" aria-hidden>
+            <Icon.Power />
+          </span>
+          <span className="text-[13px] font-semibold tracking-[-0.01em] text-ink">{p.name}</span>
+        </span>
+        <span
+          className="tnum rounded-badge bg-wash px-1.5 py-px font-mono text-[11px] font-medium text-ink-2"
+          title={`${p.count} listening`}
+        >
           {p.count}
         </span>
         <div className="flex-1" />
@@ -26,96 +41,39 @@ export function Header(p: Props) {
           active={p.showAll}
           onClick={p.onToggleShowAll}
         >
-          <EyeIcon off={!p.showAll} />
+          <Icon.Eye off={!p.showAll} />
         </IconButton>
-        <IconButton label="Rescan" onClick={p.onRescan}>
-          <RefreshIcon />
+        <IconButton label="Rescan now (⌘R)" onClick={p.onRescan}>
+          <Icon.Refresh />
         </IconButton>
-        <IconButton label={p.pinned ? "Unpin" : "Keep open"} active={p.pinned} onClick={p.onTogglePin}>
-          <PinIcon />
+        <IconButton label={p.pinned ? "Let it close on blur" : "Keep open"} active={p.pinned} onClick={p.onTogglePin}>
+          <Icon.Pin />
         </IconButton>
         <IconButton label="Settings (⌘,)" active={p.settingsOpen} onClick={p.onToggleSettings}>
-          <GearIcon />
+          <Icon.Gear />
         </IconButton>
       </div>
-      <input
-        type="search"
-        value={p.query}
-        onChange={(e) => p.onQuery(e.target.value)}
-        placeholder="Filter by port, project, branch, agent…"
-        autoFocus
-        spellCheck={false}
-        className="w-full rounded-md border border-black/10 bg-black/5 px-2.5 py-1.5 text-xs outline-none placeholder:text-slate-400 focus:border-sky-400 focus:bg-white dark:border-white/10 dark:bg-white/5 dark:focus:bg-slate-800"
-      />
+
+      <label className="group relative block">
+        <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-3 transition-colors group-focus-within:text-ink-2">
+          <Icon.Search />
+        </span>
+        <input
+          ref={input}
+          type="search"
+          value={p.query}
+          onChange={(e) => p.onQuery(e.target.value)}
+          placeholder="Filter, or type  kill 3000 · open 5173"
+          autoFocus
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
+          className="h-8 w-full rounded-control bg-field pr-9 pl-8 text-[12.5px] text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+        />
+        <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 opacity-70 transition-opacity group-focus-within:opacity-0">
+          <Kbd>⌘F</Kbd>
+        </span>
+      </label>
     </header>
-  );
-}
-
-interface IconButtonProps {
-  label: string;
-  active?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}
-
-export function IconButton({ label, active = false, onClick, children }: IconButtonProps) {
-  return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      aria-pressed={active}
-      onClick={onClick}
-      className={`grid h-7 w-7 place-items-center rounded-md transition-colors hover:bg-black/5 dark:hover:bg-white/10 ${
-        active ? "text-sky-600 dark:text-sky-400" : "text-slate-500 dark:text-slate-400"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-const stroke = {
-  fill: "none",
-  stroke: "currentColor",
-  strokeWidth: 1.8,
-  strokeLinecap: "round",
-  strokeLinejoin: "round",
-} as const;
-
-function EyeIcon({ off }: { off: boolean }) {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" {...stroke}>
-      <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
-      <circle cx="12" cy="12" r="3" />
-      {off && <path d="M4 4l16 16" />}
-    </svg>
-  );
-}
-
-function RefreshIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" {...stroke}>
-      <path d="M20 12a8 8 0 1 1-2.3-5.7" />
-      <path d="M20 4v5h-5" />
-    </svg>
-  );
-}
-
-function PinIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" {...stroke}>
-      <path d="M9 4h6l-1 6 3 3v2H7v-2l3-3-1-6Z" />
-      <path d="M12 15v6" />
-    </svg>
-  );
-}
-
-function GearIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" {...stroke}>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
-    </svg>
   );
 }

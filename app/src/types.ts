@@ -120,7 +120,19 @@ export interface RowDisplay {
   agent_alive: boolean | null;
   orphan: string | null;
   url: string | null;
+  lan_url: string | null;
+  safety: string;
   memory: string;
+}
+
+export interface Opener {
+  id: string;
+  name: string;
+  kind: "editor" | "terminal";
+}
+
+export interface NavigatePayload {
+  view: "list" | "settings";
 }
 
 export interface PortRow {
@@ -190,6 +202,11 @@ export interface Config {
   pins: string[];
   hidden: string[];
   app: AppSettings;
+}
+
+export interface AnchorPayload {
+  /** Arrow x in logical px from the window's left edge; null when not under an icon. */
+  arrow_x: number | null;
 }
 
 export interface ConfigPayload {

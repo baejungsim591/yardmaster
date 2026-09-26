@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::net::IpAddr;
 
 use portkit_core::{Config, PortEntry, Protocol, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,12 @@ pub struct RowDisplay {
     pub orphan: Option<String>,
     /// URL to open in the browser, when the port looks like an HTTP server.
     pub url: Option<String>,
+    /// Same URL on this machine's LAN address, only when the socket is bound to all
+    /// interfaces (so it is actually reachable) and a LAN address is known.
+    pub lan_url: Option<String>,
+    /// One plain sentence on whether stopping this is a good idea, e.g. "Dev server you
+    /// started 2 hours ago; safe to stop." Derived from category, owner, and age.
+    pub safety: String,
     /// `92 MB` style memory label.
     pub memory: String,
 }
@@ -114,15 +121,30 @@ impl Diff {
 
 /// Convert a snapshot into rows sorted with pinned ports first, then by port.
 #[must_use]
-pub fn rows(snapshot: &Snapshot, config: &Config) -> Vec<PortRow> {
-    let mut out: Vec<PortRow> = snapshot.entries.iter().map(|e| row(e, config)).collect();
+pub fn rows(snapshot: &Snapshot, config: &Config, lan_ip: Option<IpAddr>) -> Vec<PortRow> {
+    let mut out: Vec<PortRow> = snapshot
+        .entries
+        .iter()
+        .map(|e| row_with_lan(e, config, lan_ip, snapshot.taken_at_ms))
+        .collect();
     out.sort_by_key(|r| (!r.display.pinned, r.key.port, r.key.protocol, r.key.pid));
     out
 }
 
-/// Build one row.
+/// Build one row without LAN context (tests, callers without network info).
 #[must_use]
 pub fn row(entry: &PortEntry, config: &Config) -> PortRow {
+    row_with_lan(entry, config, None, 0)
+}
+
+/// Build one row.
+#[must_use]
+pub fn row_with_lan(
+    entry: &PortEntry,
+    config: &Config,
+    lan_ip: Option<IpAddr>,
+    now_ms: u64,
+) -> PortRow {
     let project = entry.project.as_ref();
     let git = project.and_then(|p| p.git.as_ref());
     let label = config.label(entry.protocol, entry.port).map(str::to_string);
@@ -143,6 +165,8 @@ pub fn row(entry: &PortEntry, config: &Config) -> PortRow {
         agent_alive: entry.agent.as_ref().and_then(|a| a.session_alive),
         orphan: entry.orphan.map(|o| o.label().to_string()),
         url: http_url(entry),
+        lan_url: lan_url(entry, lan_ip),
+        safety: safety(entry, now_ms),
         memory: human_bytes(entry.memory_bytes),
     };
     PortRow {
@@ -165,6 +189,79 @@ fn http_url(entry: &PortEntry) -> Option<String> {
         return None;
     }
     Some(format!("http://localhost:{}", entry.port))
+}
+
+/// LAN URL when the listener is reachable from other machines.
+fn lan_url(entry: &PortEntry, lan_ip: Option<IpAddr>) -> Option<String> {
+    if entry.scope != portkit_core::BindScope::Network || http_url(entry).is_none() {
+        return None;
+    }
+    lan_ip.map(|ip| match ip {
+        IpAddr::V4(v4) => format!("http://{v4}:{}", entry.port),
+        IpAddr::V6(v6) => format!("http://[{v6}]:{}", entry.port),
+    })
+}
+
+/// One sentence a person can act on. Kept deliberately plain.
+fn safety(entry: &PortEntry, now_ms: u64) -> String {
+    use portkit_core::Category;
+    let age = entry
+        .started_at
+        .filter(|_| now_ms > 0)
+        .map(|s| human_age(now_ms / 1000, s));
+    if !entry.same_user {
+        return "Runs as another user; this app cannot stop it.".into();
+    }
+    match entry.classification.category {
+        Category::Database => {
+            return "Database server. Protected: stopping it can lose unsaved data; use its own \
+                    tooling."
+                .into();
+        }
+        Category::Docker => {
+            return "Owned by Docker. Protected: stop the container instead of this process."
+                .into();
+        }
+        Category::Editor => {
+            return "Helper of your editor. Protected: closing the editor removes it.".into();
+        }
+        Category::System => return "Operating-system service. Protected.".into(),
+        Category::Dev | Category::Other => {}
+    }
+    let who = match entry.agent.as_ref() {
+        Some(a) if a.session_alive == Some(false) => {
+            format!("started by a {} session that has ended", a.agent.label())
+        }
+        Some(a) if a.session_alive == Some(true) => {
+            format!("started by a running {} session", a.agent.label())
+        }
+        Some(a) => format!("started from {}", a.agent.label()),
+        None => "started by you".into(),
+    };
+    let when = age.map(|a| format!(" {a}")).unwrap_or_default();
+    match entry.orphan {
+        Some(portkit_core::OrphanReason::CwdDeleted) => {
+            format!("Its folder no longer exists and it was {who}{when}. Safe to stop.")
+        }
+        Some(portkit_core::OrphanReason::AgentSessionEnded) => {
+            format!("Nobody is driving it: {who}{when}. Safe to stop.")
+        }
+        Some(portkit_core::OrphanReason::LauncherGone) => {
+            format!("Its launcher is gone; it was {who}{when}. Probably safe to stop.")
+        }
+        None => format!("Dev server {who}{when}. Stopping sends SIGTERM first."),
+    }
+}
+
+/// `2 hours ago` style age.
+fn human_age(now_s: u64, started_s: u64) -> String {
+    let s = now_s.saturating_sub(started_s);
+    match s {
+        0..=89 => "just now".into(),
+        90..=5399 => format!("{} minutes ago", (s + 30) / 60),
+        5400..=129_599 => format!("{} hours ago", (s + 1800) / 3600),
+        _ => format!("{} days ago", (s + 43_200) / 86_400),
+    }
 }
 
 /// Hash of the fields the list renders, rounded so noise does not count as a change.
@@ -334,6 +431,34 @@ mod tests {
     }
 
     #[test]
+    fn safety_sentences_cover_the_main_cases() {
+        let mut e = entry(3000, 1, 0);
+        e.started_at = Some(1_000);
+        let now_ms = (1_000 + 2 * 3600) * 1000;
+        assert_eq!(
+            safety(&e, now_ms),
+            "Dev server started by you 2 hours ago. Stopping sends SIGTERM first."
+        );
+        e.classification.category = Category::Database;
+        assert!(safety(&e, now_ms).starts_with("Database server."));
+        e.classification.category = Category::Dev;
+        e.orphan = Some(portkit_core::OrphanReason::CwdDeleted);
+        assert!(safety(&e, now_ms).ends_with("Safe to stop."));
+        e.same_user = false;
+        assert!(safety(&e, now_ms).contains("another user"));
+    }
+
+    #[test]
+    fn lan_url_only_for_network_scope() {
+        let mut e = entry(3000, 1, 0);
+        let ip = Some("192.168.1.20".parse().expect("ip"));
+        assert!(lan_url(&e, ip).is_none());
+        e.scope = BindScope::Network;
+        assert_eq!(lan_url(&e, ip).as_deref(), Some("http://192.168.1.20:3000"));
+        assert!(lan_url(&e, None).is_none());
+    }
+
+    #[test]
     fn memory_label() {
         assert_eq!(human_bytes(92_667_904), "88 MB");
         assert_eq!(human_bytes(2 << 30), "2.0 GB");
@@ -346,7 +471,10 @@ mod tests {
             entries: vec![entry(8080, 1, 0), entry(3000, 2, 0)],
             notes: Vec::new(),
         };
-        let ports: Vec<u16> = rows(&snap, &cfg()).iter().map(|r| r.key.port).collect();
+        let ports: Vec<u16> = rows(&snap, &cfg(), None)
+            .iter()
+            .map(|r| r.key.port)
+            .collect();
         assert_eq!(ports, vec![3000, 8080]);
     }
 
@@ -361,7 +489,7 @@ mod tests {
         config.toggle_pin(Protocol::Tcp, 8080);
         config.set_label(Protocol::Tcp, 8080, Some("API"));
         config.toggle_hidden(Protocol::Tcp, 3000);
-        let rows = rows(&snap, &config);
+        let rows = rows(&snap, &config, None);
         assert_eq!(rows[0].key.port, 8080);
         assert!(rows[0].display.pinned);
         assert_eq!(rows[0].display.title, "API");

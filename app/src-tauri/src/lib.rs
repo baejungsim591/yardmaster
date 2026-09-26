@@ -10,6 +10,7 @@ use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 pub mod commands;
+pub mod openers;
 pub mod poller;
 pub mod shortcut;
 pub mod tray;
@@ -34,6 +35,7 @@ pub fn run() {
             commands::get_snapshot,
             commands::rescan,
             commands::hide_window,
+            commands::quit_app,
             commands::set_pinned,
             commands::reveal_cwd,
             commands::stop_port,
@@ -44,6 +46,9 @@ pub fn run() {
             commands::update_settings,
             commands::autostart_enabled,
             commands::set_autostart,
+            commands::list_openers,
+            commands::open_in,
+            commands::stop_all_dev,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

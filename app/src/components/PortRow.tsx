@@ -1,14 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  copyText,
-  openInBrowser,
-  revealCwd,
-  setLabel,
-  stopPort,
-  toggleHidden,
-  togglePin,
-} from "../lib/ipc";
-import type { KillReport, PortRow, RefuseReason } from "../types";
+import { canStop, rowActions } from "../lib/actions";
+import { setLabel, stopPort, togglePin } from "../lib/ipc";
+import type { KillReport, Opener, PortRow, RefuseReason } from "../types";
+import type { MenuEntry } from "./ContextMenu";
+import { Icon, RuntimeTile } from "./icons";
+import { Badge, Button, Hairline, SectionLabel } from "./ui";
 
 interface Props {
   row: PortRow;
@@ -16,119 +12,155 @@ interface Props {
   header: string | null;
   selected: boolean;
   expanded: boolean;
+  openers: Opener[];
   onSelect: () => void;
   onToggle: () => void;
+  onContextMenu: (x: number, y: number) => void;
+  onFlash: (text: string) => void;
 }
 
 const categoryDot: Record<PortRow["entry"]["classification"]["category"], string> = {
-  dev: "bg-emerald-500",
-  database: "bg-violet-500",
-  docker: "bg-sky-500",
-  editor: "bg-slate-400",
-  system: "bg-slate-300 dark:bg-slate-600",
-  other: "bg-amber-500",
+  dev: "bg-live",
+  database: "bg-db",
+  docker: "bg-docker",
+  editor: "bg-ink-3",
+  system: "bg-ink-3/60",
+  other: "bg-accent",
 };
 
-export function PortRowItem({ row, header, selected, expanded, onSelect, onToggle }: Props) {
+/** `2h 14m` style age from a Unix-seconds start time. */
+export function formatUptime(startedAt: number | null, nowMs: number): string | null {
+  if (!startedAt) return null;
+  const s = Math.max(0, Math.floor(nowMs / 1000) - startedAt);
+  if (s < 60) return "just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d}d ${h % 24}h` : `${d}d`;
+}
+
+/** Badge text: `Claude Code` → `Claude`, `Gemini CLI` → `Gemini`; the meta line keeps the full name. */
+export function shortAgent(label: string): string {
+  return label.replace(/\s+(Code|CLI)$/i, "");
+}
+
+export function PortRowItem({
+  row,
+  header,
+  selected,
+  expanded,
+  openers,
+  onSelect,
+  onToggle,
+  onContextMenu,
+  onFlash,
+}: Props) {
   const { display: d, entry: e, key } = row;
-  const subtitle = [
+  const ghost = d.orphan !== null || d.user_hidden;
+  const parts = [
     e.process_name !== d.title ? e.process_name : null,
     d.framework,
     d.branch ? `⎇ ${d.branch}` : null,
     d.worktree ? `wt ${d.worktree}` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+    formatUptime(e.started_at, Date.now()),
+  ].filter(Boolean);
+  const meta = (parts.length > 0 ? parts : [`pid ${key.pid}`]).join("  ·  ");
 
   return (
-    <li data-row={`${key.pid}:${key.port}:${key.protocol}`} className="group">
-      {header && (
-        <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-          {header}
-        </div>
-      )}
+    <li data-row={`${key.pid}:${key.port}:${key.protocol}`} className="group/row">
+      {header && <SectionLabel>{header}</SectionLabel>}
       <div
-        className={`rounded-lg transition-colors ${
-          expanded
-            ? "bg-black/5 dark:bg-white/10"
-            : selected
-              ? "bg-sky-50 ring-1 ring-sky-300/60 dark:bg-sky-950/40 dark:ring-sky-700/60"
-              : "hover:bg-black/[.035] dark:hover:bg-white/[.06]"
-        } ${d.user_hidden ? "opacity-60" : ""}`}
+        className={`relative rounded-row transition-colors duration-150 ${
+          expanded ? "bg-wash-2" : selected ? "bg-accent/8" : "hover:bg-wash"
+        }`}
+        onContextMenu={(ev) => {
+          ev.preventDefault();
+          onSelect();
+          onContextMenu(ev.clientX, ev.clientY);
+        }}
       >
-      <button
-        type="button"
-        onClick={onToggle}
-        onMouseEnter={onSelect}
-        aria-expanded={expanded}
-        className="flex w-full items-center gap-2.5 px-2.5 py-2 text-left"
-      >
-        <span
-          className={`h-2 w-2 shrink-0 rounded-full ${categoryDot[e.classification.category]}`}
-          aria-hidden
-        />
-        <span className="w-[52px] shrink-0 font-mono text-sm font-semibold tabular-nums">
-          {key.port}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5">
-            <span className="truncate text-[13px] font-medium">{d.title}</span>
-            {d.agent && <AgentBadge label={d.agent} alive={d.agent_alive} />}
-            {e.scope === "network" && (
-              <span
-                title="Bound to all interfaces; reachable from the network"
-                className="rounded bg-amber-100 px-1 text-[10px] font-medium text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
-              >
-                LAN
-              </span>
-            )}
-          </span>
-          <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
-            {d.orphan ? (
-              <span className="text-amber-600 dark:text-amber-400">⚠ {d.orphan}</span>
-            ) : (
-              subtitle || `pid ${key.pid}`
-            )}
-          </span>
-        </span>
-        <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">{d.memory}</span>
-        <span
-          role="button"
-          tabIndex={-1}
-          title={d.pinned ? "Unpin" : "Pin to top"}
-          aria-label={d.pinned ? "Unpin" : "Pin to top"}
-          onClick={(ev) => {
-            ev.stopPropagation();
-            void togglePin(key);
-          }}
-          className={`shrink-0 text-sm leading-none transition-opacity ${
-            d.pinned
-              ? "text-amber-500"
-              : "text-slate-400 opacity-0 group-hover:opacity-100 hover:text-amber-500"
-          }`}
+        {(selected || expanded) && (
+          <span className="absolute top-2 bottom-2 left-0 w-0.5 rounded-full bg-accent" aria-hidden />
+        )}
+        <button
+          type="button"
+          onClick={onToggle}
+          onMouseEnter={onSelect}
+          aria-expanded={expanded}
+          className="flex w-full items-center gap-2.5 px-2.5 py-[7px] text-left"
         >
-          {d.pinned ? "★" : "☆"}
-        </span>
-      </button>
-      {expanded && <Detail row={row} />}
+          <RuntimeTile process={e.process_name} framework={d.framework} muted={ghost} />
+          <span
+            className={`tnum w-[50px] shrink-0 font-mono text-[15px] font-semibold tracking-[-0.02em] ${
+              ghost ? "text-ink-3" : "text-ink"
+            }`}
+          >
+            {key.port}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${categoryDot[e.classification.category]} ${
+                  ghost ? "opacity-40" : ""
+                }`}
+                aria-hidden
+              />
+              <span
+                className={`min-w-[38%] truncate text-[13px] font-medium tracking-[-0.01em] ${
+                  ghost ? "text-ink-2" : "text-ink"
+                }`}
+                title={d.title}
+              >
+                {d.title}
+              </span>
+              {d.agent && (
+                <Badge
+                  tone={d.agent_alive === false ? "ghost" : "neutral"}
+                  title={d.agent_alive === false ? `${d.agent} session has ended` : `Started by ${d.agent}`}
+                >
+                  {shortAgent(d.agent)}
+                </Badge>
+              )}
+              {e.scope === "network" && (
+                <Badge tone="accent" title="Bound to all interfaces; reachable from your network">
+                  LAN
+                </Badge>
+              )}
+            </span>
+            <span className="mt-0.5 block truncate text-[11.5px] text-ink-3">
+              {d.orphan ? (
+                <span className="inline-flex items-center gap-1 text-ink-2">
+                  <Icon.Moon />
+                  {d.orphan}
+                  {parts.length > 0 ? `  ·  ${meta}` : ""}
+                </span>
+              ) : (
+                meta
+              )}
+            </span>
+          </span>
+          <span className="tnum shrink-0 font-mono text-[11px] text-ink-3">{d.memory}</span>
+          <span
+            role="button"
+            tabIndex={-1}
+            title={d.pinned ? "Unpin" : "Pin to top"}
+            aria-label={d.pinned ? "Unpin" : "Pin to top"}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              void togglePin(key);
+            }}
+            className={`grid h-6 w-5 shrink-0 place-items-center transition-opacity duration-150 ${
+              d.pinned ? "text-accent" : "text-ink-3 opacity-0 group-hover/row:opacity-100 hover:text-accent"
+            }`}
+          >
+            <Icon.Star filled={d.pinned} />
+          </span>
+        </button>
+        {expanded && <Detail row={row} openers={openers} onFlash={onFlash} />}
       </div>
     </li>
-  );
-}
-
-function AgentBadge({ label, alive }: { label: string; alive: boolean | null }) {
-  const ended = alive === false;
-  return (
-    <span
-      title={ended ? `${label} session has ended` : `Started by ${label}`}
-      className={`shrink-0 rounded px-1 text-[10px] font-medium ${
-        ended
-          ? "bg-slate-200 text-slate-600 line-through dark:bg-slate-700 dark:text-slate-300"
-          : "bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-900/50 dark:text-fuchsia-300"
-      }`}
-    >
-      {label}
-    </span>
   );
 }
 
@@ -139,10 +171,9 @@ type StopState =
   | { phase: "done"; report: KillReport }
   | { phase: "failed"; message: string };
 
-function Detail({ row }: { row: PortRow }) {
+function Detail({ row, openers, onFlash }: { row: PortRow; openers: Opener[]; onFlash: (t: string) => void }) {
   const { display: d, entry: e, key } = row;
   const [stop, setStop] = useState<StopState>({ phase: "idle" });
-  const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(d.label ?? "");
   const labelInput = useRef<HTMLInputElement>(null);
@@ -158,12 +189,6 @@ function Detail({ row }: { row: PortRow }) {
     void setLabel(key, next === "" ? null : next);
   };
 
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1200);
-    return () => clearTimeout(t);
-  }, [copied]);
-
   const runStop = async (force: boolean) => {
     setStop({ phase: "working", force });
     try {
@@ -174,12 +199,28 @@ function Detail({ row }: { row: PortRow }) {
     }
   };
 
+  const menu = rowActions(row, openers, onFlash).filter((a): a is MenuEntry => a !== "separator");
+  const by = (id: string) => menu.find((a) => a.id === id);
+  const primary = [by("open"), by("copy-url"), by("copy-lan"), by("copy-port")].filter(
+    (a): a is MenuEntry => a !== undefined,
+  );
+  const folder = [by("reveal"), ...openers.map((o) => by(`open-${o.id}`))].filter(
+    (a): a is MenuEntry => a !== undefined,
+  );
+  const short: Record<string, string> = {
+    open: "Open",
+    "copy-url": "URL",
+    "copy-lan": "LAN URL",
+    "copy-port": "Port",
+    reveal: cfg_reveal_label(),
+  };
   const cmd = e.cmdline.join(" ");
 
   return (
-    <div className="flex flex-col gap-2 px-2.5 pb-2.5 text-[11px]">
-      <dl className="grid grid-cols-[64px_1fr] gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
-        <dt className="text-slate-400">label</dt>
+    <div className="rise px-2.5 pt-1 pb-2.5">
+      <Hairline />
+      <dl className="grid grid-cols-[64px_1fr] gap-x-3 gap-y-[5px] py-2 text-[11.5px]">
+        <Dt>label</Dt>
         <dd>
           {editing ? (
             <input
@@ -198,7 +239,7 @@ function Detail({ row }: { row: PortRow }) {
               }}
               placeholder={d.project ?? e.process_name}
               spellCheck={false}
-              className="w-full rounded border border-sky-400 bg-white px-1 py-0.5 text-[11px] outline-none dark:bg-slate-800"
+              className="h-6 w-full rounded-badge bg-field px-1.5 text-[11.5px] text-ink outline-none focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
             />
           ) : (
             <button
@@ -207,125 +248,165 @@ function Detail({ row }: { row: PortRow }) {
                 setDraft(d.label ?? "");
                 setEditing(true);
               }}
-              className="rounded px-1 -mx-1 text-left hover:bg-black/5 dark:hover:bg-white/10"
+              className="-mx-1 inline-flex items-center gap-1 rounded-badge px-1 text-left text-ink hover:bg-wash"
               title="Rename"
             >
-              {d.label ?? <span className="text-slate-400">add a label…</span>}
+              {d.label ?? <span className="text-ink-3">add a label</span>}
+              <span className="text-ink-3">
+                <Icon.Tag />
+              </span>
             </button>
           )}
         </dd>
-        <dt className="text-slate-400">process</dt>
-        <dd className="truncate font-mono">
+
+        <Dt>process</Dt>
+        <Dd mono>
           {e.process_name} · pid {key.pid}
           {e.parent_pid !== null ? ` · ppid ${e.parent_pid}` : ""}
-        </dd>
+          {e.cpu_percent > 0.5 ? ` · ${e.cpu_percent.toFixed(0)}% cpu` : ""}
+        </Dd>
         {cmd && (
           <>
-            <dt className="text-slate-400">command</dt>
-            <dd className="truncate font-mono" title={cmd}>
+            <Dt>command</Dt>
+            <Dd mono title={cmd}>
               {cmd}
-            </dd>
+            </Dd>
           </>
         )}
         {e.cwd && (
           <>
-            <dt className="text-slate-400">folder</dt>
-            <dd className={`truncate font-mono ${e.cwd_exists ? "" : "line-through"}`} title={e.cwd}>
+            <Dt>folder</Dt>
+            <Dd mono title={e.cwd} strike={!e.cwd_exists}>
               {e.cwd}
-            </dd>
+            </Dd>
           </>
         )}
-        <dt className="text-slate-400">bound to</dt>
-        <dd className="font-mono">
+        <Dt>bound to</Dt>
+        <Dd mono>
           {e.bind_addrs.join(", ")} · {key.protocol}
-        </dd>
+          {d.lan_url ? ` · ${d.lan_url.replace(/^https?:\/\//, "")}` : ""}
+        </Dd>
         {e.agent && (
           <>
-            <dt className="text-slate-400">agent</dt>
-            <dd>
+            <Dt>agent</Dt>
+            <Dd>
               {d.agent}
               {e.agent.session_id ? ` #${e.agent.session_id}` : ""}
-              {e.agent.session_alive === false ? " (session ended)" : ""}
-              {e.agent.confidence === "editor_terminal" ? " (editor terminal)" : ""}
-            </dd>
+              {e.agent.session_alive === false ? " · session ended" : ""}
+              {e.agent.confidence === "editor_terminal" ? " · editor terminal" : ""}
+            </Dd>
           </>
         )}
       </dl>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {d.url && (
-          <Action onClick={() => void openInBrowser(d.url ?? "")}>Open ↗</Action>
-        )}
-        <Action
-          onClick={() => {
-            void copyText(String(key.port)).then(() => setCopied(true));
-          }}
-        >
-          {copied ? "Copied" : "Copy port"}
-        </Action>
-        {e.cwd && e.cwd_exists && (
-          <Action onClick={() => void revealCwd(key)}>Reveal folder</Action>
-        )}
-        <Action onClick={() => void toggleHidden(key)}>{d.user_hidden ? "Unhide" : "Hide"}</Action>
-        <div className="flex-1" />
-        {stop.phase === "idle" && (
-          <StopControls state={stop} row={row} onConfirm={() => setStop({ phase: "confirm" })} onCancel={() => setStop({ phase: "idle" })} onRun={runStop} />
-        )}
+      <div className="flex flex-wrap items-center gap-1">
+        {primary.map((a, i) => (
+          <Button key={a.id} size="sm" icon={a.icon} onClick={a.onSelect} title={i === 0 ? a.label : `${a.label}${a.shortcut ? ` (${a.shortcut})` : ""}`}>
+            {short[a.id] ?? a.label}
+          </Button>
+        ))}
       </div>
+      {folder.length > 0 && (
+        <div className="mt-1 flex flex-wrap items-center gap-1">
+          <span className="small-caps pr-1 text-[12px] text-ink-3">folder</span>
+          {folder.map((a) => (
+            <Button key={a.id} size="sm" icon={a.icon} onClick={a.onSelect} title={a.label}>
+              {short[a.id] ?? a.label.replace(/^Open in /, "")}
+            </Button>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-2 flex items-center gap-3 border-t border-line pt-2">
+        <p className="flex-1 text-[11.5px] leading-snug text-ink-2 [text-wrap:pretty]">{d.safety}</p>
+        {stop.phase === "idle" &&
+          (canStop(row) ? (
+            <Button variant="danger" icon={<Icon.Stop />} onClick={() => setStop({ phase: "confirm" })}>
+              Stop
+            </Button>
+          ) : (
+            <span className="shrink-0 text-[11px] text-ink-3">protected</span>
+          ))}
+      </div>
+
       {stop.phase !== "idle" && (
-        <div className="flex flex-wrap items-center justify-end gap-1.5">
-          <StopControls state={stop} row={row} onConfirm={() => setStop({ phase: "confirm" })} onCancel={() => setStop({ phase: "idle" })} onRun={runStop} />
+        <div className="rise mt-2 flex flex-wrap items-center justify-end gap-1.5 rounded-control bg-wash px-2 py-1.5 text-[11.5px]">
+          <StopControls state={stop} row={row} onCancel={() => setStop({ phase: "idle" })} onRun={runStop} />
         </div>
       )}
     </div>
   );
 }
 
+/** Platform name for the file manager. */
+function cfg_reveal_label(): string {
+  const ua = navigator.userAgent;
+  if (/Mac/.test(ua)) return "Finder";
+  if (/Windows/.test(ua)) return "Explorer";
+  return "Files";
+}
+
+function Dt({ children }: { children: React.ReactNode }) {
+  return <dt className="small-caps pt-px text-[12px] text-ink-3">{children}</dt>;
+}
+
+function Dd({
+  children,
+  mono = false,
+  strike = false,
+  title,
+}: {
+  children: React.ReactNode;
+  mono?: boolean;
+  strike?: boolean;
+  title?: string;
+}) {
+  return (
+    <dd
+      title={title}
+      className={`truncate text-ink-2 ${mono ? "tnum font-mono text-[11px]" : ""} ${strike ? "line-through" : ""}`}
+    >
+      {children}
+    </dd>
+  );
+}
+
 function StopControls({
   state,
   row,
-  onConfirm,
   onCancel,
   onRun,
 }: {
   state: StopState;
   row: PortRow;
-  onConfirm: () => void;
   onCancel: () => void;
   onRun: (force: boolean) => void;
 }) {
-  const protectedRow = row.entry.classification.protected_by_default || !row.entry.same_user;
-
   switch (state.phase) {
     case "idle":
-      return protectedRow ? (
-        <span className="text-slate-400" title="Databases, Docker, editors and other users' processes are protected">
-          protected
-        </span>
-      ) : (
-        <Action danger onClick={onConfirm}>
-          Stop
-        </Action>
-      );
+      return null;
     case "confirm":
       return (
         <>
-          <span className="text-slate-500">Stop {row.entry.process_name}?</span>
-          <Action onClick={onCancel}>Cancel</Action>
-          <Action danger onClick={() => onRun(false)}>
+          <span className="mr-auto text-ink-2">
+            Stop <span className="font-medium text-ink">{row.entry.process_name}</span> on{" "}
+            <span className="tnum font-mono">{row.key.port}</span>? Sends SIGTERM and waits.
+          </span>
+          <Button onClick={onCancel}>Cancel</Button>
+          <Button variant="danger" icon={<Icon.Stop />} onClick={() => onRun(false)} autoFocus>
             Stop
-          </Action>
+          </Button>
         </>
       );
     case "working":
-      return <span className="text-slate-500">{state.force ? "Forcing…" : "Stopping…"}</span>;
+      return <span className="text-ink-2">{state.force ? "Forcing…" : "Stopping…"}</span>;
     case "done":
       return <Outcome report={state.report} onForce={() => onRun(true)} onDismiss={onCancel} />;
     case "failed":
       return (
         <>
-          <span className="text-red-600 dark:text-red-400">{state.message}</span>
-          <Action onClick={onCancel}>OK</Action>
+          <span className="mr-auto text-danger">{state.message}</span>
+          <Button onClick={onCancel}>OK</Button>
         </>
       );
   }
@@ -347,7 +428,8 @@ function Outcome({
     case "already_gone": {
       const verb = o.state === "forced" ? "Force-stopped" : o.state === "terminated" ? "Stopped" : "Already gone";
       return (
-        <span className="text-emerald-600 dark:text-emerald-400">
+        <span className="inline-flex items-center gap-1 text-live">
+          <Icon.Check />
           {verb} in {report.elapsed_ms} ms
           {report.supervisor_hint ? ` · ${report.supervisor_hint}` : ""}
         </span>
@@ -356,25 +438,25 @@ function Outcome({
     case "still_running":
       return (
         <>
-          <span className="text-amber-600 dark:text-amber-400">Still running after SIGTERM.</span>
-          <Action onClick={onDismiss}>Leave it</Action>
-          <Action danger onClick={onForce}>
+          <span className="mr-auto text-accent-ink">Still running after SIGTERM.</span>
+          <Button onClick={onDismiss}>Leave it</Button>
+          <Button variant="danger" icon={<Icon.Bolt />} onClick={onForce}>
             Force stop
-          </Action>
+          </Button>
         </>
       );
     case "refused":
       return (
         <>
-          <span className="text-amber-600 dark:text-amber-400">Refused: {describeRefusal(o.reason)}</span>
-          <Action onClick={onDismiss}>OK</Action>
+          <span className="mr-auto text-accent-ink">Refused: {describeRefusal(o.reason)}</span>
+          <Button onClick={onDismiss}>OK</Button>
         </>
       );
     case "permission_denied":
       return (
         <>
-          <span className="text-red-600 dark:text-red-400">Permission denied.</span>
-          <Action onClick={onDismiss}>OK</Action>
+          <span className="mr-auto text-danger">Permission denied.</span>
+          <Button onClick={onDismiss}>OK</Button>
         </>
       );
   }
@@ -385,7 +467,7 @@ function describeRefusal(r: RefuseReason): string {
     case "protected":
       return `protected process (${r.matched})`;
     case "own_process":
-      return "that is PortKit itself";
+      return "that is this app itself";
     case "system_pid":
       return "system process";
     case "other_user":
@@ -393,28 +475,4 @@ function describeRefusal(r: RefuseReason): string {
     case "identity_mismatch":
       return `pid now belongs to ${r.actual}`;
   }
-}
-
-function Action({
-  children,
-  onClick,
-  danger = false,
-}: {
-  children: React.ReactNode;
-  onClick: () => void;
-  danger?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
-        danger
-          ? "border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/50"
-          : "border-black/10 text-slate-700 hover:bg-black/5 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/10"
-      }`}
-    >
-      {children}
-    </button>
-  );
 }
