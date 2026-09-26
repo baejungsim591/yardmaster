@@ -1,17 +1,29 @@
 //! Menu-bar / system-tray icon and the popover window that hangs off it.
 //!
 //! Left click toggles the popover directly under (or, on bottom taskbars, above) the
-//! icon. Right click opens a small native menu. The icon title shows the number of
-//! listening ports so the count is visible without opening anything.
+//! icon. Right click opens a small native menu. The glyph is drawn at runtime
+//! (`glyph`) from the settings: ring or dot, an attention badge while a server is
+//! orphaned or LAN-exposed, and a short pulse when the count changes. The title next
+//! to it shows the number of listening ports so the count is visible without opening
+//! anything.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use portkit_core::{AppSettings, TrayCount, TrayIcon};
 use serde::Serialize;
-use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalPosition, Manager, Monitor, Rect, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, Rect, WebviewWindow,
+};
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::glyph::{self, Spec};
 use crate::poller::Shared;
+use crate::view::{self, PortRow};
 
 /// Id of the single tray icon.
 pub const TRAY_ID: &str = "main";
@@ -42,12 +54,27 @@ const GAP: f64 = 6.0;
 /// Minimum distance from the work-area edge, in logical pixels.
 const MARGIN: f64 = 8.0;
 
+/// What the glyph currently shows, so ticks without a change touch nothing, plus the
+/// pulse guard. Kept in managed state.
+#[derive(Debug, Default)]
+pub struct TrayState {
+    drawn: Mutex<Option<(TrayIcon, bool)>>,
+    last_count: Mutex<Option<usize>>,
+    pulsing: AtomicBool,
+}
+
+impl TrayState {
+    fn drawn(&self) -> Option<(TrayIcon, bool)> {
+        *self.drawn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Create the tray icon. Call once from `setup`.
 ///
 /// # Errors
 ///
 /// Returns the Tauri error when the icon or its menu cannot be created.
-pub fn build(app: &AppHandle) -> tauri::Result<()> {
+pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open PortKit", true, None::<&str>)?;
     let rescan = MenuItem::with_id(app, MENU_RESCAN, "Rescan Now", true, Some("CmdOrCtrl+R"))?;
     let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
@@ -60,7 +87,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     app.manage(autostart.clone());
-    let settings = MenuItem::with_id(app, MENU_SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?;
+    let settings_item =
+        MenuItem::with_id(app, MENU_SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit PortKit", true, Some("CmdOrCtrl+Q"))?;
     let menu = Menu::with_items(
         app,
@@ -69,15 +97,18 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             &rescan,
             &PredefinedMenuItem::separator(app)?,
             &autostart,
-            &settings,
+            &settings_item,
             &PredefinedMenuItem::separator(app)?,
             &quit,
         ],
     )?;
 
-    // 44x44 template glyph; macOS scales it to the 18pt menu-bar height itself.
-    let icon = Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?;
+    let state = TrayState::default();
+    *state.drawn.lock().unwrap_or_else(PoisonError::into_inner) = Some((settings.tray_icon, false));
+    app.manage(state);
 
+    // Drawn at runtime as a template image (alpha only); macOS tints it to the bar.
+    let icon = glyph::image(Spec::platform(settings.tray_icon, false));
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .icon_as_template(true)
@@ -143,19 +174,93 @@ fn autostart_item(app: &AppHandle) -> Option<CheckMenuItem<tauri::Wry>> {
         .map(|item| item.inner().clone())
 }
 
-/// Update the count shown next to the icon. Safe to call from any thread.
-pub fn set_count(app: &AppHandle, count: usize) {
+/// Update glyph, count, and tooltip from the latest rows. Safe to call from any thread;
+/// the icon and title changes are marshalled to the main thread by Tauri.
+pub fn refresh(app: &AppHandle, rows: &[PortRow], settings: &AppSettings) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let title = if count == 0 {
-        None
-    } else {
-        Some(count.to_string())
+    let listening = view::visible_count(rows);
+    let count = match settings.tray_count {
+        TrayCount::Off => None,
+        TrayCount::All => Some(listening),
+        TrayCount::Dev => Some(view::dev_count(rows)),
     };
-    let noun = if count == 1 { "port" } else { "ports" };
+    let title = count.filter(|c| *c > 0).map(|c| c.to_string());
+    let noun = if listening == 1 { "port" } else { "ports" };
     let _ = tray.set_title(title);
-    let _ = tray.set_tooltip(Some(format!("PortKit — {count} {noun} listening")));
+    let _ = tray.set_tooltip(Some(format!("PortKit — {listening} {noun} listening")));
+
+    let Some(state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    let want = (
+        settings.tray_icon,
+        settings.tray_attention && view::needs_attention(rows),
+    );
+    let redraw = {
+        let mut drawn = state.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = *drawn != Some(want);
+        *drawn = Some(want);
+        changed
+    };
+    if redraw {
+        let _ = tray.set_icon(Some(glyph::image(Spec::platform(want.0, want.1))));
+    }
+    let previous = state
+        .last_count
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(listening);
+    if settings.tray_pulse && previous.is_some_and(|p| p != listening) {
+        pulse(app.clone());
+    }
+}
+
+/// Fade the glyph out and back twice, about half a second in total. Skipped while a
+/// pulse is already running.
+fn pulse(app: AppHandle) {
+    const FRAMES: [f32; 6] = [0.3, 0.65, 1.0, 0.3, 0.65, 1.0];
+    const FRAME: Duration = Duration::from_millis(90);
+    let already = app
+        .try_state::<TrayState>()
+        .is_none_or(|state| state.pulsing.swap(true, Ordering::Relaxed));
+    if already {
+        return;
+    }
+    let handle = app.clone();
+    let spawned = thread::Builder::new()
+        .name("portkit-tray-pulse".into())
+        .spawn(move || {
+            if let (Some(tray), Some(state)) =
+                (app.tray_by_id(TRAY_ID), app.try_state::<TrayState>())
+            {
+                for alpha in FRAMES {
+                    // Re-read each frame so a redraw during the pulse is not undone.
+                    let (icon, attention) = state.drawn().unwrap_or((TrayIcon::Ring, false));
+                    let spec = Spec::platform(icon, attention).with_alpha(alpha);
+                    let _ = tray.set_icon(Some(glyph::image(spec)));
+                    thread::sleep(FRAME);
+                }
+                state.pulsing.store(false, Ordering::Relaxed);
+            }
+        });
+    if spawned.is_err() {
+        if let Some(state) = handle.try_state::<TrayState>() {
+            state.pulsing.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Resize the popover to the configured size and, if it is showing, re-anchor it.
+pub fn apply_size(app: &AppHandle, width: u16, height: u16) {
+    let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
+        return;
+    };
+    let _ = window.set_size(LogicalSize::new(f64::from(width), f64::from(height)));
+    if window.is_visible().unwrap_or(false) {
+        show(app, None);
+    }
 }
 
 /// Show the popover if hidden, hide it otherwise.

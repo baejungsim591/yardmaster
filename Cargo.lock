@@ -3050,6 +3050,8 @@ dependencies = [
 name = "portkit-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "percent-encoding",
  "portkit-core",
  "serde",
  "serde_json",
@@ -4048,7 +4050,6 @@ dependencies = [
  "gtk",
  "heck 0.5.0",
  "http",
- "image",
  "jni",
  "libc",
  "log",

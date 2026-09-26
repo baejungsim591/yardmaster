@@ -2,53 +2,132 @@
 @import "@fontsource-variable/geist-mono";
 
 /*
-  Design tokens. One accent (amber, "the port LED"), tinted neutrals, semantic hues
-  only for the small category dot and for danger. Light and dark share the same
-  names so components never branch on the scheme.
+  Design tokens. One accent (amber by default, "the port LED"), tinted neutrals,
+  semantic hues only for the small category dot and for danger. Light and dark share
+  the same names so components never branch on the scheme.
+
+  The app sets attributes on <html> from the settings (`useAppearance`):
+    data-theme   light | dark          resolved from "system" in JS, so one dark block
+    data-accent  amber | blue | …      picks --accent-h / --accent-c
+    data-text    small | medium | large  scales the type ramp
+    data-weight  light | regular | bold  weight of titles and port numbers
+  and the inline variable --panel-alpha for the surface opacity.
 */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+
+  --panel-alpha: 0.95;
+  --accent-h: 65;
+  --accent-c: 0.17;
+  --text-scale: 1;
+  --weight-title: 500;
+  --weight-port: 600;
 
   /* light */
-  --panel: oklch(97.5% 0.004 80 / 0.94);
-  --panel-line: oklch(0% 0 0 / 0.09);
+  --panel: oklch(97.5% 0.004 80 / var(--panel-alpha));
+  --panel-line: oklch(0% 0 0 / 0.1);
   --panel-shadow: 0 18px 50px -12px oklch(30% 0.02 70 / 0.35), 0 2px 8px oklch(30% 0.02 70 / 0.12);
-  --ink: oklch(22% 0.012 260);
-  --ink-2: oklch(48% 0.012 260);
-  --ink-3: oklch(62% 0.01 260);
-  --line: oklch(0% 0 0 / 0.08);
-  --wash: oklch(0% 0 0 / 0.04);
-  --wash-2: oklch(0% 0 0 / 0.07);
-  --field: oklch(0% 0 0 / 0.045);
-  --accent: oklch(68% 0.17 60);
-  --accent-ink: oklch(42% 0.13 58);
-  --danger: oklch(55% 0.2 25);
-  --live: oklch(60% 0.16 155);
-  --db: oklch(58% 0.15 300);
-  --docker: oklch(58% 0.14 240);
-  --tile: oklch(0% 0 0 / 0.06);
+  --ink: oklch(20% 0.012 260);
+  --ink-2: oklch(40% 0.012 260);
+  --ink-3: oklch(50% 0.012 260);
+  --line: oklch(0% 0 0 / 0.09);
+  --wash: oklch(0% 0 0 / 0.045);
+  --wash-2: oklch(0% 0 0 / 0.08);
+  --field: oklch(0% 0 0 / 0.05);
+  --accent: oklch(66% var(--accent-c) var(--accent-h));
+  --accent-ink: oklch(42% calc(var(--accent-c) * 0.85) var(--accent-h));
+  --danger: oklch(52% 0.2 25);
+  --live: oklch(58% 0.16 155);
+  --db: oklch(56% 0.15 300);
+  --docker: oklch(56% 0.14 240);
+  --tile: oklch(0% 0 0 / 0.065);
+  /* selected segment / stepper chip, sits above `wash` */
+  --raised: oklch(100% 0 0 / 0.92);
+  /* solid stand-ins for the menu bar in the Settings preview */
+  --bar: oklch(91% 0.004 80);
+  --bar-2: oklch(84% 0.006 80);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --panel: oklch(21% 0.012 260 / 0.92);
-    --panel-line: oklch(100% 0 0 / 0.09);
-    --panel-shadow: 0 24px 60px -12px oklch(5% 0.01 260 / 0.7), 0 2px 8px oklch(5% 0.01 260 / 0.5);
-    --ink: oklch(95% 0.008 260);
-    --ink-2: oklch(66% 0.01 260);
-    --ink-3: oklch(50% 0.01 260);
-    --line: oklch(100% 0 0 / 0.08);
-    --wash: oklch(100% 0 0 / 0.05);
-    --wash-2: oklch(100% 0 0 / 0.09);
-    --field: oklch(100% 0 0 / 0.06);
-    --accent: oklch(80% 0.15 72);
-    --accent-ink: oklch(88% 0.12 78);
-    --danger: oklch(70% 0.18 25);
-    --live: oklch(74% 0.16 155);
-    --db: oklch(74% 0.13 300);
-    --docker: oklch(74% 0.12 240);
-    --tile: oklch(100% 0 0 / 0.07);
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --panel: oklch(21% 0.012 260 / var(--panel-alpha));
+  --panel-line: oklch(100% 0 0 / 0.1);
+  --panel-shadow: 0 24px 60px -12px oklch(5% 0.01 260 / 0.7), 0 2px 8px oklch(5% 0.01 260 / 0.5);
+  --ink: oklch(96% 0.008 260);
+  --ink-2: oklch(78% 0.01 260);
+  --ink-3: oklch(66% 0.01 260);
+  --line: oklch(100% 0 0 / 0.09);
+  --wash: oklch(100% 0 0 / 0.055);
+  --wash-2: oklch(100% 0 0 / 0.1);
+  --field: oklch(100% 0 0 / 0.07);
+  --accent: oklch(80% calc(var(--accent-c) * 0.9) var(--accent-h));
+  --accent-ink: oklch(87% calc(var(--accent-c) * 0.7) var(--accent-h));
+  --danger: oklch(72% 0.18 25);
+  --live: oklch(76% 0.16 155);
+  --db: oklch(76% 0.13 300);
+  --docker: oklch(76% 0.12 240);
+  --tile: oklch(100% 0 0 / 0.08);
+  --raised: oklch(100% 0 0 / 0.16);
+  --bar: oklch(30% 0.012 260);
+  --bar-2: oklch(38% 0.012 260);
+}
+
+/* Accent presets: hue and chroma only; lightness stays per scheme. */
+:root[data-accent="blue"] {
+  --accent-h: 250;
+  --accent-c: 0.16;
+}
+:root[data-accent="green"] {
+  --accent-h: 150;
+  --accent-c: 0.15;
+}
+:root[data-accent="violet"] {
+  --accent-h: 300;
+  --accent-c: 0.16;
+}
+:root[data-accent="rose"] {
+  --accent-h: 10;
+  --accent-c: 0.17;
+}
+:root[data-accent="teal"] {
+  --accent-h: 195;
+  --accent-c: 0.13;
+}
+:root[data-accent="graphite"] {
+  --accent-h: 260;
+  --accent-c: 0;
+}
+
+:root[data-text="small"] {
+  --text-scale: 0.92;
+}
+:root[data-text="large"] {
+  --text-scale: 1.1;
+}
+
+:root[data-weight="light"] {
+  --weight-title: 400;
+  --weight-port: 500;
+}
+:root[data-weight="bold"] {
+  --weight-title: 600;
+  --weight-port: 700;
+}
+
+/* Type ramp and weights as Tailwind utilities (text-port, font-title, …). Not inline
+   so the generated CSS references the variables and the scale can change at runtime. */
+@theme {
+  --text-port: calc(15px * var(--text-scale));
+  --text-title: calc(13px * var(--text-scale));
+  --text-body: calc(12.5px * var(--text-scale));
+  --text-ui: calc(12px * var(--text-scale));
+  --text-meta: calc(12px * var(--text-scale));
+  --text-fine: calc(11.5px * var(--text-scale));
+  --text-badge: calc(11px * var(--text-scale));
+
+  --font-weight-title: var(--weight-title);
+  --font-weight-port: var(--weight-port);
 }
 
 @theme inline {
@@ -73,6 +152,9 @@
   --color-db: var(--db);
   --color-docker: var(--docker);
   --color-tile: var(--tile);
+  --color-raised: var(--raised);
+  --color-bar: var(--bar);
+  --color-bar-2: var(--bar-2);
 
   --radius-panel: 12px;
   --radius-row: 8px;
@@ -93,7 +175,7 @@ body,
 
 body {
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--text-title);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -158,6 +240,50 @@ input::-webkit-search-cancel-button {
   -webkit-appearance: none;
 }
 
+/* Range slider in the accent colour, with a small knob on a hairline track. */
+input[type="range"].slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  background: transparent;
+}
+input[type="range"].slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0 var(--slider-fill, 50%),
+    var(--wash-2) var(--slider-fill, 50%) 100%
+  );
+}
+input[type="range"].slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: white;
+  box-shadow:
+    0 0 0 1px oklch(0% 0 0 / 0.15),
+    0 1px 3px oklch(0% 0 0 / 0.3);
+  transition: transform 150ms var(--ease-out-quick);
+}
+input[type="range"].slider:active::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+
+/* Number input without the native spin buttons; the Stepper draws its own. */
+input.stepper::-webkit-inner-spin-button,
+input.stepper::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input.stepper {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
 @keyframes rise {
   from {
     opacity: 0;
@@ -184,9 +310,24 @@ input::-webkit-search-cancel-button {
   animation: shimmer 900ms ease-in-out infinite alternate;
 }
 
+/* Tray preview in Settings: the glyph fades out and back like the real pulse. */
+@keyframes tray-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+.tray-pulse {
+  animation: tray-pulse 600ms ease-in-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rise,
-  .shimmer {
+  .shimmer,
+  .tray-pulse {
     animation: none;
   }
   * {

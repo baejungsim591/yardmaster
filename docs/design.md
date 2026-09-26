@@ -18,30 +18,42 @@ Not: dashboards, gradients, mascots, badge rainbows.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `panel` | warm paper, 94 % over blur | cool graphite, 92 % over blur | popover surface |
-| `ink` / `ink-2` / `ink-3` | 22 % / 48 % / 62 % lightness | 95 % / 66 % / 50 % | text hierarchy |
-| `line`, `wash`, `wash-2`, `field`, `tile` | black at 4–9 % | white at 5–9 % | separators, hover, inputs, glyph tiles |
-| `accent` | amber `oklch(68% 0.17 60)` | amber `oklch(80% 0.15 72)` | selection wash, focus ring, pin, LAN badge, brand mark |
-| `accent-ink` | darker amber | lighter amber | amber text on washes |
+| `panel` | warm paper over blur | cool graphite over blur | popover surface; alpha = `--panel-alpha` (setting, 70–100 %, default 95) |
+| `ink` / `ink-2` / `ink-3` | 20 % / 40 % / 50 % lightness | 96 % / 78 % / 66 % | text hierarchy; `ink-3` on `panel` stays ≥ 4.5:1 |
+| `line`, `wash`, `wash-2`, `field`, `tile`, `raised` | black at 4.5–9 %, white 92 % | white at 5.5–10 %, white 16 % | separators, hover, inputs, glyph tiles, selected segment |
+| `accent` | `oklch(66% c h)` | `oklch(80% 0.9c h)` | selection wash, focus ring, pin, LAN badge, brand mark |
+| `accent-ink` | `oklch(42% …)` | `oklch(87% …)` | accent text on washes |
 | `danger` | red | red | Stop, refusals |
 | `live`, `db`, `docker` | green, violet, blue | same | the 6 px category dot only |
+| `bar`, `bar-2` | solid greys | solid greys | the menu-bar mock in Settings only |
 
-One accent. Amber reads as the link LED on a network port and doubles as "attention".
-Anything stale (orphan, user-hidden) is a *ghost*: lower-contrast text, a moon glyph,
-muted tile. Never a colour.
+One accent. Its hue and chroma come from `--accent-h` / `--accent-c`, chosen by
+`data-accent` on `<html>`: amber (default, the link LED on a network port, doubles as
+"attention"), blue, green, violet, rose, teal, graphite (chroma 0). Lightness stays per
+scheme so every preset keeps the same contrast. Anything stale (orphan, user-hidden) is
+a *ghost*: lower-contrast text, a moon glyph, muted tile. Never a colour.
+
+Scheme: `data-theme` is `light` or `dark`; the app resolves "system" with `matchMedia`
+so the stylesheet has one dark block. All four attributes and `--panel-alpha` are set by
+`hooks/useAppearance.ts` from `AppSettings`; nothing else touches `<html>`.
 
 Type: `--font-sans` is the system stack (SF Pro on macOS, Segoe UI Variable on
 Windows). `--font-mono` is Geist Mono (OFL 1.1, bundled via `@fontsource-variable`)
-for ports, pids, memory, paths, and keys, always with tabular figures (`.tnum`).
+for ports, pids, memory, paths, and keys, always with tabular figures (`.tnum`). Sizes
+are tokens (`text-port` … `text-badge`) multiplied by `--text-scale` (`data-text`:
+small 0.92, medium 1, large 1.1); title and port weights are `font-title` /
+`font-port` (`data-weight`: light 400/500, regular 500/600, bold 600/700). Components
+never use a literal pixel size.
 
-| Role | Size / weight | Notes |
-|---|---|---|
-| Port | 15 / 600 mono | tracking −0.02em |
-| Title | 13 / 500 | tracking −0.01em, truncates, keeps ≥38 % of the row |
-| Meta | 11.5 / 400 | `ink-3`; `runtime · framework · ⎇ branch · uptime` |
-| Section label, `dt` | 12 / 600 small-caps | tracking +0.06em, `ink-3` |
-| Detail values | 11.5 (mono 11) | |
-| Button | 12 / 500 (sm: 11.5) | |
+| Role | Token | Default | Notes |
+|---|---|---|---|
+| Port | `text-port` `font-port` mono | 15 / 600 | tracking −0.02em |
+| Title | `text-title` `font-title` | 13 / 500 | tracking −0.01em, truncates, keeps ≥38 % of the row |
+| Body (inputs, setting labels) | `text-body` | 12.5 | |
+| UI (buttons, `dt`, menu items, section labels) | `text-ui` | 12 | section labels small-caps, +0.06em |
+| Meta | `text-meta` | 12 | `ink-3`; `runtime · framework · ⎇ branch · uptime` |
+| Fine print, small buttons | `text-fine` | 11.5 | |
+| Badge, kbd | `text-badge` | 11 | |
 
 Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Motion:
 150 ms ease-out on hover and press (`scale 0.97`), 180 ms `rise` for revealed content,
@@ -59,25 +71,37 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   title · badges (agent, LAN) · meta · memory · pin star on hover. Selected = amber wash
   and a 2 px left bar. Right-click opens the context menu with the same actions as the
   detail panel (`lib/actions.tsx` is the single source).
-- **Detail**: hairline `dl`; inline label editor; two compact action lines (Open · URL ·
-  LAN URL · Port; folder → Finder/Explorer and every installed editor and terminal); a
-  plain-language safety sentence computed in Rust (`view::safety`) beside the Stop
-  button; Stop confirm → result → optional Force.
+- **Detail**: hairline `dl`; inline label editor; three compact action lines (Open · URL ·
+  LAN URL · Port; folder → Finder/Explorer and every installed editor and terminal, each
+  with its real app icon when the OS exposes one; explain → Copy prompt · Ask
+  ‹assistant› · Search); a plain-language safety sentence computed in Rust
+  (`view::safety`) beside the Stop button; Stop confirm → result → optional Force.
 - **Footer**: counts · live dot / "3 s ago" / transient flash · Stop all (⌘⇧K, with
   inline confirm) · Quit.
-- **Settings**: sections with small-caps titles, `Switch` (26×16, 10 px travel), `Kbd`
-  grid for shortcuts, config path.
+- **Settings**: four tabs in a `Segmented` control. *General*: shortcut, notifications,
+  list, launch at login, assistant and search engine for "what is this". *Appearance*:
+  theme, accent `Swatches`, opacity `Slider` (live preview while dragging, saved on
+  release), text size and weight, window width and height `Stepper`s with a reset.
+  *Menu bar*: a mock menu-bar strip that mirrors the real glyph, icon shape, what the
+  count means, pulse, attention dot. *Keys*: `Kbd` grid, filter commands, config path.
+  Every row is a `Field` (label + hint left, control right); `Switch` is 26×16 with a
+  10 px travel.
 - **States**: skeleton rows while the first scan runs; composed empty state; notices
   for errors and unsaved config.
 
 ## Icons
 
-Hand-drawn 16 px set, 1.5 px strokes, round joins (`icons.tsx`). Runtime glyphs come
-from `simple-icons` and are matched first by framework label, then by process name;
-unknown runtimes get a terminal prompt.
+Hand-drawn 16 px set, 1.5 px strokes, round joins (`icons.tsx`); the settings glyph is
+a real eight-tooth cog, not a sun. Runtime glyphs come from `simple-icons` and are
+matched first by framework label, then by process name; unknown runtimes get a terminal
+prompt. Opener icons (`OpenerIcon`) prefer the app's own icon read by Rust, then a
+`simple-icons` brand glyph, then the generic editor or terminal mark.
 
 ## Brand mark
 
 Amber power ring with a bone-white stem on graphite (`app/src-tauri/icons`, source
-SVG in `notes/`). The tray glyph is the same shape as a black template image so macOS
-tints it. Expect a redraw when the final name lands.
+SVG in `notes/`). The menu-bar glyph is not an asset: `glyph.rs` rasterises the same
+ring (or a dot) at 36 px with an alpha channel only, so macOS tints it as a template
+image, adds a badge with a moat when something needs attention, and fades it for the
+pulse. Windows and Linux get the same shape in amber. Expect a redraw when the final
+name lands.

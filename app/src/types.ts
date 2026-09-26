@@ -129,6 +129,8 @@ export interface Opener {
   id: string;
   name: string;
   kind: "editor" | "terminal";
+  /** The app's own icon as a data: URL, when the OS exposes one. */
+  icon: string | null;
 }
 
 export interface NavigatePayload {
@@ -189,12 +191,54 @@ export interface KillReport {
   elapsed_ms: number;
 }
 
+export type Theme = "system" | "light" | "dark";
+export type Accent = "amber" | "blue" | "green" | "violet" | "rose" | "teal" | "graphite";
+export type TextSize = "small" | "medium" | "large";
+export type TextWeight = "light" | "regular" | "bold";
+export type TrayIcon = "ring" | "dot";
+export type TrayCount = "off" | "all" | "dev";
+export type Assistant = "claude" | "chatgpt" | "perplexity";
+export type SearchEngine = "duckduckgo" | "google" | "kagi";
+
+/** Mirrors `portkit_core::AppSettings`; ranges are clamped on the Rust side too. */
 export interface AppSettings {
   shortcut: string | null;
   notify_new_ports: boolean;
   notify_orphans: boolean;
   show_hidden: boolean;
+  theme: Theme;
+  accent: Accent;
+  /** Percent, 70–100. */
+  panel_opacity: number;
+  text_size: TextSize;
+  text_weight: TextWeight;
+  /** Logical pixels, 340–560. */
+  window_width: number;
+  /** Logical pixels, 360–900. */
+  window_height: number;
+  tray_icon: TrayIcon;
+  tray_count: TrayCount;
+  tray_pulse: boolean;
+  tray_attention: boolean;
+  assistant: Assistant;
+  search_engine: SearchEngine;
 }
+
+export const WINDOW_WIDTH = { min: 340, max: 560, default: 400 } as const;
+export const WINDOW_HEIGHT = { min: 360, max: 900, default: 520 } as const;
+export const PANEL_OPACITY = { min: 70, max: 100, default: 95 } as const;
+
+export const ASSISTANT_NAMES: Record<Assistant, string> = {
+  claude: "Claude",
+  chatgpt: "ChatGPT",
+  perplexity: "Perplexity",
+};
+
+export const SEARCH_ENGINE_NAMES: Record<SearchEngine, string> = {
+  duckduckgo: "DuckDuckGo",
+  google: "Google",
+  kagi: "Kagi",
+};
 
 export interface Config {
   protected: string[];

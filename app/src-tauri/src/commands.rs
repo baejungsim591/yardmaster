@@ -17,7 +17,7 @@ use tauri_plugin_opener::OpenerExt;
 use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
 use crate::view::{self, RowKey, SnapshotPayload};
-use crate::{shortcut, tray};
+use crate::{explain, shortcut, tray};
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
 
@@ -145,7 +145,8 @@ pub fn toggle_hidden(app: AppHandle, shared: SharedState<'_>, key: RowKey) -> Re
 }
 
 /// Replace the app settings. The shortcut is registered first; if the OS rejects it the
-/// previous settings stay and the error is returned.
+/// previous settings stay and the error is returned. Sizes are clamped, the window is
+/// resized when they changed, and the tray is redrawn on the next tick.
 ///
 /// # Errors
 ///
@@ -156,6 +157,7 @@ pub fn update_settings(
     shared: SharedState<'_>,
     settings: AppSettings,
 ) -> Result<(), String> {
+    let settings = settings.clamped();
     let previous = shared.config().app;
     if settings.shortcut != previous.shortcut {
         if let Err(e) = shortcut::apply(&app, settings.shortcut.as_deref()) {
@@ -164,7 +166,60 @@ pub fn update_settings(
             return Err(e);
         }
     }
-    shared.update_config(&app, |c| c.app = settings)
+    if (settings.window_width, settings.window_height)
+        != (previous.window_width, previous.window_height)
+    {
+        tray::apply_size(&app, settings.window_width, settings.window_height);
+    }
+    let result = shared.update_config(&app, |c| c.app = settings.clone());
+    tray::refresh(&app, &shared.rows(), &settings);
+    result
+}
+
+/// Prompt describing a row, for the clipboard.
+///
+/// # Errors
+///
+/// Returns a message when the row is gone.
+#[tauri::command]
+pub fn explain_prompt(shared: SharedState<'_>, key: RowKey) -> Result<String, String> {
+    let row = shared
+        .find_row(key)
+        .ok_or("that process is no longer listed")?;
+    Ok(explain::prompt(&row, now_ms()))
+}
+
+/// Open the configured assistant with the prompt, or the configured search engine with
+/// a query about the row, in the default browser. `target` is `assistant` or `search`.
+///
+/// # Errors
+///
+/// Returns a message when the row is gone, the target is unknown, or the OS refuses.
+#[tauri::command]
+pub fn explain_open(
+    app: AppHandle,
+    shared: SharedState<'_>,
+    key: RowKey,
+    target: &str,
+) -> Result<(), String> {
+    let row = shared
+        .find_row(key)
+        .ok_or("that process is no longer listed")?;
+    let settings = shared.config().app;
+    let url = match target {
+        "assistant" => explain::assistant_url(settings.assistant, &explain::prompt(&row, now_ms())),
+        "search" => explain::search_url(settings.search_engine, &explain::query(&row)),
+        other => return Err(format!("unknown target '{other}'")),
+    };
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Whether the app is registered to start at login.

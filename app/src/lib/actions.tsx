@@ -1,7 +1,16 @@
-import { Icon } from "../components/icons";
+import { Icon, OpenerIcon } from "../components/icons";
 import type { MenuItem } from "../components/ContextMenu";
-import { copyText, openIn, openInBrowser, revealCwd, toggleHidden, togglePin } from "./ipc";
-import type { Opener, PortRow } from "../types";
+import {
+  copyText,
+  explainOpen,
+  explainPrompt,
+  openIn,
+  openInBrowser,
+  revealCwd,
+  toggleHidden,
+  togglePin,
+} from "./ipc";
+import { ASSISTANT_NAMES, SEARCH_ENGINE_NAMES, type AppSettings, type Opener, type PortRow } from "../types";
 
 /**
  * Every non-destructive action a row offers, in display order. Shared by the detail
@@ -11,6 +20,7 @@ import type { Opener, PortRow } from "../types";
 export function rowActions(
   row: PortRow,
   openers: Opener[],
+  settings: AppSettings,
   onFlash: (text: string) => void,
 ): MenuItem[] {
   const { display: d, entry: e, key } = row;
@@ -62,11 +72,36 @@ export function rowActions(
       items.push({
         id: `open-${o.id}`,
         label: `Open in ${o.name}`,
-        icon: o.kind === "editor" ? <Icon.Code /> : <Icon.Terminal />,
+        icon: <OpenerIcon {...o} />,
         onSelect: () => void openIn(key, o.id).catch((err: unknown) => onFlash(String(err))),
       });
     }
   }
+
+  // "What is this?": a prompt for the clipboard, the configured assistant, or a search.
+  items.push("separator");
+  items.push({
+    id: "explain-copy",
+    label: "Copy a prompt about this",
+    icon: <Icon.Sparkle />,
+    onSelect: () =>
+      void explainPrompt(key)
+        .then((text) => copyText(text))
+        .then(() => onFlash("Prompt copied"))
+        .catch((err: unknown) => onFlash(String(err))),
+  });
+  items.push({
+    id: "explain-ask",
+    label: `Ask ${ASSISTANT_NAMES[settings.assistant]}`,
+    icon: <Icon.Chat />,
+    onSelect: () => void explainOpen(key, "assistant").catch((err: unknown) => onFlash(String(err))),
+  });
+  items.push({
+    id: "explain-search",
+    label: `Search with ${SEARCH_ENGINE_NAMES[settings.search_engine]}`,
+    icon: <Icon.Search />,
+    onSelect: () => void explainOpen(key, "search").catch((err: unknown) => onFlash(String(err))),
+  });
 
   items.push("separator");
   items.push({

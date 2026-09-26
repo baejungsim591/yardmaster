@@ -254,7 +254,7 @@ fn safety(entry: &PortEntry, now_ms: u64) -> String {
 }
 
 /// `2 hours ago` style age.
-fn human_age(now_s: u64, started_s: u64) -> String {
+pub(crate) fn human_age(now_s: u64, started_s: u64) -> String {
     let s = now_s.saturating_sub(started_s);
     match s {
         0..=89 => "just now".into(),
@@ -326,6 +326,23 @@ pub fn is_shown(row: &PortRow) -> bool {
 #[must_use]
 pub fn visible_count(rows: &[PortRow]) -> usize {
     rows.iter().filter(|r| is_shown(r)).count()
+}
+
+/// Number of shown rows classified as dev servers.
+#[must_use]
+pub fn dev_count(rows: &[PortRow]) -> usize {
+    rows.iter()
+        .filter(|r| is_shown(r) && r.entry.classification.category == portkit_core::Category::Dev)
+        .count()
+}
+
+/// Whether any shown row deserves a glance: an orphan, or a web server reachable from
+/// the LAN.
+#[must_use]
+pub fn needs_attention(rows: &[PortRow]) -> bool {
+    rows.iter()
+        .filter(|r| is_shown(r))
+        .any(|r| r.entry.orphan.is_some() || r.display.lan_url.is_some())
 }
 
 #[allow(clippy::cast_precision_loss)] // display only
@@ -446,6 +463,28 @@ mod tests {
         assert!(safety(&e, now_ms).ends_with("Safe to stop."));
         e.same_user = false;
         assert!(safety(&e, now_ms).contains("another user"));
+    }
+
+    #[test]
+    fn dev_count_and_attention_follow_shown_rows() {
+        let config = Config::default();
+        let mut db = entry(5432, 1, 0);
+        db.classification.category = Category::Database;
+        let mut lan = entry(3000, 2, 0);
+        lan.scope = BindScope::Network;
+        let ip = Some("10.0.0.5".parse().expect("ip"));
+        let rows = vec![
+            row(&db, &config),
+            row_with_lan(&lan, &config, ip, 0),
+            row(&entry(8080, 3, 0), &config),
+        ];
+        assert_eq!(visible_count(&rows), 3);
+        assert_eq!(dev_count(&rows), 2);
+        assert!(needs_attention(&rows));
+        assert!(!needs_attention(&rows[..1]));
+        let mut orphan = entry(4000, 4, 0);
+        orphan.orphan = Some(portkit_core::OrphanReason::CwdDeleted);
+        assert!(needs_attention(&[row(&orphan, &config)]));
     }
 
     #[test]

@@ -7,6 +7,19 @@ export const defaultSettings: AppSettings = {
   notify_new_ports: true,
   notify_orphans: true,
   show_hidden: false,
+  theme: "system",
+  accent: "amber",
+  panel_opacity: 95,
+  text_size: "medium",
+  text_weight: "regular",
+  window_width: 400,
+  window_height: 520,
+  tray_icon: "ring",
+  tray_count: "all",
+  tray_pulse: true,
+  tray_attention: true,
+  assistant: "claude",
+  search_engine: "duckduckgo",
 };
 
 const empty: ConfigPayload = {

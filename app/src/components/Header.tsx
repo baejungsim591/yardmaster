@@ -27,10 +27,10 @@ export function Header(p: Props) {
           <span className="text-accent" aria-hidden>
             <Icon.Power />
           </span>
-          <span className="text-[13px] font-semibold tracking-[-0.01em] text-ink">{p.name}</span>
+          <span className="text-title font-semibold tracking-[-0.01em] text-ink">{p.name}</span>
         </span>
         <span
-          className="tnum rounded-badge bg-wash px-1.5 py-px font-mono text-[11px] font-medium text-ink-2"
+          className="tnum rounded-badge bg-wash px-1.5 py-px font-mono text-fine font-medium text-ink-2"
           title={`${p.count} listening`}
         >
           {p.count}
@@ -68,7 +68,7 @@ export function Header(p: Props) {
           spellCheck={false}
           autoCorrect="off"
           autoCapitalize="off"
-          className="h-8 w-full rounded-control bg-field pr-9 pl-8 text-[12.5px] text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+          className="h-8 w-full rounded-control bg-field pr-9 pl-8 text-body text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
         />
         <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 opacity-70 transition-opacity group-focus-within:opacity-0">
           <Kbd>⌘F</Kbd>

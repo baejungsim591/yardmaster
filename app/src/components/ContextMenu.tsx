@@ -78,13 +78,13 @@ export function ContextMenu({
               onClose();
               item.onSelect();
             }}
-            className={`flex h-7 w-full items-center gap-2 rounded-control px-2 text-left text-[12px] transition-colors disabled:opacity-40 ${
+            className={`flex h-7 w-full items-center gap-2 rounded-control px-2 text-left text-ui transition-colors disabled:opacity-40 ${
               item.danger ? "text-danger hover:bg-danger/10" : "text-ink hover:bg-accent/15"
             }`}
           >
             {item.icon && <span className="shrink-0 opacity-75">{item.icon}</span>}
             <span className="flex-1 truncate">{item.label}</span>
-            {item.shortcut && <span className="font-mono text-[10.5px] text-ink-3">{item.shortcut}</span>}
+            {item.shortcut && <span className="font-mono text-badge text-ink-3">{item.shortcut}</span>}
           </button>
         ),
       )}

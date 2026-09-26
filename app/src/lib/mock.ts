@@ -177,7 +177,25 @@ const config: Config = {
   labels: {},
   pins: [],
   hidden: [],
-  app: { shortcut: "Alt+Shift+P", notify_new_ports: true, notify_orphans: true, show_hidden: false },
+  app: {
+    shortcut: "Alt+Shift+P",
+    notify_new_ports: true,
+    notify_orphans: true,
+    show_hidden: false,
+    theme: "system",
+    accent: "amber",
+    panel_opacity: 95,
+    text_size: "medium",
+    text_weight: "regular",
+    window_width: 400,
+    window_height: 520,
+    tray_icon: "ring",
+    tray_count: "all",
+    tray_pulse: true,
+    tray_attention: true,
+    assistant: "claude",
+    search_engine: "duckduckgo",
+  },
 };
 let autostart = false;
 
@@ -301,14 +319,40 @@ export const mockBackend = {
     return Promise.resolve();
   },
   listOpeners() {
+    // A browser cannot read app bundles; a tiny inline PNG stands in for one real icon.
+    const png =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAOklEQVQ4T2NkwAT/GdDA//8MjOhijJgKRg0YNWBoGYAemOgBSQMDQ0MDA3pgYgkFUgwYNWDUgKFmAADdXhEgC9wJswAAAABJRU5ErkJggg==";
     return Promise.resolve([
-      { id: "cursor", name: "Cursor", kind: "editor" as const },
-      { id: "vscode", name: "VS Code", kind: "editor" as const },
-      { id: "ghostty", name: "Ghostty", kind: "terminal" as const },
+      { id: "cursor", name: "Cursor", kind: "editor" as const, icon: png },
+      { id: "vscode", name: "VS Code", kind: "editor" as const, icon: null },
+      { id: "ghostty", name: "Ghostty", kind: "terminal" as const, icon: null },
     ]);
   },
   openIn(key: RowKey, opener: string): Promise<void> {
     console.info("[mock] open", opener, key);
+    return Promise.resolve();
+  },
+  explainPrompt(key: RowKey): Promise<string> {
+    const t = rows.find((r) => r.key.pid === key.pid && r.key.port === key.port);
+    if (!t) return Promise.reject(new Error("that process is no longer listed"));
+    return Promise.resolve(
+      [
+        "I'm looking at a process listening on my machine. In a few sentences: what is it, is it normal to have it running on a developer machine, and how do I stop it cleanly if I don't need it?",
+        "",
+        `Port: ${t.key.port} (${t.key.protocol}), bound to ${t.entry.bind_addrs.join(", ")}`,
+        `Process: ${t.entry.process_name} (pid ${t.key.pid})`,
+        `Command: ${t.entry.cmdline.join(" ")}`,
+        t.entry.cwd ? `Folder: ${t.entry.cwd}` : "",
+        `Memory: ${t.display.memory}`,
+        "",
+        `The tool that listed it says: "${t.display.safety}"`,
+      ]
+        .filter((l, i, all) => l !== "" || all[i - 1] !== "")
+        .join("\n"),
+    );
+  },
+  explainOpen(key: RowKey, target: "assistant" | "search"): Promise<void> {
+    console.info("[mock] explain", target, key, config.app.assistant, config.app.search_engine);
     return Promise.resolve();
   },
   stopAllDev(force: boolean): Promise<KillReport[]> {

@@ -125,6 +125,16 @@ impl Shared {
             .map(|r| r.entry.clone())
     }
 
+    /// Full row for a key, if it is still in the latest snapshot.
+    pub fn find_row(&self, key: RowKey) -> Option<PortRow> {
+        self.rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|r| r.key == key)
+            .cloned()
+    }
+
     /// Ask the loop to scan on its next slice.
     pub fn request_scan(&self) {
         self.scan_now.store(true, Ordering::Relaxed);
@@ -284,7 +294,6 @@ fn run(app: &AppHandle, shared: &Shared) {
                 let next = view::rows(&snapshot, &config, lan_ip);
                 let prev = shared.rows();
                 let diff = view::diff(&prev, &next);
-                let count = view::visible_count(&next);
                 shared.replace(next, snapshot.taken_at_ms);
 
                 if shared.full_next.swap(false, Ordering::Relaxed) {
@@ -302,7 +311,7 @@ fn run(app: &AppHandle, shared: &Shared) {
                     }
                 }
                 first = false;
-                tray::set_count(app, count);
+                tray::refresh(app, &shared.rows(), &config.app);
             }
             Err(e) => {
                 emit(

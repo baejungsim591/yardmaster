@@ -1,0 +1,24 @@
+import { useLayoutEffect } from "react";
+import type { AppSettings } from "../types";
+
+/**
+ * Push the appearance settings onto `<html>` as data attributes and one inline
+ * variable; `styles.css` does the rest. "system" is resolved here with `matchMedia`
+ * so the stylesheet needs a single dark block instead of a media query and a class.
+ */
+export function useAppearance(s: AppSettings) {
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const applyTheme = () => {
+      root.dataset.theme = s.theme === "system" ? (media.matches ? "dark" : "light") : s.theme;
+    };
+    applyTheme();
+    media.addEventListener("change", applyTheme);
+    root.dataset.accent = s.accent;
+    root.dataset.text = s.text_size;
+    root.dataset.weight = s.text_weight;
+    root.style.setProperty("--panel-alpha", String(s.panel_opacity / 100));
+    return () => media.removeEventListener("change", applyTheme);
+  }, [s.theme, s.accent, s.text_size, s.text_weight, s.panel_opacity]);
+}

@@ -43,8 +43,25 @@ export const Icon = {
   ),
   Gear: () => (
     <Svg>
-      <circle cx="8" cy="8" r="2" />
-      <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1" />
+      <path d="M14.48 6.74 L14.48 9.26 L12.90 9.00 L12.17 10.76 L13.47 11.69 L11.69 13.47 L10.76 12.17 L9.00 12.90 L9.26 14.48 L6.74 14.48 L7.00 12.90 L5.24 12.17 L4.31 13.47 L2.53 11.69 L3.83 10.76 L3.10 9.00 L1.52 9.26 L1.52 6.74 L3.10 7.00 L3.83 5.24 L2.53 4.31 L4.31 2.53 L5.24 3.83 L7.00 3.10 L6.74 1.52 L9.26 1.52 L9.00 3.10 L10.76 3.83 L11.69 2.53 L13.47 4.31 L12.17 5.24 L12.90 7.00Z" />
+      <circle cx="8" cy="8" r="2.1" />
+    </Svg>
+  ),
+  Chat: () => (
+    <Svg>
+      <path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h8a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11h0A1.5 1.5 0 0 1 2.5 9.5v-5Z" />
+    </Svg>
+  ),
+  Sun: () => (
+    <Svg>
+      <circle cx="8" cy="8" r="2.6" />
+      <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M3.6 12.4l1-1M11.4 4.6l1-1" />
+    </Svg>
+  ),
+  Monitor: () => (
+    <Svg>
+      <rect x="2" y="3" width="12" height="8.5" rx="1.5" />
+      <path d="M6 14h4M8 11.5V14" />
     </Svg>
   ),
   Search: () => (
@@ -214,6 +231,40 @@ function findGlyph(process: string, framework: string | null): Glyph | null {
     if (re.test(process)) return glyph;
   }
   return null;
+}
+
+/* --- opener icons ------------------------------------------------------------- */
+
+/** simple-icons fallbacks for editors and terminals whose real icon could not be read. */
+const openerGlyphs: Record<string, Glyph> = {
+  cursor: si.siCursor,
+  windsurf: si.siWindsurf,
+  zed: si.siZedindustries,
+  sublime: si.siSublimetext,
+  ghostty: si.siGhostty,
+  iterm: si.siIterm2,
+  warp: si.siWarp,
+  alacritty: si.siAlacritty,
+  wezterm: si.siWezterm,
+  "x-terminal": si.siGnometerminal,
+};
+
+/** 16px icon for an "Open in …" target: the real app icon, else a brand glyph, else a
+ *  generic editor/terminal mark. */
+export function OpenerIcon({ id, name, kind, icon }: { id: string; name: string; kind: "editor" | "terminal"; icon: string | null }) {
+  if (icon) {
+    return <img src={icon} alt="" width={16} height={16} className="h-4 w-4 rounded-[3px]" draggable={false} />;
+  }
+  const glyph = openerGlyphs[id];
+  if (glyph) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+        <title>{name}</title>
+        <path d={glyph.path} />
+      </svg>
+    );
+  }
+  return kind === "editor" ? <Icon.Code /> : <Icon.Terminal />;
 }
 
 /** 24px tile with the runtime or framework mark; falls back to a terminal prompt. */

@@ -57,6 +57,10 @@ interface Backend {
   listOpeners(): Promise<Opener[]>;
   openIn(key: RowKey, opener: string): Promise<void>;
   stopAllDev(force: boolean): Promise<KillReport[]>;
+  /** Prompt describing the row, for the clipboard. */
+  explainPrompt(key: RowKey): Promise<string>;
+  /** Open the configured assistant or search engine in the browser. */
+  explainOpen(key: RowKey, target: "assistant" | "search"): Promise<void>;
   /** Subscribe to poller events. Resolves to a function that removes every listener. */
   subscribe(handlers: PortListeners): Promise<UnlistenFn>;
 }
@@ -81,6 +85,8 @@ const tauriBackend: Backend = {
   listOpeners: () => invoke<Opener[]>("list_openers"),
   openIn: (key, opener) => invoke("open_in", { key, opener }),
   stopAllDev: (force) => invoke<KillReport[]>("stop_all_dev", { force }),
+  explainPrompt: (key) => invoke<string>("explain_prompt", { key }),
+  explainOpen: (key, target) => invoke("explain_open", { key, target }),
   async subscribe(handlers) {
     const unlisteners = await Promise.all([
       listen<SnapshotPayload>(EVENTS.snapshot, (e) => handlers.onSnapshot(e.payload)),
@@ -121,5 +127,7 @@ export const {
   listOpeners,
   openIn,
   stopAllDev,
+  explainPrompt,
+  explainOpen,
   subscribe,
 } = backend;

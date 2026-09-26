@@ -33,7 +33,7 @@ document grows as modules land.
 | `redact` | Secret masking (`KEY=…`, `--flag=…`, URL credentials, bearer tokens) and control-character stripping. | done |
 | `free_port` | First free TCP port in a range, checked against the snapshot and a real bind. | done |
 | `error` | `Error` / `Result`. | done |
-| `config` | One JSON file in the OS config dir (`~/Library/Application Support/portkit/config.json`, `$XDG_CONFIG_HOME/portkit/`, `%APPDATA%\portkit\`; override with `PORTKIT_CONFIG_DIR`). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles, show-hidden). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `portkit config` prints it) and app. | done |
+| `config` | One JSON file in the OS config dir (`~/Library/Application Support/portkit/config.json`, `$XDG_CONFIG_HOME/portkit/`, `%APPDATA%\portkit\`; override with `PORTKIT_CONFIG_DIR`). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles, show-hidden, theme, accent, panel opacity, text size and weight, window size, tray icon/count/pulse/attention, assistant, search engine; enums serialise lowercase, numeric fields are clamped by `AppSettings::clamped` on load and update). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `portkit config` prints it) and app. | done |
 
 ### Data flow
 
@@ -189,15 +189,18 @@ the workspace (CI does this).
 |---|---|
 | `view` | `PortRow { key, display, entry }` sent to the WebView. `display` holds every label the UI shows (title, `Next.js 14`, branch, agent label, orphan text, URL, memory), all computed from core methods. Keyed diff `(pid, port, protocol)` gated by a stable signature (name, cwd, scope, bind addrs, memory in whole MB, project/branch/agent/orphan) so CPU jitter emits nothing. |
 | `poller` | One thread owns one `Discovery` for the app's lifetime. Cadence: 2 s visible, 10 s hidden, ×1.5 after 6 unchanged ticks, ×2 after 12, cap 30 s. Sleeps in 100 ms slices and wakes early on a rescan request or when the popover opens (which also forces a full `ports://snapshot`). Emits `ports://snapshot`, `ports://changed` (a `Diff`), `ports://error`, and `config://changed`. `Shared` also owns the `Config`: `update_config` mutates, saves, requests a full re-derive of rows, and emits; a save error is kept in the payload so the UI can show "config not saved". Notifications are decided here by the pure `notifications()`: new shown ports only while the popover is hidden (bursts above 3 collapse to one summary), orphan transitions once per row, both gated by `AppSettings`, first scan suppressed. |
-| `tray` | Template glyph, title = count, tooltip, right-click menu (Open, Rescan, Quit). Left click toggles the popover positioned under the icon on the icon's monitor (or above it for bottom taskbars), clamped to the work area. Pure `popover_origin` is unit-tested. |
-| `commands` | `get_snapshot`, `rescan`, `hide_window`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`. `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` registers the new shortcut before saving and restores the old one if the OS rejects it. |
+| `tray` | Runtime-drawn glyph (`glyph`), title = count, tooltip, right-click menu. `refresh(rows, settings)` runs after every scan: picks the count (`off` / all shown / dev only), redraws only when shape or attention state changed, and pulses (six alpha frames on a helper thread, guarded so pulses never overlap) when the listening count changes. `apply_size` resizes the popover and re-anchors it if visible. Left click toggles the popover positioned under the icon on the icon's monitor (or above it for bottom taskbars), clamped to the work area. Pure `popover_origin` is unit-tested. |
+| `glyph` | Dependency-free supersampled rasteriser for the tray icon: power ring or dot, optional attention badge with a transparent moat, alpha multiplier. Black (template) on macOS, brand amber elsewhere. Exists because a template image is tinted by alpha alone; the earlier opaque PNG showed as a white square. |
+| `explain` | "What is this?": a prompt describing a row (port, bind scope, process, redacted command, folder, project, age and agent, memory, the safety sentence), a short search query, and the URLs that open them in the configured assistant (Claude, ChatGPT, Perplexity) or search engine (DuckDuckGo, Google, Kagi). Only the user's click opens a URL. |
+| `app_icon` | Real icons for openers: macOS `Info.plist` → `.icns` → the PNG member nearest 32 px, Linux hicolor/pixmaps; returned as `data:` URLs. Windows falls back to a glyph in the UI. |
+| `commands` | `get_snapshot`, `rescan`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`. `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
 | `shortcut` | Global hotkey (default `Alt+Shift+P`, chosen to avoid editor command palettes) registered from Rust via `tauri-plugin-global-shortcut`; bare keys without a modifier are rejected. Toggles the popover at the last tray-click position, or top-centre of the monitor under the cursor before any click. |
-| `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. |
+| `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. Each opener carries its icon from `app_icon` when available. |
 | `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS; hide on blur unless pinned; close → hide. |
 
-Window: 400×520 logical, undecorated, transparent (`macOSPrivateApi` for the rounded
-popover), always on top, hidden from the Dock and taskbar, hidden until the tray is
-clicked. Capabilities: `core:default`, window hide/is-visible, clipboard write, and
+Window: 400×520 logical by default (user-set 340–560 × 360–900, applied at startup and
+on change), undecorated, transparent (`macOSPrivateApi` for the rounded popover),
+always on top, hidden from the Dock and taskbar, hidden until the tray is clicked. Capabilities: `core:default`, window hide/is-visible, clipboard write, and
 `opener:allow-open-url` restricted to `http(s)://localhost`, `127.0.0.1`, `[::1]`.
 Everything else (reveal folder, stop) is a Rust command, so the WebView never gets a
 broad permission.
@@ -218,15 +221,22 @@ socket is opened). Commands added with the redesign: `quit_app`, `list_openers`,
 `open_in`, `stop_all_dev` (shown, unprotected, same-user rows; graceful unless forced).
 Events: `window://anchor` (arrow x under the tray icon) and `window://navigate` (tray
 menu → Settings). The tray menu is Open · Rescan Now · Launch at Login (check item) ·
-Settings… · Quit. Visual language: `docs/design.md`. Keyboard: ↑/↓ select,
+Settings… · Quit. Appearance settings (theme, accent, opacity, text size and weight)
+never reach Rust logic: `hooks/useAppearance.ts` writes them onto `<html>` and the
+stylesheet does the rest. "What is this?" (context menu and detail panel) copies a
+prompt or opens the configured assistant or search engine through `explain_open`, so
+the WebView's opener capability stays limited to localhost URLs. Visual language:
+`docs/design.md`. Keyboard: ↑/↓ select,
 Enter expands, ⌘O opens, ⌘⇧C copies the port, ⌘P pins, ⌘, opens settings, Esc collapses,
 clears the filter, then hides.
 
 Dependencies (all Apache-2.0 OR MIT, Tauri working group): `tauri` (features
 `tray-icon`, `image-png`, `macos-private-api`), `tauri-build`, `tauri-plugin-opener`,
 `tauri-plugin-clipboard-manager`, `tauri-plugin-notification`,
-`tauri-plugin-global-shortcut`, `tauri-plugin-autostart`. All plugin calls happen on the
-Rust side, so the WebView capability set did not grow. Note: macOS shows notifications
+`tauri-plugin-global-shortcut`, `tauri-plugin-autostart`; plus `base64` (app icons as
+`data:` URLs) and `percent-encoding` (assistant and search URLs), both MIT OR Apache-2.0
+and already in the tree through Tauri. All plugin calls happen on the Rust side, so the
+WebView capability set did not grow. Note: macOS shows notifications
 only from a bundled `.app` with a bundle identifier; in `tauri dev` they are silently
 dropped.
 

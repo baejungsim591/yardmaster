@@ -6,8 +6,8 @@ export function EmptyState({ title, hint }: { title: string; hint: string }) {
       <span className="mb-1 grid h-10 w-10 place-items-center rounded-full bg-wash text-ink-3" aria-hidden>
         <Icon.Power />
       </span>
-      <p className="text-[13px] font-medium text-ink">{title}</p>
-      <p className="text-[11.5px] leading-snug text-ink-3 [text-wrap:balance]">{hint}</p>
+      <p className="text-title font-medium text-ink">{title}</p>
+      <p className="text-meta leading-snug text-ink-3 [text-wrap:balance]">{hint}</p>
     </div>
   );
 }

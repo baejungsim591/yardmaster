@@ -9,7 +9,10 @@ use std::sync::Arc;
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
+pub mod app_icon;
 pub mod commands;
+pub mod explain;
+pub mod glyph;
 pub mod openers;
 pub mod poller;
 pub mod shortcut;
@@ -49,14 +52,17 @@ pub fn run() {
             commands::list_openers,
             commands::open_in,
             commands::stop_all_dev,
+            commands::explain_prompt,
+            commands::explain_open,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            tray::build(app.handle())?;
-            let binding = shared.config().app.shortcut;
-            if let Err(e) = shortcut::apply(app.handle(), binding.as_deref()) {
+            let settings = shared.config().app;
+            tray::build(app.handle(), &settings)?;
+            tray::apply_size(app.handle(), settings.window_width, settings.window_height);
+            if let Err(e) = shortcut::apply(app.handle(), settings.shortcut.as_deref()) {
                 eprintln!("portkit: {e}");
             }
             poller::spawn(app.handle().clone(), Arc::clone(&shared));

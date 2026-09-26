@@ -6,6 +6,7 @@ import { Icon } from "./components/icons";
 import { PortRowItem } from "./components/PortRow";
 import { Settings } from "./components/Settings";
 import { Button, SkeletonRows } from "./components/ui";
+import { useAppearance } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
 import { canStop, rowActions } from "./lib/actions";
@@ -60,6 +61,8 @@ interface Menu {
 export function App() {
   const { rows, takenAtMs, error, ready, config: liveConfig, anchor, navigate, clearNavigate } = usePorts();
   const config = useConfig(liveConfig);
+  const settings = config.config.app;
+  useAppearance(settings);
   const [query, setQuery] = useState("");
   const [showAllOverride, setShowAllOverride] = useState<boolean | null>(null);
   const [pinned, setPinnedState] = useState(false);
@@ -72,7 +75,7 @@ export function App() {
   const [stopAll, setStopAll] = useState<"idle" | "confirm" | "working">("idle");
   const listRef = useRef<HTMLUListElement>(null);
 
-  const showAll = showAllOverride ?? config.config.app.show_hidden;
+  const showAll = showAllOverride ?? settings.show_hidden;
   const command = query.match(COMMAND);
 
   const visible = useMemo(() => {
@@ -314,6 +317,7 @@ export function App() {
                         selected={selected === id}
                         expanded={expanded === id}
                         openers={openers}
+                        settings={settings}
                         onSelect={() => setSelected(id)}
                         onToggle={() => {
                           setSelected(id);
@@ -328,7 +332,7 @@ export function App() {
               )}
             </main>
 
-            <footer className="flex h-8 items-center gap-2 border-t border-line px-3 text-[11px] text-ink-3">
+            <footer className="flex h-8 items-center gap-2 border-t border-line px-3 text-fine text-ink-3">
               {stopAll === "idle" ? (
                 <>
                   <span className="tnum">
@@ -378,7 +382,7 @@ export function App() {
           y={menu.y}
           onClose={() => setMenu(null)}
           items={[
-            ...rowActions(menu.row, openers, setFlash),
+            ...rowActions(menu.row, openers, settings, setFlash),
             "separator",
             {
               id: "stop",
@@ -404,7 +408,7 @@ function Notice({ tone, children }: { tone: "danger" | "warn" | "accent"; childr
     warn: "bg-accent/12 text-accent-ink",
     accent: "bg-accent/10 text-accent-ink",
   };
-  return <div className={`rise mx-3 mb-1 rounded-control px-2.5 py-1.5 text-[11.5px] ${tones[tone]}`}>{children}</div>;
+  return <div className={`rise mx-3 mb-1 rounded-control px-2.5 py-1.5 text-meta ${tones[tone]}`}>{children}</div>;
 }
 
 function UpdatedAgo({ at }: { at: number }) {

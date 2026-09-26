@@ -29,10 +29,136 @@ const FILE_NAME: &str = "config.json";
 /// editor command-palette binding (`Cmd/Ctrl+Shift+P`).
 pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+P";
 
+/// Colour scheme of the popover.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Follow the OS.
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+/// Accent colour preset. The app maps each to a hue; amber is the brand default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    /// Brand amber, the "port LED".
+    #[default]
+    Amber,
+    /// Blue.
+    Blue,
+    /// Green.
+    Green,
+    /// Violet.
+    Violet,
+    /// Rose.
+    Rose,
+    /// Teal.
+    Teal,
+    /// Neutral grey; no colour at all.
+    Graphite,
+}
+
+/// Type scale step for the popover.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSize {
+    /// About 8 % smaller.
+    Small,
+    /// Default.
+    #[default]
+    Medium,
+    /// About 10 % larger.
+    Large,
+}
+
+/// Weight of titles and port numbers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextWeight {
+    /// Titles regular, ports medium.
+    Light,
+    /// Titles medium, ports semibold.
+    #[default]
+    Regular,
+    /// Titles semibold, ports bold.
+    Bold,
+}
+
+/// Shape of the menu-bar / tray glyph.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayIcon {
+    /// The power-ring brand mark.
+    #[default]
+    Ring,
+    /// A plain dot.
+    Dot,
+}
+
+/// What the number next to the tray glyph counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayCount {
+    /// No number.
+    Off,
+    /// Every port shown in the list by default.
+    #[default]
+    All,
+    /// Dev servers only.
+    Dev,
+}
+
+/// Assistant opened by "Ask about this port".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Assistant {
+    /// claude.ai
+    #[default]
+    Claude,
+    /// chatgpt.com
+    #[serde(rename = "chatgpt")]
+    ChatGpt,
+    /// perplexity.ai
+    Perplexity,
+}
+
+/// Search engine opened by "Search the web".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchEngine {
+    /// duckduckgo.com
+    #[default]
+    #[serde(rename = "duckduckgo")]
+    DuckDuckGo,
+    /// google.com
+    Google,
+    /// kagi.com
+    Kagi,
+}
+
+/// Allowed popover width in logical pixels.
+pub const WINDOW_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 340..=560;
+/// Allowed popover height in logical pixels.
+pub const WINDOW_HEIGHT_RANGE: std::ops::RangeInclusive<u16> = 360..=900;
+/// Allowed panel opacity in percent.
+pub const PANEL_OPACITY_RANGE: std::ops::RangeInclusive<u8> = 70..=100;
+/// Default popover width.
+pub const DEFAULT_WINDOW_WIDTH: u16 = 400;
+/// Default popover height.
+pub const DEFAULT_WINDOW_HEIGHT: u16 = 520;
+/// Default panel opacity in percent.
+pub const DEFAULT_PANEL_OPACITY: u8 = 95;
+
 /// Tray-app preferences. Stored in the shared file so a future CLI `config` command can
-/// edit them too.
+/// edit them too. Unknown values in the file fall back to defaults field by field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools)] // a settings struct: each flag is a toggle in the UI
 pub struct AppSettings {
     /// Global shortcut that toggles the popover; `None` disables it.
     pub shortcut: Option<String>,
@@ -42,6 +168,32 @@ pub struct AppSettings {
     pub notify_orphans: bool,
     /// Show system and editor helper ports without toggling.
     pub show_hidden: bool,
+    /// Light, dark, or follow the OS.
+    pub theme: Theme,
+    /// Accent colour preset.
+    pub accent: Accent,
+    /// Popover surface opacity in percent, see [`PANEL_OPACITY_RANGE`].
+    pub panel_opacity: u8,
+    /// Type scale.
+    pub text_size: TextSize,
+    /// Weight of titles and port numbers.
+    pub text_weight: TextWeight,
+    /// Popover width in logical pixels, see [`WINDOW_WIDTH_RANGE`].
+    pub window_width: u16,
+    /// Popover height in logical pixels, see [`WINDOW_HEIGHT_RANGE`].
+    pub window_height: u16,
+    /// Shape of the tray glyph.
+    pub tray_icon: TrayIcon,
+    /// What the number next to the glyph counts.
+    pub tray_count: TrayCount,
+    /// Briefly pulse the glyph when the count changes.
+    pub tray_pulse: bool,
+    /// Mark the glyph with a dot while a server is orphaned or reachable from the LAN.
+    pub tray_attention: bool,
+    /// Assistant for "Ask about this port".
+    pub assistant: Assistant,
+    /// Search engine for "Search the web".
+    pub search_engine: SearchEngine,
 }
 
 impl Default for AppSettings {
@@ -51,7 +203,38 @@ impl Default for AppSettings {
             notify_new_ports: true,
             notify_orphans: true,
             show_hidden: false,
+            theme: Theme::System,
+            accent: Accent::Amber,
+            panel_opacity: DEFAULT_PANEL_OPACITY,
+            text_size: TextSize::Medium,
+            text_weight: TextWeight::Regular,
+            window_width: DEFAULT_WINDOW_WIDTH,
+            window_height: DEFAULT_WINDOW_HEIGHT,
+            tray_icon: TrayIcon::Ring,
+            tray_count: TrayCount::All,
+            tray_pulse: true,
+            tray_attention: true,
+            assistant: Assistant::Claude,
+            search_engine: SearchEngine::DuckDuckGo,
         }
+    }
+}
+
+impl AppSettings {
+    /// Pull numeric fields back into their allowed ranges. Applied on load and on every
+    /// update so a hand-edited file cannot produce a 10-pixel popover.
+    #[must_use]
+    pub fn clamped(mut self) -> Self {
+        self.window_width = self
+            .window_width
+            .clamp(*WINDOW_WIDTH_RANGE.start(), *WINDOW_WIDTH_RANGE.end());
+        self.window_height = self
+            .window_height
+            .clamp(*WINDOW_HEIGHT_RANGE.start(), *WINDOW_HEIGHT_RANGE.end());
+        self.panel_opacity = self
+            .panel_opacity
+            .clamp(*PANEL_OPACITY_RANGE.start(), *PANEL_OPACITY_RANGE.end());
+        self
     }
 }
 
@@ -140,6 +323,10 @@ impl Config {
     pub fn load_from(path: &Path) -> Result<Self> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(|c: Self| Self {
+                    app: c.app.clamped(),
+                    ..c
+                })
                 .map_err(|e| Error::Config(format!("{}: {e}", path.display()))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(Error::Config(format!("{}: {e}", path.display()))),
@@ -265,6 +452,42 @@ mod tests {
         let partial = Config::load_from(&path).expect("load partial");
         assert_eq!(partial.label(Protocol::Tcp, 80), Some("nginx"));
         assert!(partial.app.notify_new_ports);
+    }
+
+    #[test]
+    fn settings_enums_use_lowercase_names_and_unknown_keys_default() {
+        let json = r#"{"app":{"theme":"dark","accent":"teal","assistant":"chatgpt",
+            "search_engine":"duckduckgo","tray_count":"dev","window_width":9000,
+            "panel_opacity":10}}"#;
+        let cfg: Config = serde_json::from_str(json).expect("parse");
+        assert_eq!(cfg.app.theme, Theme::Dark);
+        assert_eq!(cfg.app.accent, Accent::Teal);
+        assert_eq!(cfg.app.assistant, Assistant::ChatGpt);
+        assert_eq!(cfg.app.search_engine, SearchEngine::DuckDuckGo);
+        assert_eq!(cfg.app.tray_count, TrayCount::Dev);
+        assert_eq!(cfg.app.text_size, TextSize::Medium);
+        let app = cfg.app.clamped();
+        assert_eq!(app.window_width, *WINDOW_WIDTH_RANGE.end());
+        assert_eq!(app.panel_opacity, *PANEL_OPACITY_RANGE.start());
+        assert_eq!(app.window_height, DEFAULT_WINDOW_HEIGHT);
+
+        let text = serde_json::to_string(&AppSettings::default()).expect("serialise");
+        assert!(text.contains(r#""theme":"system""#));
+        assert!(text.contains(r#""search_engine":"duckduckgo""#));
+    }
+
+    #[test]
+    fn loading_clamps_out_of_range_sizes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            br#"{"app":{"window_width":10,"window_height":5000}}"#,
+        )
+        .expect("write");
+        let cfg = Config::load_from(&path).expect("load");
+        assert_eq!(cfg.app.window_width, *WINDOW_WIDTH_RANGE.start());
+        assert_eq!(cfg.app.window_height, *WINDOW_HEIGHT_RANGE.end());
     }
 
     #[test]

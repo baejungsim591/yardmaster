@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { canStop, rowActions } from "../lib/actions";
 import { setLabel, stopPort, togglePin } from "../lib/ipc";
-import type { KillReport, Opener, PortRow, RefuseReason } from "../types";
+import type { AppSettings, KillReport, Opener, PortRow, RefuseReason } from "../types";
 import type { MenuEntry } from "./ContextMenu";
 import { Icon, RuntimeTile } from "./icons";
 import { Badge, Button, Hairline, SectionLabel } from "./ui";
@@ -13,6 +13,7 @@ interface Props {
   selected: boolean;
   expanded: boolean;
   openers: Opener[];
+  settings: AppSettings;
   onSelect: () => void;
   onToggle: () => void;
   onContextMenu: (x: number, y: number) => void;
@@ -52,6 +53,7 @@ export function PortRowItem({
   selected,
   expanded,
   openers,
+  settings,
   onSelect,
   onToggle,
   onContextMenu,
@@ -93,7 +95,7 @@ export function PortRowItem({
         >
           <RuntimeTile process={e.process_name} framework={d.framework} muted={ghost} />
           <span
-            className={`tnum w-[50px] shrink-0 font-mono text-[15px] font-semibold tracking-[-0.02em] ${
+            className={`tnum w-[50px] shrink-0 font-mono text-port font-port tracking-[-0.02em] ${
               ghost ? "text-ink-3" : "text-ink"
             }`}
           >
@@ -108,7 +110,7 @@ export function PortRowItem({
                 aria-hidden
               />
               <span
-                className={`min-w-[38%] truncate text-[13px] font-medium tracking-[-0.01em] ${
+                className={`min-w-[38%] truncate text-title font-title tracking-[-0.01em] ${
                   ghost ? "text-ink-2" : "text-ink"
                 }`}
                 title={d.title}
@@ -129,7 +131,7 @@ export function PortRowItem({
                 </Badge>
               )}
             </span>
-            <span className="mt-0.5 block truncate text-[11.5px] text-ink-3">
+            <span className="mt-0.5 block truncate text-meta text-ink-3">
               {d.orphan ? (
                 <span className="inline-flex items-center gap-1 text-ink-2">
                   <Icon.Moon />
@@ -141,7 +143,7 @@ export function PortRowItem({
               )}
             </span>
           </span>
-          <span className="tnum shrink-0 font-mono text-[11px] text-ink-3">{d.memory}</span>
+          <span className="tnum shrink-0 font-mono text-fine text-ink-3">{d.memory}</span>
           <span
             role="button"
             tabIndex={-1}
@@ -158,7 +160,7 @@ export function PortRowItem({
             <Icon.Star filled={d.pinned} />
           </span>
         </button>
-        {expanded && <Detail row={row} openers={openers} onFlash={onFlash} />}
+        {expanded && <Detail row={row} openers={openers} settings={settings} onFlash={onFlash} />}
       </div>
     </li>
   );
@@ -171,7 +173,17 @@ type StopState =
   | { phase: "done"; report: KillReport }
   | { phase: "failed"; message: string };
 
-function Detail({ row, openers, onFlash }: { row: PortRow; openers: Opener[]; onFlash: (t: string) => void }) {
+function Detail({
+  row,
+  openers,
+  settings,
+  onFlash,
+}: {
+  row: PortRow;
+  openers: Opener[];
+  settings: AppSettings;
+  onFlash: (t: string) => void;
+}) {
   const { display: d, entry: e, key } = row;
   const [stop, setStop] = useState<StopState>({ phase: "idle" });
   const [editing, setEditing] = useState(false);
@@ -199,12 +211,15 @@ function Detail({ row, openers, onFlash }: { row: PortRow; openers: Opener[]; on
     }
   };
 
-  const menu = rowActions(row, openers, onFlash).filter((a): a is MenuEntry => a !== "separator");
+  const menu = rowActions(row, openers, settings, onFlash).filter((a): a is MenuEntry => a !== "separator");
   const by = (id: string) => menu.find((a) => a.id === id);
   const primary = [by("open"), by("copy-url"), by("copy-lan"), by("copy-port")].filter(
     (a): a is MenuEntry => a !== undefined,
   );
   const folder = [by("reveal"), ...openers.map((o) => by(`open-${o.id}`))].filter(
+    (a): a is MenuEntry => a !== undefined,
+  );
+  const explain = [by("explain-copy"), by("explain-ask"), by("explain-search")].filter(
     (a): a is MenuEntry => a !== undefined,
   );
   const short: Record<string, string> = {
@@ -213,13 +228,15 @@ function Detail({ row, openers, onFlash }: { row: PortRow; openers: Opener[]; on
     "copy-lan": "LAN URL",
     "copy-port": "Port",
     reveal: cfg_reveal_label(),
+    "explain-copy": "Copy prompt",
+    "explain-search": "Search",
   };
   const cmd = e.cmdline.join(" ");
 
   return (
     <div className="rise px-2.5 pt-1 pb-2.5">
       <Hairline />
-      <dl className="grid grid-cols-[64px_1fr] gap-x-3 gap-y-[5px] py-2 text-[11.5px]">
+      <dl className="grid grid-cols-[64px_1fr] gap-x-3 gap-y-[5px] py-2 text-meta">
         <Dt>label</Dt>
         <dd>
           {editing ? (
@@ -239,7 +256,7 @@ function Detail({ row, openers, onFlash }: { row: PortRow; openers: Opener[]; on
               }}
               placeholder={d.project ?? e.process_name}
               spellCheck={false}
-              className="h-6 w-full rounded-badge bg-field px-1.5 text-[11.5px] text-ink outline-none focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+              className="h-6 w-full rounded-badge bg-field px-1.5 text-meta text-ink outline-none focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
             />
           ) : (
             <button
@@ -308,7 +325,7 @@ function Detail({ row, openers, onFlash }: { row: PortRow; openers: Opener[]; on
       </div>
       {folder.length > 0 && (
         <div className="mt-1 flex flex-wrap items-center gap-1">
-          <span className="small-caps pr-1 text-[12px] text-ink-3">folder</span>
+          <span className="small-caps pr-1 text-ui text-ink-3">folder</span>
           {folder.map((a) => (
             <Button key={a.id} size="sm" icon={a.icon} onClick={a.onSelect} title={a.label}>
               {short[a.id] ?? a.label.replace(/^Open in /, "")}
@@ -316,21 +333,29 @@ function Detail({ row, openers, onFlash }: { row: PortRow; openers: Opener[]; on
           ))}
         </div>
       )}
+      <div className="mt-1 flex flex-wrap items-center gap-1">
+        <span className="small-caps pr-1 text-ui text-ink-3">explain</span>
+        {explain.map((a) => (
+          <Button key={a.id} size="sm" icon={a.icon} onClick={a.onSelect} title={a.label}>
+            {short[a.id] ?? a.label}
+          </Button>
+        ))}
+      </div>
 
       <div className="mt-2 flex items-center gap-3 border-t border-line pt-2">
-        <p className="flex-1 text-[11.5px] leading-snug text-ink-2 [text-wrap:pretty]">{d.safety}</p>
+        <p className="flex-1 text-meta leading-snug text-ink-2 [text-wrap:pretty]">{d.safety}</p>
         {stop.phase === "idle" &&
           (canStop(row) ? (
             <Button variant="danger" icon={<Icon.Stop />} onClick={() => setStop({ phase: "confirm" })}>
               Stop
             </Button>
           ) : (
-            <span className="shrink-0 text-[11px] text-ink-3">protected</span>
+            <span className="shrink-0 text-fine text-ink-3">protected</span>
           ))}
       </div>
 
       {stop.phase !== "idle" && (
-        <div className="rise mt-2 flex flex-wrap items-center justify-end gap-1.5 rounded-control bg-wash px-2 py-1.5 text-[11.5px]">
+        <div className="rise mt-2 flex flex-wrap items-center justify-end gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
           <StopControls state={stop} row={row} onCancel={() => setStop({ phase: "idle" })} onRun={runStop} />
         </div>
       )}
@@ -347,7 +372,7 @@ function cfg_reveal_label(): string {
 }
 
 function Dt({ children }: { children: React.ReactNode }) {
-  return <dt className="small-caps pt-px text-[12px] text-ink-3">{children}</dt>;
+  return <dt className="small-caps pt-px text-ui text-ink-3">{children}</dt>;
 }
 
 function Dd({
@@ -364,7 +389,7 @@ function Dd({
   return (
     <dd
       title={title}
-      className={`truncate text-ink-2 ${mono ? "tnum font-mono text-[11px]" : ""} ${strike ? "line-through" : ""}`}
+      className={`truncate text-ink-2 ${mono ? "tnum font-mono text-fine" : ""} ${strike ? "line-through" : ""}`}
     >
       {children}
     </dd>

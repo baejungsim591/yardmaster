@@ -2,12 +2,15 @@
 //!
 //! Detection is a directory/`PATH` lookup, never a subprocess. Opening spawns one
 //! detached process with the working directory as its argument, which is the only
-//! way to hand a folder to another app on every OS.
+//! way to hand a folder to another app on every OS. Each opener carries its real app
+//! icon when the OS exposes one (`app_icon`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Serialize;
+
+use crate::app_icon;
 
 /// One installed app that can open a folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -18,6 +21,9 @@ pub struct Opener {
     pub name: String,
     /// `editor` or `terminal`.
     pub kind: OpenerKind,
+    /// The app's own icon as a `data:` URL, when readable (macOS bundles, Linux icon
+    /// themes). `None` on Windows and for apps without one; the UI shows a glyph.
+    pub icon: Option<String>,
 }
 
 /// What kind of app an opener is.
@@ -30,13 +36,15 @@ pub enum OpenerKind {
     Terminal,
 }
 
-/// Candidate definition: id, name, kind, macOS bundle names, PATH binaries.
+/// Candidate definition: id, name, kind, macOS bundle names, PATH binaries, and the
+/// icon names a Linux theme would use.
 struct Candidate {
     id: &'static str,
     name: &'static str,
     kind: OpenerKind,
     mac_apps: &'static [&'static str],
     binaries: &'static [&'static str],
+    linux_icons: &'static [&'static str],
 }
 
 const CANDIDATES: &[Candidate] = &[
@@ -46,6 +54,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Editor,
         mac_apps: &["Cursor"],
         binaries: &["cursor"],
+        linux_icons: &["cursor"],
     },
     Candidate {
         id: "vscode",
@@ -53,6 +62,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Editor,
         mac_apps: &["Visual Studio Code"],
         binaries: &["code"],
+        linux_icons: &["com.visualstudio.code", "visual-studio-code", "code"],
     },
     Candidate {
         id: "vscode-insiders",
@@ -60,6 +70,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Editor,
         mac_apps: &["Visual Studio Code - Insiders"],
         binaries: &["code-insiders"],
+        linux_icons: &["com.visualstudio.code.insiders", "code-insiders"],
     },
     Candidate {
         id: "windsurf",
@@ -67,6 +78,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Editor,
         mac_apps: &["Windsurf"],
         binaries: &["windsurf"],
+        linux_icons: &["windsurf"],
     },
     Candidate {
         id: "zed",
@@ -74,6 +86,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Editor,
         mac_apps: &["Zed"],
         binaries: &["zed"],
+        linux_icons: &["dev.zed.Zed", "zed"],
     },
     Candidate {
         id: "sublime",
@@ -81,6 +94,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Editor,
         mac_apps: &["Sublime Text"],
         binaries: &["subl"],
+        linux_icons: &["sublime-text", "sublime_text"],
     },
     Candidate {
         id: "ghostty",
@@ -88,6 +102,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Terminal,
         mac_apps: &["Ghostty"],
         binaries: &["ghostty"],
+        linux_icons: &["com.mitchellh.ghostty", "ghostty"],
     },
     Candidate {
         id: "iterm",
@@ -95,6 +110,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Terminal,
         mac_apps: &["iTerm"],
         binaries: &[],
+        linux_icons: &[],
     },
     Candidate {
         id: "warp",
@@ -102,6 +118,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Terminal,
         mac_apps: &["Warp"],
         binaries: &[],
+        linux_icons: &["dev.warp.Warp"],
     },
     Candidate {
         id: "kitty",
@@ -109,6 +126,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Terminal,
         mac_apps: &["kitty"],
         binaries: &["kitty"],
+        linux_icons: &["kitty"],
     },
     Candidate {
         id: "alacritty",
@@ -116,6 +134,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Terminal,
         mac_apps: &["Alacritty"],
         binaries: &["alacritty"],
+        linux_icons: &["Alacritty", "alacritty"],
     },
     Candidate {
         id: "wezterm",
@@ -123,6 +142,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Terminal,
         mac_apps: &["WezTerm"],
         binaries: &["wezterm"],
+        linux_icons: &["org.wezfurlong.wezterm", "wezterm"],
     },
     Candidate {
         id: "terminal",
@@ -130,6 +150,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Terminal,
         mac_apps: &["Utilities/Terminal"],
         binaries: &[],
+        linux_icons: &[],
     },
     Candidate {
         id: "windows-terminal",
@@ -137,6 +158,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Terminal,
         mac_apps: &[],
         binaries: &["wt"],
+        linux_icons: &[],
     },
     Candidate {
         id: "x-terminal",
@@ -144,6 +166,7 @@ const CANDIDATES: &[Candidate] = &[
         kind: OpenerKind::Terminal,
         mac_apps: &[],
         binaries: &["x-terminal-emulator", "gnome-terminal", "konsole"],
+        linux_icons: &["org.gnome.Terminal", "utilities-terminal"],
     },
 ];
 
@@ -158,8 +181,20 @@ pub fn available() -> Vec<Opener> {
             id: c.id.into(),
             name: c.name.into(),
             kind: c.kind,
+            icon: icon_for(c),
         })
         .collect()
+}
+
+/// The app's icon, read from the bundle (macOS) or icon theme (Linux).
+fn icon_for(c: &Candidate) -> Option<String> {
+    if cfg!(target_os = "macos") {
+        return mac_bundle(c).and_then(|b| app_icon::macos_bundle_icon(&b));
+    }
+    if cfg!(target_os = "linux") {
+        return app_icon::linux_theme_icon(c.linux_icons);
+    }
+    None
 }
 
 /// Open `dir` in the opener with `id`.
@@ -176,8 +211,8 @@ pub fn open(id: &str, dir: &Path) -> Result<(), String> {
         return Err(format!("{} is not a directory", dir.display()));
     }
     let path_dirs = path_dirs();
-    if let Some(app) = mac_app(candidate) {
-        return spawn(Command::new("open").arg("-a").arg(app).arg(dir));
+    if let Some(bundle) = mac_bundle(candidate) {
+        return spawn(Command::new("open").arg("-a").arg(bundle).arg(dir));
     }
     if let Some(bin) = candidate.binaries.iter().find(|b| on_path(b, &path_dirs)) {
         return spawn(&mut binary_command(candidate, bin, dir));
@@ -227,22 +262,25 @@ fn spawn(cmd: &mut Command) -> Result<(), String> {
 }
 
 fn is_installed(c: &Candidate, path_dirs: &[PathBuf]) -> bool {
-    mac_app(c).is_some() || c.binaries.iter().any(|b| on_path(b, path_dirs))
+    mac_bundle(c).is_some() || c.binaries.iter().any(|b| on_path(b, path_dirs))
 }
 
-/// On macOS, the first bundle name that exists in an Applications folder.
-fn mac_app(c: &Candidate) -> Option<&'static str> {
+/// On macOS, the first bundle of the candidate that exists in an Applications folder.
+fn mac_bundle(c: &Candidate) -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    c.mac_apps.iter().copied().find(|app| {
+    let mut roots = vec![
+        PathBuf::from("/Applications"),
+        PathBuf::from("/System/Applications"),
+    ];
+    if let Some(h) = home {
+        roots.push(h.join("Applications"));
+    }
+    c.mac_apps.iter().find_map(|app| {
         let bundle = format!("{app}.app");
-        Path::new("/Applications").join(&bundle).is_dir()
-            || Path::new("/System/Applications").join(&bundle).is_dir()
-            || home
-                .as_ref()
-                .is_some_and(|h| h.join("Applications").join(&bundle).is_dir())
+        roots.iter().map(|r| r.join(&bundle)).find(|p| p.is_dir())
     })
 }
 
