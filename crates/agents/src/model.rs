@@ -1,0 +1,262 @@
+//! Wire types shared by every vendor adapter.
+
+use std::path::PathBuf;
+
+use portkit_core::Agent;
+use serde::{Deserialize, Serialize};
+
+/// Token counts summed over a session, normalised across vendors.
+///
+/// `input` never includes cached input (Codex reports cached tokens inside
+/// `input_tokens`; the adapter subtracts them). `reasoning` is the part of `output`
+/// spent on thinking, not an extra amount on top of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenTotals {
+    /// Uncached input tokens.
+    pub input: u64,
+    /// Input tokens served from the prompt cache.
+    pub cache_read: u64,
+    /// Input tokens written to the prompt cache.
+    pub cache_write: u64,
+    /// Output tokens, reasoning included.
+    pub output: u64,
+    /// Of `output`, tokens spent on reasoning or thinking.
+    pub reasoning: u64,
+}
+
+impl TokenTotals {
+    /// Every token billed in some form: input, cache reads and writes, output.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.input
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
+            .saturating_add(self.output)
+    }
+
+    /// Add `other` field by field.
+    pub fn add(&mut self, other: &Self) {
+        self.input = self.input.saturating_add(other.input);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
+        self.output = self.output.saturating_add(other.output);
+        self.reasoning = self.reasoning.saturating_add(other.reasoning);
+    }
+
+    /// Field-by-field maximum. Used when a vendor repeats the usage of one message on
+    /// several lines and later lines may carry larger (streamed) counts.
+    #[must_use]
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            input: self.input.max(other.input),
+            cache_read: self.cache_read.max(other.cache_read),
+            cache_write: self.cache_write.max(other.cache_write),
+            output: self.output.max(other.output),
+            reasoning: self.reasoning.max(other.reasoning),
+        }
+    }
+}
+
+/// One conversation with an agent, including the subagents it spawned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    /// Which agent wrote it.
+    pub agent: Agent,
+    /// The vendor's session id (a UUID for both Claude Code and Codex).
+    pub id: String,
+    /// User-set title, else the vendor's generated title.
+    pub title: Option<String>,
+    /// Working directory the session ran in (the latest one if it moved).
+    pub cwd: Option<PathBuf>,
+    /// Git branch recorded by the agent (the latest one).
+    pub git_branch: Option<String>,
+    /// Agent version that last wrote the transcript.
+    pub agent_version: Option<String>,
+    /// Models that answered, sorted, without vendor placeholders.
+    pub models: Vec<String>,
+    /// First timestamp in the transcript, RFC 3339 as written by the vendor.
+    pub started_at: Option<String>,
+    /// Latest timestamp in the transcript, RFC 3339 as written by the vendor.
+    pub last_activity_at: Option<String>,
+    /// Transcript modification time, milliseconds since the Unix epoch.
+    pub modified_ms: Option<u64>,
+    /// Prompts the user sent (Claude Code) or turns started (Codex).
+    pub turns: u32,
+    /// Tokens consumed by the session and its subagents.
+    pub tokens: TokenTotals,
+    /// Subagent transcripts folded into this session.
+    pub subagents: u32,
+    /// True for a standalone subagent transcript whose parent is unknown.
+    pub subagent: bool,
+    /// Moved to the vendor's archive (Codex `archived_sessions`).
+    pub archived: bool,
+    /// Every file or directory on disk that belongs to this session, transcript first.
+    pub paths: Vec<PathBuf>,
+    /// Total size of [`Session::paths`] in bytes.
+    pub bytes: u64,
+    /// Lines that could not be parsed (usually a line still being written).
+    pub skipped_lines: u32,
+}
+
+impl Session {
+    /// An empty session for `agent` stored at `transcript`.
+    #[must_use]
+    pub fn new(agent: Agent, id: String, transcript: PathBuf) -> Self {
+        Self {
+            agent,
+            id,
+            title: None,
+            cwd: None,
+            git_branch: None,
+            agent_version: None,
+            models: Vec::new(),
+            started_at: None,
+            last_activity_at: None,
+            modified_ms: None,
+            turns: 0,
+            tokens: TokenTotals::default(),
+            subagents: 0,
+            subagent: false,
+            archived: false,
+            paths: vec![transcript],
+            bytes: 0,
+            skipped_lines: 0,
+        }
+    }
+
+    /// The transcript file (always the first entry of [`Session::paths`]).
+    #[must_use]
+    pub fn transcript(&self) -> Option<&PathBuf> {
+        self.paths.first()
+    }
+
+    /// Record a timestamp: the first one seen starts the session, the greatest one is
+    /// the last activity. RFC 3339 strings in UTC compare correctly as text.
+    pub fn saw_timestamp(&mut self, ts: &str) {
+        if ts.is_empty() {
+            return;
+        }
+        if self.started_at.is_none() {
+            self.started_at = Some(ts.to_owned());
+        }
+        if self
+            .last_activity_at
+            .as_deref()
+            .is_none_or(|last| ts > last)
+        {
+            self.last_activity_at = Some(ts.to_owned());
+        }
+    }
+
+    /// Fold a subagent's transcript into this session.
+    pub fn absorb(&mut self, child: Session) {
+        self.subagents = self.subagents.saturating_add(1 + child.subagents);
+        self.tokens.add(&child.tokens);
+        self.bytes = self.bytes.saturating_add(child.bytes);
+        self.skipped_lines = self.skipped_lines.saturating_add(child.skipped_lines);
+        self.paths.extend(child.paths);
+        for model in child.models {
+            if !self.models.contains(&model) {
+                self.models.push(model);
+            }
+        }
+        self.models.sort();
+        if child.last_activity_at > self.last_activity_at {
+            self.last_activity_at = child.last_activity_at;
+        }
+        if child.modified_ms > self.modified_ms {
+            self.modified_ms = child.modified_ms;
+        }
+    }
+}
+
+/// The result of scanning one or more vendors.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scan {
+    /// Sessions found, newest first.
+    pub sessions: Vec<Session>,
+    /// Problems worth telling the user about (unreadable files, skipped lines).
+    pub notes: Vec<String>,
+}
+
+impl Scan {
+    /// Append another scan's sessions and notes.
+    pub fn extend(&mut self, other: Scan) {
+        self.sessions.extend(other.sessions);
+        self.notes.extend(other.notes);
+    }
+
+    /// Sort by modification time, newest first; ties broken by id for stable output.
+    pub fn sort_newest_first(&mut self) {
+        self.sessions.sort_by(|a, b| {
+            b.modified_ms
+                .cmp(&a.modified_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
+    /// Total bytes on disk across all sessions.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.sessions
+            .iter()
+            .fold(0u64, |acc, s| acc.saturating_add(s.bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_track_first_and_latest() {
+        let mut s = Session::new(Agent::Codex, "a".into(), PathBuf::from("x"));
+        s.saw_timestamp("2026-01-02T00:00:00.000Z");
+        s.saw_timestamp("2026-01-01T00:00:00.000Z");
+        s.saw_timestamp("2026-01-03T00:00:00.000Z");
+        s.saw_timestamp("");
+        assert_eq!(s.started_at.as_deref(), Some("2026-01-02T00:00:00.000Z"));
+        assert_eq!(
+            s.last_activity_at.as_deref(),
+            Some("2026-01-03T00:00:00.000Z")
+        );
+    }
+
+    #[test]
+    fn absorb_folds_child_into_parent() {
+        let mut parent = Session::new(Agent::Codex, "p".into(), PathBuf::from("p"));
+        parent.bytes = 10;
+        parent.models = vec!["b".into()];
+        parent.tokens.input = 5;
+        let mut child = Session::new(Agent::Codex, "c".into(), PathBuf::from("c"));
+        child.bytes = 3;
+        child.models = vec!["a".into(), "b".into()];
+        child.tokens.input = 2;
+        child.modified_ms = Some(9);
+        parent.absorb(child);
+        assert_eq!(parent.bytes, 13);
+        assert_eq!(parent.subagents, 1);
+        assert_eq!(parent.models, vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(parent.tokens.input, 7);
+        assert_eq!(parent.paths.len(), 2);
+        assert_eq!(parent.modified_ms, Some(9));
+    }
+
+    #[test]
+    fn token_total_and_max() {
+        let a = TokenTotals {
+            input: 1,
+            cache_read: 2,
+            cache_write: 3,
+            output: 4,
+            reasoning: 1,
+        };
+        assert_eq!(a.total(), 10);
+        let b = TokenTotals {
+            output: 9,
+            ..TokenTotals::default()
+        };
+        assert_eq!(a.max(b).output, 9);
+        assert_eq!(a.max(b).input, 1);
+    }
+}

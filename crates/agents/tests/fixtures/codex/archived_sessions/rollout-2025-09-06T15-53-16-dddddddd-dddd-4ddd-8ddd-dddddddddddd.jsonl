@@ -1,0 +1,6 @@
+{"id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","timestamp":"2025-09-06T12:53:16.000Z","instructions":null,"git":{"commit_hash":"def","branch":"legacy-branch","repository_url":null}}
+{"record_type":"state"}
+{"type":"message","id":null,"role":"user","content":[{"type":"input_text","text":"fix the build"}]}
+{"type":"reasoning","id":"rs_1","summary":[],"content":null}
+{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"ok"}]}
+{"type":"message","id":null,"role":"user","content":[{"type":"input_text","text":"thanks"}]}

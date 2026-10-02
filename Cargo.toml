@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/mcp", "app/src-tauri"]
+members = ["crates/core", "crates/agents", "crates/cli", "crates/mcp", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 portkit-core = { path = "crates/core" }
+portkit-agents = { path = "crates/agents" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

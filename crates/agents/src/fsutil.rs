@@ -1,0 +1,86 @@
+//! Small filesystem helpers. Symlinks are never followed: a vendor directory may link
+//! into shared locations (skills, plugins) whose size does not belong to it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+/// Deepest directory level [`tree_bytes`] descends to.
+const MAX_DEPTH: usize = 8;
+
+/// Size of a file, or of a directory tree (bounded depth). Unreadable entries count 0.
+pub(crate) fn tree_bytes(path: &Path) -> u64 {
+    walk_bytes(path, 0)
+}
+
+fn walk_bytes(path: &Path, depth: usize) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() || depth >= MAX_DEPTH {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| walk_bytes(&e.path(), depth + 1))
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Modification time in milliseconds since the Unix epoch.
+pub(crate) fn modified_ms(path: &Path) -> Option<u64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    let ms = modified.duration_since(UNIX_EPOCH).ok()?.as_millis();
+    u64::try_from(ms).ok()
+}
+
+/// Regular files directly inside `dir` with extension `ext`, sorted by path.
+pub(crate) fn files_with_ext(dir: &Path, ext: &str) -> std::io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        let is_file = entry.file_type().is_ok_and(|t| t.is_file());
+        if is_file && path.extension().is_some_and(|e| e == ext) {
+            out.push(path);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Directories directly inside `dir` (not symlinks), sorted by path.
+pub(crate) fn subdirs(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut out: Vec<PathBuf> = fs::read_dir(dir)?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_files_and_trees() {
+        let dir = std::env::temp_dir().join(format!("portkit-fsutil-{}", std::process::id()));
+        fs::create_dir_all(dir.join("a/b")).unwrap();
+        fs::write(dir.join("x.jsonl"), b"12345").unwrap();
+        fs::write(dir.join("a/b/y.txt"), b"123").unwrap();
+        fs::write(dir.join("z.txt"), b"1").unwrap();
+        assert_eq!(tree_bytes(&dir.join("x.jsonl")), 5);
+        assert_eq!(tree_bytes(&dir), 9);
+        assert_eq!(tree_bytes(&dir.join("missing")), 0);
+        assert_eq!(files_with_ext(&dir, "jsonl").unwrap().len(), 1);
+        assert_eq!(subdirs(&dir).unwrap(), vec![dir.join("a")]);
+        assert!(modified_ms(&dir.join("x.jsonl")).is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

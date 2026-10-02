@@ -1,0 +1,12 @@
+{"timestamp":"2026-09-30T10:00:00.000Z","type":"session_meta","payload":{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","timestamp":"2026-09-30T10:00:00.000Z","cwd":"/tmp/demo","originator":"codex_vscode","cli_version":"0.150.0","source":"vscode","base_instructions":{"text":"long instructions"},"git":{"commit_hash":"abc","branch":"main","repository_url":"git@example.com:demo.git"}}}
+{"timestamp":"2026-09-30T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>...</environment_context>"}]}}
+{"timestamp":"2026-09-30T10:00:01.100Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
+{"timestamp":"2026-09-30T10:00:01.200Z","type":"turn_context","payload":{"turn_id":"t1","cwd":"/tmp/demo","approval_policy":"on-request","sandbox_policy":{"type":"workspace-write"},"model":"gpt-test-codex","effort":"high"}}
+{"timestamp":"2026-09-30T10:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":12.0,"window_minutes":300,"resets_at":1790000000}}}}
+{"timestamp":"2026-09-30T10:00:03.000Z","type":"response_item","payload":{"type":"function_call","name":"exec","arguments":"{\"cmd\":\"ls\"}","call_id":"c1"}}
+{"timestamp":"2026-09-30T10:00:04.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"cache_write_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":20,"total_tokens":1050},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":50,"reasoning_output_tokens":20,"total_tokens":1050},"model_context_window":200000}}}
+{"timestamp":"2026-09-30T10:10:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}
+{"timestamp":"2026-09-30T10:10:00.100Z","type":"turn_context","payload":{"turn_id":"t2","cwd":"/tmp/demo","model":"gpt-test-mini"}}
+{"timestamp":"2026-09-30T10:10:05.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":3000,"cached_input_tokens":2500,"cache_write_input_tokens":100,"output_tokens":200,"reasoning_output_tokens":80,"total_tokens":3300}}}}
+{"timestamp":"2026-09-30T10:10:06.000Z","type":"compacted","payload":{"message":"summary"}}
+{"timestamp":"2026-09-30T10:10:07.000Z","type":"a_future_line_type","payload":{"anything":[true]}}

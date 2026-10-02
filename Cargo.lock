@@ -3047,6 +3047,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "portkit-agents"
+version = "0.1.0"
+dependencies = [
+ "portkit-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "portkit-app"
 version = "0.1.0"
 dependencies = [
@@ -3072,6 +3082,7 @@ dependencies = [
  "anyhow",
  "clap",
  "comfy-table",
+ "portkit-agents",
  "portkit-core",
  "serde_json",
 ]

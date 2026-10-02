@@ -1,0 +1,456 @@
+//! Claude Code: `~/.claude/projects/<encoded-cwd>/<session-uuid>.jsonl`.
+//!
+//! Layout (Claude Code 2.1, checked 2026-10-02; the format is documented as internal):
+//!
+//! - one JSONL transcript per session; every line carries `type`, most carry
+//!   `timestamp`, `cwd`, `gitBranch`, `version`, `sessionId`;
+//! - a sidecar directory `<session-uuid>/` next to it holding `subagents/agent-*.jsonl`
+//!   (same line format), their `.meta.json`, and `tool-results/`;
+//! - `assistant` lines repeat the same `message.usage` once per content block, so usage
+//!   is deduplicated by `(message.id, requestId)`, keeping the largest counts;
+//! - titles come from `custom-title` (set by the user) and `ai-title` lines, last wins.
+//!
+//! `projects/<dir>/memory/` and other per-project files are not sessions and are never
+//! reported here.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use portkit_core::Agent;
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize;
+
+use crate::fsutil::{files_with_ext, modified_ms, subdirs, tree_bytes};
+use crate::jsonl::for_each_line;
+use crate::model::{Scan, Session, TokenTotals};
+use crate::{Error, Result, Vendor};
+
+/// Placeholder model name Claude Code writes for locally generated messages.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
+/// Reader for a Claude Code data directory.
+#[derive(Debug, Clone)]
+pub struct ClaudeCode {
+    root: PathBuf,
+}
+
+impl ClaudeCode {
+    /// Read the Claude Code data directory at `root` (normally `~/.claude`).
+    #[must_use]
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+}
+
+impl Vendor for ClaudeCode {
+    fn agent(&self) -> Agent {
+        Agent::ClaudeCode
+    }
+
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn sessions(&self) -> Result<Scan> {
+        let projects = self.root.join("projects");
+        let mut scan = Scan::default();
+        if !projects.is_dir() {
+            return Ok(scan);
+        }
+        let dirs = subdirs(&projects).map_err(|source| Error::Io {
+            path: projects.clone(),
+            source,
+        })?;
+        for dir in dirs {
+            let files = match files_with_ext(&dir, "jsonl") {
+                Ok(files) => files,
+                Err(err) => {
+                    scan.notes
+                        .push(format!("Claude Code: cannot list {}: {err}", dir.display()));
+                    continue;
+                }
+            };
+            for file in files {
+                match read_session(&file) {
+                    Ok(session) => scan.sessions.push(session),
+                    Err(err) => scan.notes.push(format!(
+                        "Claude Code: cannot read {}: {err}",
+                        file.display()
+                    )),
+                }
+            }
+        }
+        note_skipped(&mut scan, "Claude Code");
+        scan.sort_newest_first();
+        Ok(scan)
+    }
+}
+
+/// Add one note summarising unparsable lines, if any.
+pub(crate) fn note_skipped(scan: &mut Scan, vendor: &str) {
+    let (lines, files) = scan
+        .sessions
+        .iter()
+        .filter(|s| s.skipped_lines > 0)
+        .fold((0u64, 0u32), |(l, f), s| {
+            (l + u64::from(s.skipped_lines), f + 1)
+        });
+    if lines > 0 {
+        scan.notes.push(format!(
+            "{vendor}: skipped {lines} unreadable line{} in {files} session{}",
+            if lines == 1 { "" } else { "s" },
+            if files == 1 { "" } else { "s" },
+        ));
+    }
+}
+
+/// Read one transcript plus its sidecar directory.
+///
+/// # Errors
+///
+/// The transcript itself cannot be opened or read.
+pub fn read_session(transcript: &Path) -> std::io::Result<Session> {
+    let id = transcript
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut session = Session::new(Agent::ClaudeCode, id, transcript.to_path_buf());
+    let mut acc = Accumulator::default();
+    session.skipped_lines = for_each_line(transcript, |line| acc.line(line, true))?;
+    session.bytes = tree_bytes(transcript);
+    session.modified_ms = modified_ms(transcript);
+
+    let sidecar = transcript.with_extension("");
+    if sidecar.is_dir() {
+        session.bytes = session.bytes.saturating_add(tree_bytes(&sidecar));
+        let subagents = sidecar.join("subagents");
+        for file in files_with_ext(&subagents, "jsonl").unwrap_or_default() {
+            // A subagent that cannot be read only loses its tokens; the parent stays.
+            if let Ok(skipped) = for_each_line(&file, |line| acc.line(line, false)) {
+                session.subagents += 1;
+                session.skipped_lines = session.skipped_lines.saturating_add(skipped);
+                if modified_ms(&file) > session.modified_ms {
+                    session.modified_ms = modified_ms(&file);
+                }
+            }
+        }
+        session.paths.push(sidecar);
+    }
+    acc.finish(&mut session);
+    Ok(session)
+}
+
+/// State gathered while reading a transcript and its subagents.
+#[derive(Default)]
+struct Accumulator {
+    started_at: Option<String>,
+    last_activity_at: Option<String>,
+    cwd: Option<String>,
+    git_branch: Option<String>,
+    version: Option<String>,
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    turns: u32,
+    models: BTreeSet<String>,
+    /// Usage per `(message.id, requestId)`; Claude repeats it per content block.
+    usage: HashMap<String, TokenTotals>,
+    /// Usage on messages without an id (older versions); summed as is.
+    unkeyed: TokenTotals,
+}
+
+impl Accumulator {
+    /// Fold one line in. `main` is false for subagent transcripts, which contribute
+    /// tokens, models, and activity but not the session's identity or turn count.
+    fn line(&mut self, bytes: &[u8], main: bool) -> bool {
+        let Ok(line) = serde_json::from_slice::<Line>(bytes) else {
+            return false;
+        };
+        if let Some(ts) = line.timestamp.as_deref().filter(|t| !t.is_empty()) {
+            if main && self.started_at.is_none() {
+                self.started_at = Some(ts.to_owned());
+            }
+            if self
+                .last_activity_at
+                .as_deref()
+                .is_none_or(|last| ts > last)
+            {
+                self.last_activity_at = Some(ts.to_owned());
+            }
+        }
+        if main {
+            set_if_some(&mut self.cwd, line.cwd);
+            set_if_some(&mut self.cwd, line.relocated_cwd);
+            set_if_some(&mut self.git_branch, line.git_branch);
+            set_if_some(&mut self.version, line.version);
+            set_if_some(&mut self.custom_title, line.custom_title);
+            set_if_some(&mut self.ai_title, line.ai_title);
+        }
+        match line.kind.as_deref() {
+            Some("user") => {
+                let is_prompt = line
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| m.content == ContentKind::Text);
+                if main && is_prompt && !line.is_meta && !line.is_sidechain {
+                    self.turns += 1;
+                }
+            }
+            Some("assistant") => {
+                if let Some(message) = line.message {
+                    self.assistant(message, line.request_id);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn assistant(&mut self, message: Message, request_id: Option<String>) {
+        if let Some(model) = message
+            .model
+            .filter(|m| !m.is_empty() && m != SYNTHETIC_MODEL)
+        {
+            self.models.insert(model);
+        }
+        let Some(usage) = message.usage else {
+            return;
+        };
+        let tokens = usage.totals();
+        match message.id {
+            Some(id) => {
+                let key = format!("{id}:{}", request_id.unwrap_or_default());
+                let slot = self.usage.entry(key).or_default();
+                *slot = slot.max(tokens);
+            }
+            None => self.unkeyed.add(&tokens),
+        }
+    }
+
+    fn finish(self, session: &mut Session) {
+        session.started_at = self.started_at;
+        session.last_activity_at = self.last_activity_at;
+        session.cwd = self.cwd.map(PathBuf::from);
+        session.git_branch = self.git_branch;
+        session.agent_version = self.version;
+        session.title = self.custom_title.or(self.ai_title);
+        session.turns = self.turns;
+        session.models = self.models.into_iter().collect();
+        let mut tokens = self.unkeyed;
+        for t in self.usage.values() {
+            tokens.add(t);
+        }
+        session.tokens = tokens;
+    }
+}
+
+fn set_if_some(slot: &mut Option<String>, value: Option<String>) {
+    if let Some(v) = value.filter(|v| !v.is_empty()) {
+        *slot = Some(v);
+    }
+}
+
+/// The fields of a transcript line this adapter reads; everything else is skipped by
+/// serde without allocation.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Line {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    timestamp: Option<String>,
+    cwd: Option<String>,
+    git_branch: Option<String>,
+    version: Option<String>,
+    #[serde(default)]
+    is_meta: bool,
+    #[serde(default)]
+    is_sidechain: bool,
+    request_id: Option<String>,
+    message: Option<Message>,
+    ai_title: Option<String>,
+    custom_title: Option<String>,
+    relocated_cwd: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    id: Option<String>,
+    model: Option<String>,
+    usage: Option<Usage>,
+    #[serde(default)]
+    content: ContentKind,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    output_tokens_details: Option<OutputDetails>,
+}
+
+#[derive(Deserialize)]
+struct OutputDetails {
+    thinking_tokens: Option<u64>,
+}
+
+impl Usage {
+    fn totals(&self) -> TokenTotals {
+        TokenTotals {
+            input: self.input_tokens.unwrap_or(0),
+            cache_read: self.cache_read_input_tokens.unwrap_or(0),
+            cache_write: self.cache_creation_input_tokens.unwrap_or(0),
+            output: self.output_tokens.unwrap_or(0),
+            reasoning: self
+                .output_tokens_details
+                .as_ref()
+                .and_then(|d| d.thinking_tokens)
+                .unwrap_or(0),
+        }
+    }
+}
+
+/// What a message's `content` is, decided without materialising it: a user prompt is a
+/// string or text/image blocks; a tool result is a `tool_result` block.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ContentKind {
+    #[default]
+    Missing,
+    Text,
+    ToolResult,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for ContentKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_any(ContentVisitor)
+    }
+}
+
+struct ContentVisitor;
+
+impl<'de> Visitor<'de> for ContentVisitor {
+    type Value = ContentKind;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string or an array of content blocks")
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<ContentKind, E> {
+        Ok(ContentKind::Text)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> std::result::Result<ContentKind, E> {
+        Ok(ContentKind::Missing)
+    }
+
+    fn visit_none<E: de::Error>(self) -> std::result::Result<ContentKind, E> {
+        Ok(ContentKind::Missing)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<ContentKind, A::Error> {
+        let mut kind = ContentKind::Other;
+        while let Some(block) = seq.next_element::<Block>()? {
+            match block.kind.as_deref() {
+                Some("tool_result") => kind = ContentKind::ToolResult,
+                Some("text" | "image" | "document") if kind != ContentKind::ToolResult => {
+                    kind = ContentKind::Text;
+                }
+                _ => {}
+            }
+        }
+        Ok(kind)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<ContentKind, A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(ContentKind::Other)
+    }
+}
+
+#[derive(Deserialize)]
+struct Block {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(json: &str) -> ContentKind {
+        serde_json::from_str::<Message>(&format!(r#"{{"content":{json}}}"#))
+            .unwrap()
+            .content
+    }
+
+    #[test]
+    fn classifies_content_without_materialising_it() {
+        assert_eq!(kind(r#""hello""#), ContentKind::Text);
+        assert_eq!(kind(r#"[{"type":"text","text":"hi"}]"#), ContentKind::Text);
+        assert_eq!(
+            kind(r#"[{"type":"tool_result","content":[{"type":"text"}]}]"#),
+            ContentKind::ToolResult
+        );
+        assert_eq!(
+            kind(r#"[{"type":"text"},{"type":"tool_result"}]"#),
+            ContentKind::ToolResult
+        );
+        assert_eq!(kind(r#"[{"type":"thinking"}]"#), ContentKind::Other);
+        assert_eq!(kind("null"), ContentKind::Missing);
+        assert_eq!(kind(r#"{"a":1}"#), ContentKind::Other);
+    }
+
+    #[test]
+    fn repeated_usage_is_counted_once_with_the_largest_values() {
+        let mut acc = Accumulator::default();
+        let line = |out: u64| {
+            format!(
+                r#"{{"type":"assistant","requestId":"r1","message":{{"id":"m1","model":"claude-x","usage":{{"input_tokens":10,"output_tokens":{out},"cache_read_input_tokens":100}}}}}}"#
+            )
+        };
+        assert!(acc.line(line(1).as_bytes(), true));
+        assert!(acc.line(line(7).as_bytes(), true));
+        let mut s = Session::new(Agent::ClaudeCode, "s".into(), PathBuf::from("s"));
+        acc.finish(&mut s);
+        assert_eq!(s.tokens.input, 10);
+        assert_eq!(s.tokens.output, 7);
+        assert_eq!(s.tokens.cache_read, 100);
+        assert_eq!(s.models, vec!["claude-x".to_owned()]);
+    }
+
+    #[test]
+    fn custom_title_beats_ai_title_and_last_wins() {
+        let mut acc = Accumulator::default();
+        for l in [
+            r#"{"type":"ai-title","aiTitle":"first"}"#,
+            r#"{"type":"custom-title","customTitle":"mine"}"#,
+            r#"{"type":"ai-title","aiTitle":"second"}"#,
+        ] {
+            assert!(acc.line(l.as_bytes(), true));
+        }
+        let mut s = Session::new(Agent::ClaudeCode, "s".into(), PathBuf::from("s"));
+        acc.finish(&mut s);
+        assert_eq!(s.title.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn subagent_lines_do_not_change_identity_or_turns() {
+        let mut acc = Accumulator::default();
+        let user = r#"{"type":"user","cwd":"/a","message":{"role":"user","content":"hi"}}"#;
+        assert!(acc.line(user.as_bytes(), true));
+        let sub = r#"{"type":"user","cwd":"/b","message":{"role":"user","content":"task"}}"#;
+        assert!(acc.line(sub.as_bytes(), false));
+        let mut s = Session::new(Agent::ClaudeCode, "s".into(), PathBuf::from("s"));
+        acc.finish(&mut s);
+        assert_eq!(s.turns, 1);
+        assert_eq!(s.cwd, Some(PathBuf::from("/a")));
+    }
+}

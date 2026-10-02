@@ -1,7 +1,8 @@
 # Architecture
 
-Status: week 6 complete (core, CLI, tray app, MCP server, release pipeline). This
-document grows as modules land.
+Status: week 6 complete (core, CLI, tray app, MCP server, release pipeline); pivot
+phase 0 started (`portkit-agents`, read-only session adapters). This document grows as
+modules land.
 
 ## Principles
 
@@ -108,6 +109,36 @@ OS socket tables ──listeners──▶ raw Listener set
   Kill uses `taskkill /PID <pid> /T` then `/F`; "Access is denied" maps to
   `PermissionDenied`.
 
+## Crate: `portkit-agents` (`crates/agents`)
+
+Read-only adapters for the files AI coding agents keep on disk. Depends on
+`portkit-core` for the `Agent` enum (so sessions and port owners share one vocabulary);
+no other dependencies beyond serde, serde_json (`raw_value` feature), and thiserror.
+No network, no writes, no credentials.
+
+| Module | Responsibility |
+|---|---|
+| `lib` | `Vendor` trait (`agent()`, `root()`, `sessions() -> Scan`), `vendors()` at default roots, `scan_all()` merging every vendor newest first; a failing vendor becomes a note. |
+| `model` | `Session` (agent, id, title, cwd, branch, agent version, models, first/last timestamp, mtime, turns, `TokenTotals`, subagents folded in, `subagent`/`archived` flags, `paths` on disk with total `bytes`, `skipped_lines`) and `Scan { sessions, notes }`. |
+| `paths` | Default roots: `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`. |
+| `claude` | `projects/<encoded-cwd>/<uuid>.jsonl` plus the sidecar `<uuid>/` (`subagents/*.jsonl`, `tool-results/`). Usage is deduplicated per `(message.id, requestId)` keeping the largest counts, because Claude repeats it per content block. A turn is a non-meta, non-sidechain `user` line whose content is text (decided by a visitor that never materialises the content). Title: last `custom-title`, else last `ai-title`. `memory/` is never a session. |
+| `codex` | `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/`. Current `{timestamp, type, payload}` lines and the legacy (≤ 0.4x) header-plus-bare-items format. Only `session_meta`, `turn_context`, and `event_msg` payloads are parsed (`RawValue`), the rest is skipped unallocated. Tokens: largest cumulative `total_token_usage`; cached input subtracted from `input`. Turns: `task_started` events. Subagent rollouts with `source.subagent.thread_spawn.parent_thread_id` fold into their top-most ancestor; others stay standalone with `subagent: true`. Titles from `session_index.jsonl`. |
+| `jsonl` / `fsutil` | Byte-oriented line reader (invalid UTF-8 or a half-written last line is a skipped line, never an error); bounded, symlink-free tree sizes; mtimes. |
+
+Invariants:
+
+- Parsers are version tolerant: unknown line types and fields are ignored, a line that
+  does not parse is counted in `skipped_lines` and summarised in `Scan.notes`.
+- A missing vendor root is an empty scan, not an error.
+- `Session.paths` lists everything on disk that belongs to the session, transcript
+  first; Reclaim will delete exactly these, and only through `prune_safely` (see
+  CLAUDE.md, deletion invariant).
+- Fixtures under `tests/fixtures/` are hand-written in the vendors' shapes; real
+  transcripts are never committed.
+
+Measured 2026-10-02 on the maintainer's Mac, release build: 318 sessions, 653 MB of
+transcripts (Claude Code 219 MB, Codex 434 MB) scanned in 0.67 s wall time.
+
 ## Crate: `portkit-cli`
 
 ```
@@ -115,7 +146,12 @@ portkit [--json] list [--all] [--udp]
 portkit [--json] whois <port>
 portkit [--json] kill <port> [--grace N] [--force] [--no-tree] [--allow-protected]
 portkit [--json] free-port [--from N] [--to N]
+portkit [--json] sessions [--agent claude|codex] [--limit N]
 ```
+
+`sessions` lists agent sessions newest first (agent, project, title with subagent /
+archived tags, last activity, turns, tokens, size) and a footer with the total on-disk
+size per agent; `--limit 0` shows all.
 
 `list` hides `hidden_by_default` rows (system daemons, editors, other users) unless
 `--all`; orphans are never hidden. `kill` exits 1 when the port is not free afterwards.

@@ -1,0 +1,19 @@
+[package]
+name = "portkit-agents"
+description = "Read-only adapters for the files AI coding agents keep on disk: sessions, sizes, tokens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+portkit-core = { workspace = true }
+serde = { workspace = true }
+# raw_value: parse a Codex line's `payload` only for the few line types we read, so
+# multi-megabyte tool outputs are scanned once and never allocated.
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

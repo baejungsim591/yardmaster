@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
 use portkit_core::{
     free_port, kill_safely, BindScope, Confidence, Config, KillOptions, KillOutcome, OrphanReason,
@@ -83,6 +83,31 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         grace: u64,
     },
+    /// List AI agent sessions stored on this machine, newest first
+    Sessions {
+        /// Only sessions of this agent
+        #[arg(long, value_enum)]
+        agent: Option<AgentFilter>,
+        /// Show at most this many sessions (0 shows all)
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AgentFilter {
+    Claude,
+    Codex,
+}
+
+impl AgentFilter {
+    fn matches(self, agent: &portkit_core::Agent) -> bool {
+        matches!(
+            (self, agent),
+            (Self::Claude, portkit_core::Agent::ClaudeCode)
+                | (Self::Codex, portkit_core::Agent::Codex)
+        )
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -124,6 +149,10 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Clean { yes, force, grace } => clean(json, yes, force, grace),
+        Command::Sessions { agent, limit } => {
+            sessions(json, agent, limit);
+            Ok(())
+        }
         Command::Config => {
             let config = Config::load()?;
             if !json {
@@ -135,6 +164,118 @@ fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&config)?);
             Ok(())
         }
+    }
+}
+
+fn sessions(json: bool, agent: Option<AgentFilter>, limit: usize) {
+    let mut scan = portkit_agents::scan_all();
+    if let Some(filter) = agent {
+        scan.sessions.retain(|s| filter.matches(&s.agent));
+    }
+    let total = scan.sessions.len();
+    let total_bytes = scan.bytes();
+    let mut by_agent: Vec<(String, u64)> = Vec::new();
+    for s in &scan.sessions {
+        let label = s.agent.label();
+        match by_agent.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, bytes)) => *bytes = bytes.saturating_add(s.bytes),
+            None => by_agent.push((label, s.bytes)),
+        }
+    }
+    if limit > 0 {
+        scan.sessions.truncate(limit);
+    }
+
+    if json {
+        match serde_json::to_string_pretty(&scan) {
+            Ok(out) => println!("{out}"),
+            Err(err) => eprintln!("error: {err}"),
+        }
+        return;
+    }
+    if total == 0 {
+        println!("No agent sessions found.");
+    } else {
+        let mut table = Table::new();
+        table
+            .load_preset(UTF8_FULL_CONDENSED)
+            .set_content_arrangement(ContentArrangement::Dynamic)
+            .set_header([
+                "AGENT", "PROJECT", "TITLE", "ACTIVE", "TURNS", "TOKENS", "SIZE",
+            ]);
+        for s in &scan.sessions {
+            table.add_row(session_row(s));
+        }
+        println!("{table}");
+        let split = by_agent
+            .iter()
+            .map(|(label, bytes)| format!("{label} {}", human_bytes(*bytes)))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        println!(
+            "{total} session{} ({} shown), {} on disk: {split}",
+            if total == 1 { "" } else { "s" },
+            scan.sessions.len(),
+            human_bytes(total_bytes),
+        );
+    }
+    for note in &scan.notes {
+        eprintln!("note: {note}");
+    }
+}
+
+fn session_row(s: &portkit_agents::Session) -> Vec<Cell> {
+    let project = s
+        .cwd
+        .as_deref()
+        .and_then(std::path::Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut parts = Vec::new();
+    if let Some(title) = s.title.as_deref().filter(|t| !t.is_empty()) {
+        parts.push(truncate(title, 48));
+    }
+    if s.subagents > 0 {
+        parts.push(format!("+{} sub", s.subagents));
+    }
+    if s.subagent {
+        parts.push("[subagent]".to_owned());
+    }
+    if s.archived {
+        parts.push("[archived]".to_owned());
+    }
+    let title = parts.join(" ");
+    let active = s
+        .modified_ms
+        .map(|ms| format!("{} ago", human_uptime(ms / 1000)))
+        .unwrap_or_default();
+    vec![
+        Cell::new(s.agent.label()),
+        Cell::new(project),
+        Cell::new(title),
+        Cell::new(active),
+        Cell::new(s.turns),
+        Cell::new(human_count(s.tokens.total())),
+        Cell::new(human_bytes(s.bytes)),
+    ]
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+#[allow(clippy::cast_precision_loss)] // display only
+fn human_count(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=999_999 => format!("{:.1}k", n as f64 / 1e3),
+        1_000_000..=999_999_999 => format!("{:.1}M", n as f64 / 1e6),
+        _ => format!("{:.1}B", n as f64 / 1e9),
     }
 }
 
@@ -564,7 +705,16 @@ fn human_uptime(started_at: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{human_bytes, human_uptime};
+    use super::{human_bytes, human_count, human_uptime, truncate};
+
+    #[test]
+    fn formats_counts_and_truncates() {
+        assert_eq!(human_count(999), "999");
+        assert_eq!(human_count(12_345), "12.3k");
+        assert_eq!(human_count(4_200_000), "4.2M");
+        assert_eq!(truncate("abcdef", 4), "abc…");
+        assert_eq!(truncate("çğü", 3), "çğü");
+    }
 
     #[test]
     fn formats_bytes() {

@@ -9,21 +9,38 @@ listening on local ports, tells you *which project* owns each port, and lets you
 it safely. It ships as a Rust core crate, a CLI, an MCP server for AI coding agents,
 and a Tauri 2 tray app. MIT licensed, no telemetry, no accounts.
 
+**Pivot in progress (2026-10-02):** the product is becoming "mission control for the
+AI coding agents on your machine": live agent sessions and what they hold (Now), disk
+used by agent data and safe cleanup (Reclaim), a cross-vendor session browser
+(History), then usage/cost, config, and hygiene. Ports become a sub-view of Now. Order
+and scope: `notes/pivot-roadmap.md` (the "Decision 2026-10-02" paragraph wins).
+
 `portkit` is a **placeholder name**. Expect a rename before launch; keep the name in as
 few places as possible (workspace `Cargo.toml`, crate names, CLI binary name).
 
 `docs/architecture.md` describes the code layout and invariants and is the only
 published design doc. Private planning material (market research, v1 scope, weekly
 schedule) lives in `notes/`, which is git-ignored; read it for context, never publish it.
+Before working on project detection, agent attribution, safe kill, polling, or the
+Tauri tray app, read `notes/reference-study-detection.md` and
+`notes/reference-study-kill-and-app.md`: they are code studies of comparable
+open-source tools (cloned under `notes/reference/`) with each borrowed idea marked by
+source repo and license. Adapt only MIT/Apache material, with attribution in a code
+comment; FSL and unlicensed repos are ideas-only.
 
 ## Repository layout
 
 ```
 crates/core   portkit-core  — discovery, project detection, attribution, safe kill. No UI deps.
+crates/agents portkit-agents — read-only vendor adapters (Claude Code, Codex): sessions,
+                              sizes, tokens from the files agents keep on disk.
 crates/cli    portkit-cli   — `portkit` binary (clap). Thin wrapper over core.
-crates/mcp    (week 5)      — stdio MCP server. Thin wrapper over core.
-app/          (week 3)      — Tauri 2 + React + TypeScript tray app.
-docs/         published docs (architecture). 
+crates/mcp    portkit-mcp   — `portkit-mcp` stdio MCP server (rmcp). Thin wrapper over core.
+app/          portkit-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
+                              React + TypeScript + Vite + Tailwind in src/.
+docs/         published docs (architecture, design system, release process).
+packaging/    Homebrew formula/cask templates rendered by the release workflow.
+scripts/      bump-version.sh.
 notes/        git-ignored private research and planning.
 ```
 
@@ -36,6 +53,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p portkit-cli -- list        # try the CLI
 cargo run -p portkit-cli -- list --json
+
+cd app && pnpm install                  # once
+pnpm build                              # required before cargo builds the workspace:
+                                        # the app crate embeds app/dist at compile time
+pnpm tauri dev                          # run the tray app with hot reload
+pnpm dev                                # UI only, in a browser, with fixture data
+pnpm typecheck
 ```
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy with `-D warnings`, and tests on
@@ -55,9 +79,26 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
 - **Safety invariant:** every process termination goes through the single
   `kill_safely` path in `portkit-core` (protected-process list, SIGTERM → wait →
   verify → optional SIGKILL). The CLI, MCP server, and app must not bypass it.
+  Every client is graceful-only unless the caller explicitly asks to force (CLI
+  `--force`, app second click, MCP `force: true`); the MCP server additionally refuses protected processes (no override) and
+  servers owned by another live agent session (`crates/mcp/src/policy.rs`).
+- **Deletion invariant:** every removal of agent data (transcripts, sidecars, caches,
+  worktrees) will go through one `prune_safely` path in `portkit-agents` (lands with
+  Reclaim; until then nothing in the repo deletes agent data). It must: dry-run first;
+  refuse live sessions (a live process or a write in the last few minutes); never touch
+  memory, config, credentials, or OAuth files; move to an app-owned archive or the OS
+  trash before any hard delete; verify afterwards. No client calls `fs::remove_*` on
+  vendor directories directly.
+- **Vendor files are read-only by default.** Adapters never write vendor files; future
+  writes to app-owned files (`~/.claude.json`, …) go through the vendor's own CLI. Never
+  call vendor usage/OAuth endpoints. Transcripts contain secrets: test fixtures are
+  hand-written (`crates/agents/tests/fixtures/`), never copied from a real machine.
 - **No telemetry, no network calls** except features the user explicitly triggers
   (update check, tunnels) and those must be opt-in and documented.
 - Keep the core crate free of Tauri, tokio-heavy, or UI dependencies.
+- **One config file.** Labels, pins, hidden ports, extra protected names, and app
+  settings live in `portkit_core::Config` (OS config dir, `PORTKIT_CONFIG_DIR` overrides
+  it for tests). Do not add per-client preference files.
 
 ## Code standards
 
@@ -74,10 +115,20 @@ Rust
   a `#[cfg(test)] mod tests` at the bottom of the file, integration tests in `tests/`.
 - Run `cargo fmt` before declaring work done.
 
-TypeScript / React (app, from week 3)
+TypeScript / React (app)
 - Strict TypeScript, no `any`. Functional components, hooks, no class components.
 - UI state is derived from snapshots sent by the Rust side; the frontend never
-  computes port facts on its own.
+  computes port facts on its own. Labels live in `app/src-tauri/src/view.rs`.
+- `app/src/types.ts` mirrors the serde shapes by hand; update it when a core type
+  changes. `app/src/lib/ipc.ts` is the only module that talks to Tauri.
+- Anything the WebView may do is listed in `app/src-tauri/capabilities/default.json`;
+  prefer a Rust command over widening a capability.
+- Visual changes follow `docs/design.md`: tokens in `styles.css`, primitives in
+  `components/ui.tsx`, one accent, no pills, no new colours without a reason. Sizes
+  are tokens (`text-title`, `text-meta`, …), never `text-[13px]`, so the text-size
+  setting keeps working. Row actions live once in `app/src/lib/actions.tsx` (detail
+  panel and context menu). Appearance settings reach the DOM only through
+  `hooks/useAppearance.ts`.
 
 Commits (for the maintainer): Conventional Commits, e.g. `feat(core): detect git
 branch for cwd`, `fix(cli): handle empty cwd on Windows`.

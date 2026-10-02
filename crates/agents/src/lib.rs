@@ -1,0 +1,81 @@
+//! Read-only adapters for the files AI coding agents keep on this machine.
+//!
+//! Each vendor adapter maps *files → sessions*: where the transcripts live, how big they
+//! are, which project and branch they belong to, and what they consumed. Adapters never
+//! write, never touch credentials, and never make network calls. Transcript formats are
+//! internal to each vendor and change without notice, so parsers are tolerant: unknown
+//! line types and fields are ignored, unparsable lines are counted, never fatal.
+//!
+//! # Example
+//!
+//! ```no_run
+//! let scan = portkit_agents::scan_all();
+//! for session in &scan.sessions {
+//!     println!("{} {} {} bytes", session.agent.label(), session.id, session.bytes);
+//! }
+//! ```
+
+pub mod claude;
+pub mod codex;
+pub mod error;
+mod fsutil;
+mod jsonl;
+pub mod model;
+pub mod paths;
+
+pub use claude::ClaudeCode;
+pub use codex::Codex;
+pub use error::{Error, Result};
+pub use model::{Scan, Session, TokenTotals};
+
+use portkit_core::Agent;
+
+/// A vendor whose on-disk data this crate can read.
+pub trait Vendor {
+    /// Which agent this adapter reads.
+    fn agent(&self) -> Agent;
+
+    /// The vendor's data directory (for example `~/.claude`).
+    fn root(&self) -> &std::path::Path;
+
+    /// Every session found under [`Vendor::root`], newest first.
+    ///
+    /// A missing root is not an error: the vendor is simply not installed. Files that
+    /// cannot be read are reported in [`Scan::notes`] and skipped.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the root exists but its session directory cannot be listed.
+    fn sessions(&self) -> Result<Scan>;
+}
+
+/// Adapters for every supported vendor at their default locations (honouring
+/// `CLAUDE_CONFIG_DIR` and `CODEX_HOME`). Empty when no home directory is known.
+#[must_use]
+pub fn vendors() -> Vec<Box<dyn Vendor>> {
+    let mut out: Vec<Box<dyn Vendor>> = Vec::new();
+    if let Some(root) = paths::claude_root() {
+        out.push(Box::new(ClaudeCode::at(root)));
+    }
+    if let Some(root) = paths::codex_root() {
+        out.push(Box::new(Codex::at(root)));
+    }
+    out
+}
+
+/// Scan every vendor from [`vendors`] and merge the results, newest first. A vendor
+/// that fails to scan contributes a note instead of failing the whole scan.
+#[must_use]
+pub fn scan_all() -> Scan {
+    let mut merged = Scan::default();
+    for vendor in vendors() {
+        match vendor.sessions() {
+            Ok(scan) => merged.extend(scan),
+            Err(err) => merged
+                .notes
+                .push(format!("{}: {err}", vendor.agent().label())),
+        }
+    }
+    merged.sort_newest_first();
+    merged
+}
