@@ -14,6 +14,7 @@ import {
   copyText,
   hideWindow,
   listOpeners,
+  openDashboard,
   openInBrowser,
   quitApp,
   rescan,
@@ -23,10 +24,10 @@ import {
   toggleHidden,
   togglePin,
 } from "./lib/ipc";
-import { rowId, type Opener, type PortRow } from "./types";
+import { rowId, type ConfigPayload, type Opener, type PortRow } from "./types";
 
 /** Placeholder brand name; one place to change before launch. */
-const APP_NAME = "PortKit";
+export const APP_NAME = "PortKit";
 
 function matches(row: PortRow, query: string): boolean {
   if (!query) return true;
@@ -45,7 +46,8 @@ function matches(row: PortRow, query: string): boolean {
   ].some((s) => s.toLowerCase().includes(q));
 }
 
-function isShown(row: PortRow): boolean {
+/** Shown by default: not a system/editor port and not hidden by the user. */
+export function isShown(row: PortRow): boolean {
   return !row.entry.classification.hidden_by_default && !row.display.user_hidden;
 }
 
@@ -58,11 +60,31 @@ interface Menu {
   row: PortRow;
 }
 
+/** The tray popover: owns the port subscription and the appearance for its window. */
 export function App() {
-  const { rows, takenAtMs, error, ready, config: liveConfig, anchor, navigate, clearNavigate } = usePorts();
-  const config = useConfig(liveConfig);
+  const ports = usePorts();
+  const config = useConfig(ports.config);
+  useAppearance(config.config.app);
+  return <PortsView ports={ports} config={config} mode="popover" />;
+}
+
+interface PortsViewProps {
+  ports: ReturnType<typeof usePorts>;
+  config: ConfigPayload;
+  /**
+   * `popover`: translucent panel with arrow, pin, settings, quit; Escape hides it.
+   * `window`: the main window's Now tab; chrome, settings, and quit belong to the window.
+   */
+  mode: "popover" | "window";
+  /** Window mode: open the window's Settings tab (gear button, ⌘,). */
+  onOpenSettings?: () => void;
+}
+
+/** Port list, filter, detail, and footer. Shared by the popover and the main window. */
+export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProps) {
+  const { rows, takenAtMs, error, ready, anchor, navigate, clearNavigate } = ports;
   const settings = config.config.app;
-  useAppearance(settings);
+  const popover = mode === "popover";
   const [query, setQuery] = useState("");
   const [showAllOverride, setShowAllOverride] = useState<boolean | null>(null);
   const [pinned, setPinnedState] = useState(false);
@@ -95,12 +117,18 @@ export function App() {
       .catch(() => setOpeners([]));
   }, []);
 
+  // Tray "Settings…" targets the popover; the main window has its own Settings tab.
   useEffect(() => {
-    if (navigate) {
+    if (navigate && popover) {
       setView(navigate.view);
       clearNavigate();
     }
-  }, [navigate, clearNavigate]);
+  }, [navigate, clearNavigate, popover]);
+
+  const toggleSettings = useCallback(() => {
+    if (onOpenSettings) onOpenSettings();
+    else setView((v) => (v === "settings" ? "list" : "settings"));
+  }, [onOpenSettings]);
 
   useEffect(() => {
     if (selected && !visible.some((r) => rowId(r.key) === selected)) {
@@ -190,12 +218,12 @@ export function App() {
         else if (view === "settings") setView("list");
         else if (expanded) setExpanded(null);
         else if (query) setQuery("");
-        else void hideWindow();
+        else if (popover) void hideWindow();
         return;
       }
       if (mod && e.key === ",") {
         e.preventDefault();
-        setView((v) => (v === "settings" ? "list" : "settings"));
+        toggleSettings();
         return;
       }
       if (mod && e.key.toLowerCase() === "r") {
@@ -240,20 +268,21 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, stopAll, stoppable.length]);
+  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, stopAll, stoppable.length, popover, toggleSettings]);
 
   let pinnedHeaderShown = false;
   let restHeaderShown = false;
-  const arrowX = anchor.arrow_x;
+  const arrowX = popover ? anchor.arrow_x : null;
 
   return (
-    <div className="relative h-full pt-2">
+    <div className={`relative h-full ${popover ? "pt-2" : ""}`}>
       {arrowX !== null && (
         <span className="panel-arrow" style={{ "--arrow-x": `${arrowX}px` } as React.CSSProperties} aria-hidden />
       )}
-      <div className="panel flex h-full flex-col overflow-hidden rounded-panel text-ink">
+      <div className={`flex h-full flex-col overflow-hidden text-ink ${popover ? "panel rounded-panel" : ""}`}>
         <Header
-          name={APP_NAME}
+          name={popover ? APP_NAME : "Now"}
+          brand={popover}
           count={visible.length}
           query={query}
           onQuery={(q) => {
@@ -264,10 +293,11 @@ export function App() {
           hiddenCount={hiddenCount}
           onToggleShowAll={() => setShowAllOverride(!showAll)}
           pinned={pinned}
-          onTogglePin={togglePinWindow}
+          onTogglePin={popover ? togglePinWindow : undefined}
           onRescan={() => void rescan()}
+          onOpenWindow={popover ? () => void openDashboard() : undefined}
           settingsOpen={view === "settings"}
-          onToggleSettings={() => setView((v) => (v === "settings" ? "list" : "settings"))}
+          onToggleSettings={popover ? toggleSettings : undefined}
         />
 
         {view === "settings" ? (
@@ -347,9 +377,11 @@ export function App() {
                       Stop all
                     </Button>
                   )}
-                  <Button onClick={() => void quitApp()} title="Quit (⌘Q)">
-                    Quit
-                  </Button>
+                  {popover && (
+                    <Button onClick={() => void quitApp()} title="Quit (⌘Q)">
+                      Quit
+                    </Button>
+                  )}
                 </>
               ) : (
                 <div className="rise flex w-full items-center gap-2">

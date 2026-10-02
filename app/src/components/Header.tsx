@@ -3,7 +3,10 @@ import { Icon } from "./icons";
 import { IconButton, Kbd } from "./ui";
 
 interface Props {
+  /** Brand name in the popover, view title in the main window. */
   name: string;
+  /** Show the brand mark before the name. */
+  brand: boolean;
   count: number;
   query: string;
   onQuery: (q: string) => void;
@@ -11,10 +14,14 @@ interface Props {
   hiddenCount: number;
   onToggleShowAll: () => void;
   pinned: boolean;
-  onTogglePin: () => void;
+  /** Popover only; the main window does not close on blur. */
+  onTogglePin?: (() => void) | undefined;
   onRescan: () => void;
+  /** Popover only: open the main window. */
+  onOpenWindow?: (() => void) | undefined;
   settingsOpen: boolean;
-  onToggleSettings: () => void;
+  /** Popover only; the main window has a Settings tab. */
+  onToggleSettings?: (() => void) | undefined;
 }
 
 export function Header(p: Props) {
@@ -24,9 +31,11 @@ export function Header(p: Props) {
     <header className="flex flex-col gap-2 px-3 pt-3.5 pb-2">
       <div className="flex items-center gap-2">
         <span className="flex items-center gap-1.5">
-          <span className="text-accent" aria-hidden>
-            <Icon.Power />
-          </span>
+          {p.brand && (
+            <span className="text-accent" aria-hidden>
+              <Icon.Power />
+            </span>
+          )}
           <span className="text-title font-semibold tracking-[-0.01em] text-ink">{p.name}</span>
         </span>
         <span
@@ -46,12 +55,21 @@ export function Header(p: Props) {
         <IconButton label="Rescan now (⌘R)" onClick={p.onRescan}>
           <Icon.Refresh />
         </IconButton>
-        <IconButton label={p.pinned ? "Let it close on blur" : "Keep open"} active={p.pinned} onClick={p.onTogglePin}>
-          <Icon.Pin />
-        </IconButton>
-        <IconButton label="Settings (⌘,)" active={p.settingsOpen} onClick={p.onToggleSettings}>
-          <Icon.Gear />
-        </IconButton>
+        {p.onTogglePin && (
+          <IconButton label={p.pinned ? "Let it close on blur" : "Keep open"} active={p.pinned} onClick={p.onTogglePin}>
+            <Icon.Pin />
+          </IconButton>
+        )}
+        {p.onOpenWindow && (
+          <IconButton label="Open window: sessions and disk use" onClick={p.onOpenWindow}>
+            <Icon.Window />
+          </IconButton>
+        )}
+        {p.onToggleSettings && (
+          <IconButton label="Settings (⌘,)" active={p.settingsOpen} onClick={p.onToggleSettings}>
+            <Icon.Gear />
+          </IconButton>
+        )}
       </div>
 
       <label className="group relative block">

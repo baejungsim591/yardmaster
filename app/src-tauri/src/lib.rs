@@ -2,7 +2,9 @@
 //!
 //! The Rust side owns all facts: a poll thread (`poller`) scans with `portkit-core`, turns
 //! snapshots into rows (`view`), and pushes diffs to the WebView. The tray (`tray`) shows
-//! the count and toggles the popover. IPC (`commands`) is a thin wrapper over core.
+//! the count and toggles the popover. The main window (`dashboard`) adds Now, Reclaim,
+//! and History views; agent sessions come from `portkit-agents` (`sessions`). IPC
+//! (`commands`) is a thin wrapper over the core crates.
 
 use std::sync::Arc;
 
@@ -11,10 +13,12 @@ use tauri_plugin_autostart::MacosLauncher;
 
 pub mod app_icon;
 pub mod commands;
+pub mod dashboard;
 pub mod explain;
 pub mod glyph;
 pub mod openers;
 pub mod poller;
+pub mod sessions;
 pub mod shortcut;
 pub mod tray;
 pub mod view;
@@ -34,6 +38,7 @@ pub fn run() {
                 .build(),
         )
         .manage(Arc::clone(&shared))
+        .manage(dashboard::PendingTab::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
             commands::rescan,
@@ -54,6 +59,9 @@ pub fn run() {
             commands::stop_all_dev,
             commands::explain_prompt,
             commands::explain_open,
+            commands::open_dashboard,
+            commands::take_dashboard_tab,
+            commands::list_sessions,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -68,21 +76,11 @@ pub fn run() {
             poller::spawn(app.handle().clone(), Arc::clone(&shared));
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            WindowEvent::Focused(false) => {
-                let app = window.app_handle();
-                let pinned = app
-                    .try_state::<Arc<poller::Shared>>()
-                    .is_some_and(|s| s.is_pinned());
-                if !pinned {
-                    tray::hide(app);
-                }
+        .on_window_event(|window, event| {
+            if dashboard::on_window_event(window, event) {
+                return;
             }
-            WindowEvent::CloseRequested { api, .. } => {
-                api.prevent_close();
-                tray::hide(window.app_handle());
-            }
-            _ => {}
+            popover_event(window, event);
         })
         .build(tauri::generate_context!());
 
@@ -92,5 +90,25 @@ pub fn run() {
             eprintln!("portkit: failed to start: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+/// Popover window: hide on blur unless pinned; close hides instead of quitting.
+fn popover_event(window: &tauri::Window, event: &WindowEvent) {
+    match event {
+        WindowEvent::Focused(false) => {
+            let app = window.app_handle();
+            let pinned = app
+                .try_state::<Arc<poller::Shared>>()
+                .is_some_and(|s| s.is_pinned());
+            if !pinned {
+                tray::hide(app);
+            }
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            tray::hide(window.app_handle());
+        }
+        _ => {}
     }
 }

@@ -1,13 +1,14 @@
 //! IPC commands exposed to the WebView.
 //!
-//! Every command is a thin wrapper over `portkit-core` or the poller state. Stopping a
+//! Every command is a thin wrapper over `portkit-core`, `portkit-agents`, or the poller
+//! state. Stopping a
 //! process goes through [`portkit_core::kill_safely`] like every other client.
 
 // Tauri's command macro requires `State` and `AppHandle` arguments by value.
 #![allow(clippy::needless_pass_by_value)]
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use portkit_core::{kill_safely, AppSettings, KillOptions, KillReport};
 use tauri::{AppHandle, State};
@@ -16,8 +17,9 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
+use crate::sessions::{self, SessionsPayload};
 use crate::view::{self, RowKey, SnapshotPayload};
-use crate::{explain, shortcut, tray};
+use crate::{dashboard, explain, shortcut, tray};
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
 
@@ -304,4 +306,41 @@ pub async fn stop_all_dev(shared: SharedState<'_>, force: bool) -> Result<Vec<Ki
     .map_err(|e| e.to_string())?;
     shared.request_scan();
     Ok(reports)
+}
+
+/// Open (or focus) the main window, optionally on a tab.
+///
+/// # Errors
+///
+/// Returns a message when the window cannot be created or shown.
+#[tauri::command]
+pub fn open_dashboard(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    dashboard::open(&app, tab.as_deref()).map_err(|e| e.to_string())
+}
+
+/// The tab the main window was opened on, once; `None` afterwards.
+#[tauri::command]
+pub fn take_dashboard_tab(pending: State<'_, dashboard::PendingTab>) -> Option<String> {
+    pending.take()
+}
+
+/// Scan every agent's session files (read-only) for the History and Reclaim views.
+///
+/// # Errors
+///
+/// Returns a message when the blocking scan task fails to run.
+#[tauri::command]
+pub async fn list_sessions() -> Result<SessionsPayload, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let started = Instant::now();
+        let scan = portkit_agents::scan_all();
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let home = portkit_agents::paths::home();
+        sessions::payload(scan, now_ms, duration_ms, home.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
 }

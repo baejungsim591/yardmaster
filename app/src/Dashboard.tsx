@@ -1,0 +1,155 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { APP_NAME, isShown, PortsView } from "./App";
+import { Icon } from "./components/icons";
+import { Settings } from "./components/Settings";
+import { useAppearance } from "./hooks/useAppearance";
+import { useConfig } from "./hooks/useConfig";
+import { usePorts } from "./hooks/usePorts";
+import { useSessions } from "./hooks/useSessions";
+import { onDashboardTab, takeDashboardTab } from "./lib/ipc";
+import type { DashboardTab } from "./types";
+import { HistoryView } from "./views/HistoryView";
+import { ReclaimView } from "./views/ReclaimView";
+
+/** ⌘1 … ⌘3 in this order. */
+const PILLARS: DashboardTab[] = ["now", "reclaim", "history"];
+
+/**
+ * The main window: a sidebar of pillars and the active view. Owns the single port
+ * subscription and the single session scan for the window; views only render.
+ */
+export function Dashboard() {
+  const ports = usePorts();
+  const config = useConfig(ports.config);
+  useAppearance(config.config.app);
+  const sessions = useSessions();
+  const [tab, setTab] = useState<DashboardTab>("now");
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    // Not guarded by `cancelled`: the pending tab can be taken only once, and in
+    // StrictMode the first (discarded) effect run is the one that receives it.
+    void takeDashboardTab().then((t) => {
+      if (t) setTab(t);
+    });
+    void onDashboardTab(setTab).then((un) => {
+      if (cancelled) un();
+      else unlisten = un;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const index = Number(e.key) - 1;
+      const pillar = PILLARS[index];
+      if (pillar) {
+        e.preventDefault();
+        setTab(pillar);
+      } else if (e.key === "," && tab !== "now") {
+        // On Now, PortsView handles ⌘, itself and calls back into this window.
+        e.preventDefault();
+        setTab("settings");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tab]);
+
+  const openSettings = useCallback(() => setTab("settings"), []);
+  const shownPorts = ports.rows.filter(isShown).length;
+  const storage = sessions.data?.storage;
+
+  return (
+    <div className="flex h-full bg-surface text-ink">
+      <aside className="flex w-[188px] shrink-0 flex-col gap-0.5 border-r border-line bg-wash px-2 pt-3 pb-2">
+        <div className="flex items-center gap-1.5 px-2 pb-3">
+          <span className="text-accent" aria-hidden>
+            <Icon.Power />
+          </span>
+          <span className="text-title font-semibold tracking-[-0.01em]">{APP_NAME}</span>
+        </div>
+        <NavItem label="Now" hint="⌘1" icon={<Icon.Bolt />} active={tab === "now"} onClick={() => setTab("now")}>
+          {ports.ready ? String(shownPorts) : null}
+        </NavItem>
+        <NavItem
+          label="Reclaim"
+          hint="⌘2"
+          icon={<Icon.Disk />}
+          active={tab === "reclaim"}
+          onClick={() => setTab("reclaim")}
+        >
+          {storage ? storage.total : null}
+        </NavItem>
+        <NavItem
+          label="History"
+          hint="⌘3"
+          icon={<Icon.Clock />}
+          active={tab === "history"}
+          onClick={() => setTab("history")}
+        >
+          {storage ? String(storage.sessions) : null}
+        </NavItem>
+        <div className="flex-1" />
+        <NavItem
+          label="Settings"
+          hint="⌘,"
+          icon={<Icon.Gear />}
+          active={tab === "settings"}
+          onClick={() => setTab("settings")}
+        />
+      </aside>
+
+      <section className="flex min-w-0 flex-1 flex-col">
+        {tab === "now" && <PortsView ports={ports} config={config} mode="window" onOpenSettings={openSettings} />}
+        {tab === "reclaim" && <ReclaimView sessions={sessions} />}
+        {tab === "history" && <HistoryView sessions={sessions} />}
+        {tab === "settings" && (
+          <div className="mx-auto flex h-full w-full max-w-[560px] flex-col pt-3">
+            <Settings payload={config} onClose={() => setTab("now")} />
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function NavItem({
+  label,
+  hint,
+  icon,
+  active,
+  onClick,
+  children,
+}: {
+  label: string;
+  hint: string;
+  icon: ReactNode;
+  active: boolean;
+  onClick: () => void;
+  /** Mono readout on the right (count, size). */
+  children?: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={`${label} (${hint})`}
+      aria-current={active ? "page" : undefined}
+      onClick={onClick}
+      className={`flex h-8 items-center gap-2 rounded-control px-2 text-ui font-medium transition-[background-color,color] duration-150 ease-out-quick ${
+        active ? "bg-accent/15 text-accent-ink" : "text-ink-2 hover:bg-wash-2 hover:text-ink"
+      }`}
+    >
+      <span className="shrink-0 opacity-90">{icon}</span>
+      <span className="flex-1 truncate text-left">{label}</span>
+      {children !== null && children !== undefined && (
+        <span className={`tnum font-mono text-fine ${active ? "text-accent-ink" : "text-ink-3"}`}>{children}</span>
+      )}
+    </button>
+  );
+}

@@ -19,6 +19,7 @@ Not: dashboards, gradients, mascots, badge rainbows.
 | Token | Light | Dark | Use |
 |---|---|---|---|
 | `panel` | warm paper over blur | cool graphite over blur | popover surface; alpha = `--panel-alpha` (setting, 70–100 %, default 95) |
+| `surface` | warm paper | cool graphite | opaque twin of `panel` for the main window |
 | `ink` / `ink-2` / `ink-3` | 20 % / 40 % / 50 % lightness | 96 % / 78 % / 66 % | text hierarchy; `ink-3` on `panel` stays ≥ 4.5:1 |
 | `line`, `wash`, `wash-2`, `field`, `tile`, `raised` | black at 4.5–9 %, white 92 % | white at 5.5–10 %, white 16 % | separators, hover, inputs, glyph tiles, selected segment |
 | `accent` | `oklch(66% c h)` | `oklch(80% 0.9c h)` | selection wash, focus ring, pin, LAN badge, brand mark |
@@ -86,6 +87,16 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   count means, pulse, attention dot. *Keys*: `Kbd` grid, filter commands, config path.
   Every row is a `Field` (label + hint left, control right); `Switch` is 26×16 with a
   10 px travel.
+- **Main window**: opaque `surface` (the `panel` colour without alpha, because the
+  window is not transparent), a 188 px sidebar on `wash` with nav items (icon · label ·
+  mono readout: port count, total size, session count; active = accent wash, no bar),
+  and the view on the right. Views start with `ViewHeader` (title in `text-port`, one
+  line of context in `text-meta`, actions right). Reclaim rows: label and folder line ·
+  a 6 px bar in `accent/70` on `wash-2` · mono size · session count. History rows: a
+  column grid (session · agent · active · turns · tokens · size) with title, `neutral`
+  tags (`+15 subagents`, `archived`), and a meta line; a row expands into a hairline
+  term list with Copy buttons for the id and the resume command. Untitled sessions use
+  `ink-3`, never a colour.
 - **States**: skeleton rows while the first scan runs; composed empty state; notices
   for errors and unsaved config.
 

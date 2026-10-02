@@ -262,3 +262,90 @@ export interface ConfigPayload {
 export function rowId(key: RowKey): string {
   return `${key.pid}:${key.port}:${key.protocol}`;
 }
+
+/* --- agent sessions (portkit-agents, app `sessions.rs`) ------------------------------ */
+
+/** Mirrors `portkit_agents::TokenTotals`. `input` never includes cached input. */
+export interface TokenTotals {
+  input: number;
+  cache_read: number;
+  cache_write: number;
+  output: number;
+  reasoning: number;
+}
+
+/** Mirrors `portkit_agents::Session`. */
+export interface Session {
+  agent: Agent;
+  id: string;
+  title: string | null;
+  cwd: string | null;
+  git_branch: string | null;
+  agent_version: string | null;
+  models: string[];
+  started_at: string | null;
+  last_activity_at: string | null;
+  modified_ms: number | null;
+  turns: number;
+  tokens: TokenTotals;
+  subagents: number;
+  subagent: boolean;
+  archived: boolean;
+  paths: string[];
+  bytes: number;
+  skipped_lines: number;
+}
+
+export interface SessionDisplay {
+  agent: string;
+  title: string;
+  untitled: boolean;
+  project: string;
+  folder: string | null;
+  active: string | null;
+  size: string;
+  tokens: string;
+  models: string;
+  tags: string[];
+  /** Command that resumes the session, run from `folder`. */
+  resume: string | null;
+}
+
+export interface SessionRow {
+  key: string;
+  display: SessionDisplay;
+  session: Session;
+}
+
+export interface StorageGroup {
+  label: string;
+  detail: string | null;
+  bytes: number;
+  size: string;
+  sessions: number;
+  /** 0–100, rounded. */
+  percent: number;
+}
+
+export interface Storage {
+  total_bytes: number;
+  total: string;
+  sessions: number;
+  by_agent: StorageGroup[];
+  by_project: StorageGroup[];
+}
+
+export interface SessionsPayload {
+  scanned_at_ms: number;
+  duration_ms: number;
+  rows: SessionRow[];
+  storage: Storage;
+  notes: string[];
+}
+
+/** Main window tabs; mirrors `dashboard::TABS`. */
+export type DashboardTab = "now" | "reclaim" | "history" | "settings";
+
+export interface DashboardTabPayload {
+  tab: DashboardTab;
+}

@@ -158,6 +158,25 @@ export const Icon = {
       <path d="M4.6 4.9a5 5 0 1 0 6.8 0" />
     </Svg>
   ),
+  Window: () => (
+    <Svg>
+      <rect x="2" y="3" width="12" height="10" rx="1.6" />
+      <path d="M2 6h12M6 6v7" />
+    </Svg>
+  ),
+  Clock: () => (
+    <Svg>
+      <circle cx="8" cy="8" r="5.6" />
+      <path d="M8 4.8V8l2.2 1.5" />
+    </Svg>
+  ),
+  Disk: () => (
+    <Svg>
+      <ellipse cx="8" cy="4.2" rx="5" ry="1.8" />
+      <path d="M3 4.2v7.6c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4.2" />
+      <path d="M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8" />
+    </Svg>
+  ),
   Sparkle: () => (
     <Svg>
       <path d="M8 2.5 9.3 6.7 13.5 8 9.3 9.3 8 13.5 6.7 9.3 2.5 8l4.2-1.3L8 2.5Z" />

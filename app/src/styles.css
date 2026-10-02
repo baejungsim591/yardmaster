@@ -26,6 +26,8 @@
   /* light */
   --panel: oklch(97.5% 0.004 80 / var(--panel-alpha));
   --panel-line: oklch(0% 0 0 / 0.1);
+  /* opaque twin of --panel for the main window, which is not transparent */
+  --surface: oklch(97.5% 0.004 80);
   --panel-shadow: 0 18px 50px -12px oklch(30% 0.02 70 / 0.35), 0 2px 8px oklch(30% 0.02 70 / 0.12);
   --ink: oklch(20% 0.012 260);
   --ink-2: oklch(40% 0.012 260);
@@ -53,6 +55,7 @@
 
   --panel: oklch(21% 0.012 260 / var(--panel-alpha));
   --panel-line: oklch(100% 0 0 / 0.1);
+  --surface: oklch(21% 0.012 260);
   --panel-shadow: 0 24px 60px -12px oklch(5% 0.01 260 / 0.7), 0 2px 8px oklch(5% 0.01 260 / 0.5);
   --ink: oklch(96% 0.008 260);
   --ink-2: oklch(78% 0.01 260);
@@ -138,6 +141,7 @@
 
   --color-panel: var(--panel);
   --color-panel-line: var(--panel-line);
+  --color-surface: var(--surface);
   --color-ink: var(--ink);
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);

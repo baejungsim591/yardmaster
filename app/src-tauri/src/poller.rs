@@ -63,6 +63,7 @@ pub struct Shared {
     rows: Mutex<Vec<PortRow>>,
     taken_at_ms: AtomicU64,
     visible: AtomicBool,
+    dashboard_open: AtomicBool,
     scan_now: AtomicBool,
     full_next: AtomicBool,
     pinned: AtomicBool,
@@ -90,6 +91,7 @@ impl Shared {
             rows: Mutex::new(Vec::new()),
             taken_at_ms: AtomicU64::new(0),
             visible: AtomicBool::new(false),
+            dashboard_open: AtomicBool::new(false),
             scan_now: AtomicBool::new(false),
             full_next: AtomicBool::new(true),
             pinned: AtomicBool::new(false),
@@ -157,6 +159,20 @@ impl Shared {
     /// Whether the popover is visible.
     pub fn is_visible(&self) -> bool {
         self.visible.load(Ordering::Relaxed)
+    }
+
+    /// Record whether the main window exists; opening it triggers a full scan.
+    pub fn set_dashboard_open(&self, open: bool) {
+        let was = self.dashboard_open.swap(open, Ordering::Relaxed);
+        if open && !was {
+            self.request_full_scan();
+        }
+    }
+
+    /// Whether someone is looking: the popover is visible or the main window is open.
+    /// Drives the poll cadence; notifications still key off the popover alone.
+    pub fn is_watched(&self) -> bool {
+        self.is_visible() || self.dashboard_open.load(Ordering::Relaxed)
     }
 
     /// Keep the popover open when it loses focus.
@@ -441,16 +457,16 @@ fn notify(app: &AppHandle, notice: &Notice) {
 }
 
 /// Sleep for the computed interval in slices, waking early on a rescan request or when
-/// the popover becomes visible.
+/// the popover or main window starts being watched.
 fn sleep_until_due(shared: &Shared, unchanged: u32) {
     let started = Instant::now();
-    let mut visible = shared.is_visible();
+    let mut visible = shared.is_watched();
     let mut target = interval(visible, unchanged);
     while started.elapsed() < target {
         if shared.scan_now.swap(false, Ordering::Relaxed) {
             return;
         }
-        let now_visible = shared.is_visible();
+        let now_visible = shared.is_watched();
         if now_visible != visible {
             visible = now_visible;
             target = interval(visible, unchanged);
@@ -527,6 +543,19 @@ mod tests {
         s.scan_now.store(false, Ordering::Relaxed);
         s.set_visible(true);
         assert!(!s.scan_now.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn main_window_counts_as_watched_but_not_as_popover_visible() {
+        std::env::set_var("PORTKIT_CONFIG_DIR", "/nonexistent/portkit-test");
+        let s = Shared::new();
+        s.full_next.store(false, Ordering::Relaxed);
+        s.set_dashboard_open(true);
+        assert!(s.is_watched());
+        assert!(!s.is_visible(), "notifications key off the popover alone");
+        assert!(s.full_next.load(Ordering::Relaxed));
+        s.set_dashboard_open(false);
+        assert!(!s.is_watched());
     }
 
     #[test]

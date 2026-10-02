@@ -4,18 +4,22 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AnchorPayload,
   AppSettings,
   ConfigPayload,
+  DashboardTab,
+  DashboardTabPayload,
   Diff,
   ErrorPayload,
   KillReport,
   NavigatePayload,
   Opener,
   RowKey,
+  SessionsPayload,
   SnapshotPayload,
 } from "../types";
 
@@ -26,7 +30,11 @@ export const EVENTS = {
   config: "config://changed",
   anchor: "window://anchor",
   navigate: "window://navigate",
+  dashboardTab: "dashboard://tab",
 } as const;
+
+/** Label of the main window (`dashboard::WINDOW_LABEL`); the popover is "main". */
+export const DASHBOARD_LABEL = "dashboard";
 
 export interface PortListeners {
   onSnapshot: (payload: SnapshotPayload) => void;
@@ -63,6 +71,16 @@ interface Backend {
   explainOpen(key: RowKey, target: "assistant" | "search"): Promise<void>;
   /** Subscribe to poller events. Resolves to a function that removes every listener. */
   subscribe(handlers: PortListeners): Promise<UnlistenFn>;
+  /** Label of the window this WebView runs in. */
+  windowLabel(): string;
+  /** Open or focus the main window, optionally on a tab. */
+  openDashboard(tab?: DashboardTab): Promise<void>;
+  /** The tab the main window was opened on, once. */
+  takeDashboardTab(): Promise<DashboardTab | null>;
+  /** Switch requests for an already open main window. */
+  onDashboardTab(handler: (tab: DashboardTab) => void): Promise<UnlistenFn>;
+  /** Read-only scan of every agent's session files. */
+  listSessions(): Promise<SessionsPayload>;
 }
 
 const tauriBackend: Backend = {
@@ -100,6 +118,11 @@ const tauriBackend: Backend = {
       for (const un of unlisteners) un();
     };
   },
+  windowLabel: () => getCurrentWebviewWindow().label,
+  openDashboard: (tab) => invoke("open_dashboard", { tab: tab ?? null }),
+  takeDashboardTab: () => invoke<DashboardTab | null>("take_dashboard_tab"),
+  onDashboardTab: (handler) => listen<DashboardTabPayload>(EVENTS.dashboardTab, (e) => handler(e.payload.tab)),
+  listSessions: () => invoke<SessionsPayload>("list_sessions"),
 };
 
 const hasTauri = "__TAURI_INTERNALS__" in window;
@@ -130,4 +153,9 @@ export const {
   explainPrompt,
   explainOpen,
   subscribe,
+  windowLabel,
+  openDashboard,
+  takeDashboardTab,
+  onDashboardTab,
+  listSessions,
 } = backend;

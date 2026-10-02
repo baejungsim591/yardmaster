@@ -118,7 +118,8 @@ Rust
 TypeScript / React (app)
 - Strict TypeScript, no `any`. Functional components, hooks, no class components.
 - UI state is derived from snapshots sent by the Rust side; the frontend never
-  computes port facts on its own. Labels live in `app/src-tauri/src/view.rs`.
+  computes port facts on its own. Labels live in `app/src-tauri/src/view.rs` (ports)
+  and `app/src-tauri/src/sessions.rs` (agent sessions).
 - `app/src/types.ts` mirrors the serde shapes by hand; update it when a core type
   changes. `app/src/lib/ipc.ts` is the only module that talks to Tauri.
 - Anything the WebView may do is listed in `app/src-tauri/capabilities/default.json`;

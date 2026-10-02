@@ -47,6 +47,7 @@ const MENU_OPEN: &str = "open";
 const MENU_RESCAN: &str = "rescan";
 const MENU_AUTOSTART: &str = "autostart";
 const MENU_SETTINGS: &str = "settings";
+const MENU_WINDOW: &str = "window";
 const MENU_QUIT: &str = "quit";
 
 /// Gap between the icon and the popover, in logical pixels.
@@ -76,6 +77,7 @@ impl TrayState {
 /// Returns the Tauri error when the icon or its menu cannot be created.
 pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open PortKit", true, None::<&str>)?;
+    let window = MenuItem::with_id(app, MENU_WINDOW, "Open Window…", true, None::<&str>)?;
     let rescan = MenuItem::with_id(app, MENU_RESCAN, "Rescan Now", true, Some("CmdOrCtrl+R"))?;
     let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
     let autostart = CheckMenuItem::with_id(
@@ -94,6 +96,7 @@ pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
         app,
         &[
             &open,
+            &window,
             &rescan,
             &PredefinedMenuItem::separator(app)?,
             &autostart,
@@ -138,6 +141,11 @@ pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
 fn on_menu(app: &AppHandle, event: &MenuEvent) {
     match event.id().as_ref() {
         MENU_OPEN => show(app, None),
+        MENU_WINDOW => {
+            if let Err(e) = crate::dashboard::open(app, None) {
+                eprintln!("portkit: main window: {e}");
+            }
+        }
         MENU_RESCAN => {
             if let Some(shared) = app.try_state::<std::sync::Arc<Shared>>() {
                 shared.request_scan();

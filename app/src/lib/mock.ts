@@ -6,11 +6,16 @@ import type {
   AppSettings,
   Config,
   ConfigPayload,
+  DashboardTab,
   Diff,
   KillReport,
   PortRow,
   RowKey,
+  SessionRow,
+  SessionsPayload,
   SnapshotPayload,
+  Storage,
+  StorageGroup,
 } from "../types";
 
 function row(partial: {
@@ -233,6 +238,109 @@ function toggleIn(list: string[], k: string): boolean {
   return true;
 }
 
+/* --- agent sessions ------------------------------------------------------------------ */
+
+const MB = 1024 * 1024;
+
+function session(p: {
+  agent: "claude-code" | "codex";
+  id: string;
+  title: string | null;
+  cwd: string | null;
+  hoursAgo: number;
+  mb: number;
+  turns: number;
+  tokens: number;
+  models: string[];
+  subagents?: number;
+  subagent?: boolean;
+  archived?: boolean;
+}): SessionRow {
+  const label = p.agent === "codex" ? "Codex" : "Claude Code";
+  const modified = Date.now() - p.hoursAgo * 3600_000;
+  const project = p.cwd ? (p.cwd.split("/").pop() ?? p.cwd) : "No folder recorded";
+  const tags = [
+    ...(p.subagents ? [`+${p.subagents} subagent${p.subagents === 1 ? "" : "s"}`] : []),
+    ...(p.subagent ? ["subagent"] : []),
+    ...(p.archived ? ["archived"] : []),
+  ];
+  const age =
+    p.hoursAgo < 1.5 ? `${Math.max(1, Math.round(p.hoursAgo * 60))} minutes ago` : p.hoursAgo < 36 ? `${Math.round(p.hoursAgo)} hours ago` : `${Math.round(p.hoursAgo / 24)} days ago`;
+  return {
+    key: `${p.agent}:${p.id}`,
+    display: {
+      agent: label,
+      title: p.title ?? "Untitled",
+      untitled: p.title === null,
+      project,
+      folder: p.cwd?.replace("/Users/me", "~") ?? null,
+      active: age,
+      size: p.mb >= 1 ? `${p.mb.toFixed(1)} MB` : `${Math.round(p.mb * 1024)}.0 KB`,
+      tokens: p.tokens >= 1e6 ? `${(p.tokens / 1e6).toFixed(1)}M` : `${(p.tokens / 1e3).toFixed(1)}k`,
+      models: p.models.join(", "),
+      tags,
+      resume: p.subagent ? null : p.agent === "codex" ? `codex resume ${p.id}` : `claude --resume ${p.id}`,
+    },
+    session: {
+      agent: p.agent,
+      id: p.id,
+      title: p.title,
+      cwd: p.cwd,
+      git_branch: "main",
+      agent_version: p.agent === "codex" ? "0.150.0" : "2.1.200",
+      models: p.models,
+      started_at: null,
+      last_activity_at: new Date(modified).toISOString(),
+      modified_ms: modified,
+      turns: p.turns,
+      tokens: { input: 0, cache_read: p.tokens, cache_write: 0, output: 0, reasoning: 0 },
+      subagents: p.subagents ?? 0,
+      subagent: p.subagent ?? false,
+      archived: p.archived ?? false,
+      paths: [`/Users/me/.${p.agent === "codex" ? "codex" : "claude"}/${p.id}.jsonl`],
+      bytes: Math.round(p.mb * MB),
+      skipped_lines: 0,
+    },
+  };
+}
+
+const sessionRows: SessionRow[] = [
+  session({ agent: "claude-code", id: "11111111-1111-4111-8111-111111111111", title: "Add a health check endpoint", cwd: "/Users/me/code/storefront", hoursAgo: 0.2, mb: 1.2, turns: 6, tokens: 2_900_000, models: ["claude-opus-5-5"] }),
+  session({ agent: "codex", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "Fix flaky checkout test", cwd: "/Users/me/code/storefront", hoursAgo: 3, mb: 43.3, turns: 148, tokens: 141_600_000, models: ["gpt-5.5-codex"], subagents: 1 }),
+  session({ agent: "claude-code", id: "22222222-2222-4222-8222-222222222222", title: "Research comparable tools", cwd: "/Users/me/code/portkit", hoursAgo: 7, mb: 29.1, turns: 36, tokens: 149_200_000, models: ["claude-opus-5-5", "claude-haiku-4-5-20251001"], subagents: 15 }),
+  session({ agent: "claude-code", id: "33333333-3333-4333-8333-333333333333", title: null, cwd: "/Users/me/code/api", hoursAgo: 30, mb: 0.002, turns: 0, tokens: 0, models: [] }),
+  session({ agent: "codex", id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", title: null, cwd: "/Users/me/code/api", hoursAgo: 50, mb: 0.1, turns: 1, tokens: 15_300, models: ["gpt-5.5-codex"], subagent: true }),
+  session({ agent: "codex", id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", title: "Generate App Store screenshots", cwd: "/Users/me/code/mobile", hoursAgo: 1200, mb: 28.4, turns: 6, tokens: 10_800_000, models: ["gpt-5.5-codex"], archived: true }),
+  session({ agent: "codex", id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", title: "Migrate build to pnpm", cwd: null, hoursAgo: 9000, mb: 3.2, turns: 2, tokens: 0, models: [], archived: true }),
+];
+
+function storageFixture(): Storage {
+  const total = sessionRows.reduce((n, r) => n + r.session.bytes, 0);
+  const groupBy = (keyOf: (r: SessionRow) => string, detail: (rs: SessionRow[]) => string | null): StorageGroup[] => {
+    const groups = new Map<string, SessionRow[]>();
+    for (const r of sessionRows) groups.set(keyOf(r), [...(groups.get(keyOf(r)) ?? []), r]);
+    return [...groups.entries()]
+      .map(([label, rs]) => {
+        const bytes = rs.reduce((n, r) => n + r.session.bytes, 0);
+        return { label, detail: detail(rs), bytes, size: `${(bytes / MB).toFixed(1)} MB`, sessions: rs.length, percent: Math.round((bytes / total) * 100) };
+      })
+      .sort((a, b) => b.bytes - a.bytes);
+  };
+  return {
+    total_bytes: total,
+    total: `${(total / MB).toFixed(1)} MB`,
+    sessions: sessionRows.length,
+    by_agent: groupBy((r) => r.display.agent, () => null),
+    by_project: groupBy(
+      (r) => r.display.project,
+      (rs) => [rs[0]?.display.folder, [...new Set(rs.map((r) => r.display.agent))].sort().join(", ")].filter(Boolean).join(" · "),
+    ),
+  };
+}
+
+const query = new URLSearchParams(window.location.search);
+let initialTab = query.get("tab") as DashboardTab | null;
+
 export const mockBackend = {
   getSnapshot(): Promise<SnapshotPayload> {
     return Promise.resolve({ taken_at_ms: Date.now(), rows });
@@ -388,5 +496,31 @@ export const mockBackend = {
       onConfig = undefined;
       onSnapshot = undefined;
     });
+  },
+  /** `?window=dashboard` renders the main window in a plain browser tab. */
+  windowLabel(): string {
+    return query.get("window") ?? "main";
+  },
+  openDashboard(tab?: DashboardTab): Promise<void> {
+    window.open(`/?window=dashboard${tab ? `&tab=${tab}` : ""}`, "_blank");
+    return Promise.resolve();
+  },
+  takeDashboardTab(): Promise<DashboardTab | null> {
+    const tab = initialTab;
+    initialTab = null;
+    return Promise.resolve(tab);
+  },
+  onDashboardTab(): Promise<() => void> {
+    return Promise.resolve(() => undefined);
+  },
+  listSessions(): Promise<SessionsPayload> {
+    const payload: SessionsPayload = {
+      scanned_at_ms: Date.now(),
+      duration_ms: 412,
+      rows: sessionRows,
+      storage: storageFixture(),
+      notes: ["Claude Code: skipped 1 unreadable line in 1 session"],
+    };
+    return new Promise((resolve) => setTimeout(() => resolve(payload), 350));
   },
 };

@@ -1,0 +1,261 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { EmptyState } from "../components/EmptyState";
+import { Icon } from "../components/icons";
+import { Badge, Button, IconButton, Kbd, Segmented, SkeletonRows } from "../components/ui";
+import type { SessionsState } from "../hooks/useSessions";
+import { copyText } from "../lib/ipc";
+import type { SessionRow } from "../types";
+import { Footnotes } from "./ReclaimView";
+import { ViewHeader } from "./ViewHeader";
+
+const ALL = "all";
+
+/** Fields the filter looks at; all of them are labels or raw facts from Rust. */
+function haystack(r: SessionRow): string {
+  const d = r.display;
+  return [d.title, d.project, d.folder ?? "", d.agent, d.models, r.session.id, r.session.git_branch ?? ""]
+    .join("\n")
+    .toLowerCase();
+}
+
+/** Every agent session on this machine, newest first, with a filter and detail rows. */
+export function HistoryView({ sessions }: { sessions: SessionsState }) {
+  const { data, loading, error, refresh } = sessions;
+  const [query, setQuery] = useState("");
+  const [agent, setAgent] = useState<string>(ALL);
+  const [open, setOpen] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  const rows = useMemo(() => data?.rows ?? [], [data]);
+  const agents = useMemo(() => [...new Set(rows.map((r) => r.display.agent))].sort(), [rows]);
+  const indexed = useMemo(() => rows.map((r) => ({ row: r, text: haystack(r) })), [rows]);
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return indexed
+      .filter(({ row, text }) => (agent === ALL || row.display.agent === agent) && (!q || text.includes(q)))
+      .map(({ row }) => row);
+  }, [indexed, query, agent]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        input.current?.focus();
+      } else if (e.key === "Escape") {
+        if (open) setOpen(null);
+        else if (query) setQuery("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, query]);
+
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), 2200);
+    return () => clearTimeout(t);
+  }, [flash]);
+
+  const copy = (text: string, what: string) => {
+    void copyText(text)
+      .then(() => setFlash(`Copied ${what}`))
+      .catch((e: unknown) => setFlash(String(e)));
+  };
+
+  return (
+    <div className="flex h-full flex-col">
+      <ViewHeader
+        title="History"
+        subtitle={
+          flash ? (
+            <span className="rise text-accent-ink">{flash}</span>
+          ) : data ? (
+            `${visible.length === rows.length ? rows.length : `${visible.length} of ${rows.length}`} sessions, newest first.`
+          ) : (
+            "Sessions from every agent on this machine."
+          )
+        }
+      >
+        {agents.length > 1 && (
+          <Segmented<string>
+            label="Agent"
+            value={agent}
+            onChange={setAgent}
+            options={[{ value: ALL, label: "All" }, ...agents.map((a) => ({ value: a, label: a }))]}
+          />
+        )}
+        <IconButton label="Scan again" onClick={refresh}>
+          <span className={loading ? "shimmer" : ""}>
+            <Icon.Refresh />
+          </span>
+        </IconButton>
+      </ViewHeader>
+
+      <div className="px-5 pb-2">
+        <label className="group relative block">
+          <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-3 transition-colors group-focus-within:text-ink-2">
+            <Icon.Search />
+          </span>
+          <input
+            ref={input}
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter by title, project, folder, model, branch, or id"
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            className="h-8 w-full rounded-control bg-field pr-9 pl-8 text-body text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+          />
+          <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 opacity-70 transition-opacity group-focus-within:opacity-0">
+            <Kbd>⌘F</Kbd>
+          </span>
+        </label>
+      </div>
+
+      {data && visible.length > 0 && (
+        <div className="grid grid-cols-[minmax(0,1fr)_96px_112px_52px_64px_72px] gap-3 border-b border-line px-[26px] pb-1.5 text-fine text-ink-3">
+          <span>Session</span>
+          <span>Agent</span>
+          <span>Active</span>
+          <span className="text-right">Turns</span>
+          <span className="text-right">Tokens</span>
+          <span className="text-right">Size</span>
+        </div>
+      )}
+
+      <main className="scroll flex-1 overflow-y-auto px-4 pt-1 pb-4">
+        {error && <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{error}</p>}
+        {!data ? (
+          <SkeletonRows count={6} />
+        ) : visible.length === 0 ? (
+          <EmptyState
+            title={rows.length === 0 ? "No agent sessions found" : "No matches"}
+            hint={
+              rows.length === 0
+                ? "Claude Code keeps sessions in ~/.claude and Codex in ~/.codex. Nothing is there yet."
+                : "Try a project name, a model, or part of a session id."
+            }
+          />
+        ) : (
+          <>
+            <ul className="flex flex-col gap-px">
+              {visible.map((r) => (
+                <SessionItem
+                  key={r.key}
+                  row={r}
+                  open={open === r.key}
+                  onToggle={() => setOpen((k) => (k === r.key ? null : r.key))}
+                  onCopy={copy}
+                />
+              ))}
+            </ul>
+            <Footnotes durationMs={data.duration_ms} notes={data.notes} />
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function SessionItem({
+  row,
+  open,
+  onToggle,
+  onCopy,
+}: {
+  row: SessionRow;
+  open: boolean;
+  onToggle: () => void;
+  onCopy: (text: string, what: string) => void;
+}) {
+  const d = row.display;
+  const s = row.session;
+  const meta = [d.project, s.git_branch ? `⎇ ${s.git_branch}` : null, d.models || null].filter(Boolean).join(" · ");
+
+  return (
+    <li className={`rounded-row ${open ? "bg-wash" : ""}`}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="grid w-full grid-cols-[minmax(0,1fr)_96px_112px_52px_64px_72px] items-center gap-3 rounded-row px-2.5 py-1.5 text-left transition-colors duration-150 hover:bg-wash"
+      >
+        <span className="min-w-0">
+          <span className="flex items-center gap-1.5">
+            <span className={`truncate text-title font-title ${d.untitled ? "text-ink-3" : "text-ink"}`} title={d.title}>
+              {d.title}
+            </span>
+            {d.tags.map((t) => (
+              <Badge key={t} tone="neutral">
+                {t}
+              </Badge>
+            ))}
+          </span>
+          <span className="block truncate text-meta text-ink-3" title={meta}>
+            {meta}
+          </span>
+        </span>
+        <span className="truncate text-meta text-ink-2">{d.agent}</span>
+        <span className="truncate text-meta text-ink-3">{d.active ?? ""}</span>
+        <span className="tnum text-right font-mono text-meta text-ink-2">{s.turns}</span>
+        <span className="tnum text-right font-mono text-meta text-ink-2">{d.tokens}</span>
+        <span className="tnum text-right font-mono text-meta text-ink-2">{d.size}</span>
+      </button>
+
+      {open && (
+        <div className="rise grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1 px-2.5 pt-1 pb-3 text-meta">
+          <Term>id</Term>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="tnum truncate font-mono text-ink-2">{s.id}</span>
+            <Button size="sm" icon={<Icon.Copy />} onClick={() => onCopy(s.id, "session id")}>
+              Copy
+            </Button>
+          </span>
+          {d.resume && (
+            <>
+              <Term>resume</Term>
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-mono text-ink-2">{d.resume}</span>
+                <Button size="sm" icon={<Icon.Copy />} onClick={() => onCopy(d.resume ?? "", "resume command")}>
+                  Copy
+                </Button>
+              </span>
+            </>
+          )}
+          <Term>folder</Term>
+          <span className="truncate font-mono text-ink-2" title={s.cwd ?? undefined}>
+            {d.folder ?? "not recorded"}
+          </span>
+          {s.agent_version && (
+            <>
+              <Term>version</Term>
+              <span className="text-ink-2">
+                {d.agent} {s.agent_version}
+              </span>
+            </>
+          )}
+          {s.last_activity_at && (
+            <>
+              <Term>activity</Term>
+              <span className="tnum font-mono text-ink-2">
+                {s.started_at ? `${s.started_at} → ` : ""}
+                {s.last_activity_at}
+              </span>
+            </>
+          )}
+          <Term>on disk</Term>
+          <span className="text-ink-2">
+            {d.size} in {s.paths.length} {s.paths.length === 1 ? "path" : "paths"}
+            {s.skipped_lines > 0 ? ` · ${s.skipped_lines} unreadable line${s.skipped_lines === 1 ? "" : "s"}` : ""}
+          </span>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function Term({ children }: { children: React.ReactNode }) {
+  return <span className="small-caps pt-px text-ui text-ink-3">{children}</span>;
+}

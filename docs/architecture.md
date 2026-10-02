@@ -229,14 +229,28 @@ the workspace (CI does this).
 | `glyph` | Dependency-free supersampled rasteriser for the tray icon: power ring or dot, optional attention badge with a transparent moat, alpha multiplier. Black (template) on macOS, brand amber elsewhere. Exists because a template image is tinted by alpha alone; the earlier opaque PNG showed as a white square. |
 | `explain` | "What is this?": a prompt describing a row (port, bind scope, process, redacted command, folder, project, age and agent, memory, the safety sentence), a short search query, and the URLs that open them in the configured assistant (Claude, ChatGPT, Perplexity) or search engine (DuckDuckGo, Google, Kagi). Only the user's click opens a URL. |
 | `app_icon` | Real icons for openers: macOS `Info.plist` → `.icns` → the PNG member nearest 32 px, Linux hicolor/pixmaps; returned as `data:` URLs. Windows falls back to a glyph in the UI. |
-| `commands` | `get_snapshot`, `rescan`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`. `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
+| `commands` | `get_snapshot`, `rescan`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`, `open_dashboard`, `take_dashboard_tab`, `list_sessions` (runs the agent scan in `spawn_blocking`). `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
 | `shortcut` | Global hotkey (default `Alt+Shift+P`, chosen to avoid editor command palettes) registered from Rust via `tauri-plugin-global-shortcut`; bare keys without a modifier are rejected. Toggles the popover at the last tray-click position, or top-centre of the monitor under the cursor before any click. |
 | `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. Each opener carries its icon from `app_icon` when available. |
-| `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS; hide on blur unless pinned; close → hide. |
+| `dashboard` | The main window (label `dashboard`): created on demand with `WebviewWindowBuilder` (1040×700, min 760×480, decorated, resizable), destroyed on close. While it exists macOS switches to `ActivationPolicy::Regular` (Dock icon, ⌘-Tab) and back to `Accessory` on `Destroyed`. Opening hides the popover and tells the poller someone is watching. A tab requested before the WebView listens is parked in `PendingTab` and fetched once with `take_dashboard_tab`; an open window gets `dashboard://tab`. Only known tabs (`now`, `reclaim`, `history`, `settings`) pass. |
+| `sessions` | `SessionsPayload` for History and Reclaim, built from one `portkit_agents::scan_all()`: `SessionRow { key, display, session }` with every label computed here (title or `Untitled`, project, `~`-shortened folder, age at scan time, size, tokens, models, tags, resume command `claude --resume <id>` / `codex resume <id>`), and `Storage` grouped by agent and by folder (largest first, tail beyond 12 folded into "N other projects", percent of total). Read-only. |
+| `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS. Window events go to `dashboard::on_window_event` first; the popover keeps hide-on-blur unless pinned and close → hide. |
 
-Window: 400×520 logical by default (user-set 340–560 × 360–900, applied at startup and
+The poller's cadence follows `Shared::is_watched()` (popover visible *or* main window open); notifications still key off the popover alone (`is_visible()`).
+
+Main window: one bundle, two windows. `main.tsx` renders `Dashboard` when the WebView's
+window label is `dashboard`, else the popover `App`. The Dashboard owns the window's
+single port subscription (`usePorts`) and single session scan (`useSessions`, on mount
+and on refresh, never polled) and passes them down. Sidebar: Now (⌘1, the popover's
+`PortsView` in `window` mode: no arrow, pin, quit, or blur-hide; ⌘, opens the window's
+Settings tab), Reclaim (⌘2, sizes by agent and project; nothing deletes), History (⌘3,
+filterable session list with id and resume command to copy), Settings. Usage, Config,
+and Hygiene get tabs when they are built. Tray menu: Open · Open Window… · Rescan Now ·
+Launch at Login · Settings… · Quit; the popover header has an open-window button.
+
+Popover window: 400×520 logical by default (user-set 340–560 × 360–900, applied at startup and
 on change), undecorated, transparent (`macOSPrivateApi` for the rounded popover),
-always on top, hidden from the Dock and taskbar, hidden until the tray is clicked. Capabilities: `core:default`, window hide/is-visible, clipboard write, and
+always on top, hidden from the Dock and taskbar, hidden until the tray is clicked. Capabilities (shared by the popover and the main window): `core:default`, window hide/is-visible, clipboard write, and
 `opener:allow-open-url` restricted to `http(s)://localhost`, `127.0.0.1`, `[::1]`.
 Everything else (reveal folder, stop) is a Rust command, so the WebView never gets a
 broad permission.

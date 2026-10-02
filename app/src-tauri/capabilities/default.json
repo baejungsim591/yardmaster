@@ -1,8 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the popover window. Everything else goes through Rust commands.",
-  "windows": ["main"],
+  "description": "Permissions for the popover and the main window. Everything else goes through Rust commands.",
+  "windows": [
+    "main",
+    "dashboard"
+  ],
   "permissions": [
     "core:default",
     "core:window:allow-hide",
@@ -11,10 +14,18 @@
     {
       "identifier": "opener:allow-open-url",
       "allow": [
-        { "url": "http://localhost:*" },
-        { "url": "http://127.0.0.1:*" },
-        { "url": "http://[::1]:*" },
-        { "url": "https://localhost:*" }
+        {
+          "url": "http://localhost:*"
+        },
+        {
+          "url": "http://127.0.0.1:*"
+        },
+        {
+          "url": "http://[::1]:*"
+        },
+        {
+          "url": "https://localhost:*"
+        }
       ]
     }
   ]
