@@ -1,6 +1,8 @@
 //! The single process-termination path.
 //!
-//! Every client (CLI, MCP, app) terminates through [`kill_safely`], which refuses
+//! Every client (CLI, MCP, app) terminates through [`kill_safely`] (a port's owner) or
+//! [`stop_process_safely`] (a process found some other way, such as an agent session or
+//! its leftovers). Both run the same engine, which refuses
 //! dangerous targets, re-checks the process identity so a recycled PID is never
 //! signalled, sends the graceful signal to the process and its descendants, polls with
 //! exponential backoff, verifies against the socket table, and only then escalates.
@@ -9,6 +11,7 @@
 //! escalation), and portiye `ports.rs` (MIT, tree ordering).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::error::{Error, Result};
 use crate::model::{PortEntry, Protocol};
+use crate::process::{ProcessFacts, ProcessTable};
 
 /// Process names / executable substrings that need an explicit override to kill.
 /// Union of portiye `risk.ts`, PortNanny `KnownEditors.swift`, and portman (all MIT).
@@ -214,11 +218,13 @@ pub struct KillReport {
 /// Which protected substring, if any, matches the target.
 #[must_use]
 pub fn protected_match(entry: &PortEntry, extra: &[String]) -> Option<String> {
-    let name = entry.process_name.to_ascii_lowercase();
-    let exe = entry
-        .exe
-        .as_ref()
-        .and_then(|p| p.file_name())
+    protected_in(&entry.process_name, entry.exe.as_deref(), extra)
+}
+
+fn protected_in(name: &str, exe: Option<&Path>, extra: &[String]) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    let exe = exe
+        .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     PROTECTED_SUBSTRINGS
@@ -226,6 +232,53 @@ pub fn protected_match(entry: &PortEntry, extra: &[String]) -> Option<String> {
         .map(|s| (*s).to_owned())
         .chain(extra.iter().map(|s| s.to_ascii_lowercase()))
         .find(|s| name.contains(s.as_str()) || exe.contains(s.as_str()))
+}
+
+/// A process to stop, recorded with enough identity that a recycled PID is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessTarget {
+    /// Process ID.
+    pub pid: u32,
+    /// Kernel process name when the target was seen; empty skips the name check.
+    pub name: String,
+    /// Executable path, for the protected-list match.
+    pub exe: Option<PathBuf>,
+    /// Unix start time in seconds when the target was seen.
+    pub started_at: Option<u64>,
+    /// Owned by the user running this process.
+    pub same_user: bool,
+}
+
+impl ProcessTarget {
+    /// Target for the process holding a port.
+    #[must_use]
+    pub fn from_entry(entry: &PortEntry) -> Self {
+        Self {
+            pid: entry.pid,
+            name: entry.process_name.clone(),
+            exe: entry.exe.clone(),
+            started_at: entry.started_at,
+            same_user: entry.same_user,
+        }
+    }
+
+    /// Target for a process from a [`ProcessTable`] scan.
+    #[must_use]
+    pub fn from_facts(facts: &ProcessFacts, table: &ProcessTable) -> Self {
+        Self {
+            pid: facts.pid,
+            name: facts.name.clone(),
+            exe: facts.exe.clone(),
+            started_at: facts.started_at,
+            same_user: table.is_current_user(facts.user.as_deref()),
+        }
+    }
+
+    /// Which protected substring, if any, matches this process.
+    #[must_use]
+    pub fn protected_match(&self, extra: &[String]) -> Option<String> {
+        protected_in(&self.name, self.exe.as_deref(), extra)
+    }
 }
 
 /// Detect a supervisor in the target's ancestry (hint only; nothing is killed upward).
@@ -258,6 +311,43 @@ struct Target {
     started_at: Option<u64>,
 }
 
+/// Full report of a [`stop_process_safely`] call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopReport {
+    /// Target PID.
+    pub pid: u32,
+    /// Target process name.
+    pub process_name: String,
+    /// Outcome for the main process.
+    pub outcome: KillOutcome,
+    /// Outcomes for descendants (empty when `kill_tree` is off).
+    pub children: Vec<ChildOutcome>,
+    /// Wall-clock time spent.
+    pub elapsed_ms: u64,
+}
+
+impl StopReport {
+    /// The target and every descendant are gone (or were never there).
+    #[must_use]
+    pub fn all_gone(&self) -> bool {
+        let gone = |o: &KillOutcome| {
+            matches!(
+                o,
+                KillOutcome::AlreadyGone | KillOutcome::Terminated | KillOutcome::Forced
+            )
+        };
+        gone(&self.outcome) && self.children.iter().all(|c| gone(&c.outcome))
+    }
+}
+
+/// What the engine did; the public entry points add port or process details.
+struct Run {
+    outcome: KillOutcome,
+    children: Vec<ChildOutcome>,
+    /// Every PID that was a target (the main process alone when nothing was signalled).
+    pids: Vec<u32>,
+}
+
 /// Terminate the process holding `target.port`, safely.
 ///
 /// # Errors
@@ -267,41 +357,81 @@ struct Target {
 /// problems (those are reported inside the [`KillReport`]).
 pub fn kill_safely(target: &PortEntry, options: &KillOptions) -> Result<KillReport> {
     let started = Instant::now();
+    let process = ProcessTarget::from_entry(target);
+    let run = terminate(&process, options, &|pids| {
+        port_free(target, pids).map(|free| !free)
+    })?;
+    let port_free = match run.outcome {
+        KillOutcome::Refused { .. } => false,
+        _ => port_free(target, &run.pids)?,
+    };
     let mut report = KillReport {
         port: target.port,
         protocol: target.protocol,
         pid: target.pid,
         process_name: target.process_name.clone(),
-        outcome: KillOutcome::AlreadyGone,
-        children: Vec::new(),
-        port_free: false,
+        outcome: run.outcome,
+        children: run.children,
+        port_free,
         supervisor_hint: None,
         elapsed_ms: 0,
     };
-    let finish = |mut r: KillReport| {
-        r.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        r
-    };
+    report.elapsed_ms = elapsed_ms(started);
+    Ok(report)
+}
 
+/// Terminate a process that is not addressed by a port (an agent session, a leftover
+/// from one), under the same rules as [`kill_safely`]: refusals first, identity
+/// re-check, graceful signal to the process and (with `kill_tree`) its descendants,
+/// backoff polling, and the forceful signal only when `force_after_grace` is set.
+#[must_use]
+pub fn stop_process_safely(target: &ProcessTarget, options: &KillOptions) -> StopReport {
+    let started = Instant::now();
+    // Without a port there is nothing fallible to verify against.
+    let run = terminate(target, options, &|_| Ok(false)).unwrap_or_else(|_| Run {
+        outcome: KillOutcome::StillRunning,
+        children: Vec::new(),
+        pids: vec![target.pid],
+    });
+    StopReport {
+        pid: target.pid,
+        process_name: target.name.clone(),
+        outcome: run.outcome,
+        children: run.children,
+        elapsed_ms: elapsed_ms(started),
+    }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The one engine behind every termination. `still_held(pids)` reports whether the
+/// resource being freed (a port) is still held by any of `pids`.
+fn terminate(
+    target: &ProcessTarget,
+    options: &KillOptions,
+    still_held: &dyn Fn(&[u32]) -> Result<bool>,
+) -> Result<Run> {
+    let single = |outcome| Run {
+        outcome,
+        children: Vec::new(),
+        pids: vec![target.pid],
+    };
     if let Some(reason) = refuse_reason(target, options) {
-        report.outcome = KillOutcome::Refused { reason };
-        return Ok(finish(report));
+        return Ok(single(KillOutcome::Refused { reason }));
     }
 
     let mut system = System::new();
     let main = match identify(&mut system, target) {
-        Identity::Gone => {
-            report.port_free = port_free(target, &[target.pid])?;
-            return Ok(finish(report));
-        }
+        Identity::Gone => return Ok(single(KillOutcome::AlreadyGone)),
         Identity::Mismatch(actual) => {
-            report.outcome = KillOutcome::Refused {
+            return Ok(single(KillOutcome::Refused {
                 reason: RefuseReason::IdentityMismatch {
-                    expected: target.process_name.clone(),
+                    expected: target.name.clone(),
                     actual,
                 },
-            };
-            return Ok(finish(report));
+            }));
         }
         Identity::Same(t) => t,
     };
@@ -317,11 +447,11 @@ pub fn kill_safely(target: &PortEntry, options: &KillOptions) -> Result<KillRepo
     let pids: Vec<u32> = all.iter().map(|t| t.pid).collect();
 
     let graceful = signal_all(&mut system, &all, false, options.kill_tree);
-    let mut survivors = wait_until_gone(&mut system, &all, target, options.grace)?;
+    let mut survivors = wait_until_gone(&mut system, &all, still_held, options.grace)?;
 
     let forced = if !survivors.is_empty() && options.force_after_grace {
         signal_all(&mut system, &all, true, options.kill_tree);
-        survivors = wait_until_gone(&mut system, &all, target, Duration::from_secs(1))?;
+        survivors = wait_until_gone(&mut system, &all, still_held, Duration::from_secs(1))?;
         true
     } else {
         false
@@ -341,21 +471,22 @@ pub fn kill_safely(target: &PortEntry, options: &KillOptions) -> Result<KillRepo
         }
     };
 
-    report.outcome = outcome_for(target.pid);
-    report.children = all
-        .iter()
-        .skip(1)
-        .map(|t| ChildOutcome {
-            pid: t.pid,
-            name: t.name.clone(),
-            outcome: outcome_for(t.pid),
-        })
-        .collect();
-    report.port_free = port_free(target, &pids)?;
-    Ok(finish(report))
+    Ok(Run {
+        outcome: outcome_for(target.pid),
+        children: all
+            .iter()
+            .skip(1)
+            .map(|t| ChildOutcome {
+                pid: t.pid,
+                name: t.name.clone(),
+                outcome: outcome_for(t.pid),
+            })
+            .collect(),
+        pids,
+    })
 }
 
-fn refuse_reason(target: &PortEntry, options: &KillOptions) -> Option<RefuseReason> {
+fn refuse_reason(target: &ProcessTarget, options: &KillOptions) -> Option<RefuseReason> {
     if target.pid <= 1 {
         return Some(RefuseReason::SystemPid);
     }
@@ -366,7 +497,7 @@ fn refuse_reason(target: &PortEntry, options: &KillOptions) -> Option<RefuseReas
         return Some(RefuseReason::OtherUser);
     }
     if !options.allow_protected {
-        if let Some(matched) = protected_match(target, &options.protected) {
+        if let Some(matched) = target.protected_match(&options.protected) {
             return Some(RefuseReason::Protected { matched });
         }
     }
@@ -388,7 +519,7 @@ fn refresh(system: &mut System, pids: &[u32]) {
     );
 }
 
-fn identify(system: &mut System, target: &PortEntry) -> Identity {
+fn identify(system: &mut System, target: &ProcessTarget) -> Identity {
     refresh(system, &[target.pid]);
     let Some(process) = system.process(Pid::from_u32(target.pid)) else {
         return Identity::Gone;
@@ -399,9 +530,7 @@ fn identify(system: &mut System, target: &PortEntry) -> Identity {
         (Some(a), Some(b)) => a == b,
         _ => true,
     };
-    if !same_start
-        || (!name.is_empty() && !target.process_name.is_empty() && name != target.process_name)
-    {
+    if !same_start || (!name.is_empty() && !target.name.is_empty() && name != target.name) {
         return Identity::Mismatch(name);
     }
     Identity::Same(Target {
@@ -542,12 +671,12 @@ fn port_free(target: &PortEntry, pids: &[u32]) -> Result<bool> {
     }))
 }
 
-/// Poll with exponential backoff (10 ms → 250 ms) until every target is gone and the
-/// port is free, or `timeout` elapses. Returns surviving PIDs.
+/// Poll with exponential backoff (10 ms → 250 ms) until every target is gone and
+/// `still_held` says the resource is free, or `timeout` elapses. Returns surviving PIDs.
 fn wait_until_gone(
     system: &mut System,
     targets: &[Target],
-    target: &PortEntry,
+    still_held: &dyn Fn(&[u32]) -> Result<bool>,
     timeout: Duration,
 ) -> Result<BTreeSet<u32>> {
     let deadline = Instant::now() + timeout;
@@ -555,7 +684,7 @@ fn wait_until_gone(
     let pids: Vec<u32> = targets.iter().map(|t| t.pid).collect();
     loop {
         let survivors = alive(system, targets);
-        if survivors.is_empty() && port_free(target, &pids)? {
+        if survivors.is_empty() && !still_held(&pids)? {
             return Ok(survivors);
         }
         if Instant::now() >= deadline {
@@ -691,6 +820,103 @@ mod tests {
             "{report:?}"
         );
         assert!(report.port_free, "{report:?}");
+    }
+
+    fn target_for(child: &std::process::Child) -> ProcessTarget {
+        ProcessTarget {
+            pid: child.id(),
+            name: String::new(),
+            exe: None,
+            started_at: None,
+            same_user: true,
+        }
+    }
+
+    #[test]
+    fn stop_process_terminates_a_tree_without_a_port() {
+        // `sh` forks a `sleep` child, so the tree has two levels.
+        let Ok(mut child) = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 60 & wait")
+            .spawn()
+        else {
+            eprintln!("sh unavailable; skipping");
+            return;
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let report = stop_process_safely(&target_for(&child), &KillOptions::default());
+        let _ = child.wait();
+        assert!(
+            matches!(
+                report.outcome,
+                KillOutcome::Terminated | KillOutcome::Forced
+            ),
+            "{report:?}"
+        );
+        assert!(report.all_gone(), "{report:?}");
+    }
+
+    #[test]
+    fn stop_process_refuses_protected_recycled_and_self() {
+        let opts = KillOptions::default();
+        let postgres = ProcessTarget {
+            pid: 4242,
+            name: "postgres".into(),
+            same_user: true,
+            ..ProcessTarget::default()
+        };
+        assert!(matches!(
+            stop_process_safely(&postgres, &opts).outcome,
+            KillOutcome::Refused {
+                reason: RefuseReason::Protected { .. }
+            }
+        ));
+        let me = ProcessTarget {
+            pid: std::process::id(),
+            same_user: true,
+            ..ProcessTarget::default()
+        };
+        assert_eq!(
+            stop_process_safely(&me, &opts).outcome,
+            KillOutcome::Refused {
+                reason: RefuseReason::OwnProcess
+            }
+        );
+
+        let Ok(mut child) = std::process::Command::new("sleep").arg("60").spawn() else {
+            eprintln!("sleep unavailable; skipping");
+            return;
+        };
+        // Recorded with a start time the live process cannot have: a recycled PID.
+        let stale = ProcessTarget {
+            started_at: Some(1),
+            ..target_for(&child)
+        };
+        let report = stop_process_safely(&stale, &opts);
+        assert!(
+            matches!(
+                report.outcome,
+                KillOutcome::Refused {
+                    reason: RefuseReason::IdentityMismatch { .. }
+                }
+            ),
+            "{report:?}"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn missing_process_is_already_gone() {
+        let ghost = ProcessTarget {
+            pid: u32::MAX - 7,
+            name: "ghost".into(),
+            same_user: true,
+            ..ProcessTarget::default()
+        };
+        let report = stop_process_safely(&ghost, &KillOptions::default());
+        assert_eq!(report.outcome, KillOutcome::AlreadyGone);
+        assert!(report.all_gone());
     }
 
     #[test]

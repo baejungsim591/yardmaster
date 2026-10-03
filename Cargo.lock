@@ -3105,6 +3105,7 @@ name = "portkit-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "portkit-agents",
  "portkit-core",
  "rmcp",
  "schemars 1.2.2",

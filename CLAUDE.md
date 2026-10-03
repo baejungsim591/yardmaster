@@ -33,7 +33,8 @@ comment; FSL and unlicensed repos are ideas-only.
 ```
 crates/core   portkit-core  — discovery, project detection, attribution, safe kill. No UI deps.
 crates/agents portkit-agents — read-only vendor adapters (Claude Code, Codex): sessions,
-                              sizes, tokens from the files agents keep on disk.
+                              sizes, tokens from the files agents keep on disk; live
+                              sessions, leftovers, and `stop` (via core).
 crates/cli    portkit-cli   — `portkit` binary (clap). Thin wrapper over core.
 crates/mcp    portkit-mcp   — `portkit-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          portkit-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
@@ -76,9 +77,11 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
 - **Cross-platform is a requirement, not a nice-to-have.** Any OS-specific code goes
   behind `cfg` with a documented fallback. Do not shell out to `lsof`, `netstat`, or
   `ss` for discovery; use the OS socket tables via the `listeners` crate.
-- **Safety invariant:** every process termination goes through the single
-  `kill_safely` path in `portkit-core` (protected-process list, SIGTERM → wait →
-  verify → optional SIGKILL). The CLI, MCP server, and app must not bypass it.
+- **Safety invariant:** every process termination goes through the single engine in
+  `portkit-core::kill` (protected-process list, identity re-check, SIGTERM → wait →
+  verify → optional SIGKILL), reached only via `kill_safely` (a port's owner) or
+  `stop_process_safely` (an agent session or its leftovers, via `portkit-agents::stop`).
+  The CLI, MCP server, and app must not bypass it.
   Every client is graceful-only unless the caller explicitly asks to force (CLI
   `--force`, app second click, MCP `force: true`); the MCP server additionally refuses protected processes (no override) and
   servers owned by another live agent session (`crates/mcp/src/policy.rs`).

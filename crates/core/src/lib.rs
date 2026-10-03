@@ -35,7 +35,10 @@ pub use config::{
 pub use discovery::{snapshot, Discovery};
 pub use error::{Error, Result};
 pub use free_port::PortProbe;
-pub use kill::{kill_safely, ChildOutcome, KillOptions, KillOutcome, KillReport, RefuseReason};
+pub use kill::{
+    kill_safely, stop_process_safely, ChildOutcome, KillOptions, KillOutcome, KillReport,
+    ProcessTarget, RefuseReason, StopReport,
+};
 pub use model::{BindScope, PortEntry, Protocol, Snapshot};
 pub use process::{ProcessFacts, ProcessScanner, ProcessTable};
 pub use project::framework::{Framework, FrameworkTag};

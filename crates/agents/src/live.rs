@@ -13,8 +13,10 @@
 //! - **Everything else** (Gemini CLI, OpenCode, Copilot CLI, Aider, …) is found by
 //!   process signature only; the state is unknown.
 //!
-//! Footprint = the root process plus its descendants: count, resident memory, CPU,
-//! and the ports they listen on (joined from a port [`Snapshot`]). Read-only.
+//! Footprint = the root process plus its descendants, plus any tree the session
+//! started that has since been reparented ([`crate::leftovers`]): count, resident
+//! memory, CPU, and the ports they listen on (joined from a port [`Snapshot`]). Trees
+//! whose session has ended are reported as [`LiveScan::leftovers`]. Read-only.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
@@ -23,10 +25,13 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use portkit_core::agent::signature;
-use portkit_core::{Agent, Confidence, ProcessFacts, ProcessScanner, ProcessTable, Snapshot};
+use portkit_core::{
+    Agent, Confidence, ProcessFacts, ProcessScanner, ProcessTable, ProcessTarget, Snapshot,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil::{files_with_ext, subdirs};
+use crate::leftovers::{self, Leftover};
 use crate::paths;
 
 /// Bytes read from the end of a rollout to find its latest turn event.
@@ -56,7 +61,7 @@ pub enum LiveStatus {
 /// Processes, memory, CPU, and ports held by a session's process tree.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Footprint {
-    /// The root process and every descendant.
+    /// The root process, every descendant, and detached trees with theirs.
     pub pids: Vec<u32>,
     /// Resident memory summed over `pids`.
     pub memory_bytes: u64,
@@ -91,6 +96,10 @@ pub struct LiveSession {
     pub entrypoint: Option<String>,
     /// Transcript file, when found.
     pub transcript: Option<PathBuf>,
+    /// The agent's own process as it was seen, for a safe stop.
+    pub process: ProcessTarget,
+    /// Roots of trees the session started that were reparented away from it.
+    pub detached: Vec<ProcessTarget>,
     /// What its process tree holds.
     pub footprint: Footprint,
 }
@@ -100,6 +109,8 @@ pub struct LiveSession {
 pub struct LiveScan {
     /// Live sessions, Claude Code first, then by start time.
     pub sessions: Vec<LiveSession>,
+    /// Process trees left behind by sessions that are no longer running, largest first.
+    pub leftovers: Vec<Leftover>,
     /// When the scan ran, milliseconds since the Unix epoch.
     pub taken_at_ms: u64,
 }
@@ -124,6 +135,8 @@ pub struct LiveScanner {
     codex_root: Option<PathBuf>,
     /// Codex thread id → rollout path, rebuilt when an id is missing.
     rollouts: HashMap<String, PathBuf>,
+    /// Extra protected names from user configuration.
+    protected: Vec<String>,
 }
 
 impl Default for LiveScanner {
@@ -147,7 +160,13 @@ impl LiveScanner {
             claude_root,
             codex_root,
             rollouts: HashMap::new(),
+            protected: Vec::new(),
         }
+    }
+
+    /// Extra protected names (from `Config`); matching leftovers are never sweepable.
+    pub fn set_protected(&mut self, names: Vec<String>) {
+        self.protected = names;
     }
 
     /// Scan processes and vendor files once. Pass the latest port snapshot to fill in
@@ -171,7 +190,29 @@ impl LiveScanner {
             sessions.push(s);
         }
         for s in &mut sessions {
-            s.footprint = footprint(&table, s.pid, ports);
+            if let Some(facts) = table.get(s.pid) {
+                s.process = ProcessTarget::from_facts(facts, &table);
+            }
+            s.footprint = footprint(&table, &[s.pid], ports);
+        }
+
+        let claimed: BTreeSet<u32> = sessions
+            .iter()
+            .flat_map(|s| s.footprint.pids.iter().copied())
+            .collect();
+        let roots = leftovers::detached_roots(&table, &claimed);
+        self.processes.load_markers(&mut table, &roots);
+        let found = leftovers::classify(&table, &roots, &sessions, ports, &self.protected);
+        for (index, pid) in found.detached {
+            if let (Some(s), Some(facts)) = (sessions.get_mut(index), table.get(pid)) {
+                s.detached.push(ProcessTarget::from_facts(facts, &table));
+            }
+        }
+        for s in sessions.iter_mut().filter(|s| !s.detached.is_empty()) {
+            let roots: Vec<u32> = std::iter::once(s.pid)
+                .chain(s.detached.iter().map(|d| d.pid))
+                .collect();
+            s.footprint = footprint(&table, &roots, ports);
         }
         sessions.sort_by(|a, b| {
             (a.agent != Agent::ClaudeCode)
@@ -181,6 +222,7 @@ impl LiveScanner {
         });
         LiveScan {
             sessions,
+            leftovers: found.leftovers,
             taken_at_ms: now_ms(),
         }
     }
@@ -285,6 +327,8 @@ fn claude_sessions(root: &Path, table: &ProcessTable) -> Vec<LiveSession> {
             started_at_ms: file.started_at,
             entrypoint: file.entrypoint,
             transcript,
+            process: ProcessTarget::default(),
+            detached: Vec::new(),
             footprint: Footprint::default(),
         });
     }
@@ -376,27 +420,37 @@ fn from_process(table: &ProcessTable, pid: u32, agent: Agent) -> LiveSession {
         started_at_ms: facts.and_then(|f| f.started_at).map(|s| s * 1000),
         entrypoint: None,
         transcript: None,
+        process: ProcessTarget::default(),
+        detached: Vec::new(),
         footprint: Footprint::default(),
     }
 }
 
-/// Root plus descendants, with ports from `ports` and the most common child names.
+/// Each root plus its descendants, with ports from `ports` and the most common names
+/// below the first root (detached roots count as below it).
 #[must_use]
-pub fn footprint(table: &ProcessTable, pid: u32, ports: Option<&Snapshot>) -> Footprint {
-    let mut members: Vec<&ProcessFacts> = table.get(pid).into_iter().collect();
-    let below = table.descendants(pid);
+pub fn footprint(table: &ProcessTable, roots: &[u32], ports: Option<&Snapshot>) -> Footprint {
+    let mut members: Vec<&ProcessFacts> = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut names: HashMap<&str, usize> = HashMap::new();
-    for f in &below {
-        *names.entry(f.name.as_str()).or_default() += 1;
+    for (i, root) in roots.iter().enumerate() {
+        let tree = table.get(*root).into_iter().chain(table.descendants(*root));
+        for (j, f) in tree.enumerate() {
+            if !seen.insert(f.pid) {
+                continue;
+            }
+            if i > 0 || j > 0 {
+                *names.entry(f.name.as_str()).or_default() += 1;
+            }
+            members.push(f);
+        }
     }
-    members.extend(below);
     let pids: Vec<u32> = members.iter().map(|f| f.pid).collect();
-    let set: BTreeSet<u32> = pids.iter().copied().collect();
     let mut port_list: Vec<u16> = ports
         .map(|snap| {
             snap.entries
                 .iter()
-                .filter(|e| set.contains(&e.pid))
+                .filter(|e| seen.contains(&e.pid))
                 .map(|e| e.port)
                 .collect()
         })
@@ -674,7 +728,7 @@ mod tests {
             entries: vec![port(102, 5173), port(200, 3000), port(101, 5173)],
             notes: Vec::new(),
         };
-        let fp = footprint(&table, 100, Some(&snap));
+        let fp = footprint(&table, &[100], Some(&snap));
         assert_eq!(fp.pids.len(), 4);
         assert_eq!(fp.memory_bytes, 400);
         assert_eq!(fp.ports, vec![5173]);

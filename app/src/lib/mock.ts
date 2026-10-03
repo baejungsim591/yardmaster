@@ -11,11 +11,13 @@ import type {
   DashboardTab,
   Diff,
   KillReport,
+  LeftoverRow,
   PortRow,
   RowKey,
   SessionRow,
   SessionsPayload,
   SnapshotPayload,
+  StopSummary,
   Storage,
   StorageGroup,
 } from "../types";
@@ -363,6 +365,7 @@ function agent(p: {
     display: {
       agent: label,
       title: p.title,
+      can_end: p.host !== "in Claude Desktop",
       project: p.project,
       folder: `~/code/${p.project}`,
       status: p.status,
@@ -381,8 +384,10 @@ function agent(p: {
       status: p.status,
       status_since_ms: null,
       started_at_ms: Date.now() - 3600_000,
-      entrypoint: "cli",
+      entrypoint: p.host === "in Claude Desktop" ? "claude-desktop" : "cli",
       transcript: null,
+      process: { pid: p.pid, name: p.agent === "codex" ? "codex" : "claude", exe: null, started_at: 1_700_000_000, same_user: true },
+      detached: [],
       footprint: { pids: Array.from({ length: p.procs }, (_, i) => p.pid + i), memory_bytes: p.mb * MB, cpu_percent: p.cpu, ports: p.ports, children: ["node", "zsh"] },
     },
   };
@@ -394,14 +399,72 @@ let agentRows: AgentRow[] = [
   agent({ pid: 3990, agent: "claude-code", title: "Research comparable tools", project: "portkit", status: "idle", since: "for 18 minutes", host: "in Claude Desktop", procs: 1, mb: 270, cpu: 0, ports: [] }),
 ];
 
+function leftover(p: {
+  pid: number;
+  command: string;
+  project: string;
+  procs: number;
+  mb: number;
+  ports: number[];
+  ended: boolean;
+}): LeftoverRow {
+  return {
+    key: `${p.pid}:1700000000`,
+    display: {
+      agent: "Claude Code",
+      command: p.command,
+      project: p.project,
+      folder: `~/code/${p.project}`,
+      meta: `${p.procs} process${p.procs === 1 ? "" : "es"} · ${p.mb} MB`,
+      ports: p.ports,
+      state: p.ended ? "Session ended" : "Session unclear",
+      explain: p.ended
+        ? "Started by Claude Code session 7c1d9e0a, which is no longer running. Stop sends SIGTERM to it and its children."
+        : "Started by Claude Code session 51ab22f3. Another Claude Code session is running and might still use it, so it is not in Stop all.",
+      stoppable: true,
+      sweepable: p.ended,
+    },
+    leftover: {
+      agent: "claude-code",
+      session_id: p.ended ? "7c1d9e0a" : "51ab22f3",
+      reason: p.ended ? "session_ended" : "session_unknown",
+      process: { pid: p.pid, name: p.command.split(" ")[0] ?? "", exe: null, started_at: 1_700_000_000, same_user: true },
+      command: p.command,
+      cwd: `/Users/me/code/${p.project}`,
+      footprint: { pids: Array.from({ length: p.procs }, (_, i) => p.pid + i), memory_bytes: p.mb * MB, cpu_percent: 0, ports: p.ports, children: [] },
+      protected: null,
+    },
+  };
+}
+
+let leftoverRows: LeftoverRow[] = [
+  leftover({ pid: 7710, command: "node vite --port 5174", project: "admin", procs: 2, mb: 186, ports: [5174], ended: true }),
+  leftover({ pid: 7802, command: "python3 -m http.server 8000", project: "portkit", procs: 1, mb: 24, ports: [8000], ended: false }),
+];
+
+let onAgents: ((a: AgentsPayload) => void) | undefined;
+
 function agentsPayload(): AgentsPayload {
   const waiting = agentRows.filter((r) => r.display.status === "waiting").length;
+  const mb = leftoverRows.reduce((acc, l) => acc + l.leftover.footprint.memory_bytes / MB, 0);
   return {
     taken_at_ms: Date.now(),
     rows: agentRows,
     waiting,
     summary: `${agentRows.length} agents${waiting ? ` · ${waiting} waiting` : ""}`,
+    leftovers: leftoverRows,
+    sweepable: leftoverRows.filter((l) => l.display.sweepable).length,
+    leftover_summary: leftoverRows.length ? `${leftoverRows.length} left behind · ${mb} MB` : "",
   };
+}
+
+function stopped(processes: number): Promise<StopSummary> {
+  return new Promise((resolve) =>
+    setTimeout(() => {
+      onAgents?.(agentsPayload());
+      resolve({ result: "done", message: `Stopped ${processes} process${processes === 1 ? "" : "es"} in 38 ms`, can_force: false });
+    }, 600),
+  );
 }
 
 const query = new URLSearchParams(window.location.search);
@@ -413,6 +476,23 @@ export const mockBackend = {
   },
   getAgents(): Promise<AgentsPayload> {
     return Promise.resolve(agentsPayload());
+  },
+  endAgentSession(key: string, force: boolean): Promise<StopSummary> {
+    const target = agentRows.find((r) => r.key === key);
+    if (!target) return Promise.reject(new Error("that session is no longer running"));
+    // The Codex session ignores SIGTERM once, so the force path can be styled.
+    if (target.live.agent === "codex" && !force) {
+      return new Promise((resolve) =>
+        setTimeout(() => resolve({ result: "still_running", message: "1 process still running after SIGTERM", can_force: true }), 900),
+      );
+    }
+    agentRows = agentRows.filter((r) => r.key !== key);
+    return stopped(target.live.footprint.pids.length);
+  },
+  stopLeftovers(keys: string[] | null): Promise<StopSummary> {
+    const hit = leftoverRows.filter((l) => (keys ? keys.includes(l.key) : l.display.sweepable));
+    leftoverRows = leftoverRows.filter((l) => !hit.includes(l));
+    return stopped(hit.reduce((acc, l) => acc + l.leftover.footprint.pids.length, 0));
   },
   rescan(): Promise<void> {
     return Promise.resolve();
@@ -560,6 +640,7 @@ export const mockBackend = {
     onChanged = handlers.onChanged;
     onConfig = handlers.onConfig;
     onSnapshot = handlers.onSnapshot;
+    onAgents = handlers.onAgents;
     setTimeout(() => handlers.onAnchor({ arrow_x: 312 }), 50);
     // The Codex session finishes its turn after a while, like a real one would.
     setTimeout(() => {

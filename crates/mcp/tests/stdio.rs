@@ -121,6 +121,7 @@ fn handshake_list_tools_and_call() {
         "get_free_port",
         "kill_port",
         "wait_for_port",
+        "my_footprint",
     ] {
         assert!(
             tools.contains(&expected),

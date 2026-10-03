@@ -190,8 +190,8 @@ pub struct AppSettings {
     pub tray_count: TrayCount,
     /// Briefly pulse the glyph when the count changes.
     pub tray_pulse: bool,
-    /// Mark the glyph with a dot while a server is orphaned or reachable from the LAN, or
-    /// an agent session is waiting for the user.
+    /// Mark the glyph with a dot while a server is orphaned or reachable from the LAN, an
+    /// agent session is waiting for the user, or an ended session left processes running.
     pub tray_attention: bool,
     /// Assistant for "Ask about this port".
     pub assistant: Assistant,

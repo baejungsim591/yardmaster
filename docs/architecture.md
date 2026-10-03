@@ -1,8 +1,8 @@
 # Architecture
 
 Status: week 6 complete (core, CLI, tray app, MCP server, release pipeline); pivot
-phase 0 started (`portkit-agents`, read-only session adapters). This document grows as
-modules land.
+phase 0 done (`portkit-agents`, main window), phase 1 Now done (live sessions,
+footprint, leftovers, end session, sweep). This document grows as modules land.
 
 ## Principles
 
@@ -12,9 +12,10 @@ modules land.
    refreshes only the PIDs that own sockets plus their ancestors (`sysinfo` with
    `ProcessesToUpdate::Some`). No subprocess is spawned per poll. Target: a 2-second
    poll loop with negligible idle CPU.
-3. **Safe by construction.** Termination has exactly one code path
-   (`kill::kill_safely`) with refusal rules, identity checks, graceful-then-forceful
-   escalation, and verification that the port is actually free afterwards.
+3. **Safe by construction.** Termination has exactly one engine in `kill` with refusal
+   rules, identity checks, and graceful-then-forceful escalation. `kill_safely` (a
+   port's owner) adds verification that the port is actually free afterwards;
+   `stop_process_safely` (a session or a leftover) is the same engine without a port.
 4. **Secrets never leave the core.** Only an allowlist of environment variable names is
    read from other processes; command lines are redacted before they reach any client.
 5. **Cross-platform first.** Everything must build and pass tests on macOS, Linux, and
@@ -30,7 +31,7 @@ modules land.
 | `project` | `infer()`: bounded manifest walk, monorepo `repo/package` naming, `git` (file-based branch/worktree) and `framework` (cmdline basename rules, dependency tables) submodules. | done |
 | `agent` | Attribution to Claude Code / Codex / Cursor / … via env markers merged up the launcher chain and ancestor signatures; session liveness; orphan reasons. `signature` is public; the Claude desktop app (`…/Claude.app/Contents/…` outside `…/claude-code/`, or `AnthropicClaude` on Windows) is `ClaudeDesktop`, a host like an editor, never Claude Code. | done |
 | `classify` | `Category` (Dev/Database/Docker/Editor/System/Other) with hidden-by-default, helper-port, and protected-by-default flags. | done |
-| `kill` | `kill_safely`: refuse → identify → tree snapshot → graceful → backoff wait → verify → optional force. `taskkill` on Windows. Supervisor hints. | done |
+| `kill` | One private engine (`terminate`): refuse → identify → tree snapshot → graceful → backoff wait → verify → optional force. `taskkill` on Windows. Two entry points: `kill_safely(&PortEntry)` (verifies the port is free, `KillReport`) and `stop_process_safely(&ProcessTarget)` (`StopReport`; a `ProcessTarget` is pid + name + exe + start time + same-user, built from a `PortEntry` or a `ProcessFacts`). Supervisor hints. | done |
 | `redact` | Secret masking (`KEY=…`, `--flag=…`, URL credentials, bearer tokens) and control-character stripping. | done |
 | `free_port` | First free TCP port in a range, checked against the snapshot and a real bind. | done |
 | `error` | `Error` / `Result`. | done |
@@ -57,10 +58,10 @@ OS socket tables ──listeners──▶ raw Listener set
 
 ### Invariants
 
-- Every termination goes through `kill::kill_safely`. It refuses PID ≤ 1, our own
-  process, other users' processes, and the protected list (unless `allow_protected`),
-  re-checks name and start time so a recycled PID is never signalled, and reports
-  `PermissionDenied` rather than erroring.
+- Every termination goes through the `kill` engine, reached only via `kill_safely` or
+  `stop_process_safely`. It refuses PID ≤ 1, our own process, other users' processes,
+  and the protected list (unless `allow_protected`), re-checks name and start time so a
+  recycled PID is never signalled, and reports `PermissionDenied` rather than erroring.
 - `process::MARKER_KEYS` is the only set of environment variables ever read from other
   processes. Marker *values* are used for attribution and then dropped; the wire format
   carries only agent name, confidence, evidence, and an 8-character session id.
@@ -114,7 +115,8 @@ OS socket tables ──listeners──▶ raw Listener set
 Read-only adapters for the files AI coding agents keep on disk. Depends on
 `portkit-core` for the `Agent` enum (so sessions and port owners share one vocabulary);
 no other dependencies beyond serde, serde_json (`raw_value` feature), and thiserror.
-No network, no writes, no credentials.
+No network, no writes, no credentials. The one side effect is `stop` (ending sessions,
+sweeping leftovers), which only calls `portkit_core::stop_process_safely`.
 
 | Module | Responsibility |
 |---|---|
@@ -123,7 +125,9 @@ No network, no writes, no credentials.
 | `paths` | Default roots: `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`. |
 | `claude` | `projects/<encoded-cwd>/<uuid>.jsonl` plus the sidecar `<uuid>/` (`subagents/*.jsonl`, `tool-results/`). Usage is deduplicated per `(message.id, requestId)` keeping the largest counts, because Claude repeats it per content block. A turn is a non-meta, non-sidechain `user` line whose content is text (decided by a visitor that never materialises the content). Title: last `custom-title`, else last `ai-title`. `memory/` is never a session. |
 | `codex` | `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/`. Current `{timestamp, type, payload}` lines and the legacy (≤ 0.4x) header-plus-bare-items format. Only `session_meta`, `turn_context`, and `event_msg` payloads are parsed (`RawValue`), the rest is skipped unallocated. Tokens: largest cumulative `total_token_usage`; cached input subtracted from `input`. Turns: `task_started` events. Subagent rollouts with `source.subagent.thread_spawn.parent_thread_id` fold into their top-most ancestor; others stay standalone with `subagent: true`. Titles from `session_index.jsonl`. |
-| `live` | `LiveScanner::scan(ports)` → `LiveScan { sessions: Vec<LiveSession> }`: agent, root pid, session id, title, cwd, `LiveStatus` (working / waiting / idle / unknown), since, entrypoint, transcript, `Footprint` (root + descendants: pids, memory, CPU, ports joined from the port snapshot, common child names). Claude Code: `sessions/<pid>.json`, kept only when the pid is alive, looks like Claude Code, belongs to this user, and started no later than the session (stale files with recycled pids are dropped); `status` busy/idle/waiting mapped. Codex: `codex` processes; thread id from the `CODEX_THREAD_ID` marker of up to 64 descendants, else newest rollout from the last two day dirs with the same cwd; state from the last turn event in the rollout's 64 KiB tail (`task_started`, `task_complete`/`turn_aborted`, `*approval_request`). Other agents: process signature only. Cost on the maintainer's Mac (690 processes): ~10–15 ms CPU per scan. |
+| `live` | `LiveScanner::scan(ports)` → `LiveScan { sessions: Vec<LiveSession> }`: agent, root pid, session id, title, cwd, `LiveStatus` (working / waiting / idle / unknown), since, entrypoint, transcript, `Footprint` (root + descendants: pids, memory, CPU, ports joined from the port snapshot, common child names). Claude Code: `sessions/<pid>.json`, kept only when the pid is alive, looks like Claude Code, belongs to this user, and started no later than the session (stale files with recycled pids are dropped); `status` busy/idle/waiting mapped. Codex: `codex` processes; thread id from the `CODEX_THREAD_ID` marker of up to 64 descendants, else newest rollout from the last two day dirs with the same cwd; state from the last turn event in the rollout's 64 KiB tail (`task_started`, `task_complete`/`turn_aborted`, `*approval_request`). Other agents: process signature only. After the sessions' own trees are known, `leftovers` sorts out reparented trees (below); detached ones join their session (`LiveSession.detached`, counted in `Footprint`), the rest become `LiveScan.leftovers`. `LiveSession.process` records the agent's identity for a safe stop. Cost on the maintainer's Mac (690 processes): ~10 ms per scan, ~22 ms for the first (markers of ~380 candidates are read once and cached). |
+| `leftovers` | Trees an agent session started that are no longer below it. Candidates (`detached_roots`): the user's processes whose launcher is gone (parent ≤ 1, missing, started after the child, or an adopter such as `launchd` / `systemd --user`), never multiplexers (`tmux`, `screen`, `zellij`, `sshd`), not already in a live session. Markers are loaded for these only, then `agent::attribute` names the agent. Matched to a running session by `CLAUDE_PID` (alive, same agent, started before the tree) or session id → *detached*. Otherwise a `Leftover` with `reason`: `session_ended` when the recorded agent PID is gone or recycled, or no session of that agent runs; `session_unknown` when it cannot be decided. `protected` holds the matched protected-list entry. `sweepable()` = ended, same user, not protected. Editor-terminal markers never make a leftover. Windows fallback: no reparenting, so "launcher gone" is a dead or recycled parent PID. |
+| `stop` | `end_session(&LiveSession)`: the agent's tree, then each detached tree, via `stop_process_safely` with `kill_tree`; refuses sessions hosted by the Claude desktop app (`EndRefused`). `stop_leftover` (one, user-picked, even `session_unknown`) and `sweep` (only `sweepable`). Graceful unless the caller sets `force_after_grace`. |
 | `jsonl` / `fsutil` | Byte-oriented line reader (invalid UTF-8 or a half-written last line is a skipped line, never an error); bounded, symlink-free tree sizes; mtimes. |
 
 Invariants:
@@ -149,10 +153,16 @@ portkit [--json] kill <port> [--grace N] [--force] [--no-tree] [--allow-protecte
 portkit [--json] free-port [--from N] [--to N]
 portkit [--json] sessions [--agent claude|codex] [--limit N]
 portkit [--json] now
+portkit [--json] sweep [--yes] [--force] [--grace N]
+portkit [--json] end <pid | session-id prefix> [--force] [--grace N]
 ```
 
 `now` lists the agent sessions running right now with status, process count, memory,
-CPU (two scans 300 ms apart so CPU is a real delta), and held ports.
+CPU (two scans 300 ms apart so CPU is a real delta), and held ports, then a "Left
+behind by agent sessions" table (from, pid, redacted command, project, processes,
+memory, ports, state: ended / unsure / kept). `sweep` is a dry run of the same table;
+`--yes` stops the sweepable ones. `end` stops one live session and everything it
+started (refused for Claude Desktop sessions). Both exit 1 when something survives.
 
 `sessions` lists agent sessions newest first (agent, project, title with subagent /
 archived tags, last activity, turns, tokens, size) and a footer with the total on-disk
@@ -188,6 +198,10 @@ the protocol, stderr is logs.
 | `get_free_port {from?, to?}` | first bindable port in range (default 3000-3999) | read-only |
 | `kill_port {port, force?, grace_ms?}` | `kill_safely` with `force_after_grace = force` | destructive |
 | `wait_for_port {port, timeout_ms?, until_free?}` | poll every 250 ms, cap 300 s | read-only |
+| `my_footprint {}` | the calling session (the live session whose tree contains the server): processes, memory, ports, detached trees, and leftovers of ended sessions under its folder, with a hint | read-only, idempotent |
+
+The MCP server never ends sessions or sweeps leftovers; `my_footprint` tells the agent to
+ask the user (`portkit sweep`, the app).
 
 `PortSummary` (`summary.rs`) is a flat, token-cheap projection of `PortEntry` with the
 user label applied; agents never see raw bind addresses or manifest deps.
@@ -247,7 +261,13 @@ Each poll tick also runs one `LiveScanner` scan with the fresh port snapshot, st
 full snapshot), and refreshes the tray: tooltip `PortKit — 5 ports listening · 2 agents ·
 1 waiting`, attention badge also while a session waits (`tray_attention`). Command
 `get_agents`. The Now view (popover and window) shows an Agents section above the port
-list (`components/AgentsSection.tsx`), filtered by the same query.
+list (`components/AgentsSection.tsx`), filtered by the same query, then "Left behind"
+(leftovers). The tooltip adds `2 left behind · 380 MB` and the attention badge also
+shows while something is sweepable. `leftover_notifications` sends one notice when an
+ended session leaves new sweepable trees ("Claude Code left 2 processes running").
+Commands `end_agent_session {key, force}` and `stop_leftovers {keys | null, force}` run
+`portkit_agents::stop` in `spawn_blocking` and return a `StopSummary` (`result`,
+`message`, `can_force`) labelled in `agents_view`.
 
 The poller's cadence follows `Shared::is_watched()` (popover visible *or* main window open); notifications still key off the popover alone (`is_visible()`).
 

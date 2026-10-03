@@ -344,9 +344,10 @@ fn run(app: &AppHandle, shared: &Shared) {
                     emit(app, EVENT_CHANGED, &diff);
                     unchanged = 0;
                 }
+                live.set_protected(config.protected.clone());
                 let agents = agents_view::payload(&live.scan(Some(&snapshot)), home.as_deref());
                 let prev_agents = shared.agents();
-                let signature = agents_view::signature(&agents.rows);
+                let signature = agents_view::signature(&agents);
                 let agents_changed = agents_signature != Some(signature);
                 agents_signature = Some(signature);
                 shared.set_agents(agents.clone());
@@ -366,7 +367,17 @@ fn run(app: &AppHandle, shared: &Shared) {
                         &config.app,
                         visible,
                     );
-                    for n in port_notices.iter().chain(&agent_notices) {
+                    let leftover_notices = agents_view::leftover_notifications(
+                        &prev_agents.leftovers,
+                        &agents.leftovers,
+                        &config.app,
+                        visible,
+                    );
+                    for n in port_notices
+                        .iter()
+                        .chain(&agent_notices)
+                        .chain(&leftover_notices)
+                    {
                         notify(app, n);
                     }
                 }

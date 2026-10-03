@@ -22,6 +22,7 @@ import type {
   RowKey,
   SessionsPayload,
   SnapshotPayload,
+  StopSummary,
 } from "../types";
 
 export const EVENTS = {
@@ -86,6 +87,10 @@ interface Backend {
   onDashboardTab(handler: (tab: DashboardTab) => void): Promise<UnlistenFn>;
   /** Read-only scan of every agent's session files. */
   listSessions(): Promise<SessionsPayload>;
+  /** End a live agent session and everything it started. */
+  endAgentSession(key: string, force: boolean): Promise<StopSummary>;
+  /** Stop the given leftovers, or every sweepable one when `keys` is null. */
+  stopLeftovers(keys: string[] | null, force: boolean): Promise<StopSummary>;
 }
 
 const tauriBackend: Backend = {
@@ -130,6 +135,8 @@ const tauriBackend: Backend = {
   takeDashboardTab: () => invoke<DashboardTab | null>("take_dashboard_tab"),
   onDashboardTab: (handler) => listen<DashboardTabPayload>(EVENTS.dashboardTab, (e) => handler(e.payload.tab)),
   listSessions: () => invoke<SessionsPayload>("list_sessions"),
+  endAgentSession: (key, force) => invoke<StopSummary>("end_agent_session", { key, force }),
+  stopLeftovers: (keys, force) => invoke<StopSummary>("stop_leftovers", { keys, force }),
 };
 
 const hasTauri = "__TAURI_INTERNALS__" in window;
@@ -166,4 +173,6 @@ export const {
   takeDashboardTab,
   onDashboardTab,
   listSessions,
+  endAgentSession,
+  stopLeftovers,
 } = backend;

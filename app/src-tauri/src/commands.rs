@@ -2,7 +2,8 @@
 //!
 //! Every command is a thin wrapper over `portkit-core`, `portkit-agents`, or the poller
 //! state. Stopping a
-//! process goes through [`portkit_core::kill_safely`] like every other client.
+//! process goes through [`portkit_core::kill_safely`] (ports) or, via `portkit-agents`,
+//! [`portkit_core::stop_process_safely`] (sessions, leftovers) like every other client.
 
 // Tauri's command macro requires `State` and `AppHandle` arguments by value.
 #![allow(clippy::needless_pass_by_value)]
@@ -15,7 +16,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::agents_view::AgentsPayload;
+use crate::agents_view::{self, AgentsPayload, StopSummary};
 use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
 use crate::sessions::{self, SessionsPayload};
@@ -350,4 +351,75 @@ pub async fn list_sessions() -> Result<SessionsPayload, String> {
 #[tauri::command]
 pub fn get_agents(shared: SharedState<'_>) -> AgentsPayload {
     shared.agents()
+}
+
+fn agent_stop_options(shared: &Shared, force: bool) -> KillOptions {
+    KillOptions {
+        grace: Duration::from_secs(3),
+        force_after_grace: force,
+        kill_tree: true,
+        allow_protected: false,
+        protected: shared.config().protected,
+    }
+}
+
+/// End a live agent session and every process it started. Graceful unless `force`;
+/// the UI confirms first. Sessions hosted by the Claude desktop app are refused.
+///
+/// # Errors
+///
+/// Returns a message when the session is gone, is refused, or the task fails.
+#[tauri::command]
+pub async fn end_agent_session(
+    shared: SharedState<'_>,
+    key: String,
+    force: bool,
+) -> Result<StopSummary, String> {
+    let session = shared
+        .agents()
+        .rows
+        .into_iter()
+        .find(|r| r.key == key)
+        .map(|r| r.live)
+        .ok_or("that session is no longer running")?;
+    let options = agent_stop_options(&shared, force);
+    let reports = tauri::async_runtime::spawn_blocking(move || {
+        portkit_agents::end_session(&session, &options)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    shared.request_scan();
+    Ok(agents_view::stop_summary(&reports))
+}
+
+/// Stop leftovers of ended sessions: the ones in `keys`, or every sweepable one when
+/// `keys` is null ("Stop all"). Graceful unless `force`; the UI confirms first.
+///
+/// # Errors
+///
+/// Returns a message when nothing matches or the task fails.
+#[tauri::command]
+pub async fn stop_leftovers(
+    shared: SharedState<'_>,
+    keys: Option<Vec<String>>,
+    force: bool,
+) -> Result<StopSummary, String> {
+    let rows = shared.agents().leftovers;
+    let options = agent_stop_options(&shared, force);
+    let reports = tauri::async_runtime::spawn_blocking(move || match keys {
+        Some(keys) => rows
+            .iter()
+            .filter(|r| keys.contains(&r.key) && r.display.stoppable)
+            .map(|r| portkit_agents::stop_leftover(&r.leftover, &options))
+            .collect::<Vec<_>>(),
+        None => portkit_agents::sweep(rows.iter().map(|r| &r.leftover), &options),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if reports.is_empty() {
+        return Err("those processes are no longer listed".into());
+    }
+    shared.request_scan();
+    Ok(agents_view::stop_summary(&reports))
 }

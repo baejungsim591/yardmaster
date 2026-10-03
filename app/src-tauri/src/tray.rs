@@ -184,11 +184,11 @@ fn autostart_item(app: &AppHandle) -> Option<CheckMenuItem<tauri::Wry>> {
 }
 
 /// `PortKit — 5 ports listening · 2 agents · 1 waiting`.
-fn tooltip(listening: usize, noun: &str, agents: &str) -> String {
+fn tooltip(listening: usize, noun: &str, agents: &[&str]) -> String {
     let mut out = format!("PortKit — {listening} {noun} listening");
-    if !agents.is_empty() {
+    for part in agents.iter().filter(|p| !p.is_empty()) {
         out.push_str(" · ");
-        out.push_str(agents);
+        out.push_str(part);
     }
     out
 }
@@ -208,14 +208,19 @@ pub fn refresh(app: &AppHandle, rows: &[PortRow], agents: &AgentsPayload, settin
     let title = count.filter(|c| *c > 0).map(|c| c.to_string());
     let noun = if listening == 1 { "port" } else { "ports" };
     let _ = tray.set_title(title);
-    let _ = tray.set_tooltip(Some(tooltip(listening, noun, &agents.summary)));
+    let _ = tray.set_tooltip(Some(tooltip(
+        listening,
+        noun,
+        &[&agents.summary, &agents.leftover_summary],
+    )));
 
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
     let want = (
         settings.tray_icon,
-        settings.tray_attention && (view::needs_attention(rows) || agents.waiting > 0),
+        settings.tray_attention
+            && (view::needs_attention(rows) || agents.waiting > 0 || agents.sweepable > 0),
     );
     let redraw = {
         let mut drawn = state.drawn.lock().unwrap_or_else(PoisonError::into_inner);

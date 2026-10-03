@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 portkit-core.workspace = true
+portkit-agents.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Official Rust MCP SDK (modelcontextprotocol/rust-sdk), Apache-2.0. `server` pulls in

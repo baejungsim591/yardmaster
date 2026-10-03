@@ -3,14 +3,16 @@
 //! Like `view` for ports: every label is computed here from `portkit-agents`, the
 //! WebView only renders. The poller compares a stable signature between scans so CPU
 //! jitter never re-renders, and decides which state changes deserve a notification.
+//! Leftovers (process trees whose session ended) and the result of ending a session or
+//! sweeping are labelled here too.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-use portkit_agents::{LiveScan, LiveSession, LiveStatus};
-use portkit_core::AppSettings;
+use portkit_agents::{Leftover, LeftoverReason, LiveScan, LiveSession, LiveStatus};
+use portkit_core::{AppSettings, KillOutcome, StopReport};
 use serde::Serialize;
 
 use crate::poller::Notice;
@@ -32,6 +34,59 @@ pub struct AgentsPayload {
     pub waiting: usize,
     /// `2 agents · 1 waiting`, empty when nothing runs.
     pub summary: String,
+    /// Process trees left behind by ended sessions, largest first.
+    pub leftovers: Vec<LeftoverRow>,
+    /// How many leftovers "Stop all" would stop.
+    pub sweepable: usize,
+    /// `2 left behind · 380 MB`, empty when there are none.
+    pub leftover_summary: String,
+}
+
+/// One leftover plus its labels.
+#[derive(Debug, Clone, Serialize)]
+pub struct LeftoverRow {
+    /// Stable key across scans: `pid:start-time`.
+    pub key: String,
+    /// Labels for the list.
+    pub display: LeftoverDisplay,
+    /// The raw leftover.
+    pub leftover: Leftover,
+}
+
+/// Labels for one leftover.
+#[derive(Debug, Clone, Serialize)]
+pub struct LeftoverDisplay {
+    /// `Claude Code`.
+    pub agent: String,
+    /// Redacted command line of the root process.
+    pub command: String,
+    /// Last path component of the working directory.
+    pub project: Option<String>,
+    /// Working directory, home shortened to `~`.
+    pub folder: Option<String>,
+    /// `1 process · 24 MB`.
+    pub meta: String,
+    /// Ports held by the tree.
+    pub ports: Vec<u16>,
+    /// `Session ended`, `Session unclear`, `Protected (postgres)`.
+    pub state: String,
+    /// One sentence on why it is listed and what Stop does.
+    pub explain: String,
+    /// Offered for a one-off Stop (not protected, the user's own).
+    pub stoppable: bool,
+    /// Also included in "Stop all" (its session has definitely ended).
+    pub sweepable: bool,
+}
+
+/// What ending a session or sweeping did, as one line for the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StopSummary {
+    /// `done`, `still_running`, `refused`, or `denied`.
+    pub result: &'static str,
+    /// `Stopped 3 processes in 40 ms`.
+    pub message: String,
+    /// A forceful retry may help (something ignored SIGTERM).
+    pub can_force: bool,
 }
 
 /// One live session plus its labels.
@@ -52,6 +107,8 @@ pub struct AgentDisplay {
     pub agent: String,
     /// Session title, else the project name, else the agent.
     pub title: String,
+    /// The session can be ended from here (not hosted by the Claude desktop app).
+    pub can_end: bool,
     /// Last path component of the working directory.
     pub project: Option<String>,
     /// Working directory, home shortened to `~`.
@@ -79,11 +136,145 @@ pub fn payload(scan: &LiveScan, home: Option<&Path>) -> AgentsPayload {
         .map(|s| row(s, scan.taken_at_ms, home))
         .collect();
     let waiting = scan.waiting();
+    let leftovers: Vec<LeftoverRow> = scan
+        .leftovers
+        .iter()
+        .map(|l| leftover_row(l, home))
+        .collect();
+    let sweepable = leftovers.iter().filter(|l| l.display.sweepable).count();
     AgentsPayload {
         taken_at_ms: scan.taken_at_ms,
         summary: summary(rows.len(), waiting),
         waiting,
         rows,
+        leftover_summary: leftover_summary(&scan.leftovers),
+        sweepable,
+        leftovers,
+    }
+}
+
+fn leftover_summary(leftovers: &[Leftover]) -> String {
+    if leftovers.is_empty() {
+        return String::new();
+    }
+    let bytes = leftovers
+        .iter()
+        .fold(0u64, |acc, l| acc.saturating_add(l.footprint.memory_bytes));
+    format!("{} left behind · {}", leftovers.len(), memory_label(bytes))
+}
+
+fn leftover_row(l: &Leftover, home: Option<&Path>) -> LeftoverRow {
+    let agent = l.agent.label();
+    let processes = l.footprint.pids.len();
+    let session = l.session_id.as_deref().map_or_else(
+        || format!("a {agent} session"),
+        |id| format!("{agent} session {id}"),
+    );
+    let (state, explain) = if let Some(matched) = &l.protected {
+        (
+            format!("Protected ({matched})"),
+            format!("Started by {session}, which has ended. On the protected list, so it is never stopped from here."),
+        )
+    } else if !l.process.same_user {
+        (
+            "Another user".to_owned(),
+            "Owned by another user, so it is never stopped from here.".to_owned(),
+        )
+    } else {
+        match l.reason {
+            LeftoverReason::SessionEnded => (
+                "Session ended".to_owned(),
+                format!("Started by {session}, which is no longer running. Stop sends SIGTERM to it and its children."),
+            ),
+            LeftoverReason::SessionUnknown => (
+                "Session unclear".to_owned(),
+                format!("Started by {session}. Another {agent} session is running and might still use it, so it is not in Stop all."),
+            ),
+        }
+    };
+    LeftoverRow {
+        key: format!("{}:{}", l.process.pid, l.process.started_at.unwrap_or(0)),
+        display: LeftoverDisplay {
+            command: l.command.clone(),
+            project: l
+                .cwd
+                .as_deref()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned()),
+            folder: l.cwd.as_deref().map(|c| tilde(c, home)),
+            meta: format!(
+                "{processes} process{} · {}",
+                if processes == 1 { "" } else { "es" },
+                memory_label(l.footprint.memory_bytes),
+            ),
+            ports: l.footprint.ports.clone(),
+            state,
+            explain,
+            stoppable: l.protected.is_none() && l.process.same_user,
+            sweepable: l.sweepable(),
+            agent,
+        },
+        leftover: l.clone(),
+    }
+}
+
+/// One line for the result of ending a session or stopping leftovers.
+#[must_use]
+pub fn stop_summary(reports: &[StopReport]) -> StopSummary {
+    let mut gone = 0usize;
+    let mut forced = false;
+    let mut alive = 0usize;
+    let mut denied = 0usize;
+    let mut refused = None;
+    let mut elapsed = 0u64;
+    for r in reports {
+        elapsed = elapsed.saturating_add(r.elapsed_ms);
+        let outcomes = std::iter::once(&r.outcome).chain(r.children.iter().map(|c| &c.outcome));
+        for o in outcomes {
+            match o {
+                KillOutcome::AlreadyGone | KillOutcome::Terminated => gone += 1,
+                KillOutcome::Forced => {
+                    gone += 1;
+                    forced = true;
+                }
+                KillOutcome::StillRunning => alive += 1,
+                KillOutcome::PermissionDenied => denied += 1,
+                KillOutcome::Refused { reason } => {
+                    refused.get_or_insert_with(|| reason.describe());
+                }
+            }
+        }
+    }
+    let processes = |n: usize| format!("{n} process{}", if n == 1 { "" } else { "es" });
+    if let Some(reason) = refused {
+        return StopSummary {
+            result: "refused",
+            message: format!("Refused: {reason}"),
+            can_force: false,
+        };
+    }
+    if alive > 0 {
+        return StopSummary {
+            result: "still_running",
+            message: format!("{} still running after SIGTERM", processes(alive)),
+            can_force: true,
+        };
+    }
+    if denied > 0 {
+        return StopSummary {
+            result: "denied",
+            message: format!("Permission denied for {}", processes(denied)),
+            can_force: false,
+        };
+    }
+    StopSummary {
+        result: "done",
+        message: format!(
+            "{} {} in {elapsed} ms",
+            if forced { "Force-stopped" } else { "Stopped" },
+            processes(gone)
+        ),
+        can_force: false,
     }
 }
 
@@ -123,6 +314,7 @@ fn row(s: &LiveSession, now_ms: u64, home: Option<&Path>) -> AgentRow {
     AgentRow {
         key: format!("{}:{}", s.pid, s.session_id.as_deref().unwrap_or("")),
         display: AgentDisplay {
+            can_end: s.entrypoint.as_deref() != Some(CLAUDE_DESKTOP_ENTRYPOINT),
             agent,
             title,
             project,
@@ -196,9 +388,15 @@ fn tilde(path: &Path, home: Option<&Path>) -> String {
 
 /// Hash of what the list renders, rounded so CPU and memory noise is not a change.
 #[must_use]
-pub fn signature(rows: &[AgentRow]) -> u64 {
+pub fn signature(payload: &AgentsPayload) -> u64 {
     let mut h = DefaultHasher::new();
-    for r in rows {
+    for l in &payload.leftovers {
+        l.key.hash(&mut h);
+        l.display.ports.hash(&mut h);
+        l.display.state.hash(&mut h);
+        l.leftover.footprint.pids.len().hash(&mut h);
+    }
+    for r in &payload.rows {
         r.key.hash(&mut h);
         r.display.title.hash(&mut h);
         r.display.status.hash(&mut h);
@@ -261,12 +459,58 @@ pub fn notifications(
     out
 }
 
+/// One notice when ended sessions leave new process trees behind (the moment a
+/// session exits with a dev server still running). Same gates as [`notifications`].
+#[must_use]
+pub fn leftover_notifications(
+    prev: &[LeftoverRow],
+    next: &[LeftoverRow],
+    settings: &AppSettings,
+    visible: bool,
+) -> Vec<Notice> {
+    if !settings.notify_agents || visible {
+        return Vec::new();
+    }
+    let new: Vec<&LeftoverRow> = next
+        .iter()
+        .filter(|l| l.display.sweepable && !prev.iter().any(|p| p.key == l.key))
+        .collect();
+    let Some(first) = new.first() else {
+        return Vec::new();
+    };
+    let processes: usize = new.iter().map(|l| l.leftover.footprint.pids.len()).sum();
+    let who = if new.iter().all(|l| l.display.agent == first.display.agent) {
+        first.display.agent.clone()
+    } else {
+        "Agent sessions".to_owned()
+    };
+    let mut ports: Vec<String> = new
+        .iter()
+        .flat_map(|l| l.display.ports.iter().map(|p| format!(":{p}")))
+        .collect();
+    ports.dedup();
+    let mut body = first.display.command.clone();
+    if new.len() > 1 {
+        let _ = write!(body, " and {} more", new.len() - 1);
+    }
+    if !ports.is_empty() {
+        let _ = write!(body, " · {}", ports.join(" "));
+    }
+    vec![Notice {
+        title: format!(
+            "{who} left {processes} process{} running",
+            if processes == 1 { "" } else { "es" }
+        ),
+        body,
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use portkit_agents::Footprint;
-    use portkit_core::Agent;
+    use portkit_core::{Agent, ChildOutcome, ProcessTarget, RefuseReason};
 
     use super::*;
 
@@ -282,6 +526,8 @@ mod tests {
             started_at_ms: Some(0),
             entrypoint: Some(entrypoint.into()),
             transcript: None,
+            process: ProcessTarget::default(),
+            detached: Vec::new(),
             footprint: Footprint {
                 pids: vec![pid, pid + 1],
                 memory_bytes: 600 * 1024 * 1024,
@@ -292,10 +538,47 @@ mod tests {
         }
     }
 
+    fn scan_payload(sessions: Vec<LiveSession>, leftovers: Vec<Leftover>) -> AgentsPayload {
+        payload(
+            &LiveScan {
+                sessions,
+                leftovers,
+                taken_at_ms: 2_000,
+            },
+            Some(Path::new("/home/u")),
+        )
+    }
+
+    fn leftover(pid: u32, reason: LeftoverReason, protected: Option<&str>) -> Leftover {
+        Leftover {
+            agent: Agent::ClaudeCode,
+            session_id: Some("aaaabbbb".into()),
+            reason,
+            process: ProcessTarget {
+                pid,
+                name: "node".into(),
+                exe: None,
+                started_at: Some(77),
+                same_user: true,
+            },
+            command: "node server.js".into(),
+            cwd: Some(PathBuf::from("/home/u/web")),
+            footprint: Footprint {
+                pids: vec![pid, pid + 1],
+                memory_bytes: 48 * 1024 * 1024,
+                cpu_percent: 0.0,
+                ports: vec![3000],
+                children: Vec::new(),
+            },
+            protected: protected.map(str::to_owned),
+        }
+    }
+
     fn rows(sessions: Vec<LiveSession>, now_ms: u64) -> Vec<AgentRow> {
         payload(
             &LiveScan {
                 sessions,
+                leftovers: Vec::new(),
                 taken_at_ms: now_ms,
             },
             Some(Path::new("/home/u")),
@@ -311,6 +594,7 @@ mod tests {
                     live(10, LiveStatus::Waiting, "cli"),
                     live(20, LiveStatus::Working, "cli"),
                 ],
+                leftovers: Vec::new(),
                 taken_at_ms: 1_000 + 4 * 60_000,
             },
             Some(Path::new("/home/u")),
@@ -363,13 +647,103 @@ mod tests {
 
     #[test]
     fn signature_ignores_small_cpu_and_memory_noise() {
-        let a = rows(vec![live(10, LiveStatus::Working, "cli")], 2_000);
+        let a = scan_payload(vec![live(10, LiveStatus::Working, "cli")], Vec::new());
         let mut jitter = live(10, LiveStatus::Working, "cli");
         jitter.footprint.cpu_percent = 13.9;
         jitter.footprint.memory_bytes += 1024 * 1024;
-        let b = rows(vec![jitter], 2_000);
+        let b = scan_payload(vec![jitter], Vec::new());
         assert_eq!(signature(&a), signature(&b));
-        let c = rows(vec![live(10, LiveStatus::Idle, "cli")], 2_000);
+        let c = scan_payload(vec![live(10, LiveStatus::Idle, "cli")], Vec::new());
         assert_ne!(signature(&a), signature(&c));
+        let d = scan_payload(
+            vec![live(10, LiveStatus::Working, "cli")],
+            vec![leftover(50, LeftoverReason::SessionEnded, None)],
+        );
+        assert_ne!(signature(&a), signature(&d));
+    }
+
+    #[test]
+    fn leftover_labels_and_counts() {
+        let p = scan_payload(
+            vec![live(10, LiveStatus::Idle, "claude-desktop")],
+            vec![
+                leftover(50, LeftoverReason::SessionEnded, None),
+                leftover(60, LeftoverReason::SessionUnknown, None),
+                leftover(70, LeftoverReason::SessionEnded, Some("postgres")),
+            ],
+        );
+        assert!(!p.rows[0].display.can_end);
+        assert_eq!(p.sweepable, 1);
+        assert_eq!(p.leftover_summary, "3 left behind · 144 MB");
+        let [ended, unclear, kept] = &p.leftovers[..] else {
+            panic!("three rows");
+        };
+        assert_eq!(ended.key, "50:77");
+        assert_eq!(ended.display.state, "Session ended");
+        assert_eq!(ended.display.meta, "2 processes · 48 MB");
+        assert_eq!(ended.display.folder.as_deref(), Some("~/web"));
+        assert!(ended
+            .display
+            .explain
+            .contains("Claude Code session aaaabbbb"));
+        assert!(unclear.display.stoppable && !unclear.display.sweepable);
+        assert_eq!(kept.display.state, "Protected (postgres)");
+        assert!(!kept.display.stoppable);
+    }
+
+    #[test]
+    fn notifies_once_for_new_sweepable_leftovers() {
+        let settings = AppSettings::default();
+        let before = scan_payload(
+            Vec::new(),
+            vec![leftover(50, LeftoverReason::SessionEnded, None)],
+        );
+        let after = scan_payload(
+            Vec::new(),
+            vec![
+                leftover(50, LeftoverReason::SessionEnded, None),
+                leftover(60, LeftoverReason::SessionEnded, None),
+                leftover(70, LeftoverReason::SessionUnknown, None),
+            ],
+        );
+        let n = leftover_notifications(&before.leftovers, &after.leftovers, &settings, false);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].title, "Claude Code left 2 processes running");
+        assert_eq!(n[0].body, "node server.js · :3000");
+        assert!(
+            leftover_notifications(&after.leftovers, &after.leftovers, &settings, false).is_empty()
+        );
+        assert!(
+            leftover_notifications(&before.leftovers, &after.leftovers, &settings, true).is_empty()
+        );
+    }
+
+    #[test]
+    fn stop_summary_lines() {
+        let report = |outcome: KillOutcome, child: KillOutcome| StopReport {
+            pid: 1,
+            process_name: "node".into(),
+            outcome,
+            children: vec![ChildOutcome {
+                pid: 2,
+                name: "esbuild".into(),
+                outcome: child,
+            }],
+            elapsed_ms: 20,
+        };
+        let done = stop_summary(&[report(KillOutcome::Terminated, KillOutcome::Terminated)]);
+        assert_eq!(done.message, "Stopped 2 processes in 20 ms");
+        assert!(!done.can_force);
+        let stuck = stop_summary(&[report(KillOutcome::Terminated, KillOutcome::StillRunning)]);
+        assert_eq!(stuck.result, "still_running");
+        assert_eq!(stuck.message, "1 process still running after SIGTERM");
+        assert!(stuck.can_force);
+        let refused = stop_summary(&[report(
+            KillOutcome::Refused {
+                reason: RefuseReason::OwnProcess,
+            },
+            KillOutcome::AlreadyGone,
+        )]);
+        assert_eq!(refused.result, "refused");
     }
 }

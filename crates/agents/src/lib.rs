@@ -3,7 +3,9 @@
 //! Each vendor adapter maps *files → sessions*, and [`live`] maps *processes → the
 //! sessions running now*: where the transcripts live, how big they
 //! are, which project and branch they belong to, and what they consumed. Adapters never
-//! write, never touch credentials, and never make network calls. Transcript formats are
+//! write, never touch credentials, and never make network calls. The only side effect
+//! in the crate is [`stop`], which ends sessions and sweeps [`leftovers`] through
+//! `portkit_core::stop_process_safely`. Transcript formats are
 //! internal to each vendor and change without notice, so parsers are tolerant: unknown
 //! line types and fields are ignored, unparsable lines are counted, never fatal.
 //!
@@ -21,15 +23,19 @@ pub mod codex;
 pub mod error;
 mod fsutil;
 mod jsonl;
+pub mod leftovers;
 pub mod live;
 pub mod model;
 pub mod paths;
+pub mod stop;
 
 pub use claude::ClaudeCode;
 pub use codex::Codex;
 pub use error::{Error, Result};
+pub use leftovers::{Leftover, LeftoverReason};
 pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
 pub use model::{Scan, Session, TokenTotals};
+pub use stop::{end_session, stop_leftover, sweep, EndRefused};
 
 use portkit_core::Agent;
 

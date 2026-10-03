@@ -83,8 +83,34 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         grace: u64,
     },
-    /// Show the AI agent sessions running right now and what they hold
+    /// Show the AI agent sessions running right now, what they hold, and what ended
+    /// sessions left behind
     Now,
+    /// List processes left behind by agent sessions that have ended, and optionally
+    /// stop them
+    Sweep {
+        /// Actually stop them; without this flag only a dry run is printed
+        #[arg(long)]
+        yes: bool,
+        /// Escalate to SIGKILL / taskkill /F when a process ignores the graceful stop
+        #[arg(long)]
+        force: bool,
+        /// Seconds to wait after the graceful signal before giving up (or forcing)
+        #[arg(long, default_value_t = 3)]
+        grace: u64,
+    },
+    /// End a running agent session and every process it started (graceful; add
+    /// --force to escalate)
+    End {
+        /// The agent's PID or the start of its session id (as shown by `portkit now`)
+        session: String,
+        /// Escalate to SIGKILL / taskkill /F when a process ignores the graceful stop
+        #[arg(long)]
+        force: bool,
+        /// Seconds to wait after the graceful signal before giving up (or forcing)
+        #[arg(long, default_value_t = 3)]
+        grace: u64,
+    },
     /// List AI agent sessions stored on this machine, newest first
     Sessions {
         /// Only sessions of this agent
@@ -152,6 +178,12 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Clean { yes, force, grace } => clean(json, yes, force, grace),
         Command::Now => now(json),
+        Command::Sweep { yes, force, grace } => sweep(json, yes, force, grace),
+        Command::End {
+            session,
+            force,
+            grace,
+        } => end(json, &session, force, grace),
         Command::Sessions { agent, limit } => {
             sessions(json, agent, limit);
             Ok(())
@@ -170,22 +202,42 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-fn now(json: bool) -> anyhow::Result<()> {
+/// One live scan with ports joined in. `cpu` primes a first scan so CPU percentages
+/// mean something (they are deltas between two refreshes).
+fn live_scan(cpu: bool) -> anyhow::Result<portkit_agents::LiveScan> {
     let snapshot = take_snapshot()?;
     let mut scanner = portkit_agents::LiveScanner::new();
-    // CPU usage is a delta between two refreshes; the first scan only primes it.
-    let _ = scanner.scan(None);
-    std::thread::sleep(Duration::from_millis(300));
-    let live = scanner.scan(Some(&snapshot));
+    scanner.set_protected(Config::load()?.protected);
+    if cpu {
+        let _ = scanner.scan(None);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    Ok(scanner.scan(Some(&snapshot)))
+}
 
+fn now(json: bool) -> anyhow::Result<()> {
+    let live = live_scan(true)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&live)?);
         return Ok(());
     }
     if live.sessions.is_empty() {
         println!("No agent sessions running.");
-        return Ok(());
+    } else {
+        print_sessions(&live);
     }
+    if !live.leftovers.is_empty() {
+        println!();
+        print_leftovers(&live.leftovers);
+        let sweepable = live.leftovers.iter().filter(|l| l.sweepable()).count();
+        if sweepable > 0 {
+            println!("`portkit sweep --yes` stops the {sweepable} marked \"ended\".");
+        }
+    }
+    Ok(())
+}
+
+fn print_sessions(live: &portkit_agents::LiveScan) {
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL_CONDENSED)
@@ -221,6 +273,7 @@ fn now(json: bool) -> anyhow::Result<()> {
     }
     println!("{table}");
     let waiting = live.waiting();
+    let detached: usize = live.sessions.iter().map(|s| s.detached.len()).sum();
     println!(
         "{} agent session{} running{}",
         live.sessions.len(),
@@ -231,7 +284,189 @@ fn now(json: bool) -> anyhow::Result<()> {
             String::new()
         }
     );
+    if detached > 0 {
+        println!(
+            "{detached} background process tree{} outside the agents' own trees (counted above)",
+            if detached == 1 { "" } else { "s" }
+        );
+    }
+}
+
+fn print_leftovers(leftovers: &[portkit_agents::Leftover]) {
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header([
+            "FROM", "PID", "COMMAND", "PROJECT", "PROCS", "MEM", "PORTS", "STATE",
+        ]);
+    for l in leftovers {
+        let project = l
+            .cwd
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ports = l
+            .footprint
+            .ports
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        table.add_row(vec![
+            Cell::new(match &l.session_id {
+                Some(id) => format!("{} {id}", l.agent.label()),
+                None => l.agent.label(),
+            }),
+            Cell::new(l.process.pid),
+            Cell::new(truncate(&l.command, 48)),
+            Cell::new(project),
+            Cell::new(l.footprint.pids.len()),
+            Cell::new(human_bytes(l.footprint.memory_bytes)),
+            Cell::new(ports),
+            Cell::new(leftover_state(l)),
+        ]);
+    }
+    println!("Left behind by agent sessions:");
+    println!("{table}");
+}
+
+fn leftover_state(l: &portkit_agents::Leftover) -> String {
+    if let Some(matched) = &l.protected {
+        return format!("kept (protected: {matched})");
+    }
+    if !l.process.same_user {
+        return "kept (another user)".into();
+    }
+    match l.reason {
+        portkit_agents::LeftoverReason::SessionEnded => "ended".into(),
+        portkit_agents::LeftoverReason::SessionUnknown => {
+            "unsure (same agent still running)".into()
+        }
+    }
+}
+
+fn stop_options(force: bool, grace: u64) -> anyhow::Result<KillOptions> {
+    Ok(KillOptions {
+        grace: Duration::from_secs(grace),
+        force_after_grace: force,
+        kill_tree: true,
+        allow_protected: false,
+        protected: Config::load()?.protected,
+    })
+}
+
+fn sweep(json: bool, yes: bool, force: bool, grace: u64) -> anyhow::Result<()> {
+    let live = live_scan(false)?;
+    let targets: Vec<&portkit_agents::Leftover> =
+        live.leftovers.iter().filter(|l| l.sweepable()).collect();
+    if !yes {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&live.leftovers)?);
+        } else if live.leftovers.is_empty() {
+            println!("Nothing left behind by agent sessions.");
+        } else {
+            print_leftovers(&live.leftovers);
+            println!(
+                "{} would be stopped; re-run with --yes to do it.",
+                plural(targets.len(), "process tree", "process trees")
+            );
+        }
+        return Ok(());
+    }
+    let reports = portkit_agents::sweep(targets, &stop_options(force, grace)?);
+    report_stops(json, &reports, "Nothing to sweep.")
+}
+
+fn end(json: bool, wanted: &str, force: bool, grace: u64) -> anyhow::Result<()> {
+    let live = live_scan(false)?;
+    let pid: Option<u32> = wanted.parse().ok();
+    let matches: Vec<&portkit_agents::LiveSession> = live
+        .sessions
+        .iter()
+        .filter(|s| {
+            Some(s.pid) == pid
+                || (wanted.len() >= 4
+                    && s.session_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with(wanted)))
+        })
+        .collect();
+    let session = match matches.as_slice() {
+        [one] => *one,
+        [] => bail!("no running agent session matches '{wanted}' (see `portkit now`)"),
+        _ => bail!("'{wanted}' matches several sessions; use the PID"),
+    };
+    let reports = portkit_agents::end_session(session, &stop_options(force, grace)?)?;
+    report_stops(json, &reports, "Nothing to stop.")
+}
+
+fn report_stops(
+    json: bool,
+    reports: &[portkit_core::StopReport],
+    empty: &str,
+) -> anyhow::Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(reports)?);
+    } else if reports.is_empty() {
+        println!("{empty}");
+    } else {
+        for r in reports {
+            println!("{}", summarize_stop(r));
+        }
+    }
+    if reports.iter().any(|r| !r.all_gone()) {
+        std::process::exit(1);
+    }
     Ok(())
+}
+
+fn summarize_stop(report: &portkit_core::StopReport) -> String {
+    let target = format!(
+        "{} (pid {}{})",
+        report.process_name,
+        report.pid,
+        match report.children.len() {
+            0 => String::new(),
+            n => format!(" and {}", plural(n, "child", "children")),
+        }
+    );
+    let mut out = match &report.outcome {
+        KillOutcome::AlreadyGone => format!("{target}: already gone"),
+        KillOutcome::Terminated => {
+            format!("{target}: stopped gracefully in {} ms", report.elapsed_ms)
+        }
+        KillOutcome::Forced => format!(
+            "{target}: needed a forceful kill ({} ms)",
+            report.elapsed_ms
+        ),
+        KillOutcome::StillRunning => format!(
+            "{target}: still running after {} ms (re-run with --force to escalate)",
+            report.elapsed_ms
+        ),
+        KillOutcome::PermissionDenied => format!("{target}: permission denied"),
+        KillOutcome::Refused { reason } => format!("{target}: refused ({})", reason.describe()),
+    };
+    let survivors: Vec<String> = report
+        .children
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.outcome,
+                KillOutcome::StillRunning | KillOutcome::PermissionDenied
+            )
+        })
+        .map(|c| format!("{} ({})", c.name, c.pid))
+        .collect();
+    if !survivors.is_empty() {
+        let _ = write!(out, "\n  children still running: {}", survivors.join(", "));
+    }
+    out
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn status_label(status: portkit_agents::LiveStatus) -> &'static str {

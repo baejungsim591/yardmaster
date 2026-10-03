@@ -363,6 +363,15 @@ export interface Footprint {
   children: string[];
 }
 
+/** A process recorded with enough identity that a recycled PID is refused. */
+export interface ProcessTarget {
+  pid: number;
+  name: string;
+  exe: string | null;
+  started_at: number | null;
+  same_user: boolean;
+}
+
 export interface LiveSession {
   agent: Agent;
   pid: number;
@@ -374,12 +383,17 @@ export interface LiveSession {
   started_at_ms: number | null;
   entrypoint: string | null;
   transcript: string | null;
+  process: ProcessTarget;
+  /** Trees the session started that were reparented away from it. */
+  detached: ProcessTarget[];
   footprint: Footprint;
 }
 
 export interface AgentDisplay {
   agent: string;
   title: string;
+  /** False for sessions hosted by the Claude desktop app. */
+  can_end: boolean;
   project: string | null;
   folder: string | null;
   status: LiveStatus;
@@ -402,4 +416,49 @@ export interface AgentsPayload {
   waiting: number;
   /** `2 agents · 1 waiting`; empty when nothing runs. */
   summary: string;
+  leftovers: LeftoverRow[];
+  /** How many leftovers "Stop all" would stop. */
+  sweepable: number;
+  /** `2 left behind · 380 MB`; empty when there are none. */
+  leftover_summary: string;
+}
+
+export type LeftoverReason = "session_ended" | "session_unknown";
+
+export interface Leftover {
+  agent: Agent;
+  session_id: string | null;
+  reason: LeftoverReason;
+  process: ProcessTarget;
+  command: string;
+  cwd: string | null;
+  footprint: Footprint;
+  protected: string | null;
+}
+
+export interface LeftoverDisplay {
+  agent: string;
+  command: string;
+  project: string | null;
+  folder: string | null;
+  meta: string;
+  ports: number[];
+  /** `Session ended`, `Session unclear`, `Protected (postgres)`. */
+  state: string;
+  explain: string;
+  stoppable: boolean;
+  sweepable: boolean;
+}
+
+export interface LeftoverRow {
+  key: string;
+  display: LeftoverDisplay;
+  leftover: Leftover;
+}
+
+/** Result of ending a session or stopping leftovers, labelled in Rust. */
+export interface StopSummary {
+  result: "done" | "still_running" | "refused" | "denied";
+  message: string;
+  can_force: boolean;
 }

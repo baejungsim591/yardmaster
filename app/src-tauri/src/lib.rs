@@ -64,6 +64,8 @@ pub fn run() {
             commands::take_dashboard_tab,
             commands::list_sessions,
             commands::get_agents,
+            commands::end_agent_session,
+            commands::stop_leftovers,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

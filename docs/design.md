@@ -93,8 +93,18 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   5 processes · 520 MB`) · mono ports right. Status: *waiting* is the one accent badge
   ("Waiting for you"), *working* a shimmering ink dot with the word, *idle* plain `ink-3`
   text with "for 18 minutes", *unknown* shows nothing. A row expands into folder,
-  where it runs, pid and child names, session id. When agents are listed the port list
-  gets its "Listening" label.
+  where it runs, pid and child names, detached trees, session id, and an "End session"
+  action (or "Runs inside Claude Desktop; end it there."). When agents are listed the
+  port list gets its "Listening" label.
+- **Left behind** (below Agents): small-caps label with a `2 left behind · 210 MB`
+  readout; rows use a muted `AgentTile`, the redacted command in mono `ink-2`, the state
+  in `ink-3` text (never a badge), and the usual meta line and ports. A row expands into
+  one explaining sentence, folder, pid, and Stop. "Stop all N" (small danger button)
+  appears only for two or more sweepable rows.
+- **Stop flow** (`StopFlow`, shared by End session, Stop, Stop all): danger button →
+  wash strip with the consequence in one sentence, Cancel, and the same danger action →
+  "Stopping…" → a `live` check line, or an `accent-ink` sentence with Leave it / Force
+  stop when something ignored SIGTERM. Force is never the first action.
 - **Main window**: opaque `surface` (the `panel` colour without alpha, because the
   window is not transparent), a 188 px sidebar on `wash` with nav items (icon · label ·
   mono readout: port count, total size, session count; active = accent wash, no bar),

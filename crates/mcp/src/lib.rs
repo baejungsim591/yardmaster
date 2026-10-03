@@ -1,8 +1,11 @@
 //! stdio MCP server for `portkit`.
 //!
-//! Thin wrapper over `portkit-core`: every tool is a snapshot plus formatting, and the
-//! only side effect (`kill_port`) goes through [`portkit_core::kill_safely`] after the
-//! stricter agent policy in [`policy`]. Graceful by default; `force` is explicit.
+//! Thin wrapper over `portkit-core` and `portkit-agents`: every tool is a snapshot plus
+//! formatting, and the only side effect (`kill_port`) goes through
+//! [`portkit_core::kill_safely`] after the stricter agent policy in [`policy`]. Graceful
+//! by default; `force` is explicit. `my_footprint` is read-only: an agent can see what
+//! it holds and what earlier sessions left in its project, but the MCP server never
+//! ends sessions or sweeps leftovers (the user does that from the CLI or the app).
 
 // Tauri-style command macros need owned `Parameters`; the lint has no way to know.
 #![allow(clippy::needless_pass_by_value)]
@@ -37,7 +40,8 @@ const WAIT_POLL: Duration = Duration::from_millis(250);
 const INSTRUCTIONS: &str = "portkit shows what is listening on this machine's local ports \
 and who started it (project, framework, git branch, AI agent session). Use list_ports before \
 choosing a port, whois to learn who owns a busy port, get_free_port to pick one, and \
-wait_for_port after starting a dev server. kill_port stops a process gracefully (SIGTERM, \
+wait_for_port after starting a dev server, and my_footprint before finishing a task to see \
+the processes and ports your session still holds. kill_port stops a process gracefully (SIGTERM, \
 wait, verify); pass force=true only if the graceful attempt reported still_running. It \
 refuses databases, Docker, editors, OS services, other users' processes, and servers that a \
 different, still-running agent session started; in those cases ask the user instead.";
@@ -179,6 +183,57 @@ pub struct KillOutput {
     pub supervisor_hint: Option<String>,
     /// Wall time spent.
     pub elapsed_ms: u64,
+}
+
+/// Result of `my_footprint`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FootprintOutput {
+    /// Whether the agent session that launched this server was found.
+    pub found: bool,
+    /// `Claude Code`, `Codex`, …
+    pub agent: Option<String>,
+    /// Vendor session id.
+    pub session_id: Option<String>,
+    /// The agent's own PID.
+    pub agent_pid: Option<u32>,
+    /// Processes in the session's tree, including backgrounded ones that left it.
+    pub processes: usize,
+    /// Resident memory of those processes, in MB.
+    pub memory_mb: u64,
+    /// Ports those processes listen on.
+    pub ports: Vec<u16>,
+    /// Most common process names below the agent.
+    pub children: Vec<String>,
+    /// Backgrounded processes that left the agent's tree but still belong to it.
+    pub detached: Vec<ProcessOutput>,
+    /// Processes that earlier, ended sessions left running in this project.
+    pub left_in_this_project: Vec<LeftoverOutput>,
+    /// What to do with the above.
+    pub hint: String,
+}
+
+/// One process.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ProcessOutput {
+    /// PID.
+    pub pid: u32,
+    /// Kernel process name.
+    pub name: String,
+}
+
+/// One leftover of an ended session.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LeftoverOutput {
+    /// PID of the tree's root.
+    pub pid: u32,
+    /// Redacted command line.
+    pub command: String,
+    /// Ports the tree listens on.
+    pub ports: Vec<u16>,
+    /// Resident memory of the tree, in MB.
+    pub memory_mb: u64,
+    /// `session_ended` or `session_unknown`.
+    pub reason: String,
 }
 
 /// Result of `wait_for_port`.
@@ -347,6 +402,28 @@ impl PortKitServer {
     }
 
     #[tool(
+        name = "my_footprint",
+        description = "What the calling agent session holds right now: its processes \
+                       (including servers it backgrounded), memory, and listening ports, plus \
+                       processes earlier sessions left running in the same project. \
+                       Read-only. Call it before finishing a task and stop servers you no \
+                       longer need with kill_port.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn my_footprint(&self) -> ToolResult<FootprintOutput> {
+        let snapshot = self.snapshot().await?;
+        let protected = Self::load_config().protected;
+        let scan = tokio::task::spawn_blocking(move || {
+            let mut scanner = portkit_agents::LiveScanner::new();
+            scanner.set_protected(protected);
+            scanner.scan(Some(&snapshot))
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(Json(footprint_output(&scan, std::process::id())))
+    }
+
+    #[tool(
         name = "wait_for_port",
         description = "Block until a TCP port is listening (default) or free (until_free=true), \
                        polling every 250 ms. Use after starting a dev server or after kill_port. \
@@ -387,6 +464,91 @@ impl ServerHandler for PortKitServer {
             .with_server_info(Implementation::new("portkit", env!("CARGO_PKG_VERSION")));
         info.instructions = Some(INSTRUCTIONS.into());
         info
+    }
+}
+
+fn mb(bytes: u64) -> u64 {
+    bytes / (1024 * 1024)
+}
+
+/// The session whose tree contains `me`, plus leftovers under its working directory.
+fn footprint_output(scan: &portkit_agents::LiveScan, me: u32) -> FootprintOutput {
+    let Some(session) = scan
+        .sessions
+        .iter()
+        .find(|s| s.footprint.pids.contains(&me))
+    else {
+        return FootprintOutput {
+            found: false,
+            agent: None,
+            session_id: None,
+            agent_pid: None,
+            processes: 0,
+            memory_mb: 0,
+            ports: Vec::new(),
+            children: Vec::new(),
+            detached: Vec::new(),
+            left_in_this_project: Vec::new(),
+            hint: "No running agent session launched this MCP server.".into(),
+        };
+    };
+    let left: Vec<LeftoverOutput> = scan
+        .leftovers
+        .iter()
+        .filter(|l| match (&session.cwd, &l.cwd) {
+            (Some(project), Some(cwd)) => cwd.starts_with(project),
+            _ => false,
+        })
+        .map(|l| LeftoverOutput {
+            pid: l.process.pid,
+            command: l.command.clone(),
+            ports: l.footprint.ports.clone(),
+            memory_mb: mb(l.footprint.memory_bytes),
+            reason: match l.reason {
+                portkit_agents::LeftoverReason::SessionEnded => "session_ended".into(),
+                portkit_agents::LeftoverReason::SessionUnknown => "session_unknown".into(),
+            },
+        })
+        .collect();
+    let mut hint = if session.footprint.ports.is_empty() {
+        "Your session holds no listening ports.".to_owned()
+    } else {
+        format!(
+            "Your session holds ports {}; stop the servers you no longer need with kill_port.",
+            session
+                .footprint
+                .ports
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    if !left.is_empty() {
+        hint.push_str(
+            " Earlier sessions left processes in this project; tell the user, who can run \
+             `portkit sweep` or use the app.",
+        );
+    }
+    FootprintOutput {
+        found: true,
+        agent: Some(session.agent.label()),
+        session_id: session.session_id.clone(),
+        agent_pid: Some(session.pid),
+        processes: session.footprint.pids.len(),
+        memory_mb: mb(session.footprint.memory_bytes),
+        ports: session.footprint.ports.clone(),
+        children: session.footprint.children.clone(),
+        detached: session
+            .detached
+            .iter()
+            .map(|d| ProcessOutput {
+                pid: d.pid,
+                name: d.name.clone(),
+            })
+            .collect(),
+        left_in_this_project: left,
+        hint,
     }
 }
 
@@ -456,4 +618,80 @@ pub async fn serve_stdio() -> anyhow::Result<()> {
     let service = PortKitServer::new().serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use portkit_agents::{Footprint, Leftover, LeftoverReason, LiveScan, LiveSession, LiveStatus};
+    use portkit_core::{Agent, ProcessTarget};
+
+    use super::*;
+
+    fn fp(pids: Vec<u32>, ports: Vec<u16>) -> Footprint {
+        Footprint {
+            pids,
+            memory_bytes: 64 * 1024 * 1024,
+            cpu_percent: 0.0,
+            ports,
+            children: vec!["node".into()],
+        }
+    }
+
+    fn leftover(pid: u32, cwd: &str) -> Leftover {
+        Leftover {
+            agent: Agent::ClaudeCode,
+            session_id: None,
+            reason: LeftoverReason::SessionEnded,
+            process: ProcessTarget {
+                pid,
+                ..ProcessTarget::default()
+            },
+            command: "node server.js".into(),
+            cwd: Some(PathBuf::from(cwd)),
+            footprint: fp(vec![pid], vec![3000]),
+            protected: None,
+        }
+    }
+
+    #[test]
+    fn footprint_finds_the_calling_session_and_its_project_leftovers() {
+        let scan = LiveScan {
+            sessions: vec![LiveSession {
+                agent: Agent::ClaudeCode,
+                pid: 100,
+                session_id: Some("s1".into()),
+                title: None,
+                cwd: Some(PathBuf::from("/work/web")),
+                status: LiveStatus::Working,
+                status_since_ms: None,
+                started_at_ms: None,
+                entrypoint: None,
+                transcript: None,
+                process: ProcessTarget::default(),
+                detached: vec![ProcessTarget {
+                    pid: 300,
+                    name: "vite".into(),
+                    ..ProcessTarget::default()
+                }],
+                footprint: fp(vec![100, 101, 300], vec![5173]),
+            }],
+            leftovers: vec![leftover(400, "/work/web/admin"), leftover(500, "/work/api")],
+            taken_at_ms: 0,
+        };
+        let out = footprint_output(&scan, 101);
+        assert!(out.found);
+        assert_eq!(out.agent_pid, Some(100));
+        assert_eq!(out.processes, 3);
+        assert_eq!(out.memory_mb, 64);
+        assert_eq!(out.ports, vec![5173]);
+        assert_eq!(out.detached[0].name, "vite");
+        assert_eq!(out.left_in_this_project.len(), 1);
+        assert_eq!(out.left_in_this_project[0].pid, 400);
+        assert!(out.hint.contains("5173") && out.hint.contains("portkit sweep"));
+
+        let none = footprint_output(&scan, 999);
+        assert!(!none.found);
+    }
 }
