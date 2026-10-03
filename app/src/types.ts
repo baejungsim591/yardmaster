@@ -507,15 +507,21 @@ export interface StopSummary {
 /** Mirrors `reclaim::PruneRequest`: what the Reclaim view asks to move. */
 export interface PruneRequest {
   older_than_days?: number;
+  /** Which group to look at; sessions when absent. */
+  what?: "sessions" | "caches" | "worktrees" | "all";
   agent?: "claude-code" | "codex";
   ids?: string[];
 }
 
 export interface PreviewItem {
   key: string;
+  /** `session`, `debug log`, `worktree`, … */
+  kind: string;
   agent: string;
   title: string;
   project: string;
+  /** `Claude Code · app`, or `Codex · temporary clone`. */
+  detail: string;
   active: string | null;
   size: string;
 }
@@ -523,7 +529,7 @@ export interface PreviewItem {
 /** The dry run; `plan_id` runs exactly this plan. */
 export interface PrunePreview {
   plan_id: number;
-  sessions: number;
+  count: number;
   size: string;
   summary: string;
   refused: string | null;

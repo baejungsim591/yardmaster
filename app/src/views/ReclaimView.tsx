@@ -4,14 +4,16 @@ import { Icon } from "../components/icons";
 import { Button, IconButton, SectionLabel, Segmented, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
 import { emptyArchive, getArchive, previewPrune, restoreArchive, runPrune } from "../lib/ipc";
-import type { ArchivePayload, BatchRow, PrunePreview, ReclaimResult, StorageGroup } from "../types";
+import type { ArchivePayload, BatchRow, PrunePreview, PruneRequest, ReclaimResult, StorageGroup } from "../types";
 import { ViewHeader } from "./ViewHeader";
 
 /**
  * Disk used by agent session files, by agent and by project, plus the one way to free
- * it: a dry run (`previewPrune`), then moving exactly that plan into the app's archive
- * (`runPrune`). Only the Archive section deletes for good. Every check (live sessions,
- * recent writes, which paths may move) happens in Rust, in `yardmaster_agents::prune`.
+ * it: a dry run (`previewPrune`) over sessions, leftover caches, or agent worktrees, then
+ * moving exactly that plan into the app's archive (`runPrune`). Only the Archive section
+ * deletes for good. Every check (live sessions, recent writes, processes inside a
+ * worktree, uncommitted work, which paths may move) happens in Rust, in
+ * `yardmaster_agents::prune`.
  */
 export function ReclaimView({ sessions }: { sessions: SessionsState }) {
   const { data, loading, error, refresh } = sessions;
@@ -40,7 +42,7 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
         title="Reclaim"
         subtitle={
           storage
-            ? `${storage.total} of agent transcripts in ${storage.sessions} session${storage.sessions === 1 ? "" : "s"}. Clean up moves old sessions to an archive you can restore from.`
+            ? `${storage.total} of agent transcripts in ${storage.sessions} session${storage.sessions === 1 ? "" : "s"}. Clean up moves old sessions, leftovers, and worktrees to an archive you can restore from.`
             : "Disk used by agent transcripts on this machine."
         }
       >
@@ -97,7 +99,15 @@ function Readout({ children }: { children: React.ReactNode }) {
 
 /* --- clean up ------------------------------------------------------------------------ */
 
+type What = NonNullable<PruneRequest["what"]>;
 type Age = "7" | "30" | "90" | "180" | "365";
+
+const WHATS: { value: What; label: string; title: string }[] = [
+  { value: "sessions", label: "Sessions", title: "Session transcripts and their files" },
+  { value: "caches", label: "Leftovers", title: "Debug logs, shell snapshots, MCP logs, and temporary files" },
+  { value: "worktrees", label: "Worktrees", title: "Git worktrees agents created; only ones with nothing uncommitted" },
+  { value: "all", label: "All", title: "Sessions, leftovers, and worktrees" },
+];
 type AgentChoice = "all" | "claude-code" | "codex";
 
 const AGES: { value: Age; label: string; title: string }[] = [
@@ -123,6 +133,7 @@ type CleanFlow =
   | { phase: "failed"; message: string };
 
 function CleanUp({ onChanged }: { onChanged: () => void }) {
+  const [what, setWhat] = useState<What>("sessions");
   const [age, setAge] = useState<Age>("30");
   const [agent, setAgent] = useState<AgentChoice>("all");
   const [flow, setFlow] = useState<CleanFlow>({ phase: "idle" });
@@ -130,7 +141,7 @@ function CleanUp({ onChanged }: { onChanged: () => void }) {
 
   const review = () => {
     setFlow({ phase: "reviewing" });
-    previewPrune({ older_than_days: Number(age), ...(agent === "all" ? {} : { agent }) })
+    previewPrune({ older_than_days: Number(age), what, ...(agent === "all" ? {} : { agent }) })
       .then((preview) => setFlow({ phase: "preview", preview }))
       .catch((err: unknown) => setFlow({ phase: "failed", message: String(err) }));
   };
@@ -154,7 +165,8 @@ function CleanUp({ onChanged }: { onChanged: () => void }) {
     <section className="mb-1">
       <SectionLabel>Clean up</SectionLabel>
       <div className="flex flex-wrap items-center gap-2 px-2.5 py-1.5">
-        <span className="text-meta text-ink-2">Sessions not used for</span>
+        <Segmented label="What" value={what} options={WHATS} onChange={pick(setWhat)} />
+        <span className="text-meta text-ink-2">not used for</span>
         <Segmented label="Not used for" value={age} options={AGES} onChange={pick(setAge)} />
         <Segmented label="Agent" value={agent} options={AGENTS} onChange={pick(setAgent)} />
         <span className="ml-auto">
@@ -191,7 +203,7 @@ function Preview({
   onCancel: () => void;
   onMove: (preview: PrunePreview) => void;
 }) {
-  const empty = preview.sessions === 0;
+  const empty = preview.count === 0;
   return (
     <div className="rise mx-1 rounded-control bg-wash px-2 py-2 text-meta">
       <p className="px-0.5 text-ink [text-wrap:pretty]">{preview.summary}</p>
@@ -204,8 +216,8 @@ function Preview({
                 <div className={`truncate text-ui ${item.title ? "text-ink" : "text-ink-3"}`} title={item.title}>
                   {item.title}
                 </div>
-                <div className="truncate text-fine text-ink-3" title={item.project}>
-                  {item.agent} · {item.project}
+                <div className="truncate text-fine text-ink-3" title={item.detail}>
+                  {item.detail}
                 </div>
               </div>
               <span className="tnum text-right text-fine text-ink-3">{item.active ?? ""}</span>
@@ -305,7 +317,7 @@ function Archive({ archive, onChanged }: { archive: ArchivePayload; onChanged: (
 
       {count === 0 ? (
         <p className="px-2.5 py-1.5 text-meta text-ink-3 [text-wrap:pretty]">
-          Nothing archived. Sessions you clean up wait here until you restore them or delete them for good.
+          Nothing archived. What you clean up waits here until you restore it or delete it for good.
         </p>
       ) : (
         <ul className="flex flex-col gap-px">

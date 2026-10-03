@@ -95,9 +95,10 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   moves into the app-owned archive (`yardmaster_core::data_dir()/archive`). It must:
   dry-run first; refuse live sessions (a live process or a write in the last 10
   minutes); never touch memory, config, credentials, or OAuth files (the path
-  whitelist in `prune::is_session_shape`); move to the archive before any hard delete;
-  verify afterwards. `Archive::purge` is the only hard delete, and only inside the
-  archive. No client calls `fs::remove_*` on vendor directories directly; caches and
+  whitelist in `prune::shape_ok`: one root and one path shape per item kind); move to the archive before any hard delete;
+  verify afterwards; a worktree moves only when git reports nothing uncommitted and a
+  branch or tag holds its `HEAD`. `Archive::purge` is the only hard delete, and only
+  inside the archive. No client calls `fs::remove_*` on vendor directories directly; caches and
   worktrees extend `prune`, they do not get their own path.
 - **Vendor files are read-only by default.** Adapters never write vendor files; future
   writes to app-owned files (`~/.claude.json`, …) go through the vendor's own CLI. Never

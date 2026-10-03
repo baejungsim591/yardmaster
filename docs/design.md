@@ -120,17 +120,19 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   text, the match as a `mark` on `accent/25` in `ink`). Export is a `tint` "Save as
   Markdown" with "to Downloads, secrets masked." in `ink-3` and a ghost "Save
   unmasked"; the result is a flash in the header subtitle.
-- **Clean up** (top of Reclaim): one line of controls, "Sessions not used for" · age
+- **Clean up** (top of Reclaim): one line of controls, a what `Segmented` (Sessions ·
+  Leftovers · Worktrees · All, default Sessions) · "not used for" · age
   `Segmented` (1 w · 30 d · 90 d · 6 mo · 1 y, default 30 d) · agent `Segmented` ·
   `tint` Review button right. Review shows a wash card: the summary sentence in `ink`,
   what stays and why in `ink-3`, a scrolling list of the largest items (title or
-  `ink-3` untitled, agent · project, active, mono size, "and N more"), then "Restore
+  `ink-3` untitled, a detail line from Rust such as "Codex · temporary clone" or
+  "Claude Code · worktree · app", active, mono size, "and N more"), then "Restore
   any time from the archive below", Cancel, and an `accent` "Move 1.2 GB to the
   archive" (accent, not danger: nothing is lost yet). Changing a control drops the
   preview instead of running a stale one. The result is a `live` check line, or
   `accent-ink` when part of it failed.
 - **Archive** (below the sizes): small-caps label with the total and a small danger
-  "Empty archive"; one row per batch (`N sessions` · "archived 3 days ago · agents ·
+  "Empty archive"; one row per batch ("2 sessions and 1 worktree" · "archived 3 days ago · agents ·
   projects" · mono size · Restore · Delete). Delete and Empty open a wash confirm strip
   whose sentence says it cannot be undone, with Cancel focused and the danger action
   second. Only these two controls delete for good. A fine `ink-3` line names the

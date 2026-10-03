@@ -4,21 +4,51 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
 use yardmaster_agents::prune::{Archive, PruneItem};
-use yardmaster_agents::{plan_prune, prune_safely, PrunePlan, PruneReport, Roots, Selection};
+use yardmaster_agents::{
+    kinds_label, plan_prune, prune_safely, ItemKind, PrunePlan, PruneReport, Roots, Scope,
+    Selection,
+};
 
 use super::{human_bytes, human_uptime, plural, truncate, AgentFilter};
 
 /// Rows of a plan printed before folding the rest into "… and N more".
 const SHOWN: usize = 20;
 
+/// What `prune --what` looks at.
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum What {
+    /// Session transcripts and their per-session files
+    Sessions,
+    /// Debug logs, shell snapshots, MCP logs, and temporary files agents leave behind
+    Caches,
+    /// Git worktrees agents created
+    Worktrees,
+    /// All of the above
+    All,
+}
+
+/// The groups `--what` names.
+pub(crate) fn scope(what: &[What]) -> Scope {
+    let mut scope = Scope::default();
+    for w in what {
+        match w {
+            What::Sessions => scope.sessions = true,
+            What::Caches => scope.caches = true,
+            What::Worktrees => scope.worktrees = true,
+            What::All => scope = Scope::ALL,
+        }
+    }
+    scope
+}
+
 #[derive(Subcommand)]
 pub(crate) enum ArchiveAction {
     /// List archived batches (default)
     List,
-    /// Move a batch's sessions back where they came from (never overwrites)
+    /// Move a batch's items back where they came from (never overwrites)
     Restore {
         /// Batch id, as shown by `yardmaster archive`
         batch: String,
@@ -59,6 +89,7 @@ pub(crate) fn parse_age(text: &str) -> Result<u64, String> {
 
 pub(crate) fn prune(
     json: bool,
+    scope: Scope,
     older_than: Option<u64>,
     agent: Option<AgentFilter>,
     project: Option<PathBuf>,
@@ -67,6 +98,9 @@ pub(crate) fn prune(
 ) -> anyhow::Result<()> {
     if older_than.is_none() && sessions.is_empty() {
         bail!("say what to prune: --older-than 30d, or --session <id> (see `yardmaster sessions`)");
+    }
+    if !sessions.is_empty() && !scope.sessions {
+        bail!("--session names sessions; add `--what sessions`");
     }
     let scan = yardmaster_agents::scan_all();
     let ids = resolve_ids(&scan.sessions, sessions)?;
@@ -78,6 +112,7 @@ pub(crate) fn prune(
         older_than_ms: older_than,
         agent: agent.map(AgentFilter::agent),
         project,
+        scope,
     };
     let plan = plan_prune(&Roots::default_locations(), &scan.sessions, &selection);
     let archive = Archive::default_location().context("no data directory for the archive")?;
@@ -140,27 +175,38 @@ pub(crate) fn resolve_ids(
 
 fn print_plan(plan: &PrunePlan, archive: &Path) {
     if plan.is_empty() && plan.refused().is_empty() {
-        println!("No stored session matches.");
+        println!("Nothing matches.");
         return;
     }
     if !plan.is_empty() {
         println!(
             "Would move {} ({}) to the archive in {}:",
-            plural(plan.items().len(), "session", "sessions"),
+            kinds_label(plan.items().iter().map(|i| i.kind)),
             human_bytes(plan.bytes()),
             archive.display()
         );
+        let kinds = plan.items().iter().any(|i| i.kind != ItemKind::Session);
+        let mut header = vec!["AGENT", "PROJECT", "TITLE", "ACTIVE", "SIZE"];
+        if kinds {
+            header.insert(0, "KIND");
+        }
         let mut table = Table::new();
         table
             .load_preset(UTF8_FULL_CONDENSED)
             .set_content_arrangement(ContentArrangement::Dynamic)
-            .set_header(["AGENT", "PROJECT", "TITLE", "ACTIVE", "SIZE"]);
-        for item in plan.items().iter().take(SHOWN) {
-            table.add_row(item_row(item));
+            .set_header(header);
+        let mut items: Vec<&PruneItem> = plan.items().iter().collect();
+        items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
+        for item in items.into_iter().take(SHOWN) {
+            let mut row = item_row(item);
+            if kinds {
+                row.insert(0, Cell::new(item.kind.label()));
+            }
+            table.add_row(row);
         }
         println!("{table}");
         if plan.items().len() > SHOWN {
-            println!("… and {} more", plan.items().len() - SHOWN);
+            println!("… and {} more, smaller", plan.items().len() - SHOWN);
         }
     }
     print_refused(plan.refused());
@@ -180,7 +226,10 @@ fn item_row(item: &PruneItem) -> Vec<Cell> {
     vec![
         Cell::new(item.agent.label()),
         Cell::new(project),
-        Cell::new(truncate(item.title.as_deref().unwrap_or(""), 48)),
+        Cell::new(truncate(
+            item.title.as_deref().unwrap_or(&item.session_id),
+            48,
+        )),
         Cell::new(active),
         Cell::new(human_bytes(item.bytes)),
     ]
@@ -207,7 +256,7 @@ fn print_report(report: &PruneReport, plan: &PrunePlan) {
         Some(batch) => {
             println!(
                 "Moved {} ({}) to the archive, batch {batch}.",
-                plural(report.archived.len(), "session", "sessions"),
+                kinds_label(report.archived.iter().map(|a| a.kind)),
                 human_bytes(report.bytes)
             );
             println!(
@@ -219,7 +268,13 @@ fn print_report(report: &PruneReport, plan: &PrunePlan) {
     }
     print_refused(&report.refused);
     for f in &report.failed {
-        eprintln!("failed: {} {}: {}", f.agent.label(), f.session_id, f.error);
+        eprintln!(
+            "failed: {} {} {}: {}",
+            f.agent.label(),
+            f.kind.label(),
+            f.session_id,
+            f.error
+        );
     }
     for note in &report.notes {
         eprintln!("note: {note}");
@@ -237,7 +292,7 @@ pub(crate) fn archive(json: bool, action: Option<ArchiveAction>) -> anyhow::Resu
             } else {
                 println!(
                     "Restored {} ({}).",
-                    plural(report.restored.len(), "session", "sessions"),
+                    plural(report.restored.len(), "item", "items"),
                     human_bytes(report.bytes)
                 );
                 for (id, reason) in &report.skipped {
@@ -268,12 +323,12 @@ fn list(json: bool, archive: &Archive) -> anyhow::Result<()> {
         table
             .load_preset(UTF8_FULL_CONDENSED)
             .set_content_arrangement(ContentArrangement::Dynamic)
-            .set_header(["BATCH", "ARCHIVED", "SESSIONS", "SIZE"]);
+            .set_header(["BATCH", "ARCHIVED", "HOLDS", "SIZE"]);
         for b in &batches {
             table.add_row([
                 Cell::new(&b.id),
                 Cell::new(format!("{} ago", human_uptime(b.created_at_ms / 1000))),
-                Cell::new(b.sessions.len()),
+                Cell::new(kinds_label(b.sessions.iter().map(|s| s.kind))),
                 Cell::new(human_bytes(b.bytes)),
             ]);
         }
@@ -354,7 +409,16 @@ fn empty(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_age;
+    use super::{parse_age, scope, What};
+    use yardmaster_agents::Scope;
+
+    #[test]
+    fn what_names_groups() {
+        assert_eq!(scope(&[What::Sessions]), Scope::SESSIONS);
+        assert_eq!(scope(&[What::Caches, What::All]), Scope::ALL);
+        let s = scope(&[What::Caches, What::Worktrees]);
+        assert!(!s.sessions && s.caches && s.worktrees);
+    }
 
     #[test]
     fn ages_parse_with_units() {

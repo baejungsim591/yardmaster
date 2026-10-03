@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::prune::{PruneItem, Refused, RestoreReport};
-use yardmaster_agents::{Batch, PrunePlan, PruneReport, Selection};
+use yardmaster_agents::{kinds_label, Batch, ItemKind, PrunePlan, PruneReport, Scope, Selection};
 use yardmaster_core::Agent;
 
 use crate::sessions::{project_label, size_label, tilde};
@@ -22,11 +22,46 @@ const PREVIEW_ITEMS: usize = 50;
 #[derive(Default)]
 pub struct PendingPlan(pub Mutex<Option<(u64, PrunePlan)>>);
 
+/// Which group the view looks at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    /// Session transcripts.
+    #[default]
+    Sessions,
+    /// Logs and temporary files agents leave behind.
+    Caches,
+    /// Agent-created git worktrees.
+    Worktrees,
+    /// Everything above.
+    All,
+}
+
+impl What {
+    fn scope(self) -> Scope {
+        match self {
+            Self::Sessions => Scope::SESSIONS,
+            Self::Caches => Scope {
+                caches: true,
+                ..Scope::default()
+            },
+            Self::Worktrees => Scope {
+                worktrees: true,
+                ..Scope::default()
+            },
+            Self::All => Scope::ALL,
+        }
+    }
+}
+
 /// What the view asks to prune.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct PruneRequest {
-    /// Sessions not written for this many days.
+    /// Items not written for this many days.
     pub older_than_days: Option<u32>,
+    /// Which group; sessions when absent.
+    #[serde(default)]
+    pub what: What,
     /// `claude-code` or `codex`; all agents when absent.
     pub agent: Option<Agent>,
     /// Exact session ids.
@@ -45,6 +80,7 @@ impl PruneRequest {
                 .map(|d| u64::from(d).saturating_mul(86_400_000)),
             agent: self.agent.clone(),
             project: None,
+            scope: self.what.scope(),
         }
     }
 }
@@ -54,11 +90,11 @@ impl PruneRequest {
 pub struct PrunePreview {
     /// Pass back to `run_prune` to execute this exact plan.
     pub plan_id: u64,
-    /// Sessions that would move.
-    pub sessions: usize,
+    /// Items that would move.
+    pub count: usize,
     /// `1.2 GB`.
     pub size: String,
-    /// `142 sessions · 1.2 GB`, or `Nothing to move`.
+    /// `142 sessions and 3 worktrees · 1.2 GB`, or `Nothing to move`.
     pub summary: String,
     /// `3 stay: 2 running now, 1 written in the last 10 minutes`.
     pub refused: Option<String>,
@@ -70,17 +106,22 @@ pub struct PrunePreview {
     pub archive_dir: String,
 }
 
-/// One session in a preview.
+/// One item in a preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PreviewItem {
-    /// `agent:id`.
+    /// `kind:agent:id`.
     pub key: String,
+    /// `session`, `debug log`, `worktree`, …
+    pub kind: &'static str,
     /// `Claude Code`.
     pub agent: String,
-    /// Title, or `Untitled`.
+    /// Title (a worktree's branch), the item's name, or `Untitled`.
     pub title: String,
     /// Project folder name.
     pub project: String,
+    /// `Claude Code · app` for a session, `Codex · temporary clone` or
+    /// `Claude Code · worktree · app` for the rest.
+    pub detail: String,
     /// `40 days ago`.
     pub active: Option<String>,
     /// `3.1 MB`.
@@ -116,7 +157,7 @@ pub struct ArchivePayload {
 pub struct BatchRow {
     /// Batch id, for restore and delete.
     pub id: String,
-    /// `142 sessions`.
+    /// `142 sessions and 2 worktrees`.
     pub title: String,
     /// `archived 3 days ago · Claude Code, Codex · yardmaster, app, +4`.
     pub detail: String,
@@ -141,14 +182,14 @@ pub fn preview(
     let n = plan.items().len();
     PrunePreview {
         plan_id,
-        sessions: n,
+        count: n,
         size: size_label(plan.bytes()),
         summary: if n == 0 {
             "Nothing to move".to_owned()
         } else {
             format!(
                 "{} · {}",
-                plural(n, "session", "sessions"),
+                kinds_label(plan.items().iter().map(|i| i.kind)),
                 size_label(plan.bytes())
             )
         },
@@ -157,22 +198,52 @@ pub fn preview(
             .into_iter()
             .take(PREVIEW_ITEMS)
             .map(|i| PreviewItem {
-                key: format!("{}:{}", agent_slug(&i.agent), i.session_id),
+                key: format!(
+                    "{}:{}:{}",
+                    kind_slug(i.kind),
+                    agent_slug(&i.agent),
+                    i.session_id
+                ),
+                kind: i.kind.label(),
                 agent: i.agent.label(),
-                title: i
-                    .title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or("Untitled")
-                    .to_owned(),
+                title: item_title(i),
                 project: project_label(i.cwd.as_deref()),
+                detail: item_detail(i),
                 active: i.modified_ms.map(|ms| human_age(now_s, ms / 1000)),
                 size: size_label(i.bytes),
             })
             .collect(),
         more,
         archive_dir: tilde(archive_dir, home),
+    }
+}
+
+/// The line under an item's title.
+fn item_detail(item: &PruneItem) -> String {
+    let agent = item.agent.label();
+    let project = item.cwd.as_deref().map(|c| project_label(Some(c)));
+    match (item.kind, project) {
+        (ItemKind::Session, project) => format!(
+            "{agent} · {}",
+            project.unwrap_or_else(|| project_label(None))
+        ),
+        (kind, Some(project)) => format!("{agent} · {} · {project}", kind.label()),
+        (kind, None) => format!("{agent} · {}", kind.label()),
+    }
+}
+
+/// The title, else the name for anything but a session (a debug log is named by its
+/// session id, MCP logs by project and server), else `Untitled`.
+fn item_title(item: &PruneItem) -> String {
+    let title = item
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    match (title, item.kind) {
+        (Some(t), _) => t.to_owned(),
+        (None, ItemKind::Session) => "Untitled".to_owned(),
+        (None, _) => item.session_id.clone(),
     }
 }
 
@@ -202,7 +273,7 @@ pub fn prune_result(report: &PruneReport) -> ReclaimResult {
     } else {
         format!(
             "Moved {} ({}) to the archive. Restore them there, or delete the batch to free the space.",
-            plural(moved, "session", "sessions"),
+            kinds_label(report.archived.iter().map(|a| a.kind)),
             size_label(report.bytes)
         )
     };
@@ -213,7 +284,7 @@ pub fn prune_result(report: &PruneReport) -> ReclaimResult {
         let _ = write!(
             message,
             " {} could not be moved: {}",
-            plural(report.failed.len(), "session", "sessions"),
+            kinds_label(report.failed.iter().map(|f| f.kind)),
             first.error
         );
     }
@@ -237,7 +308,7 @@ pub fn restore_result(report: &RestoreReport) -> ReclaimResult {
     } else {
         format!(
             "Restored {} ({}).",
-            plural(n, "session", "sessions"),
+            plural(n, "item", "items"),
             size_label(report.bytes)
         )
     };
@@ -245,7 +316,7 @@ pub fn restore_result(report: &RestoreReport) -> ReclaimResult {
         let _ = write!(
             message,
             " {} kept in the archive: {reason}.",
-            plural(report.skipped.len(), "session", "sessions")
+            plural(report.skipped.len(), "item", "items")
         );
     }
     ReclaimResult {
@@ -311,6 +382,10 @@ fn batch_row(batch: &Batch, now_s: u64) -> BatchRow {
         if !agents.contains(&agent) {
             agents.push(agent);
         }
+        // Leftovers without a folder say nothing about projects; a session without one does.
+        if s.cwd.is_none() && s.kind != ItemKind::Session {
+            continue;
+        }
         let project = project_label(s.cwd.as_deref());
         if !projects.contains(&project) {
             projects.push(project);
@@ -322,14 +397,18 @@ fn batch_row(batch: &Batch, now_s: u64) -> BatchRow {
     if projects.len() > shown {
         let _ = write!(project_list, ", +{}", projects.len() - shown);
     }
+    let mut detail = format!(
+        "archived {} · {}",
+        human_age(now_s, batch.created_at_ms / 1000),
+        agents.join(", ")
+    );
+    if !project_list.is_empty() {
+        let _ = write!(detail, " · {project_list}");
+    }
     BatchRow {
         id: batch.id.clone(),
-        title: plural(batch.sessions.len(), "session", "sessions"),
-        detail: format!(
-            "archived {} · {} · {project_list}",
-            human_age(now_s, batch.created_at_ms / 1000),
-            agents.join(", ")
-        ),
+        title: kinds_label(batch.sessions.iter().map(|s| s.kind)),
+        detail,
         size: size_label(batch.bytes),
         bytes: batch.bytes,
     }
@@ -340,6 +419,13 @@ fn agent_slug(agent: &Agent) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_else(|| agent.label())
+}
+
+fn kind_slug(kind: ItemKind) -> String {
+    serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -357,6 +443,7 @@ mod tests {
 
     fn refused(reason: PruneRefusal) -> Refused {
         Refused {
+            kind: ItemKind::Session,
             agent: Agent::Codex,
             session_id: "x".into(),
             title: None,
@@ -374,8 +461,44 @@ mod tests {
         assert_eq!(sel.older_than_ms, Some(30 * 86_400_000));
         assert_eq!(sel.agent, Some(Agent::Codex));
         assert!(sel.ids.is_empty());
+        assert_eq!(sel.scope, Scope::SESSIONS);
         let empty: PruneRequest = serde_json::from_str("{}").unwrap();
-        assert_eq!(empty.selection(), Selection::default());
+        assert_eq!(
+            empty.selection(),
+            Selection {
+                scope: Scope::SESSIONS,
+                ..Selection::default()
+            }
+        );
+        let req: PruneRequest =
+            serde_json::from_str(r#"{"older_than_days":7,"what":"worktrees"}"#).unwrap();
+        let scope = req.selection().scope;
+        assert!(!scope.sessions && !scope.caches && scope.worktrees);
+    }
+
+    #[test]
+    fn items_are_labelled_by_kind() {
+        let item = |kind: ItemKind, title: Option<&str>, cwd: Option<&str>| PruneItem {
+            kind,
+            agent: Agent::ClaudeCode,
+            session_id: "app/mcp-logs-github".into(),
+            title: title.map(str::to_owned),
+            cwd: cwd.map(PathBuf::from),
+            modified_ms: None,
+            bytes: 1,
+            root: PathBuf::from("/r"),
+            paths: Vec::new(),
+        };
+        let mcp = item(ItemKind::McpLogs, None, Some("/w/app"));
+        assert_eq!(item_title(&mcp), "app/mcp-logs-github");
+        assert_eq!(item_detail(&mcp), "Claude Code · MCP logs · app");
+        let session = item(ItemKind::Session, Some("  "), Some("/w/app"));
+        assert_eq!(item_title(&session), "Untitled");
+        assert_eq!(item_detail(&session), "Claude Code · app");
+        let snapshot = item(ItemKind::ShellSnapshot, None, None);
+        assert_eq!(item_detail(&snapshot), "Claude Code · shell snapshot");
+        let worktree = item(ItemKind::Worktree, Some("feature-x"), Some("/w/app"));
+        assert_eq!(item_title(&worktree), "feature-x");
     }
 
     #[test]
@@ -397,6 +520,7 @@ mod tests {
         let mut report = PruneReport::default();
         assert_eq!(prune_result(&report).result, "nothing");
         report.archived.push(Pruned {
+            kind: ItemKind::Session,
             agent: Agent::ClaudeCode,
             session_id: "a".into(),
             title: None,
@@ -408,6 +532,7 @@ mod tests {
         assert!(done.message.starts_with("Moved 1 session (2.0 KB)"));
         report.refused.push(refused(PruneRefusal::Live));
         report.failed.push(PruneFailure {
+            kind: ItemKind::Worktree,
             agent: Agent::Codex,
             session_id: "b".into(),
             title: None,
@@ -416,18 +541,22 @@ mod tests {
         let partial = prune_result(&report);
         assert_eq!(partial.result, "partial");
         assert!(partial.message.contains("1 stay: 1 running now"));
-        assert!(partial.message.contains("disk full"));
+        assert!(partial
+            .message
+            .contains("1 worktree could not be moved: disk full"));
     }
 
     #[test]
     fn batches_are_summarised() {
         let session = |agent: Agent, cwd: &str| ArchivedSession {
+            kind: ItemKind::Session,
             agent,
             session_id: "s".into(),
             title: None,
             cwd: Some(PathBuf::from(cwd)),
             modified_ms: None,
             root: PathBuf::from("/r"),
+            store: None,
             entries: Vec::new(),
         };
         let batch = Batch {
@@ -461,5 +590,19 @@ mod tests {
             row.detail,
             "archived 3 days ago · Claude Code, Codex · a, b, c, +1"
         );
+
+        let leftovers = Batch {
+            id: "2000".into(),
+            created_at_ms: 1_000_000,
+            bytes: 1,
+            sessions: vec![ArchivedSession {
+                kind: ItemKind::TempClone,
+                cwd: None,
+                ..session(Agent::Codex, "/w/a")
+            }],
+        };
+        let row = batch_row(&leftovers, 1_000 + 3 * 86_400);
+        assert_eq!(row.title, "1 leftover");
+        assert_eq!(row.detail, "archived 3 days ago · Codex");
     }
 }

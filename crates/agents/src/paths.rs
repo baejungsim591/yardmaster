@@ -30,6 +30,25 @@ pub fn codex_root() -> Option<PathBuf> {
         .or_else(|| home().map(|h| h.join(".codex")))
 }
 
+/// Claude Code's cache folder (`env-paths` for `claude-cli`): MCP server logs per
+/// project. `~/Library/Caches/claude-cli-nodejs` on macOS,
+/// `%LOCALAPPDATA%\claude-cli-nodejs\Cache` on Windows, and
+/// `$XDG_CACHE_HOME/claude-cli-nodejs` (default `~/.cache/…`) elsewhere.
+#[must_use]
+pub fn claude_cache_root() -> Option<PathBuf> {
+    const NAME: &str = "claude-cli-nodejs";
+    if cfg!(target_os = "macos") {
+        home().map(|h| h.join("Library/Caches").join(NAME))
+    } else if cfg!(windows) {
+        non_empty("LOCALAPPDATA").map(|d| PathBuf::from(d).join(NAME).join("Cache"))
+    } else {
+        non_empty("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".cache")))
+            .map(|d| d.join(NAME))
+    }
+}
+
 fn non_empty(key: &str) -> Option<OsString> {
     std::env::var_os(key).filter(|v| !v.is_empty())
 }

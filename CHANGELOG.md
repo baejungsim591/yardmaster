@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Reclaim leftovers and worktrees.** `yardmaster prune --what caches,worktrees` (and
+  a What control in the app's Clean up) also archives what agents leave behind:
+  Claude Code debug logs with no session, shell snapshots, per-project MCP logs; Codex
+  temporary clones and interrupted writes; and git worktrees Claude Code and Codex
+  created. Same archive-first path as sessions: dry run, restore any time. Snapshots
+  and MCP logs a running session may use stay, a worktree any process works in stays,
+  and a worktree moves only when git has all of its work (nothing uncommitted or
+  untracked, `HEAD` on a branch or tag).
+
 ### Changed
 
 - **Renamed to Yardmaster.** Crates `yardmaster-core`, `-agents`, `-cli`, `-mcp`,

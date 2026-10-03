@@ -6,8 +6,9 @@
 //! are, which project and branch they belong to, and what they consumed. Adapters never
 //! write, never touch credentials, and never make network calls. The crate has two
 //! side effects: [`stop`], which ends sessions and sweeps [`leftovers`] through
-//! `yardmaster_core::stop_process_safely`, and [`prune`], the one path that moves session
-//! data out of vendor directories (dry run first, into an app-owned archive). Transcript formats are
+//! `yardmaster_core::stop_process_safely`, and [`prune`], the one path that moves agent
+//! data (sessions, [`caches`], [`worktrees`]) out of where agents keep it (dry run first,
+//! into an app-owned archive). Transcript formats are
 //! internal to each vendor and change without notice, so parsers are tolerant: unknown
 //! line types and fields are ignored, unparsable lines are counted, never fatal.
 //!
@@ -20,6 +21,7 @@
 //! }
 //! ```
 
+pub mod caches;
 pub mod claude;
 pub mod codex;
 pub mod error;
@@ -34,6 +36,7 @@ pub mod prune;
 pub mod search;
 pub mod stop;
 pub mod transcript;
+pub mod worktrees;
 
 pub use claude::ClaudeCode;
 pub use codex::Codex;
@@ -43,8 +46,8 @@ pub use leftovers::{Leftover, LeftoverReason};
 pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
 pub use model::{Scan, Session, TokenTotals};
 pub use prune::{
-    plan_prune, prune_safely, Archive, Batch, PrunePlan, PruneRefusal, PruneReport, Roots,
-    Selection,
+    kinds_label, plan_prune, prune_safely, Archive, Batch, Group, ItemKind, PrunePlan,
+    PruneRefusal, PruneReport, Roots, Scope, Selection,
 };
 pub use search::{search, SearchHit, SearchOptions, SearchResult, Snippet};
 pub use stop::{end_session, stop_leftover, sweep, EndRefused};

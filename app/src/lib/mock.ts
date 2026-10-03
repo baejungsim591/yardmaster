@@ -498,13 +498,51 @@ function stopped(processes: number): Promise<StopSummary> {
 
 /* --- reclaim ------------------------------------------------------------------------- */
 
+/** A leftover cache file or an agent worktree; the Rust side labels these in `reclaim.rs`. */
+interface MockExtra {
+  key: string;
+  group: "caches" | "worktrees";
+  kind: string;
+  agent: "claude-code" | "codex";
+  agentLabel: string;
+  title: string;
+  detail: string;
+  modified_ms: number;
+  bytes: number;
+}
+
+const extra = (group: MockExtra["group"], kind: string, agent: MockExtra["agent"], title: string, project: string | null, hoursAgo: number, size: number): MockExtra => {
+  const agentLabel = agent === "codex" ? "Codex" : "Claude Code";
+  return {
+    key: `${kind}:${agent}:${title}`,
+    group,
+    kind,
+    agent,
+    agentLabel,
+    title,
+    detail: [agentLabel, kind, project].filter(Boolean).join(" · "),
+    modified_ms: Date.now() - hoursAgo * 3_600_000,
+    bytes: Math.round(size * MB),
+  };
+};
+
+let extraRows: MockExtra[] = [
+  extra("caches", "debug log", "claude-code", "0b1c2d3e-0000-4000-8000-000000000001", null, 900, 2.4),
+  extra("caches", "shell snapshot", "claude-code", "snapshot-zsh-1754000000000-abc123.sh", null, 1200, 0.2),
+  extra("caches", "MCP logs", "claude-code", "-Users-me-code-api/mcp-logs-github", "api", 700, 11.8),
+  extra("caches", "temporary clone", "codex", "git-Xk29fQ", null, 1500, 38.6),
+  extra("worktrees", "worktree", "claude-code", "feature-checkout-e2e", "shop", 400, 212.3),
+  extra("worktrees", "worktree", "codex", "detached at 4f2a9c1", "api", 2100, 96.0),
+];
+
 interface MockBatch {
   id: string;
   at: number;
   rows: SessionRow[];
+  extras: MockExtra[];
 }
 
-let pendingPlan: { id: number; rows: SessionRow[] } | null = null;
+let pendingPlan: { id: number; rows: SessionRow[]; extras: MockExtra[] } | null = null;
 let archiveBatches: MockBatch[] = [
   {
     id: String(Date.now() - 12 * 86_400_000),
@@ -513,22 +551,41 @@ let archiveBatches: MockBatch[] = [
       session({ agent: "codex", id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", title: "Old spike", cwd: "/Users/me/code/spike", hoursAgo: 2000, mb: 61.5, turns: 3, tokens: 0, models: [] }),
       session({ agent: "claude-code", id: "44444444-4444-4444-8444-444444444444", title: null, cwd: "/Users/me/code/api", hoursAgo: 1900, mb: 4.1, turns: 1, tokens: 0, models: [] }),
     ],
+    extras: [],
   },
 ];
 
 const mb = (bytes: number) => (bytes >= MB ? `${(bytes / MB).toFixed(1)} MB` : `${(bytes / 1024).toFixed(1)} KB`);
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Mirrors `yardmaster_agents::kinds_label`. */
+function kindsLabel(sessions: number, extras: MockExtra[]): string {
+  const caches = extras.filter((e) => e.group === "caches").length;
+  const worktrees = extras.length - caches;
+  const parts = [
+    sessions ? plural(sessions, "session", "sessions") : "",
+    caches ? plural(caches, "leftover", "leftovers") : "",
+    worktrees ? plural(worktrees, "worktree", "worktrees") : "",
+  ].filter(Boolean);
+  const last = parts.pop();
+  if (last === undefined) return "nothing";
+  if (parts.length === 0) return last;
+  return parts.length === 1 ? `${parts.join("")} and ${last}` : `${parts.join(", ")}, and ${last}`;
+}
+
+const batchBytes = (b: { rows: SessionRow[]; extras: MockExtra[] }) =>
+  b.rows.reduce((n, r) => n + r.session.bytes, 0) + b.extras.reduce((n, e) => n + e.bytes, 0);
 const later = <T,>(value: T, ms = 500) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
 
 function archivePayload(): ArchivePayload {
   const batches: BatchRow[] = archiveBatches.map((b) => {
-    const bytes = b.rows.reduce((n, r) => n + r.session.bytes, 0);
-    const agents = [...new Set(b.rows.map((r) => r.display.agent))].sort().join(", ");
+    const bytes = batchBytes(b);
+    const agents = [...new Set([...b.rows.map((r) => r.display.agent), ...b.extras.map((e) => e.agentLabel)])].sort().join(", ");
     const projects = [...new Set(b.rows.map((r) => r.display.project))].join(", ");
     const days = Math.round((Date.now() - b.at) / 86_400_000);
     return {
       id: b.id,
-      title: plural(b.rows.length, "session", "sessions"),
+      title: kindsLabel(b.rows.length, b.extras),
       detail: `archived ${days < 1 ? "just now" : `${days} days ago`} · ${agents} · ${projects}`,
       size: mb(bytes),
       bytes,
@@ -747,8 +804,11 @@ export const mockBackend = {
   previewPrune(request: PruneRequest): Promise<PrunePreview> {
     const cutoff = request.older_than_days === undefined ? null : Date.now() - request.older_than_days * 86_400_000;
     const ids = request.ids ?? [];
+    const what = request.what ?? "sessions";
+    const wants = (group: "sessions" | MockExtra["group"]) => what === "all" || what === group;
     const picked = sessionRows.filter(
       (r) =>
+        wants("sessions") &&
         (ids.length > 0 || cutoff !== null) &&
         (ids.length === 0 || ids.includes(r.session.id)) &&
         (cutoff === null || (r.session.modified_ms ?? Infinity) < cutoff) &&
@@ -756,31 +816,57 @@ export const mockBackend = {
     );
     const recent = picked.filter((r) => Date.now() - (r.session.modified_ms ?? 0) < 600_000);
     const rows = picked.filter((r) => !recent.includes(r));
-    const bytes = rows.reduce((n, r) => n + r.session.bytes, 0);
-    pendingPlan = { id: Date.now(), rows };
+    const extras = extraRows.filter(
+      (e) => wants(e.group) && ids.length === 0 && cutoff !== null && e.modified_ms < cutoff && (!request.agent || e.agent === request.agent),
+    );
+    const bytes = batchBytes({ rows, extras });
+    const count = rows.length + extras.length;
+    pendingPlan = { id: Date.now(), rows, extras };
     return later({
       plan_id: pendingPlan.id,
-      sessions: rows.length,
+      count,
       size: mb(bytes),
-      summary: rows.length === 0 ? "Nothing to move" : `${plural(rows.length, "session", "sessions")} · ${mb(bytes)}`,
+      summary: count === 0 ? "Nothing to move" : `${kindsLabel(rows.length, extras)} · ${mb(bytes)}`,
       refused: recent.length ? `${recent.length} stay: ${recent.length} running now` : null,
-      items: [...rows]
-        .sort((a, b) => b.session.bytes - a.session.bytes)
-        .map((r) => ({ key: r.key, agent: r.display.agent, title: r.display.title, project: r.display.project, active: r.display.active, size: r.display.size })),
+      items: [
+        ...rows.map((r) => ({
+          key: `session:${r.key}`,
+          kind: "session",
+          agent: r.display.agent,
+          title: r.display.title,
+          project: r.display.project,
+          detail: `${r.display.agent} · ${r.display.project}`,
+          active: r.display.active,
+          bytes: r.session.bytes,
+        })),
+        ...extras.map((e) => ({
+          key: e.key,
+          kind: e.kind,
+          agent: e.agentLabel,
+          title: e.title,
+          project: "",
+          detail: e.detail,
+          active: `${Math.round((Date.now() - e.modified_ms) / 86_400_000)} days ago`,
+          bytes: e.bytes,
+        })),
+      ]
+        .sort((a, b) => b.bytes - a.bytes)
+        .map(({ bytes: itemBytes, ...item }) => ({ ...item, size: mb(itemBytes) })),
       more: 0,
       archive_dir: "~/Library/Application Support/yardmaster/archive",
     });
   },
   runPrune(planId: number): Promise<ReclaimResult> {
     if (!pendingPlan || pendingPlan.id !== planId) return Promise.reject(new Error("that preview is out of date; review again"));
-    const { rows } = pendingPlan;
+    const { rows, extras } = pendingPlan;
     pendingPlan = null;
     sessionRows = sessionRows.filter((r) => !rows.includes(r));
-    archiveBatches = [{ id: String(Date.now()), at: Date.now(), rows }, ...archiveBatches];
-    const bytes = rows.reduce((n, r) => n + r.session.bytes, 0);
+    extraRows = extraRows.filter((e) => !extras.includes(e));
+    archiveBatches = [{ id: String(Date.now()), at: Date.now(), rows, extras }, ...archiveBatches];
+    const bytes = batchBytes({ rows, extras });
     return later({
       result: "done",
-      message: `Moved ${plural(rows.length, "session", "sessions")} (${mb(bytes)}) to the archive. Restore them there, or delete the batch to free the space.`,
+      message: `Moved ${kindsLabel(rows.length, extras)} (${mb(bytes)}) to the archive. Restore them there, or delete the batch to free the space.`,
     }, 900);
   },
   getArchive(): Promise<ArchivePayload> {
@@ -791,13 +877,14 @@ export const mockBackend = {
     if (!batch) return Promise.reject(new Error(`no archived batch named "${id}"`));
     archiveBatches = archiveBatches.filter((b) => b !== batch);
     sessionRows = [...sessionRows, ...batch.rows].sort((a, b) => (b.session.modified_ms ?? 0) - (a.session.modified_ms ?? 0));
-    const bytes = batch.rows.reduce((n, r) => n + r.session.bytes, 0);
-    return later({ result: "done", message: `Restored ${plural(batch.rows.length, "session", "sessions")} (${mb(bytes)}).` });
+    extraRows = [...extraRows, ...batch.extras];
+    const n = batch.rows.length + batch.extras.length;
+    return later({ result: "done", message: `Restored ${plural(n, "item", "items")} (${mb(batchBytes(batch))}).` });
   },
   emptyArchive(ids: string[] | null): Promise<ReclaimResult> {
     const gone = archiveBatches.filter((b) => ids === null || ids.includes(b.id));
     archiveBatches = archiveBatches.filter((b) => !gone.includes(b));
-    const bytes = gone.reduce((n, b) => n + b.rows.reduce((m, r) => m + r.session.bytes, 0), 0);
+    const bytes = gone.reduce((n, b) => n + batchBytes(b), 0);
     return later(gone.length ? { result: "done", message: `Deleted for good. Freed ${mb(bytes)}.` } : { result: "nothing", message: "Nothing was deleted." });
   },
   searchSessions(query: string): Promise<SearchPayload> {

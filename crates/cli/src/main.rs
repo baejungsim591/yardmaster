@@ -124,16 +124,21 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Move stored agent sessions into yardmaster's archive (dry run unless --yes).
-    /// Running and recently written sessions are never touched
+    /// Move stored agent sessions, leftover caches, and agent worktrees into yardmaster's
+    /// archive (dry run unless --yes). Anything running or recently written is never
+    /// touched; a worktree moves only when git has all of its work
     Prune {
-        /// Sessions whose newest file is older than this (e.g. 30d, 2w, 12h)
+        /// Items whose newest file is older than this (e.g. 30d, 2w, 12h)
         #[arg(long, value_parser = reclaim::parse_age)]
         older_than: Option<u64>,
+        /// What to look at: sessions, caches, worktrees, or all (comma-separated)
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "sessions")]
+        what: Vec<reclaim::What>,
         /// Only sessions of this agent
         #[arg(long, value_enum)]
         agent: Option<AgentFilter>,
-        /// Only sessions that ran in this folder or below it
+        /// Only items of this folder or below it (sessions that ran there, worktrees of
+        /// a repository there)
         #[arg(long)]
         project: Option<PathBuf>,
         /// Only this session (id or its first characters); repeatable
@@ -143,7 +148,7 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// List, restore, or empty the archive of pruned sessions
+    /// List, restore, or empty the archive of pruned items
     Archive {
         #[command(subcommand)]
         action: Option<reclaim::ArchiveAction>,
@@ -249,11 +254,20 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Prune {
             older_than,
+            what,
             agent,
             project,
             sessions,
             yes,
-        } => reclaim::prune(json, older_than, agent, project, &sessions, yes),
+        } => reclaim::prune(
+            json,
+            reclaim::scope(&what),
+            older_than,
+            agent,
+            project,
+            &sessions,
+            yes,
+        ),
         Command::Archive { action } => reclaim::archive(json, action),
         Command::Search {
             query,

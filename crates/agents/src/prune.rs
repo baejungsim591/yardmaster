@@ -1,22 +1,30 @@
 //! Reclaim: the one path that removes agent data from vendor directories.
 //!
-//! Two steps, enforced by the types. [`plan_prune`] is the dry run: it picks sessions,
+//! Two steps, enforced by the types. [`plan_prune`] is the dry run: it picks items,
 //! refuses the ones that must not be touched, and returns a [`PrunePlan`] that can only
 //! be built here. [`prune_safely`] accepts nothing but such a plan, checks every item
-//! again against a fresh live scan, and *moves* the session's files into the app-owned
+//! again against a fresh live scan, and *moves* the item's files into the app-owned
 //! [`Archive`], verifying that each source is gone and each copy has the same size.
 //! Nothing is hard-deleted from a vendor directory. The only hard delete in the crate
 //! is [`Archive::purge`], which works inside the archive and nowhere else.
 //!
-//! A session is refused when:
+//! Three groups of items go this one way ([`Scope`]): sessions (transcripts and their
+//! per-session files), caches (logs and temporary files agents leave behind, see
+//! [`caches`](crate::caches)), and the git worktrees agents create (see
+//! [`worktrees`](crate::worktrees)). Each [`ItemKind`] has one place it may live and one
+//! path shape ([`shape_ok`]); anything else is refused.
+//!
+//! An item is refused when:
 //!
 //! - it is live: a running session of the same agent has its id (or the id of a
 //!   subagent folded into it); a running session whose id is unknown protects that
-//!   agent's sessions in its folder, or all of them when the folder is unknown too;
+//!   agent's sessions in its folder, or all of them when the folder is unknown too.
+//!   Caches are live when a running session may still use them, worktrees when any
+//!   running process works inside them;
 //! - any of its files was written in the last [`RECENT_WRITE_MS`];
-//! - a path is not shaped like session data for its vendor (transcripts, sidecars,
-//!   per-session checkpoints and logs; never memory, settings, credentials, skills,
-//!   plugins, or anything else), leaves the vendor root, or is a link.
+//! - a path is not shaped like data of its kind (never memory, settings, credentials,
+//!   skills, plugins, or anything else), leaves its root, or is a link;
+//! - a worktree has uncommitted changes or commits no branch or tag contains.
 //!
 //! Codex keeps a thread index in its own SQLite files; they are never touched, so a
 //! pruned thread may stay listed there until Codex notices the rollout is gone.
@@ -30,11 +38,13 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use yardmaster_core::Agent;
 
+use yardmaster_core::ProcessScanner;
+
 use crate::claude::{is_plain_name, SESSION_DATA};
-use crate::fsutil::{tree_bytes, tree_modified_ms};
+use crate::fsutil::{tree_bytes, tree_modified_ms, tree_modified_ms_to};
 use crate::live::{now_ms, LiveScan, LiveScanner};
 use crate::model::Session;
-use crate::{paths, Error, Result};
+use crate::{caches, paths, worktrees, Error, Result};
 
 /// A session with a file written more recently than this is never pruned.
 pub const RECENT_WRITE_MS: u64 = 10 * 60 * 1000;
@@ -43,7 +53,7 @@ pub const RECENT_WRITE_MS: u64 = 10 * 60 * 1000;
 const MANIFEST: &str = "manifest.json";
 
 /// Deepest directory level the cross-device copy descends to before giving up.
-const COPY_DEPTH: usize = 64;
+pub(crate) const COPY_DEPTH: usize = 64;
 
 /// Path components that are never moved, wherever they appear below a vendor root.
 const NEVER: [&str; 16] = [
@@ -70,6 +80,8 @@ const NEVER: [&str; 16] = [
 pub struct Roots {
     /// Claude Code's directory (`~/.claude`).
     pub claude: Option<PathBuf>,
+    /// Claude Code's cache folder ([`paths::claude_cache_root`]).
+    pub claude_cache: Option<PathBuf>,
     /// Codex's directory (`~/.codex`).
     pub codex: Option<PathBuf>,
 }
@@ -80,6 +92,7 @@ impl Roots {
     pub fn default_locations() -> Self {
         Self {
             claude: paths::claude_root(),
+            claude_cache: paths::claude_cache_root(),
             codex: paths::codex_root(),
         }
     }
@@ -91,52 +104,225 @@ impl Roots {
             _ => None,
         }
     }
+
+    /// Whether `root` is the one place items of `kind` may live.
+    fn fits(&self, kind: ItemKind, agent: &Agent, root: &Path) -> bool {
+        let is = |r: &Option<PathBuf>| r.as_deref() == Some(root);
+        match kind {
+            // Sessions take their root from `of` when planned; checked by shape.
+            ItemKind::Session => true,
+            ItemKind::DebugLog | ItemKind::ShellSnapshot => {
+                *agent == Agent::ClaudeCode && is(&self.claude)
+            }
+            ItemKind::McpLogs => *agent == Agent::ClaudeCode && is(&self.claude_cache),
+            ItemKind::TempClone | ItemKind::TempFile => *agent == Agent::Codex && is(&self.codex),
+            ItemKind::Worktree => worktrees::is_container(agent, root, self),
+        }
+    }
 }
 
-/// Which sessions to prune. Filters combine; a selection with neither `ids` nor
-/// `older_than_ms` picks nothing, so an empty filter never means "everything".
+/// What an item is. Each kind lives in one place and has one path shape.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    /// A session's transcript and per-session files.
+    #[default]
+    Session,
+    /// A Claude Code debug log (`debug/<id>.txt`).
+    DebugLog,
+    /// The shell environment Claude Code captures when a session starts
+    /// (`shell-snapshots/snapshot-*.sh`).
+    ShellSnapshot,
+    /// One MCP server's logs for one project, in Claude Code's cache folder.
+    McpLogs,
+    /// A temporary git clone Codex left in `.tmp/`.
+    TempClone,
+    /// The temporary file of an interrupted write in Codex's folder.
+    TempFile,
+    /// A git worktree an agent created.
+    Worktree,
+}
+
+impl ItemKind {
+    /// Which group of Reclaim the kind belongs to.
+    #[must_use]
+    pub fn group(self) -> Group {
+        match self {
+            Self::Session => Group::Sessions,
+            Self::Worktree => Group::Worktrees,
+            _ => Group::Caches,
+        }
+    }
+
+    /// `session`, `debug log`, `MCP logs`, …
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::DebugLog => "debug log",
+            Self::ShellSnapshot => "shell snapshot",
+            Self::McpLogs => "MCP logs",
+            Self::TempClone => "temporary clone",
+            Self::TempFile => "temporary file",
+            Self::Worktree => "worktree",
+        }
+    }
+
+    /// Folder name inside an archive batch.
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Session => "sessions",
+            Self::DebugLog => "debug-logs",
+            Self::ShellSnapshot => "shell-snapshots",
+            Self::McpLogs => "mcp-logs",
+            Self::TempClone => "temp-clones",
+            Self::TempFile => "temp-files",
+            Self::Worktree => "worktrees",
+        }
+    }
+}
+
+/// The three things Reclaim cleans up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    /// Session transcripts and their per-session files.
+    Sessions,
+    /// Logs and temporary files agents leave behind.
+    Caches,
+    /// Git worktrees agents created.
+    Worktrees,
+}
+
+impl Group {
+    /// Every group, in display order.
+    pub const ALL: [Self; 3] = [Self::Sessions, Self::Caches, Self::Worktrees];
+
+    /// `1 session`, `12 leftovers`, `2 worktrees`.
+    #[must_use]
+    pub fn count_label(self, n: usize) -> String {
+        let (one, many) = match self {
+            Self::Sessions => ("session", "sessions"),
+            Self::Caches => ("leftover", "leftovers"),
+            Self::Worktrees => ("worktree", "worktrees"),
+        };
+        format!("{n} {}", if n == 1 { one } else { many })
+    }
+}
+
+/// `3 sessions, 12 leftovers, and 1 worktree`: the non-empty groups among `kinds`, or
+/// `nothing`.
+#[must_use]
+pub fn kinds_label(kinds: impl IntoIterator<Item = ItemKind>) -> String {
+    let mut counts = [0usize; 3];
+    for kind in kinds {
+        let slot = Group::ALL
+            .iter()
+            .position(|g| *g == kind.group())
+            .unwrap_or_default();
+        counts[slot] += 1;
+    }
+    let parts: Vec<String> = Group::ALL
+        .iter()
+        .zip(counts)
+        .filter(|(_, n)| *n > 0)
+        .map(|(g, n)| g.count_label(n))
+        .collect();
+    match parts.as_slice() {
+        [] => "nothing".to_owned(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// Which groups a [`Selection`] picks from. Nothing by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    /// Session transcripts and their per-session files.
+    #[serde(default)]
+    pub sessions: bool,
+    /// Logs and temporary files.
+    #[serde(default)]
+    pub caches: bool,
+    /// Agent-created git worktrees.
+    #[serde(default)]
+    pub worktrees: bool,
+}
+
+impl Scope {
+    /// Sessions only.
+    pub const SESSIONS: Self = Self {
+        sessions: true,
+        caches: false,
+        worktrees: false,
+    };
+
+    /// Every group.
+    pub const ALL: Self = Self {
+        sessions: true,
+        caches: true,
+        worktrees: true,
+    };
+
+    /// Whether `group` is in scope.
+    #[must_use]
+    pub fn has(self, group: Group) -> bool {
+        match group {
+            Group::Sessions => self.sessions,
+            Group::Caches => self.caches,
+            Group::Worktrees => self.worktrees,
+        }
+    }
+}
+
+/// Which items to prune. Filters combine; a selection with neither `ids` nor
+/// `older_than_ms`, or with an empty `scope`, picks nothing, so an empty filter never
+/// means "everything". `ids` name sessions: a selection with ids picks nothing else.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     /// Only these session ids (exact).
     #[serde(default)]
     pub ids: Vec<String>,
-    /// Only sessions whose newest file is older than this.
+    /// Only items whose newest file is older than this.
     #[serde(default)]
     pub older_than_ms: Option<u64>,
-    /// Only this agent's sessions.
+    /// Only this agent's items.
     #[serde(default)]
     pub agent: Option<Agent>,
-    /// Only sessions whose working directory is this folder or below it.
+    /// Only items whose project folder is this folder or below it (caches have none).
     #[serde(default)]
     pub project: Option<PathBuf>,
+    /// Which groups to pick from.
+    #[serde(default)]
+    pub scope: Scope,
 }
 
 impl Selection {
-    fn picks(&self, session: &Session, now_ms: u64) -> bool {
+    fn picks(&self, c: &Candidate, now_ms: u64) -> bool {
+        if !self.scope.has(c.kind.group()) {
+            return false;
+        }
         if self.ids.is_empty() && self.older_than_ms.is_none() {
             return false;
         }
-        if !self.ids.is_empty() && !self.ids.contains(&session.id) {
+        if !self.ids.is_empty() && (c.kind != ItemKind::Session || !self.ids.contains(&c.id)) {
             return false;
         }
         if let Some(age) = self.older_than_ms {
             // Unknown age is never old enough.
-            let old = session
+            let old = c
                 .modified_ms
                 .is_some_and(|m| now_ms.saturating_sub(m) > age);
             if !old {
                 return false;
             }
         }
-        if self.agent.as_ref().is_some_and(|a| *a != session.agent) {
+        if self.agent.as_ref().is_some_and(|a| *a != c.agent) {
             return false;
         }
         if let Some(project) = &self.project {
-            if !session
-                .cwd
-                .as_deref()
-                .is_some_and(|c| c.starts_with(project))
-            {
+            if !c.cwd.as_deref().is_some_and(|d| d.starts_with(project)) {
                 return false;
             }
         }
@@ -144,7 +330,61 @@ impl Selection {
     }
 }
 
-/// Why a session is left where it is.
+/// Something [`plan_prune`] may move, before it is checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Candidate {
+    pub kind: ItemKind,
+    pub agent: Agent,
+    /// Session id, or the item's name for caches and worktrees.
+    pub id: String,
+    pub title: Option<String>,
+    /// The project folder, when known.
+    pub cwd: Option<PathBuf>,
+    pub modified_ms: Option<u64>,
+    pub bytes: u64,
+    /// The folder the paths live in; `None` when the agent has none.
+    pub root: Option<PathBuf>,
+    pub paths: Vec<PathBuf>,
+}
+
+impl Candidate {
+    fn session(s: &Session, root: Option<&Path>) -> Self {
+        Self {
+            kind: ItemKind::Session,
+            agent: s.agent.clone(),
+            id: s.id.clone(),
+            title: s.title.clone(),
+            cwd: s.cwd.clone(),
+            modified_ms: s.modified_ms,
+            bytes: s.bytes,
+            root: root.map(Path::to_path_buf),
+            paths: s.paths.clone(),
+        }
+    }
+
+    fn target(&self) -> Target<'_> {
+        Target {
+            kind: self.kind,
+            agent: &self.agent,
+            id: &self.id,
+            cwd: self.cwd.as_deref(),
+            root: self.root.as_deref(),
+            paths: &self.paths,
+        }
+    }
+}
+
+/// What [`vet`] checks, borrowed from a candidate or a planned item.
+struct Target<'a> {
+    kind: ItemKind,
+    agent: &'a Agent,
+    id: &'a str,
+    cwd: Option<&'a Path>,
+    root: Option<&'a Path>,
+    paths: &'a [PathBuf],
+}
+
+/// Why an item is left where it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PruneRefusal {
@@ -169,6 +409,22 @@ pub enum PruneRefusal {
     Gone,
     /// No data directory is known for this agent.
     UnsupportedAgent,
+    /// A running process works inside the worktree.
+    InUse {
+        /// Process id.
+        pid: u32,
+        /// Process name.
+        name: String,
+    },
+    /// The worktree has uncommitted or untracked changes.
+    Uncommitted,
+    /// The worktree's detached `HEAD` holds commits no branch or tag contains.
+    CommitsOnNoBranch,
+    /// git could not be asked about the worktree.
+    GitFailed {
+        /// What went wrong.
+        message: String,
+    },
 }
 
 impl PruneRefusal {
@@ -178,41 +434,49 @@ impl PruneRefusal {
         match self {
             Self::Live => "running now",
             Self::RecentlyWritten { .. } => "written in the last 10 minutes",
-            Self::NotSessionData { .. } => "not session data",
+            Self::NotSessionData { .. } => "not agent data",
             Self::Link { .. } => "a link",
             Self::Gone => "already gone",
             Self::UnsupportedAgent => "agent not supported",
+            Self::InUse { .. } => "in use by a running process",
+            Self::Uncommitted => "uncommitted changes",
+            Self::CommitsOnNoBranch => "commits on no branch",
+            Self::GitFailed { .. } => "git could not check it",
         }
     }
 }
 
-/// One session the plan will move, as it was when planned.
+/// One item the plan will move, as it was when planned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PruneItem {
+    /// What it is.
+    pub kind: ItemKind,
     /// Which agent wrote it.
     pub agent: Agent,
-    /// Vendor session id.
+    /// Vendor session id; for caches and worktrees, the item's name.
     pub session_id: String,
-    /// Session title, when recorded.
+    /// Session title (a description for caches, the branch for worktrees).
     pub title: Option<String>,
-    /// Working directory, when recorded.
+    /// Working directory (the main checkout for worktrees), when known.
     pub cwd: Option<PathBuf>,
     /// Newest file, milliseconds since the Unix epoch.
     pub modified_ms: Option<u64>,
     /// Bytes on disk.
     pub bytes: u64,
-    /// The vendor directory the paths live in.
+    /// The folder the paths live in (vendor directory, cache folder, worktree folder).
     pub root: PathBuf,
     /// Files and directories to move, transcript first.
     pub paths: Vec<PathBuf>,
 }
 
-/// A session left in place, and why.
+/// An item left in place, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Refused {
+    /// What it is.
+    pub kind: ItemKind,
     /// Which agent wrote it.
     pub agent: Agent,
-    /// Vendor session id.
+    /// Vendor session id; for caches and worktrees, the item's name.
     pub session_id: String,
     /// Session title, when recorded.
     pub title: Option<String>,
@@ -265,14 +529,25 @@ impl PrunePlan {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+
+    /// Items of `group` that will move.
+    #[must_use]
+    pub fn count(&self, group: Group) -> usize {
+        self.items
+            .iter()
+            .filter(|i| i.kind.group() == group)
+            .count()
+    }
 }
 
-/// One session moved to the archive.
+/// One item moved to the archive.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Pruned {
+    /// What it is.
+    pub kind: ItemKind,
     /// Which agent wrote it.
     pub agent: Agent,
-    /// Vendor session id.
+    /// Vendor session id; for caches and worktrees, the item's name.
     pub session_id: String,
     /// Session title, when recorded.
     pub title: Option<String>,
@@ -280,12 +555,14 @@ pub struct Pruned {
     pub bytes: u64,
 }
 
-/// One session that could not be moved; whatever was moved went back.
+/// One item that could not be moved; whatever was moved went back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PruneFailure {
+    /// What it is.
+    pub kind: ItemKind,
     /// Which agent wrote it.
     pub agent: Agent,
-    /// Vendor session id.
+    /// Vendor session id; for caches and worktrees, the item's name.
     pub session_id: String,
     /// Session title, when recorded.
     pub title: Option<String>,
@@ -310,36 +587,64 @@ pub struct PruneReport {
     pub notes: Vec<String>,
 }
 
-/// The dry run: pick sessions with `selection`, refuse what must stay, and return the
-/// plan. Reads the file system and runs one live scan; changes nothing.
+/// The dry run: pick items with `selection`, refuse what must stay, and return the
+/// plan. `sessions` come from a scan; caches and worktrees are found here when the
+/// scope asks for them. Reads the file system, runs one live scan (and asks git about
+/// worktrees, read-only); changes nothing.
 #[must_use]
 pub fn plan_prune(roots: &Roots, sessions: &[Session], selection: &Selection) -> PrunePlan {
-    let guard = Guard::scan(roots);
-    build_plan(roots, sessions, selection, &guard)
+    let guard = Guard::scan(roots, selection.scope.worktrees);
+    let picks_extras = selection.ids.is_empty() && selection.older_than_ms.is_some();
+    let mut extras = Vec::new();
+    if picks_extras && selection.scope.caches {
+        extras.extend(caches::find(roots, sessions));
+    }
+    if picks_extras && selection.scope.worktrees {
+        extras.extend(worktrees::find(roots, sessions));
+    }
+    build_plan(roots, sessions, extras, selection, &guard)
 }
 
 /// Move every item of `plan` into `archive`, after checking each one again against a
-/// fresh live scan. A session moves completely or not at all.
+/// fresh live scan. An item moves completely or not at all.
 #[must_use]
 pub fn prune_safely(plan: &PrunePlan, archive: &Archive) -> PruneReport {
-    let guard = Guard::scan(&plan.roots);
+    let worktrees = plan.count(Group::Worktrees) > 0;
+    let guard = Guard::scan(&plan.roots, worktrees);
     execute(plan, archive, &guard)
 }
 
-/// Sessions running now, as far as pruning is concerned.
+/// What is running now, as far as pruning is concerned.
 #[derive(Debug, Clone, Default)]
 struct Guard {
     /// `(agent, session id)` of running sessions.
     ids: HashSet<(Agent, String)>,
     /// Running sessions whose id is unknown: agent and folder.
     unknown: Vec<(Agent, Option<PathBuf>)>,
+    /// Running Claude Code sessions: start (ms) and folder, each `None` when unknown.
+    claude: Vec<(Option<u64>, Option<PathBuf>)>,
+    /// Running processes with a known working folder: pid, name, folder.
+    busy: Vec<(u32, String, PathBuf)>,
+    roots: Roots,
     now_ms: u64,
 }
 
 impl Guard {
-    fn scan(roots: &Roots) -> Self {
+    /// One live scan; with `processes`, also every process's working folder (worktrees).
+    fn scan(roots: &Roots, processes: bool) -> Self {
         let live = LiveScanner::with_roots(roots.claude.clone(), roots.codex.clone()).scan(None);
-        Self::from_live(&live, now_ms())
+        let mut guard = Self::from_live(&live, now_ms());
+        guard.roots = roots.clone();
+        if processes {
+            let table = ProcessScanner::new().all();
+            let me = table.current_pid();
+            for p in table.iter().filter(|p| p.pid != me) {
+                if let Some(cwd) = &p.cwd {
+                    guard.busy.push((p.pid, p.name.clone(), cwd.clone()));
+                }
+            }
+        }
+        guard
     }
 
     fn from_live(live: &LiveScan, now_ms: u64) -> Self {
@@ -348,8 +653,14 @@ impl Guard {
             ..Self::default()
         };
         for s in &live.sessions {
+            if let Some(cwd) = &s.cwd {
+                guard.busy.push((s.pid, s.agent.label(), cwd.clone()));
+            }
             if !matches!(s.agent, Agent::ClaudeCode | Agent::Codex) {
                 continue;
+            }
+            if s.agent == Agent::ClaudeCode {
+                guard.claude.push((s.started_at_ms, s.cwd.clone()));
             }
             match s.session_id.as_deref().filter(|id| !id.is_empty()) {
                 Some(id) => {
@@ -359,6 +670,28 @@ impl Guard {
             }
         }
         guard
+    }
+
+    /// Why `t` is in use right now, if it is.
+    fn in_use(&self, t: &Target<'_>) -> Option<PruneRefusal> {
+        let live = match t.kind {
+            ItemKind::Session => self.is_live(t.agent, t.id, t.cwd, t.paths),
+            ItemKind::DebugLog => {
+                self.ids.contains(&(Agent::ClaudeCode, t.id.to_owned()))
+                    || self.unknown.iter().any(|(a, _)| *a == Agent::ClaudeCode)
+            }
+            ItemKind::ShellSnapshot => caches::snapshot_in_use(t.id, &self.claude),
+            ItemKind::McpLogs => caches::mcp_logs_in_use(t.id, &self.claude),
+            ItemKind::TempClone | ItemKind::TempFile => false,
+            ItemKind::Worktree => {
+                return t
+                    .paths
+                    .first()
+                    .and_then(|p| worktrees::user(p, &self.busy))
+                    .map(|(pid, name)| PruneRefusal::InUse { pid, name });
+            }
+        };
+        live.then_some(PruneRefusal::Live)
     }
 
     fn is_live(&self, agent: &Agent, id: &str, cwd: Option<&Path>, paths: &[PathBuf]) -> bool {
@@ -385,6 +718,7 @@ impl Guard {
 fn build_plan(
     roots: &Roots,
     sessions: &[Session],
+    extras: Vec<Candidate>,
     selection: &Selection,
     guard: &Guard,
 ) -> PrunePlan {
@@ -395,28 +729,41 @@ fn build_plan(
         planned_at_ms: guard.now_ms,
         roots: roots.clone(),
     };
-    for s in sessions.iter().filter(|s| selection.picks(s, guard.now_ms)) {
-        let root = roots.of(&s.agent);
-        match vet(&s.agent, &s.id, s.cwd.as_deref(), root, &s.paths, guard) {
+    let picked: Vec<Candidate> = sessions
+        .iter()
+        .map(|s| Candidate::session(s, roots.of(&s.agent)))
+        .filter(|c| selection.picks(c, guard.now_ms))
+        .collect();
+    // A session's debug log is part of the session; never plan it twice.
+    let taken: HashSet<&PathBuf> = picked.iter().flat_map(|c| &c.paths).collect();
+    let extras: Vec<Candidate> = extras
+        .into_iter()
+        .filter(|c| selection.picks(c, guard.now_ms))
+        .filter(|c| !c.paths.iter().any(|p| taken.contains(p)))
+        .collect();
+    for c in picked.iter().chain(&extras) {
+        match vet(&c.target(), guard) {
             Ok(paths) => {
-                plan.bytes = plan.bytes.saturating_add(s.bytes);
+                plan.bytes = plan.bytes.saturating_add(c.bytes);
                 plan.items.push(PruneItem {
-                    agent: s.agent.clone(),
-                    session_id: s.id.clone(),
-                    title: s.title.clone(),
-                    cwd: s.cwd.clone(),
-                    modified_ms: s.modified_ms,
-                    bytes: s.bytes,
-                    root: root.map(Path::to_path_buf).unwrap_or_default(),
+                    kind: c.kind,
+                    agent: c.agent.clone(),
+                    session_id: c.id.clone(),
+                    title: c.title.clone(),
+                    cwd: c.cwd.clone(),
+                    modified_ms: c.modified_ms,
+                    bytes: c.bytes,
+                    root: c.root.clone().unwrap_or_default(),
                     paths,
                 });
             }
             Err(reason) => plan.refused.push(Refused {
-                agent: s.agent.clone(),
-                session_id: s.id.clone(),
-                title: s.title.clone(),
-                cwd: s.cwd.clone(),
-                bytes: s.bytes,
+                kind: c.kind,
+                agent: c.agent.clone(),
+                session_id: c.id.clone(),
+                title: c.title.clone(),
+                cwd: c.cwd.clone(),
+                bytes: c.bytes,
                 reason,
             }),
         }
@@ -424,44 +771,55 @@ fn build_plan(
     plan
 }
 
-/// Every check a session must pass, at planning time and again before moving. Returns
-/// the paths that exist (the transcript must; the rest may have gone).
-fn vet(
-    agent: &Agent,
-    id: &str,
-    cwd: Option<&Path>,
-    root: Option<&Path>,
-    paths: &[PathBuf],
-    guard: &Guard,
-) -> std::result::Result<Vec<PathBuf>, PruneRefusal> {
-    let Some(root) = root else {
+/// Every check an item must pass, at planning time and again before moving. Returns
+/// the paths that exist (a session's transcript must; the rest may have gone).
+fn vet(t: &Target<'_>, guard: &Guard) -> std::result::Result<Vec<PathBuf>, PruneRefusal> {
+    let Some(root) = t.root else {
         return Err(PruneRefusal::UnsupportedAgent);
     };
-    if guard.is_live(agent, id, cwd, paths) {
-        return Err(PruneRefusal::Live);
+    if !guard.roots.fits(t.kind, t.agent, root) {
+        return Err(PruneRefusal::NotSessionData {
+            path: root.to_path_buf(),
+        });
+    }
+    if let Some(reason) = guard.in_use(t) {
+        return Err(reason);
     }
     let mut present = Vec::new();
-    for (i, path) in paths.iter().enumerate() {
-        match check_path(agent, root, path, id) {
+    for (i, path) in t.paths.iter().enumerate() {
+        match check_path(t.kind, t.agent, root, path, t.id) {
             Ok(()) => present.push(path.clone()),
-            Err(PruneRefusal::Gone) if i > 0 => {}
+            Err(PruneRefusal::Gone) if i > 0 || t.kind != ItemKind::Session => {}
             Err(reason) => return Err(reason),
         }
     }
     if present.is_empty() {
         return Err(PruneRefusal::Gone);
     }
-    if let Some(modified_ms) = present.iter().filter_map(|p| tree_modified_ms(p)).max() {
+    let newest = |p: &PathBuf| {
+        if t.kind == ItemKind::Worktree {
+            tree_modified_ms_to(p, COPY_DEPTH)
+        } else {
+            tree_modified_ms(p)
+        }
+    };
+    if let Some(modified_ms) = present.iter().filter_map(newest).max() {
         if guard.is_recent(modified_ms) {
             return Err(PruneRefusal::RecentlyWritten { modified_ms });
+        }
+    }
+    if t.kind == ItemKind::Worktree {
+        for path in &present {
+            worktrees::check_committed(t.agent, path)?;
         }
     }
     Ok(present)
 }
 
-/// A path may be moved when it has the shape of this vendor's session data, exists, is
-/// not a link, and really lives under `root` once links in its parents are resolved.
+/// A path may be moved when it has the shape of its kind, exists, is not a link, and
+/// really lives under `root` once links in its parents are resolved.
 fn check_path(
+    kind: ItemKind,
     agent: &Agent,
     root: &Path,
     path: &Path,
@@ -471,7 +829,7 @@ fn check_path(
         path: path.to_path_buf(),
     };
     let rel = path.strip_prefix(root).map_err(|_| not_data())?;
-    if !is_session_shape(agent, rel, id) {
+    if !shape_ok(kind, agent, rel, id) {
         return Err(not_data());
     }
     let meta = match fs::symlink_metadata(path) {
@@ -495,26 +853,44 @@ fn check_path(
     }
 }
 
-/// The places vendors keep per-session data, relative to their root. Pure, so restore
-/// can apply the same rule to paths read from a manifest.
-fn is_session_shape(agent: &Agent, rel: &Path, id: &str) -> bool {
+/// The path whitelist: whether `rel` (relative to the item's root) has the shape of
+/// `kind`. Pure, so restore can apply the same rule to paths read from a manifest.
+pub(crate) fn shape_ok(kind: ItemKind, agent: &Agent, rel: &Path, id: &str) -> bool {
+    let Some(parts) = plain_parts(rel) else {
+        return false;
+    };
+    match kind {
+        ItemKind::Session => is_session_shape(agent, &parts, id),
+        ItemKind::Worktree => worktrees::is_shape(&parts, id),
+        _ => caches::agent_of(kind).as_ref() == Some(agent) && caches::is_shape(kind, &parts, id),
+    }
+}
+
+/// The components of a relative path, when every one is a plain UTF-8 name that is
+/// never in [`NEVER`].
+fn plain_parts(rel: &Path) -> Option<Vec<&str>> {
     let mut parts = Vec::new();
     for component in rel.components() {
         match component {
             Component::Normal(part) => match part.to_str() {
                 Some(s) if !NEVER.contains(&s) => parts.push(s),
-                _ => return false,
+                _ => return None,
             },
-            _ => return false,
+            _ => return None,
         }
     }
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// The places vendors keep per-session data, relative to their root.
+fn is_session_shape(agent: &Agent, parts: &[&str], id: &str) -> bool {
     match agent {
         Agent::ClaudeCode => {
             if !is_plain_name(id) {
                 return false;
             }
             let transcript = format!("{id}.jsonl");
-            match parts.as_slice() {
+            match parts {
                 ["projects", dir, name] => {
                     is_plain_name(dir) && (*name == transcript || *name == id)
                 }
@@ -525,7 +901,7 @@ fn is_session_shape(agent: &Agent, rel: &Path, id: &str) -> bool {
                 _ => false,
             }
         }
-        Agent::Codex => match parts.as_slice() {
+        Agent::Codex => match parts {
             [top, middle @ .., name] if *top == "sessions" || *top == "archived_sessions" => {
                 let max_dirs = if *top == "sessions" { 4 } else { 0 };
                 middle.len() <= max_dirs
@@ -544,17 +920,18 @@ fn execute(plan: &PrunePlan, archive: &Archive, guard: &Guard) -> PruneReport {
     let mut report = PruneReport::default();
     let mut ready = Vec::new();
     for item in &plan.items {
-        let root = Some(item.root.as_path()).filter(|r| !r.as_os_str().is_empty());
-        match vet(
-            &item.agent,
-            &item.session_id,
-            item.cwd.as_deref(),
-            root,
-            &item.paths,
-            guard,
-        ) {
+        let target = Target {
+            kind: item.kind,
+            agent: &item.agent,
+            id: &item.session_id,
+            cwd: item.cwd.as_deref(),
+            root: Some(item.root.as_path()).filter(|r| !r.as_os_str().is_empty()),
+            paths: &item.paths,
+        };
+        match vet(&target, guard) {
             Ok(paths) => ready.push((item, paths)),
             Err(reason) => report.refused.push(Refused {
+                kind: item.kind,
                 agent: item.agent.clone(),
                 session_id: item.session_id.clone(),
                 title: item.title.clone(),
@@ -592,7 +969,8 @@ fn execute(plan: &PrunePlan, archive: &Archive, guard: &Guard) -> PruneReport {
         bytes: 0,
         sessions: ready
             .iter()
-            .map(|(item, paths)| ArchivedSession::planned(item, paths))
+            .enumerate()
+            .map(|(n, (item, paths))| ArchivedSession::planned(item, paths, store_dir(item, n)))
             .collect(),
     };
     if let Err(err) = write_manifest(&dir, &manifest) {
@@ -607,7 +985,7 @@ fn execute(plan: &PrunePlan, archive: &Archive, guard: &Guard) -> PruneReport {
 
     let mut kept = Vec::new();
     for ((item, paths), mut archived) in ready.iter().zip(manifest.sessions) {
-        let store = dir.join(agent_dir(&item.agent));
+        let store = dir.join(archived.store.clone().unwrap_or_default());
         match move_session(&item.root, paths, &store) {
             Ok(sizes) => {
                 let bytes = sizes.iter().fold(0u64, |a, b| a.saturating_add(*b));
@@ -616,6 +994,7 @@ fn execute(plan: &PrunePlan, archive: &Archive, guard: &Guard) -> PruneReport {
                 }
                 report.bytes = report.bytes.saturating_add(bytes);
                 report.archived.push(Pruned {
+                    kind: item.kind,
                     agent: item.agent.clone(),
                     session_id: item.session_id.clone(),
                     title: item.title.clone(),
@@ -645,6 +1024,7 @@ fn execute(plan: &PrunePlan, archive: &Archive, guard: &Guard) -> PruneReport {
 
 fn failure(item: &PruneItem, error: String) -> PruneFailure {
     PruneFailure {
+        kind: item.kind,
         agent: item.agent.clone(),
         session_id: item.session_id.clone(),
         title: item.title.clone(),
@@ -797,6 +1177,18 @@ fn agent_dir(agent: &Agent) -> &'static str {
     }
 }
 
+/// Where an item goes inside its batch: sessions under the agent's folder (as batches
+/// always had them), caches under one folder per kind, and each worktree in a numbered
+/// folder of its own (worktrees of different repositories may share a name).
+fn store_dir(item: &PruneItem, n: usize) -> PathBuf {
+    let agent = Path::new(agent_dir(&item.agent));
+    match item.kind {
+        ItemKind::Session => agent.to_path_buf(),
+        ItemKind::Worktree => agent.join(item.kind.slug()).join(n.to_string()),
+        kind => agent.join(kind.slug()),
+    }
+}
+
 /// The app-owned place pruned sessions go to, one directory per prune ("batch") with
 /// a `manifest.json` that says where every file came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -817,12 +1209,15 @@ pub struct Batch {
     pub sessions: Vec<ArchivedSession>,
 }
 
-/// One session inside a batch.
+/// One item inside a batch (named for sessions, which were the only kind at first).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchivedSession {
+    /// What it is; manifests written before caches and worktrees mean a session.
+    #[serde(default)]
+    pub kind: ItemKind,
     /// Which agent wrote it.
     pub agent: Agent,
-    /// Vendor session id.
+    /// Vendor session id; for caches and worktrees, the item's name.
     pub session_id: String,
     /// Session title, when recorded.
     pub title: Option<String>,
@@ -830,15 +1225,21 @@ pub struct ArchivedSession {
     pub cwd: Option<PathBuf>,
     /// Newest file when it was archived, milliseconds since the Unix epoch.
     pub modified_ms: Option<u64>,
-    /// The vendor directory the files came from.
+    /// The folder the files came from.
     pub root: PathBuf,
-    /// Files and directories, relative to `root` (and to the batch's agent folder).
+    /// Folder inside the batch that holds the entries; older manifests leave it out
+    /// (then the agent's folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<PathBuf>,
+    /// Files and directories, relative to `root` (and to the store folder).
     pub entries: Vec<ArchivedPath>,
 }
 
 impl ArchivedSession {
-    fn planned(item: &PruneItem, paths: &[PathBuf]) -> Self {
+    fn planned(item: &PruneItem, paths: &[PathBuf], store: PathBuf) -> Self {
         Self {
+            kind: item.kind,
+            store: Some(store),
             agent: item.agent.clone(),
             session_id: item.session_id.clone(),
             title: item.title.clone(),
@@ -853,6 +1254,19 @@ impl ArchivedSession {
                     bytes: 0,
                 })
                 .collect(),
+        }
+    }
+
+    /// The store folder inside the batch, when it is a plain relative path.
+    fn store_rel(&self) -> Option<PathBuf> {
+        match &self.store {
+            None => Some(PathBuf::from(agent_dir(&self.agent))),
+            Some(store) => {
+                let plain = store
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_)));
+                (plain && !store.as_os_str().is_empty()).then(|| store.clone())
+            }
         }
     }
 }
@@ -1051,16 +1465,27 @@ fn is_batch_id(id: &str) -> bool {
         && n.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Move one session back. All or nothing: the targets must all be free first.
+/// Move one item back. All or nothing: the targets must all be free first.
 fn restore_session(dir: &Path, session: &ArchivedSession) -> std::result::Result<u64, String> {
     if !session.root.is_absolute() {
         return Err("the recorded folder is not absolute".into());
     }
-    let store = dir.join(agent_dir(&session.agent));
+    if session.kind == ItemKind::Worktree && !worktrees::looks_like_container(&session.root) {
+        return Err("the recorded folder is not a worktree folder".into());
+    }
+    let Some(store) = session.store_rel() else {
+        return Err("the recorded archive folder is not plain".into());
+    };
+    let store = dir.join(store);
     let mut moves = Vec::new();
     for entry in &session.entries {
-        if !is_session_shape(&session.agent, &entry.rel, &session.session_id) {
-            return Err(format!("{} is not session data", entry.rel.display()));
+        if !shape_ok(
+            session.kind,
+            &session.agent,
+            &entry.rel,
+            &session.session_id,
+        ) {
+            return Err(format!("{} is not agent data", entry.rel.display()));
         }
         let from = store.join(&entry.rel);
         let to = session.root.join(&entry.rel);
@@ -1157,13 +1582,15 @@ mod tests {
     fn all() -> Selection {
         Selection {
             older_than_ms: Some(0),
+            scope: Scope::SESSIONS,
             ..Selection::default()
         }
     }
 
     #[test]
     fn only_session_data_has_the_right_shape() {
-        let claude = |rel: &str| is_session_shape(&Agent::ClaudeCode, Path::new(rel), ID);
+        let claude =
+            |rel: &str| shape_ok(ItemKind::Session, &Agent::ClaudeCode, Path::new(rel), ID);
         assert!(claude(&format!("projects/-tmp-demo/{ID}.jsonl")));
         assert!(claude(&format!("projects/-tmp-demo/{ID}")));
         assert!(claude(&format!("file-history/{ID}")));
@@ -1178,13 +1605,14 @@ mod tests {
         assert!(!claude(&format!("projects/-tmp-demo/{ID}/subagents")));
         assert!(!claude(&format!("debug/{ID}")));
         assert!(!claude(&format!("plugins/{ID}")));
-        assert!(!is_session_shape(
+        assert!(!shape_ok(
+            ItemKind::Session,
             &Agent::ClaudeCode,
             Path::new("projects/x/...jsonl"),
             ".."
         ));
 
-        let codex = |rel: &str| is_session_shape(&Agent::Codex, Path::new(rel), "any");
+        let codex = |rel: &str| shape_ok(ItemKind::Session, &Agent::Codex, Path::new(rel), "any");
         assert!(codex(
             "sessions/2026/09/30/rollout-2026-09-30T10-00-00-a.jsonl"
         ));
@@ -1194,7 +1622,8 @@ mod tests {
         assert!(!codex("auth.json"));
         assert!(!codex("sqlite/state_5.sqlite"));
         assert!(!codex("memories/rollout-x.jsonl"));
-        assert!(!is_session_shape(
+        assert!(!shape_ok(
+            ItemKind::Session,
             &Agent::GeminiCli,
             Path::new("sessions/rollout-x.jsonl"),
             "x"
@@ -1206,41 +1635,86 @@ mod tests {
         let mut s = Session::new(Agent::Codex, "abc".into(), PathBuf::from("/x"));
         s.modified_ms = Some(1_000);
         s.cwd = Some(PathBuf::from("/work/app/sub"));
+        let c = Candidate::session(&s, None);
         let now = 1_000 + 5 * HOUR;
-        assert!(!Selection::default().picks(&s, now), "empty picks nothing");
+        assert!(!Selection::default().picks(&c, now), "empty picks nothing");
         let old = |ms| Selection {
             older_than_ms: Some(ms),
+            scope: Scope::SESSIONS,
             ..Selection::default()
         };
-        assert!(old(HOUR).picks(&s, now));
-        assert!(!old(6 * HOUR).picks(&s, now));
+        assert!(old(HOUR).picks(&c, now));
+        assert!(!old(6 * HOUR).picks(&c, now));
+        assert!(
+            !Selection {
+                scope: Scope::default(),
+                ..old(HOUR)
+            }
+            .picks(&c, now),
+            "empty scope picks nothing"
+        );
         let by_id = Selection {
             ids: vec!["abc".into()],
+            scope: Scope::SESSIONS,
             ..Selection::default()
         };
-        assert!(by_id.picks(&s, now));
+        assert!(by_id.picks(&c, now));
         assert!(!Selection {
             ids: vec!["abd".into()],
-            ..Selection::default()
+            ..by_id.clone()
         }
-        .picks(&s, now));
+        .picks(&c, now));
         assert!(Selection {
             project: Some(PathBuf::from("/work/app")),
             ..old(0)
         }
-        .picks(&s, now));
+        .picks(&c, now));
         assert!(!Selection {
             project: Some(PathBuf::from("/work/other")),
             ..old(0)
         }
-        .picks(&s, now));
+        .picks(&c, now));
         assert!(!Selection {
             agent: Some(Agent::ClaudeCode),
             ..old(0)
         }
-        .picks(&s, now));
+        .picks(&c, now));
         s.modified_ms = None;
-        assert!(!old(0).picks(&s, now), "unknown age is never old");
+        assert!(
+            !old(0).picks(&Candidate::session(&s, None), now),
+            "unknown age is never old"
+        );
+
+        // Caches and worktrees: only by age, only in scope, never by session id.
+        let cache = Candidate {
+            kind: ItemKind::TempClone,
+            id: "git-abc".into(),
+            cwd: None,
+            ..c.clone()
+        };
+        assert!(!old(0).picks(&cache, now), "sessions only");
+        let caches = Selection {
+            scope: Scope {
+                caches: true,
+                ..Scope::default()
+            },
+            ..old(0)
+        };
+        assert!(caches.picks(&cache, now));
+        assert!(!caches.picks(&c, now));
+        assert!(!Selection {
+            ids: vec!["git-abc".into()],
+            ..caches.clone()
+        }
+        .picks(&cache, now));
+        assert!(
+            !Selection {
+                project: Some(PathBuf::from("/work")),
+                ..caches
+            }
+            .picks(&cache, now),
+            "caches have no project"
+        );
     }
 
     #[test]
@@ -1251,10 +1725,10 @@ mod tests {
         let scan = ClaudeCode::at(&root).sessions().unwrap();
         let roots = Roots {
             claude: Some(root.clone()),
-            codex: None,
+            ..Roots::default()
         };
 
-        let plan = build_plan(&roots, &scan.sessions, &all(), &later());
+        let plan = build_plan(&roots, &scan.sessions, Vec::new(), &all(), &later());
         assert_eq!(plan.items().len(), 2, "{:?}", plan.refused());
         assert_eq!(plan.bytes(), scan.bytes());
 
@@ -1270,7 +1744,7 @@ mod tests {
             now_ms: oldest + 60_000,
             ..Guard::default()
         };
-        let plan = build_plan(&roots, &scan.sessions, &all(), &now);
+        let plan = build_plan(&roots, &scan.sessions, Vec::new(), &all(), &now);
         assert!(plan.is_empty());
         assert!(plan
             .refused()
@@ -1280,24 +1754,24 @@ mod tests {
         // A running session with that id, or an unknown one in the same folder.
         let mut live = later();
         live.ids.insert((Agent::ClaudeCode, ID.into()));
-        let plan = build_plan(&roots, &scan.sessions, &all(), &live);
+        let plan = build_plan(&roots, &scan.sessions, Vec::new(), &all(), &live);
         assert_eq!(plan.items().len(), 1);
         assert_eq!(plan.refused()[0].session_id, ID);
         assert_eq!(plan.refused()[0].reason, PruneRefusal::Live);
         let mut live = later();
         live.unknown
             .push((Agent::ClaudeCode, Some(PathBuf::from("/tmp/demo"))));
-        let plan = build_plan(&roots, &scan.sessions, &all(), &live);
+        let plan = build_plan(&roots, &scan.sessions, Vec::new(), &all(), &live);
         assert_eq!(plan.refused().len(), 1);
         let mut live = later();
         live.unknown.push((Agent::ClaudeCode, None));
-        assert!(build_plan(&roots, &scan.sessions, &all(), &live).is_empty());
+        assert!(build_plan(&roots, &scan.sessions, Vec::new(), &all(), &live).is_empty());
 
         // A path outside the vendor directory, however it got into the list.
         let mut forged = scan.sessions.clone();
         forged[0].paths.push(tmp.0.join("elsewhere.txt"));
         fs::write(tmp.0.join("elsewhere.txt"), b"x").unwrap();
-        let plan = build_plan(&roots, &forged, &all(), &later());
+        let plan = build_plan(&roots, &forged, Vec::new(), &all(), &later());
         assert!(plan
             .refused()
             .iter()
@@ -1317,9 +1791,9 @@ mod tests {
         let scan = ClaudeCode::at(&root).sessions().unwrap();
         let roots = Roots {
             claude: Some(root),
-            codex: None,
+            ..Roots::default()
         };
-        let plan = build_plan(&roots, &scan.sessions, &all(), &later());
+        let plan = build_plan(&roots, &scan.sessions, Vec::new(), &all(), &later());
         assert!(plan.is_empty());
         assert!(matches!(
             plan.refused()[0].reason,
@@ -1339,12 +1813,13 @@ mod tests {
         let roots = Roots {
             claude: Some(claude.clone()),
             codex: Some(codex.clone()),
+            ..Roots::default()
         };
         let archive = Archive::at(tmp.0.join("archive"));
         let transcript = claude.join(format!("projects/-tmp-demo/{ID}.jsonl"));
         let original = fs::read(&transcript).unwrap();
 
-        let plan = build_plan(&roots, &sessions, &all(), &later());
+        let plan = build_plan(&roots, &sessions, Vec::new(), &all(), &later());
         assert_eq!(plan.items().len(), sessions.len());
         let report = execute(&plan, &archive, &later());
         assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -1400,9 +1875,9 @@ mod tests {
         let scan = ClaudeCode::at(&root).sessions().unwrap();
         let roots = Roots {
             claude: Some(root.clone()),
-            codex: None,
+            ..Roots::default()
         };
-        let plan = build_plan(&roots, &scan.sessions, &all(), &later());
+        let plan = build_plan(&roots, &scan.sessions, Vec::new(), &all(), &later());
         assert_eq!(plan.items().len(), 2);
 
         // Between the dry run and the move, one session started running again.
@@ -1471,6 +1946,268 @@ mod tests {
         let err = move_path(&tmp.0.join("x"), &dst).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert!(tmp.0.join("x").is_file());
+    }
+
+    /// [`later`], with the roots the plan uses (caches and worktrees check them).
+    fn later_with(roots: &Roots) -> Guard {
+        Guard {
+            roots: roots.clone(),
+            ..later()
+        }
+    }
+
+    fn scope(caches: bool, worktrees: bool) -> Selection {
+        Selection {
+            scope: Scope {
+                sessions: false,
+                caches,
+                worktrees,
+            },
+            ..all()
+        }
+    }
+
+    #[test]
+    fn caches_are_archived_and_restored() {
+        let tmp = Temp::new("caches");
+        let claude = tmp.0.join("claude");
+        let cache = tmp.0.join("cache");
+        let codex = tmp.0.join("codex");
+        copy_dir(&fixture("claude"), &claude);
+        fs::create_dir_all(claude.join("shell-snapshots")).unwrap();
+        fs::write(claude.join("shell-snapshots/snapshot-zsh-1-a.sh"), b"env").unwrap();
+        fs::write(claude.join("debug/orphan.txt"), b"log").unwrap();
+        fs::create_dir_all(cache.join("-tmp-demo/mcp-logs-github")).unwrap();
+        fs::write(cache.join("-tmp-demo/mcp-logs-github/1.jsonl"), b"{}").unwrap();
+        fs::create_dir_all(codex.join(".tmp/git-Ab12/objects")).unwrap();
+        fs::write(codex.join(".tmp/git-Ab12/HEAD"), b"ref").unwrap();
+        fs::write(codex.join("..codex-global-state.json.tmp-1-ab"), b"{}").unwrap();
+        fs::write(codex.join("auth.json"), b"{}").unwrap();
+        let roots = Roots {
+            claude: Some(claude.clone()),
+            claude_cache: Some(cache.clone()),
+            codex: Some(codex.clone()),
+        };
+        let sessions = ClaudeCode::at(&claude).sessions().unwrap().sessions;
+        let guard = later_with(&roots);
+
+        // With sessions in scope, a session's own debug log goes with the session.
+        let extras = caches::find(&roots, &sessions);
+        let everything = Selection {
+            scope: Scope::ALL,
+            ..all()
+        };
+        let plan = build_plan(&roots, &sessions, extras.clone(), &everything, &guard);
+        let debug_logs: Vec<&PruneItem> = plan
+            .items()
+            .iter()
+            .filter(|i| i.kind == ItemKind::DebugLog)
+            .collect();
+        assert_eq!(debug_logs.len(), 1, "only the orphan");
+        assert_eq!(debug_logs[0].session_id, "orphan");
+
+        let plan = build_plan(&roots, &sessions, extras, &scope(true, false), &guard);
+        assert!(plan.refused().is_empty(), "{:?}", plan.refused());
+        assert_eq!(plan.count(Group::Caches), plan.items().len());
+        assert_eq!(plan.count(Group::Sessions), 0);
+        let kinds: HashSet<ItemKind> = plan.items().iter().map(|i| i.kind).collect();
+        assert_eq!(kinds.len(), 5, "{kinds:?}");
+
+        // A running Claude Code session started just before the snapshot keeps it.
+        let mut running = later_with(&roots);
+        running
+            .claude
+            .push((Some(1), Some(PathBuf::from("/tmp/demo"))));
+        let refused = build_plan(
+            &roots,
+            &sessions,
+            caches::find(&roots, &sessions),
+            &scope(true, false),
+            &running,
+        );
+        let kept: HashSet<ItemKind> = refused.refused().iter().map(|r| r.kind).collect();
+        assert!(kept.contains(&ItemKind::ShellSnapshot));
+        assert!(kept.contains(&ItemKind::McpLogs), "same project");
+
+        let archive = Archive::at(tmp.0.join("archive"));
+        let report = execute(&plan, &archive, &guard);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.archived.len(), plan.items().len());
+        assert!(!codex.join(".tmp/git-Ab12").exists());
+        assert!(!cache.join("-tmp-demo/mcp-logs-github/1.jsonl").exists());
+        assert!(codex.join("auth.json").is_file());
+        let batch = report.batch.unwrap();
+        let stored = archive
+            .root()
+            .join(&batch)
+            .join("codex/temp-clones/.tmp/git-Ab12/HEAD");
+        assert!(stored.is_file());
+
+        let restored = archive.restore(&batch).unwrap();
+        assert!(restored.skipped.is_empty(), "{:?}", restored.skipped);
+        assert_eq!(fs::read(codex.join(".tmp/git-Ab12/HEAD")).unwrap(), b"ref");
+        assert!(cache.join("-tmp-demo/mcp-logs-github/1.jsonl").is_file());
+        assert!(claude.join("shell-snapshots/snapshot-zsh-1-a.sh").is_file());
+    }
+
+    #[test]
+    fn caches_must_live_in_their_root() {
+        let tmp = Temp::new("cache-roots");
+        let codex = tmp.0.join("codex");
+        fs::create_dir_all(codex.join(".tmp/git-Ab12")).unwrap();
+        let roots = Roots {
+            codex: Some(codex.clone()),
+            ..Roots::default()
+        };
+        let mut found = caches::find(&roots, &[]);
+        assert_eq!(found.len(), 1);
+        // Forged: the right shape under the wrong folder.
+        found[0].root = Some(tmp.0.clone());
+        let plan = build_plan(&roots, &[], found, &scope(true, false), &later_with(&roots));
+        assert!(plan.is_empty());
+        assert!(matches!(
+            plan.refused()[0].reason,
+            PruneRefusal::NotSessionData { .. }
+        ));
+    }
+
+    /// Run git quietly; false when it fails or is not installed.
+    fn git(dir: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn worktrees_move_only_when_git_has_everything() {
+        let tmp = Temp::new("worktree");
+        let repo = tmp.0.join("app");
+        fs::create_dir_all(&repo).unwrap();
+        if !git(&repo, &["init", "-q"]) {
+            eprintln!("git not available; skipped");
+            return;
+        }
+        fs::write(repo.join("a.txt"), b"a").unwrap();
+        assert!(git(&repo, &["add", "a.txt"]));
+        assert!(git(&repo, &["commit", "-q", "-m", "a"]));
+        let wt = repo.join(".claude/worktrees/feature");
+        assert!(git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                wt.to_str().unwrap()
+            ]
+        ));
+        // A full clone in the folder is not a worktree and is never offered.
+        fs::create_dir_all(repo.join(".claude/worktrees/clone/.git")).unwrap();
+
+        let mut session = Session::new(Agent::ClaudeCode, "s".into(), PathBuf::from("/x"));
+        session.cwd = Some(repo.clone());
+        let sessions = [session];
+        let roots = Roots::default();
+        let guard = later_with(&roots);
+        let plan_now = |guard: &Guard| {
+            build_plan(
+                &roots,
+                &[],
+                worktrees::find(&roots, &sessions),
+                &scope(false, true),
+                guard,
+            )
+        };
+
+        let plan = plan_now(&guard);
+        assert_eq!(plan.items().len(), 1, "{:?}", plan.refused());
+        let item = &plan.items()[0];
+        assert_eq!(item.kind, ItemKind::Worktree);
+        assert_eq!(item.session_id, "feature");
+        assert_eq!(item.title.as_deref(), Some("feature"));
+        assert!(item.cwd.as_deref().is_some_and(|c| c.ends_with("app")));
+
+        // Untracked work stays.
+        fs::write(wt.join("notes.txt"), b"wip").unwrap();
+        assert_eq!(
+            plan_now(&guard).refused()[0].reason,
+            PruneRefusal::Uncommitted
+        );
+        fs::remove_file(wt.join("notes.txt")).unwrap();
+
+        // A process working inside stays.
+        let mut busy = later_with(&roots);
+        busy.busy.push((42, "node".into(), wt.join("web")));
+        assert_eq!(
+            plan_now(&busy).refused()[0].reason,
+            PruneRefusal::InUse {
+                pid: 42,
+                name: "node".into()
+            }
+        );
+
+        // A commit only the detached HEAD holds stays.
+        assert!(git(&wt, &["checkout", "-q", "--detach"]));
+        fs::write(wt.join("b.txt"), b"b").unwrap();
+        assert!(git(&wt, &["add", "b.txt"]));
+        assert!(git(&wt, &["commit", "-q", "-m", "b"]));
+        assert_eq!(
+            plan_now(&guard).refused()[0].reason,
+            PruneRefusal::CommitsOnNoBranch
+        );
+        assert!(git(&wt, &["checkout", "-q", "feature"]));
+        assert!(git(&wt, &["merge", "-q", "--ff-only", "HEAD@{1}"]));
+
+        // Clean again: archive it, then restore it and git still knows it.
+        let plan = plan_now(&guard);
+        assert_eq!(plan.items().len(), 1, "{:?}", plan.refused());
+        let archive = Archive::at(tmp.0.join("archive"));
+        let report = execute(&plan, &archive, &guard);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert!(!wt.exists());
+        assert!(
+            repo.join("a.txt").is_file(),
+            "the main checkout is untouched"
+        );
+        let batch = report.batch.unwrap();
+        assert!(archive
+            .root()
+            .join(&batch)
+            .join("claude-code/worktrees/0/feature/b.txt")
+            .is_file());
+        let restored = archive.restore(&batch).unwrap();
+        assert!(restored.skipped.is_empty(), "{:?}", restored.skipped);
+        assert!(git(&wt, &["status", "--porcelain"]));
+        assert!(wt.join("b.txt").is_file());
+    }
+
+    #[test]
+    fn counts_read_as_a_sentence() {
+        use ItemKind::{DebugLog, Session, TempFile, Worktree};
+        assert_eq!(kinds_label([]), "nothing");
+        assert_eq!(kinds_label([Session]), "1 session");
+        assert_eq!(kinds_label([DebugLog, TempFile]), "2 leftovers");
+        assert_eq!(kinds_label([Worktree, Session]), "1 session and 1 worktree");
+        assert_eq!(
+            kinds_label([Session, Session, DebugLog, Worktree]),
+            "2 sessions, 1 leftover, and 1 worktree"
+        );
     }
 
     #[test]

@@ -10,17 +10,22 @@ const MAX_DEPTH: usize = 8;
 
 /// Size of a file, or of a directory tree (bounded depth). Unreadable entries count 0.
 pub(crate) fn tree_bytes(path: &Path) -> u64 {
-    walk_bytes(path, 0)
+    walk_bytes(path, 0, MAX_DEPTH)
 }
 
-fn walk_bytes(path: &Path, depth: usize) -> u64 {
+/// [`tree_bytes`] down to `max_depth` levels (a checkout with `node_modules` is deep).
+pub(crate) fn tree_bytes_to(path: &Path, max_depth: usize) -> u64 {
+    walk_bytes(path, 0, max_depth)
+}
+
+fn walk_bytes(path: &Path, depth: usize, max_depth: usize) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
     };
     if meta.is_file() {
         return meta.len();
     }
-    if !meta.is_dir() || depth >= MAX_DEPTH {
+    if !meta.is_dir() || depth >= max_depth {
         return 0;
     }
     let Ok(entries) = fs::read_dir(path) else {
@@ -28,7 +33,7 @@ fn walk_bytes(path: &Path, depth: usize) -> u64 {
     };
     entries
         .flatten()
-        .map(|e| walk_bytes(&e.path(), depth + 1))
+        .map(|e| walk_bytes(&e.path(), depth + 1, max_depth))
         .fold(0u64, u64::saturating_add)
 }
 
@@ -42,17 +47,22 @@ pub(crate) fn modified_ms(path: &Path) -> Option<u64> {
 /// Latest modification time of a file, or of a directory and everything below it
 /// (bounded depth, links not followed), in milliseconds since the Unix epoch.
 pub(crate) fn tree_modified_ms(path: &Path) -> Option<u64> {
-    walk_modified(path, 0)
+    walk_modified(path, 0, MAX_DEPTH)
 }
 
-fn walk_modified(path: &Path, depth: usize) -> Option<u64> {
+/// [`tree_modified_ms`] down to `max_depth` levels.
+pub(crate) fn tree_modified_ms_to(path: &Path, max_depth: usize) -> Option<u64> {
+    walk_modified(path, 0, max_depth)
+}
+
+fn walk_modified(path: &Path, depth: usize, max_depth: usize) -> Option<u64> {
     let meta = fs::symlink_metadata(path).ok()?;
     let own = meta
         .modified()
         .ok()
         .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
         .and_then(|d| u64::try_from(d.as_millis()).ok());
-    if !meta.is_dir() || depth >= MAX_DEPTH {
+    if !meta.is_dir() || depth >= max_depth {
         return own;
     }
     let Ok(entries) = fs::read_dir(path) else {
@@ -60,7 +70,7 @@ fn walk_modified(path: &Path, depth: usize) -> Option<u64> {
     };
     entries
         .flatten()
-        .filter_map(|e| walk_modified(&e.path(), depth + 1))
+        .filter_map(|e| walk_modified(&e.path(), depth + 1, max_depth))
         .chain(own)
         .max()
 }
