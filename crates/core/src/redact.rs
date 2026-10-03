@@ -65,11 +65,7 @@ fn redact_url_credentials(arg: &str) -> Option<String> {
 /// Redact one argument in isolation (`KEY=value`, `--flag=value`, URL credentials).
 #[must_use]
 pub fn redact_arg(arg: &str) -> String {
-    let inspect = if arg.len() > MAX_INSPECT {
-        &arg[..MAX_INSPECT]
-    } else {
-        arg
-    };
+    let inspect = &arg[..floor_char_boundary(arg, MAX_INSPECT)];
 
     if let Some(eq) = inspect.find('=') {
         let key = inspect[..eq].trim_start_matches('-');
@@ -86,6 +82,105 @@ pub fn redact_arg(arg: &str) -> String {
         return redacted;
     }
     strip_control(arg)
+}
+
+/// The largest char boundary in `text` at or below `index`.
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    if index >= text.len() {
+        return text.len();
+    }
+    (0..=index)
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0)
+}
+
+/// Prefixes of well-known credential formats (API keys, personal access tokens).
+const TOKEN_PREFIXES: &[&str] = &[
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "AKIA",
+    "ASIA",
+    "AIza",
+    "hf_",
+    "npm_",
+    "pypi-",
+];
+
+/// Shortest token treated as a credential when it starts with a known prefix.
+const MIN_TOKEN_LEN: usize = 20;
+
+/// True for a word that looks like a credential in a well-known format: a known prefix
+/// and at least [`MIN_TOKEN_LEN`] characters of `[A-Za-z0-9_-]`.
+fn looks_like_token(word: &str) -> bool {
+    word.len() >= MIN_TOKEN_LEN
+        && TOKEN_PREFIXES.iter().any(|p| word.starts_with(p))
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Redact free text such as a chat transcript, keeping its layout: every
+/// whitespace-separated word goes through [`redact_arg`], the word after a sensitive
+/// flag or `Bearer` is masked, and words in a well-known credential format (`sk-…`,
+/// `ghp_…`, `AKIA…`) are masked. Quotes and trailing punctuation around a word are
+/// kept. Control characters other than newlines and tabs are removed.
+///
+/// This is a best-effort filter for sharing, not a guarantee: secrets in unusual
+/// shapes pass through.
+#[must_use]
+pub fn redact_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut mask_next = false;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let ws = rest.len() - rest.trim_start().len();
+        for c in rest[..ws].chars() {
+            if c == '\n' || c == '\t' || c == ' ' || !c.is_control() {
+                out.push(c);
+            }
+        }
+        rest = &rest[ws..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let word = &rest[..end];
+        rest = &rest[end..];
+        if word.is_empty() {
+            continue;
+        }
+        let lead = word.len()
+            - word
+                .trim_start_matches(['"', '\'', '`', '(', '[', '<'])
+                .len();
+        let core_end = word
+            .trim_end_matches(['"', '\'', '`', ')', ']', '>', ',', ';', '.', ':'])
+            .len()
+            .max(lead);
+        let (head, core, tail) = (&word[..lead], &word[lead..core_end], &word[core_end..]);
+        out.push_str(&strip_control(head));
+        if mask_next && !core.is_empty() {
+            out.push_str(MASK);
+            mask_next = false;
+        } else if looks_like_token(core) {
+            out.push_str(MASK);
+        } else {
+            let is_flag = core.starts_with('-') && !core.contains('=');
+            if is_flag && key_is_sensitive(core.trim_start_matches('-')) || core == "Bearer" {
+                mask_next = true;
+            }
+            out.push_str(&redact_arg(core));
+        }
+        out.push_str(&strip_control(tail));
+    }
+    out
 }
 
 /// Redact a whole command line, including `--token VALUE` (value in the next argument).
@@ -150,6 +245,30 @@ mod tests {
         assert_eq!(redact_arg("Bearer eyJ"), "Bearer ***");
         let out = redact_cmdline(&args(&["curl", "-H", "Bearer", "eyJ"]));
         assert_eq!(out[3], "***");
+    }
+
+    #[test]
+    fn long_arguments_cut_on_a_char_boundary() {
+        let arg = format!("{}ş{}", "a".repeat(511), "b".repeat(10));
+        assert_eq!(redact_arg(&arg), arg);
+    }
+
+    #[test]
+    fn redacts_free_text_and_keeps_layout() {
+        let text = "Run it with\n  API_KEY=abc123 and `--token xyz`.\nKey: \"sk-ant-api03-abcdefghijklmnopqrstuv\", then curl -H Bearer eyJhbGci postgres://u:pw@db/x\n\tdone";
+        let out = redact_text(text);
+        assert_eq!(
+            out,
+            "Run it with\n  API_KEY=*** and `--token ***`.\nKey: \"***\", then curl -H Bearer *** postgres://u:***@db/x\n\tdone"
+        );
+        assert_eq!(
+            redact_text("plain words, PORT=3000."),
+            "plain words, PORT=3000."
+        );
+        assert_eq!(
+            redact_text("şirket için ghp_short"),
+            "şirket için ghp_short"
+        );
     }
 
     #[test]

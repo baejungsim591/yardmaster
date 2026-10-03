@@ -29,6 +29,7 @@ use serde::Deserialize;
 use crate::fsutil::{files_with_ext, modified_ms, subdirs, tree_bytes};
 use crate::jsonl::for_each_line;
 use crate::model::{Scan, Session, TokenTotals};
+use crate::transcript::{self, one_line, FIRST_PROMPT_CHARS};
 use crate::{Error, Result, Vendor};
 
 /// Placeholder model name Claude Code writes for locally generated messages.
@@ -183,6 +184,7 @@ struct Accumulator {
     version: Option<String>,
     custom_title: Option<String>,
     ai_title: Option<String>,
+    first_prompt: Option<String>,
     turns: u32,
     models: BTreeSet<String>,
     /// Usage per `(message.id, requestId)`; Claude repeats it per content block.
@@ -226,6 +228,9 @@ impl Accumulator {
                     .is_some_and(|m| m.content == ContentKind::Text);
                 if main && is_prompt && !line.is_meta && !line.is_sidechain {
                     self.turns += 1;
+                    if self.first_prompt.is_none() {
+                        self.first_prompt = transcript::claude_prompt(bytes);
+                    }
                 }
             }
             Some("assistant") => {
@@ -266,6 +271,7 @@ impl Accumulator {
         session.git_branch = self.git_branch;
         session.agent_version = self.version;
         session.title = self.custom_title.or(self.ai_title);
+        session.first_prompt = self.first_prompt.map(|p| one_line(&p, FIRST_PROMPT_CHARS));
         session.turns = self.turns;
         session.models = self.models.into_iter().collect();
         let mut tokens = self.unkeyed;

@@ -3,7 +3,8 @@
 Status: week 6 complete (core, CLI, tray app, MCP server, release pipeline); pivot
 phase 0 done (`portkit-agents`, main window), phase 1 Now done (live sessions,
 footprint, leftovers, end session, sweep), phase 2a Reclaim done (`prune_safely`,
-archive, restore, purge). This document grows as modules land.
+archive, restore, purge), phase 3 History done (first prompt, full-text search,
+Markdown export, resume with `cd`). This document grows as modules land.
 
 ## Principles
 
@@ -125,7 +126,7 @@ agent data.
 | Module | Responsibility |
 |---|---|
 | `lib` | `Vendor` trait (`agent()`, `root()`, `sessions() -> Scan`), `vendors()` at default roots, `scan_all()` merging every vendor newest first; a failing vendor becomes a note. |
-| `model` | `Session` (agent, id, title, cwd, branch, agent version, models, first/last timestamp, mtime, turns, `TokenTotals`, subagents folded in, `subagent`/`archived` flags, `paths` on disk with total `bytes`, `skipped_lines`) and `Scan { sessions, notes }`. |
+| `model` | `Session` (agent, id, title, `first_prompt` (one line, 240 chars, injected context removed), cwd, branch, agent version, models, first/last timestamp, mtime, turns, `TokenTotals`, subagents folded in, `subagent`/`archived` flags, `paths` on disk with total `bytes`, `skipped_lines`) and `Scan { sessions, notes }`. |
 | `paths` | Default roots: `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`. |
 | `claude` | `projects/<encoded-cwd>/<uuid>.jsonl` plus the sidecar `<uuid>/` (`subagents/*.jsonl`, `tool-results/`). Usage is deduplicated per `(message.id, requestId)` keeping the largest counts, because Claude repeats it per content block. A turn is a non-meta, non-sidechain `user` line whose content is text (decided by a visitor that never materialises the content). Title: last `custom-title`, else last `ai-title`. `memory/` is never a session. Per-session data outside `projects/` joins `paths` when present: `file-history/<uuid>/` (edit snapshots), `session-env/<uuid>/`, `debug/<uuid>.txt`; links are skipped. |
 | `codex` | `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/`. Current `{timestamp, type, payload}` lines and the legacy (≤ 0.4x) header-plus-bare-items format. Only `session_meta`, `turn_context`, and `event_msg` payloads are parsed (`RawValue`), the rest is skipped unallocated. Tokens: largest cumulative `total_token_usage`; cached input subtracted from `input`. Turns: `task_started` events. Subagent rollouts with `source.subagent.thread_spawn.parent_thread_id` fold into their top-most ancestor; others stay standalone with `subagent: true`. Titles from `session_index.jsonl`. |
@@ -133,6 +134,9 @@ agent data.
 | `leftovers` | Trees an agent session started that are no longer below it. Candidates (`detached_roots`): the user's processes whose launcher is gone (parent ≤ 1, missing, started after the child, or an adopter such as `launchd` / `systemd --user`), never multiplexers (`tmux`, `screen`, `zellij`, `sshd`), not already in a live session. Markers are loaded for these only, then `agent::attribute` names the agent. Matched to a running session by `CLAUDE_PID` (alive, same agent, started before the tree) or session id → *detached*. Otherwise a `Leftover` with `reason`: `session_ended` when the recorded agent PID is gone or recycled, or no session of that agent runs; `session_unknown` when it cannot be decided. `protected` holds the matched protected-list entry. `sweepable()` = ended, same user, not protected. Editor-terminal markers never make a leftover. Windows fallback: no reparenting, so "launcher gone" is a dead or recycled parent PID. |
 | `stop` | `end_session(&LiveSession)`: the agent's tree, then each detached tree, via `stop_process_safely` with `kill_tree`; refuses sessions hosted by the Claude desktop app (`EndRefused`). `stop_leftover` (one, user-picked, even `session_unknown`) and `sweep` (only `sweepable`). Graceful unless the caller sets `force_after_grace`. |
 | `prune` | Reclaim. `plan_prune(&Roots, &[Session], &Selection) -> PrunePlan` is the dry run: a `Selection` (ids and/or `older_than_ms`, optional agent and project folder; picks nothing without ids or an age, and an unknown age is never old) becomes `PruneItem`s and `Refused` entries. `PruneRefusal`: `live` (the session's id, or a file name containing it, is in a fresh `LiveScanner` scan; a live session with an unknown id protects its agent's sessions in the same folder, or all of them when the folder is unknown too), `recently_written` (newest mtime in the session's tree within `RECENT_WRITE_MS` = 10 min), `not_session_data` (a path outside the whitelist below, or resolving outside its vendor root), `link`, `gone`, `unsupported_agent`. Whitelist (`is_session_shape`): Claude `projects/<dir>/<id>.jsonl`, `projects/<dir>/<id>/`, `file-history/<id>`, `session-env/<id>`, `debug/<id>.txt`; Codex `sessions/…/rollout-*.jsonl`, `archived_sessions/rollout-*.jsonl`; no path component may be memory, `CLAUDE.md`, `AGENTS.md`, settings, credentials, `auth.json`, `config.toml`, `.claude.json`, skills, plugins, commands, hooks, or rules. `PrunePlan` has private fields and no `Deserialize`, so the only way to get one is the dry run. `prune_safely(&PrunePlan, &Archive) -> PruneReport` re-vets every item against a new live scan, writes the batch manifest, then moves each session all-or-nothing (rename, or copy + byte check + remove across devices; links and special files refused; rollback on failure), verifies the source is gone and the sizes match, and rewrites the manifest. `Archive` (`<data_dir>/archive/<batch>/manifest.json` + `claude-code/…`, `codex/…`; batch id = epoch ms): `batches()`, `bytes()`, `restore(id)` (never overwrites, re-checks shapes, removes the batch when empty), `purge(id)`, the only hard delete in the repo (batch-id names with a manifest only). |
+| `transcript` | What was said in one session, in order: `Entry::Message { speaker: user / assistant, text, at }` and `Entry::Tool { name, detail, at }` (detail = the command, file path, pattern, URL, or query; `apply_patch` → the files it touches). `read(&Session)` reads the main transcript only (subagents are not included). Left out: tool output, reasoning, meta / sidechain / compact-summary / transcript-only lines, Claude lines whose `origin` is not human, and injected context, recognised by shape (`<system-reminder>`, `<local-command-stdout>`, `<task-notification>`, Codex `<environment_context>`, `<user_instructions>`, `# AGENTS.md instructions…`). Slash-command wrappers become `/name args`; Codex's `# Context from my IDE setup:` keeps only the request. `claude_prompt` / `codex_prompt` give the adapters their `first_prompt` (a bare `/clear` is not a prompt). |
+| `search` | `search(&[Session], query, SearchOptions { limit, snippets }) -> SearchResult`: case-insensitive full-text search of prompts and replies (not tools or their output), up to 8 threads over the transcripts. Each raw line is first checked for the longest plain-ASCII run of the lowered query, ASCII-lowercased (with a slow path folding `İ` and the Kelvin sign), so only candidate lines are parsed. Hits keep the input order (newest first) with a match count (capped at 999) and snippets (60 chars before, 120 after, whitespace collapsed). `İ` folds to `i` so "şirket" finds "ŞİRKET". |
+| `export` | `session_markdown(&Session, ExportOptions { redact })`: a header (agent and version, folder, branch, started, last activity, models, id, resume command, subagent count) and then `## You · time` / `## <Agent>` sections, consecutive agent output under one heading, tool calls as `- Bash: \`cmd\``. With `redact` (the default everywhere) every string goes through `portkit_core::redact::redact_text` and the header says so. `resume_command`: `cd <folder> && claude --resume <id>` / `codex resume <id>` (Claude Code looks sessions up by folder; the path is single-quoted only when needed). |
 | `jsonl` / `fsutil` | Byte-oriented line reader (invalid UTF-8 or a half-written last line is a skipped line, never an error); bounded, symlink-free tree sizes; mtimes, newest mtime in a tree. |
 
 Invariants:
@@ -150,7 +154,9 @@ Invariants:
   transcripts are never committed.
 
 Measured 2026-10-02 on the maintainer's Mac, release build: 318 sessions, 653 MB of
-transcripts (Claude Code 219 MB, Codex 434 MB) scanned in 0.67 s wall time.
+transcripts (Claude Code 219 MB, Codex 434 MB) scanned in 0.67 s wall time. Search,
+2026-10-03: 485 MB of main transcripts in 0.06–0.13 s; `portkit search` end to end
+(scan included) 0.46 s.
 
 ## Crate: `portkit-cli`
 
@@ -165,7 +171,16 @@ portkit [--json] sweep [--yes] [--force] [--grace N]
 portkit [--json] end <pid | session-id prefix> [--force] [--grace N]
 portkit [--json] prune [--older-than 30d] [--session <id prefix>]… [--agent claude|codex] [--project DIR] [--yes]
 portkit [--json] archive [list | restore <batch> | empty [<batch>…] [--older-than AGE] [--yes]]
+portkit [--json] search <text>… [--agent claude|codex] [--limit N]
+portkit [--json] export <session-id prefix> [-o FILE] [--no-redact]
 ```
+
+`search` prints matching sessions newest first (agent · project · title · age · match
+count · short id) with up to three snippets each, the match in bold on a terminal and in
+brackets otherwise; snippets are redacted and stripped of control characters. `export`
+prints the Markdown export to stdout, or writes it to `-o FILE`, which must not exist
+(never overwritten); `--json` gives the session and its entries instead. Both redact
+unless `--no-redact`.
 
 `prune` is a dry run (what would move, size, what stays and why) unless `--yes`, which
 runs `prune_safely` on that plan and prints the batch id with the undo
@@ -181,8 +196,8 @@ memory, ports, state: ended / unsure / kept). `sweep` is a dry run of the same t
 `--yes` stops the sweepable ones. `end` stops one live session and everything it
 started (refused for Claude Desktop sessions). Both exit 1 when something survives.
 
-`sessions` lists agent sessions newest first (agent, project, title with subagent /
-archived tags, last activity, turns, tokens, size) and a footer with the total on-disk
+`sessions` lists agent sessions newest first (agent, project, title (else the first
+prompt in quotes) with subagent / archived tags, last activity, turns, tokens, size) and a footer with the total on-disk
 size per agent; `--limit 0` shows all.
 
 `list` hides `hidden_by_default` rows (system daemons, editors, other users) unless
@@ -265,12 +280,12 @@ the workspace (CI does this).
 | `glyph` | Dependency-free supersampled rasteriser for the tray icon: power ring or dot, optional attention badge with a transparent moat, alpha multiplier. Black (template) on macOS, brand amber elsewhere. Exists because a template image is tinted by alpha alone; the earlier opaque PNG showed as a white square. |
 | `explain` | "What is this?": a prompt describing a row (port, bind scope, process, redacted command, folder, project, age and agent, memory, the safety sentence), a short search query, and the URLs that open them in the configured assistant (Claude, ChatGPT, Perplexity) or search engine (DuckDuckGo, Google, Kagi). Only the user's click opens a URL. |
 | `app_icon` | Real icons for openers: macOS `Info.plist` → `.icns` → the PNG member nearest 32 px, Linux hicolor/pixmaps; returned as `data:` URLs. Windows falls back to a glyph in the UI. |
-| `commands` | `get_snapshot`, `rescan`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`, `open_dashboard`, `take_dashboard_tab`, `list_sessions` (runs the agent scan in `spawn_blocking`), `preview_prune`, `run_prune`, `get_archive`, `restore_archive`, `empty_archive` (Reclaim, below). `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
+| `commands` | `get_snapshot`, `rescan`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`, `open_dashboard`, `take_dashboard_tab`, `list_sessions` (runs the agent scan in `spawn_blocking` and keeps the sessions in `SessionCache`), `search_sessions`, `export_session` (History, below), `preview_prune`, `run_prune`, `get_archive`, `restore_archive`, `empty_archive` (Reclaim, below). `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
 | `shortcut` | Global hotkey (default `Alt+Shift+P`, chosen to avoid editor command palettes) registered from Rust via `tauri-plugin-global-shortcut`; bare keys without a modifier are rejected. Toggles the popover at the last tray-click position, or top-centre of the monitor under the cursor before any click. |
 | `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. Each opener carries its icon from `app_icon` when available. |
 | `dashboard` | The main window (label `dashboard`): created on demand with `WebviewWindowBuilder` (1040×700, min 760×480, decorated, resizable), destroyed on close. While it exists macOS switches to `ActivationPolicy::Regular` (Dock icon, ⌘-Tab) and back to `Accessory` on `Destroyed`. Opening hides the popover and tells the poller someone is watching. A tab requested before the WebView listens is parked in `PendingTab` and fetched once with `take_dashboard_tab`; an open window gets `dashboard://tab`. Only known tabs (`now`, `reclaim`, `history`, `settings`) pass. |
 | `agents_view` | `AgentsPayload` for live sessions: `AgentRow { key: pid:session, display, live }` with title (session title, else project, else agent), status label, `for 4 minutes`, host (`in a terminal`, `in Claude Desktop`, …), `5 processes · 520 MB · 7% CPU` (CPU from 1 %), ports; summary `2 agents · 1 waiting`. `signature` rounds memory to 16 MB and CPU to tens of percent. `notifications`: "<agent> finished" on working → idle and "<agent> needs you" on → waiting, only between two scans, only while the popover is hidden, gated by `notify_agents`, never for `claude-desktop` sessions (the desktop app notifies itself), at most 3 per scan. |
-| `sessions` | `SessionsPayload` for History and Reclaim, built from one `portkit_agents::scan_all()`: `SessionRow { key, display, session }` with every label computed here (title or `Untitled`, project, `~`-shortened folder, age at scan time, size, tokens, models, tags, resume command `claude --resume <id>` / `codex resume <id>`), and `Storage` grouped by agent and by folder (largest first, tail beyond 12 folded into "N other projects", percent of total). Read-only. |
+| `sessions` | `SessionsPayload` for History and Reclaim, built from one `portkit_agents::scan_all()`: `SessionRow { key, display, session }` with every label computed here (title or `Untitled`, project, `~`-shortened folder, age at scan time, size, tokens, models, tags, `title` falling back to the first prompt with `from_prompt`, `prompt`, resume command from `portkit_agents::resume_command`), and `Storage` grouped by agent and by folder (largest first, tail beyond 12 folded into "N other projects", percent of total). Read-only. |
 | `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS. Window events go to `dashboard::on_window_event` first; the popover keeps hide-on-blur unless pinned and close → hide. |
 
 Each poll tick also runs one `LiveScanner` scan with the fresh port snapshot, stores the
@@ -296,6 +311,15 @@ folder). `run_prune {planId}` executes exactly that stored plan, or refuses with
 All run in `spawn_blocking` and answer with a labelled `ReclaimResult`
 (`done` / `partial` / `nothing`).
 
+History (`history` module): `list_sessions` stores its scan in the managed
+`SessionCache`, so `search_sessions {query}` and `export_session {key, redact}` work on
+exactly the rows the window shows (keyed `agent:id`; the WebView never sends paths).
+`search_sessions` returns `SearchPayload { hits: [{ key, matches, snippets }], summary }`
+with two snippets per session, redacted and control-stripped in Rust, the lead-in cut to
+28 chars so the match stays visible. `export_session` writes
+`<agent>-<project>-<id8>.md` into the Downloads folder (home if unknown) with
+`create_new`, adding `-2`, `-3`… instead of overwriting, then reveals it.
+
 The poller's cadence follows `Shared::is_watched()` (popover visible *or* main window open); notifications still key off the popover alone (`is_visible()`).
 
 Main window: one bundle, two windows. `main.tsx` renders `Dashboard` when the WebView's
@@ -304,7 +328,9 @@ single port subscription (`usePorts`) and single session scan (`useSessions`, on
 and on refresh, never polled) and passes them down. Sidebar: Now (⌘1, the popover's
 `PortsView` in `window` mode: no arrow, pin, quit, or blur-hide; ⌘, opens the window's
 Settings tab), Reclaim (⌘2, sizes by agent and project, Clean up, Archive), History (⌘3,
-filterable session list with id and resume command to copy), Settings. Usage, Config,
+session list filtered by labels and, from 3 characters after a 300 ms pause, by what
+was said; detail with the first prompt, id and resume command to copy, and Markdown
+export), Settings. Usage, Config,
 and Hygiene get tabs when they are built. Tray menu: Open · Open Window… · Rescan Now ·
 Launch at Login · Settings… · Quit; the popover header has an open-window button.
 

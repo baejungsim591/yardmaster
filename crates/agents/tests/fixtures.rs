@@ -8,7 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
-use portkit_agents::{ClaudeCode, Codex, Session, TokenTotals, Vendor};
+use portkit_agents::export::ExportOptions;
+use portkit_agents::{
+    search, session_markdown, ClaudeCode, Codex, SearchOptions, Session, TokenTotals, Vendor,
+};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -70,6 +73,11 @@ fn claude_sessions_from_fixture() {
     assert_eq!(old.tokens.output, 4);
     assert_eq!(old.turns, 1);
     assert_eq!(old.title, None);
+    assert_eq!(
+        s.first_prompt.as_deref(),
+        Some("Add a health check endpoint")
+    );
+    assert_eq!(old.first_prompt.as_deref(), Some("hello"));
 
     assert!(scan
         .notes
@@ -126,8 +134,47 @@ fn codex_sessions_from_fixture() {
     );
     assert_eq!(legacy.title, None, "empty thread names are ignored");
     assert_eq!(legacy.tokens, TokenTotals::default());
+    assert_eq!(
+        s.first_prompt.as_deref(),
+        Some("Add a health check to the API")
+    );
+    assert_eq!(legacy.first_prompt.as_deref(), Some("fix the build"));
 
     assert!(scan.notes.is_empty(), "{:?}", scan.notes);
+}
+
+#[test]
+fn search_and_export_fixtures() {
+    let mut sessions = ClaudeCode::at(fixture("claude"))
+        .sessions()
+        .unwrap()
+        .sessions;
+    sessions.extend(Codex::at(fixture("codex")).sessions().unwrap().sessions);
+
+    let result = search(&sessions, "health check", SearchOptions::default());
+    let ids: Vec<&str> = result
+        .hits
+        .iter()
+        .map(|h| sessions[h.index].id.as_str())
+        .collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert!(ids.iter().any(|id| id.starts_with("11111111")));
+    assert!(ids.iter().any(|id| id.starts_with("aaaaaaaa")));
+    assert_eq!(result.unreadable, 0);
+
+    let claude = find(&sessions, "11111111");
+    let md = session_markdown(claude, ExportOptions::default()).unwrap();
+    assert!(md.starts_with("# Health endpoint + test\n"), "{md}");
+    assert!(md.contains("## You · 2026-09-30 10:00 UTC\n\nAdd a health check endpoint\n"));
+    assert!(md.contains("- Bash: `ls`"));
+    assert!(md.contains("\n\nNow add a test\n"));
+    assert!(!md.contains("system-reminder"), "meta lines are left out");
+
+    let codex = find(&sessions, "aaaaaaaa");
+    let md = session_markdown(codex, ExportOptions::default()).unwrap();
+    assert!(md.contains("Add a health check to the API"));
+    assert!(md.contains("Added GET /healthz returning 200."));
+    assert!(!md.contains("environment_context"));
 }
 
 #[test]

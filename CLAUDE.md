@@ -35,7 +35,8 @@ crates/core   portkit-core  — discovery, project detection, attribution, safe 
 crates/agents portkit-agents — read-only vendor adapters (Claude Code, Codex): sessions,
                               sizes, tokens from the files agents keep on disk; live
                               sessions, leftovers, `stop` (via core), and `prune`
-                              (Reclaim: dry run, archive, restore, purge).
+                              (Reclaim: dry run, archive, restore, purge);
+                              transcripts, full-text search, Markdown export (History).
 crates/cli    portkit-cli   — `portkit` binary (clap). Thin wrapper over core.
 crates/mcp    portkit-mcp   — `portkit-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          portkit-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),

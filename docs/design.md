@@ -113,8 +113,13 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   a 6 px bar in `accent/70` on `wash-2` · mono size · session count. History rows: a
   column grid (session · agent · active · turns · tokens · size) with title, `neutral`
   tags (`+15 subagents`, `archived`), and a meta line; a row expands into a hairline
-  term list with Copy buttons for the id and the resume command. Untitled sessions use
-  `ink-3`, never a colour.
+  term list (asked, id, resume, folder, version, activity, on disk, export) with Copy
+  buttons for the id and the resume command. A title taken from the first prompt uses
+  `ink-2`; untitled sessions use `ink-3`, never a colour. A content match adds
+  "· N matches" to the meta line and up to two snippet lines (`ink-3` speaker, `ink-2`
+  text, the match as a `mark` on `accent/25` in `ink`). Export is a `tint` "Save as
+  Markdown" with "to Downloads, secrets masked." in `ink-3` and a ghost "Save
+  unmasked"; the result is a flash in the header subtitle.
 - **Clean up** (top of Reclaim): one line of controls, "Sessions not used for" · age
   `Segmented` (1 w · 30 d · 90 d · 6 mo · 1 y, default 30 d) · agent `Segmented` ·
   `tint` Review button right. Review shows a wash card: the summary sentence in `ink`,

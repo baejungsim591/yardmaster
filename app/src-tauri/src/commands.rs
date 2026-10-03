@@ -14,11 +14,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use portkit_agents::Archive;
 use portkit_core::{kill_safely, AppSettings, KillOptions, KillReport};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::agents_view::{self, AgentsPayload, StopSummary};
+use crate::history::{self, ExportResult, SearchPayload, SessionCache};
 use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
 use crate::reclaim::{
@@ -337,10 +338,11 @@ pub fn take_dashboard_tab(pending: State<'_, dashboard::PendingTab>) -> Option<S
 ///
 /// Returns a message when the blocking scan task fails to run.
 #[tauri::command]
-pub async fn list_sessions() -> Result<SessionsPayload, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn list_sessions(app: AppHandle) -> Result<SessionsPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
         let scan = portkit_agents::scan_all();
+        app.state::<SessionCache>().store(scan.sessions.clone());
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -350,6 +352,71 @@ pub async fn list_sessions() -> Result<SessionsPayload, String> {
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Search the prompts and replies of the sessions from the last `list_sessions`.
+///
+/// # Errors
+///
+/// Returns a message when the query is too short or the search task fails to run.
+#[tauri::command]
+pub async fn search_sessions(app: AppHandle, query: String) -> Result<SearchPayload, String> {
+    if query.trim().chars().count() < 2 {
+        return Err("type at least 2 characters".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<SessionCache>().get();
+        history::search(&sessions, &query)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Write one session as Markdown into the Downloads folder (never overwriting) and
+/// reveal the file. `redact` is true unless the user turned it off for this export.
+///
+/// # Errors
+///
+/// Returns a message when the session is gone, its transcript cannot be read, or the
+/// file cannot be written.
+#[tauri::command]
+pub async fn export_session(
+    app: AppHandle,
+    key: String,
+    redact: bool,
+) -> Result<ExportResult, String> {
+    let dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().home_dir())
+        .map_err(|e| e.to_string())?;
+    let handle = app.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        let sessions = handle.state::<SessionCache>().get();
+        let session = sessions
+            .iter()
+            .find(|s| sessions::key(s) == key)
+            .ok_or("that session is no longer listed; scan again")?;
+        history::export(session, redact, &dir)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    // Revealing is a convenience; the file is written either way.
+    let _ = app.opener().reveal_item_in_dir(&path);
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let folder = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    Ok(ExportResult {
+        path: path.display().to_string(),
+        message: format!(
+            "Saved {name} to {folder}{}",
+            if redact { "" } else { " (not redacted)" }
+        ),
+    })
 }
 
 /// Latest live agent sessions as known by the poller.

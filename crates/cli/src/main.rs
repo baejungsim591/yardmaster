@@ -1,5 +1,6 @@
 //! `portkit` command line interface.
 
+mod history;
 mod reclaim;
 
 use std::fmt::Write as _;
@@ -147,6 +148,30 @@ enum Command {
         #[command(subcommand)]
         action: Option<reclaim::ArchiveAction>,
     },
+    /// Find stored agent conversations that mention some text (prompts and replies,
+    /// not tool output); matching is case-insensitive
+    Search {
+        /// The text to look for
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Only sessions of this agent
+        #[arg(long, value_enum)]
+        agent: Option<AgentFilter>,
+        /// Show at most this many sessions, newest first (0 shows all)
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Print one stored session as Markdown (secrets masked unless --no-redact)
+    Export {
+        /// The session id or its first characters (as shown by `portkit sessions`)
+        session: String,
+        /// Write to this file instead of stdout; an existing file is never overwritten
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Keep the text exactly as stored, including any secrets in it
+        #[arg(long)]
+        no_redact: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -230,6 +255,16 @@ fn main() -> anyhow::Result<()> {
             yes,
         } => reclaim::prune(json, older_than, agent, project, &sessions, yes),
         Command::Archive { action } => reclaim::archive(json, action),
+        Command::Search {
+            query,
+            agent,
+            limit,
+        } => history::search(json, &query, agent, limit),
+        Command::Export {
+            session,
+            output,
+            no_redact,
+        } => history::export(json, &session, output, no_redact),
         Command::Config => {
             let config = Config::load()?;
             if !json {
@@ -588,6 +623,11 @@ fn session_row(s: &portkit_agents::Session) -> Vec<Cell> {
     let mut parts = Vec::new();
     if let Some(title) = s.title.as_deref().filter(|t| !t.is_empty()) {
         parts.push(truncate(title, 48));
+    } else if let Some(prompt) = s.first_prompt.as_deref() {
+        parts.push(format!(
+            "\"{}\"",
+            truncate(&portkit_core::redact::strip_control(prompt), 46)
+        ));
     }
     if s.subagents > 0 {
         parts.push(format!("+{} sub", s.subagents));

@@ -12,6 +12,7 @@ import type {
   ConfigPayload,
   DashboardTab,
   Diff,
+  ExportResult,
   KillReport,
   LeftoverRow,
   PortRow,
@@ -19,6 +20,8 @@ import type {
   PruneRequest,
   ReclaimResult,
   RowKey,
+  SearchPayload,
+  SearchRow,
   SessionRow,
   SessionsPayload,
   SnapshotPayload,
@@ -256,6 +259,7 @@ function session(p: {
   agent: "claude-code" | "codex";
   id: string;
   title: string | null;
+  prompt?: string;
   cwd: string | null;
   hoursAgo: number;
   mb: number;
@@ -280,8 +284,10 @@ function session(p: {
     key: `${p.agent}:${p.id}`,
     display: {
       agent: label,
-      title: p.title ?? "Untitled",
-      untitled: p.title === null,
+      title: p.title ?? p.prompt ?? "Untitled",
+      from_prompt: p.title === null && p.prompt !== undefined,
+      untitled: p.title === null && p.prompt === undefined,
+      prompt: p.prompt ?? null,
       project,
       folder: p.cwd?.replace("/Users/me", "~") ?? null,
       active: age,
@@ -289,12 +295,15 @@ function session(p: {
       tokens: p.tokens >= 1e6 ? `${(p.tokens / 1e6).toFixed(1)}M` : `${(p.tokens / 1e3).toFixed(1)}k`,
       models: p.models.join(", "),
       tags,
-      resume: p.subagent ? null : p.agent === "codex" ? `codex resume ${p.id}` : `claude --resume ${p.id}`,
+      resume: p.subagent
+        ? null
+        : `${p.cwd ? `cd ${p.cwd} && ` : ""}${p.agent === "codex" ? `codex resume ${p.id}` : `claude --resume ${p.id}`}`,
     },
     session: {
       agent: p.agent,
       id: p.id,
       title: p.title,
+      first_prompt: p.prompt ?? null,
       cwd: p.cwd,
       git_branch: "main",
       agent_version: p.agent === "codex" ? "0.150.0" : "2.1.200",
@@ -315,14 +324,29 @@ function session(p: {
 }
 
 let sessionRows: SessionRow[] = [
-  session({ agent: "claude-code", id: "11111111-1111-4111-8111-111111111111", title: "Add a health check endpoint", cwd: "/Users/me/code/storefront", hoursAgo: 0.2, mb: 1.2, turns: 6, tokens: 2_900_000, models: ["claude-opus-5-5"] }),
-  session({ agent: "codex", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "Fix flaky checkout test", cwd: "/Users/me/code/storefront", hoursAgo: 3, mb: 43.3, turns: 148, tokens: 141_600_000, models: ["gpt-5.5-codex"], subagents: 1 }),
+  session({ agent: "claude-code", id: "11111111-1111-4111-8111-111111111111", title: "Add a health check endpoint", prompt: "Add a /healthz endpoint that returns 200 and the build sha", cwd: "/Users/me/code/storefront", hoursAgo: 0.2, mb: 1.2, turns: 6, tokens: 2_900_000, models: ["claude-opus-5-5"] }),
+  session({ agent: "codex", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "Fix flaky checkout test", prompt: "The checkout e2e test fails one run in five, find out why", cwd: "/Users/me/code/storefront", hoursAgo: 3, mb: 43.3, turns: 148, tokens: 141_600_000, models: ["gpt-5.5-codex"], subagents: 1 }),
   session({ agent: "claude-code", id: "22222222-2222-4222-8222-222222222222", title: "Research comparable tools", cwd: "/Users/me/code/portkit", hoursAgo: 7, mb: 29.1, turns: 36, tokens: 149_200_000, models: ["claude-opus-5-5", "claude-haiku-4-5-20251001"], subagents: 15 }),
-  session({ agent: "claude-code", id: "33333333-3333-4333-8333-333333333333", title: null, cwd: "/Users/me/code/api", hoursAgo: 30, mb: 0.002, turns: 0, tokens: 0, models: [] }),
+  session({ agent: "claude-code", id: "33333333-3333-4333-8333-333333333333", title: null, prompt: "why does the rate limiter reset on deploy?", cwd: "/Users/me/code/api", hoursAgo: 30, mb: 0.002, turns: 0, tokens: 0, models: [] }),
   session({ agent: "codex", id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", title: null, cwd: "/Users/me/code/api", hoursAgo: 50, mb: 0.1, turns: 1, tokens: 15_300, models: ["gpt-5.5-codex"], subagent: true }),
   session({ agent: "codex", id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", title: "Generate App Store screenshots", cwd: "/Users/me/code/mobile", hoursAgo: 1200, mb: 28.4, turns: 6, tokens: 10_800_000, models: ["gpt-5.5-codex"], archived: true }),
-  session({ agent: "codex", id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", title: "Migrate build to pnpm", cwd: null, hoursAgo: 9000, mb: 3.2, turns: 2, tokens: 0, models: [], archived: true }),
+  session({ agent: "codex", id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", title: "Migrate build to pnpm", prompt: "move the build from npm to pnpm workspaces", cwd: null, hoursAgo: 9000, mb: 3.2, turns: 2, tokens: 0, models: [], archived: true }),
 ];
+
+/** What the fixture conversations say, for `searchSessions`. */
+const conversations: Record<string, Array<[who: string, text: string]>> = {
+  "11111111-1111-4111-8111-111111111111": [
+    ["You", "Add a /healthz endpoint that returns 200 and the build sha"],
+    ["Claude Code", "Added GET /healthz in src/routes/health.ts. It returns 200 with the build sha from BUILD_SHA, and the rate limiter skips it."],
+  ],
+  "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa": [
+    ["You", "The checkout e2e test fails one run in five, find out why"],
+    ["Codex", "The test races the payment webhook. I made it wait for the order status instead of sleeping 500 ms."],
+    ["You", "also check the rate limiter, it might be throttling the webhook in CI"],
+  ],
+  "33333333-3333-4333-8333-333333333333": [["You", "why does the rate limiter reset on deploy?"]],
+  "22222222-2222-4222-8222-222222222222": [["Claude Code", "Most comparable tools read lsof output; none of them group by project."]],
+};
 
 function storageFixture(): Storage {
   const total = sessionRows.reduce((n, r) => n + r.session.bytes, 0);
@@ -775,6 +799,37 @@ export const mockBackend = {
     archiveBatches = archiveBatches.filter((b) => !gone.includes(b));
     const bytes = gone.reduce((n, b) => n + b.rows.reduce((m, r) => m + r.session.bytes, 0), 0);
     return later(gone.length ? { result: "done", message: `Deleted for good. Freed ${mb(bytes)}.` } : { result: "nothing", message: "Nothing was deleted." });
+  },
+  searchSessions(query: string): Promise<SearchPayload> {
+    const q = query.trim().toLowerCase();
+    if (q.length < 2) return Promise.reject(new Error("type at least 2 characters"));
+    let bytes = 0;
+    const hits: SearchRow[] = [];
+    for (const row of sessionRows) {
+      bytes += row.session.bytes;
+      let matches = 0;
+      const snippets: SearchRow["snippets"] = [];
+      for (const [who, text] of conversations[row.session.id] ?? []) {
+        let from = 0;
+        for (;;) {
+          const at = text.toLowerCase().indexOf(q, from);
+          if (at < 0) break;
+          matches += 1;
+          if (snippets.length < 2) {
+            snippets.push({ who, before: at > 28 ? `…${text.slice(at - 28, at)}` : text.slice(0, at), matched: text.slice(at, at + q.length), after: text.slice(at + q.length, at + q.length + 120) });
+          }
+          from = at + q.length;
+        }
+      }
+      if (matches) hits.push({ key: row.key, matches: plural(matches, "match", "matches"), snippets });
+    }
+    return later({ query, hits, summary: `Searched ${mb(bytes)} in 0.12 s` });
+  },
+  exportSession(key: string, redact: boolean): Promise<ExportResult> {
+    const row = sessionRows.find((r) => r.key === key);
+    if (!row) return Promise.reject(new Error("that session is no longer listed; scan again"));
+    const name = `${row.display.agent}-${row.display.project}-${row.session.id.slice(0, 8)}`.toLowerCase().replace(/[^a-z0-9._]+/g, "-");
+    return later({ path: `/Users/me/Downloads/${name}.md`, message: `Saved ${name}.md to Downloads${redact ? "" : " (not redacted)"}` });
   },
   listSessions(): Promise<SessionsPayload> {
     const payload: SessionsPayload = {

@@ -112,7 +112,7 @@ pub(crate) fn prune(
 }
 
 /// Full session ids for the given prefixes (at least 4 characters, unambiguous).
-fn resolve_ids(
+pub(crate) fn resolve_ids(
     sessions: &[portkit_agents::Session],
     wanted: &[String],
 ) -> anyhow::Result<Vec<String>> {

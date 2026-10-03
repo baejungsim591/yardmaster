@@ -17,6 +17,7 @@ pub mod commands;
 pub mod dashboard;
 pub mod explain;
 pub mod glyph;
+pub mod history;
 pub mod openers;
 pub mod poller;
 pub mod reclaim;
@@ -42,6 +43,7 @@ pub fn run() {
         .manage(Arc::clone(&shared))
         .manage(dashboard::PendingTab::default())
         .manage(reclaim::PendingPlan::default())
+        .manage(history::SessionCache::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
             commands::rescan,
@@ -65,6 +67,8 @@ pub fn run() {
             commands::open_dashboard,
             commands::take_dashboard_tab,
             commands::list_sessions,
+            commands::search_sessions,
+            commands::export_session,
             commands::get_agents,
             commands::end_agent_session,
             commands::stop_leftovers,

@@ -26,6 +26,7 @@ use crate::claude::note_skipped;
 use crate::fsutil::{files_with_ext, modified_ms, subdirs, tree_bytes};
 use crate::jsonl::for_each_line;
 use crate::model::{Scan, Session, TokenTotals};
+use crate::transcript::{self, one_line, FIRST_PROMPT_CHARS};
 use crate::{Error, Result, Vendor};
 
 /// `sessions/YYYY/MM/DD` is three levels deep; one spare level for future layouts.
@@ -239,6 +240,7 @@ struct Accumulator {
     models: Vec<String>,
     turns: u32,
     tokens: Option<CodexUsage>,
+    first_prompt: Option<String>,
 }
 
 impl Accumulator {
@@ -263,6 +265,9 @@ impl Accumulator {
             // Legacy response item.
             if kind == "message" && line.role.as_deref() == Some("user") {
                 self.turns += 1;
+                if self.first_prompt.is_none() {
+                    self.first_prompt = transcript::codex_prompt(bytes);
+                }
             }
             return true;
         };
@@ -270,6 +275,14 @@ impl Accumulator {
             "session_meta" => self.meta(payload),
             "turn_context" => self.turn_context(payload),
             "event_msg" => self.event(payload),
+            "response_item" => {
+                // Only until the first prompt is found; the cheap text check skips
+                // reasoning, tool calls, and outputs without parsing them.
+                if self.first_prompt.is_none() && payload.get().contains("\"role\":\"user\"") {
+                    self.first_prompt = transcript::codex_prompt(payload.get().as_bytes());
+                }
+                true
+            }
             _ => true,
         }
     }
@@ -368,6 +381,7 @@ impl Accumulator {
         session.models = self.models;
         session.turns = self.turns;
         session.subagent = self.subagent;
+        session.first_prompt = self.first_prompt.map(|p| one_line(&p, FIRST_PROMPT_CHARS));
         session.tokens = self.tokens.map(|u| u.totals()).unwrap_or_default();
         self.parent
     }

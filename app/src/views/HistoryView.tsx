@@ -3,19 +3,56 @@ import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/icons";
 import { Badge, Button, IconButton, Kbd, Segmented, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
-import { copyText } from "../lib/ipc";
-import type { SessionRow } from "../types";
+import { copyText, exportSession, searchSessions } from "../lib/ipc";
+import type { SearchPayload, SearchRow, SessionRow, SnippetLine } from "../types";
 import { Footnotes } from "./ReclaimView";
 import { ViewHeader } from "./ViewHeader";
 
 const ALL = "all";
+/** Content search starts at this many characters, after the user pauses typing. */
+const SEARCH_MIN = 3;
+const SEARCH_DELAY_MS = 300;
 
 /** Fields the filter looks at; all of them are labels or raw facts from Rust. */
 function haystack(r: SessionRow): string {
   const d = r.display;
-  return [d.title, d.project, d.folder ?? "", d.agent, d.models, r.session.id, r.session.git_branch ?? ""]
+  return [d.title, d.prompt ?? "", d.project, d.folder ?? "", d.agent, d.models, r.session.id, r.session.git_branch ?? ""]
     .join("\n")
     .toLowerCase();
+}
+
+type SearchState =
+  | { status: "idle" }
+  | { status: "searching"; query: string }
+  | { status: "done"; query: string; hits: Map<string, SearchRow>; summary: string }
+  | { status: "error"; query: string; message: string };
+
+/** Debounced full-text search of what was said, run in Rust over the last scan. */
+function useContentSearch(query: string, scannedAt: number | undefined): SearchState {
+  const [state, setState] = useState<SearchState>({ status: "idle" });
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < SEARCH_MIN || scannedAt === undefined) {
+      setState({ status: "idle" });
+      return;
+    }
+    let live = true;
+    const t = setTimeout(() => {
+      setState({ status: "searching", query: q });
+      searchSessions(q)
+        .then((p: SearchPayload) => {
+          if (live) setState({ status: "done", query: q, hits: new Map(p.hits.map((h) => [h.key, h])), summary: p.summary });
+        })
+        .catch((e: unknown) => {
+          if (live) setState({ status: "error", query: q, message: String(e) });
+        });
+    }, SEARCH_DELAY_MS);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [query, scannedAt]);
+  return state;
 }
 
 /** Every agent session on this machine, newest first, with a filter and detail rows. */
@@ -30,12 +67,25 @@ export function HistoryView({ sessions }: { sessions: SessionsState }) {
   const rows = useMemo(() => data?.rows ?? [], [data]);
   const agents = useMemo(() => [...new Set(rows.map((r) => r.display.agent))].sort(), [rows]);
   const indexed = useMemo(() => rows.map((r) => ({ row: r, text: haystack(r) })), [rows]);
+  const content = useContentSearch(query, data?.scanned_at_ms);
+  const hits = content.status === "done" && content.query === query.trim() ? content.hits : null;
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return indexed
-      .filter(({ row, text }) => (agent === ALL || row.display.agent === agent) && (!q || text.includes(q)))
+      .filter(({ row, text }) => (agent === ALL || row.display.agent === agent) && (!q || text.includes(q) || hits?.has(row.key)))
       .map(({ row }) => row);
-  }, [indexed, query, agent]);
+  }, [indexed, query, agent, hits]);
+
+  const counted = `${visible.length === rows.length ? rows.length : `${visible.length} of ${rows.length}`} sessions`;
+  const subtitle = !data
+    ? "Sessions from every agent on this machine."
+    : content.status === "searching"
+      ? `${counted} · searching conversations…`
+      : content.status === "error"
+        ? `${counted} · ${content.message}`
+        : hits && content.status === "done"
+          ? `${counted} · ${content.summary}`
+          : `${counted}, newest first.`;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -70,10 +120,8 @@ export function HistoryView({ sessions }: { sessions: SessionsState }) {
         subtitle={
           flash ? (
             <span className="rise text-accent-ink">{flash}</span>
-          ) : data ? (
-            `${visible.length === rows.length ? rows.length : `${visible.length} of ${rows.length}`} sessions, newest first.`
           ) : (
-            "Sessions from every agent on this machine."
+            subtitle
           )
         }
       >
@@ -102,7 +150,7 @@ export function HistoryView({ sessions }: { sessions: SessionsState }) {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter by title, project, folder, model, branch, or id"
+            placeholder="Search titles, folders, and what was said in each conversation"
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
@@ -135,7 +183,11 @@ export function HistoryView({ sessions }: { sessions: SessionsState }) {
             hint={
               rows.length === 0
                 ? "Claude Code keeps sessions in ~/.claude and Codex in ~/.codex. Nothing is there yet."
-                : "Try a project name, a model, or part of a session id."
+                : query.trim().length < SEARCH_MIN
+                  ? "Try a project name, a model, or part of a session id."
+                  : content.status === "searching"
+                    ? "Still searching what was said in each conversation…"
+                    : "Nothing in titles, folders, prompts, or replies matches. Tool output is not searched."
             }
           />
         ) : (
@@ -145,9 +197,11 @@ export function HistoryView({ sessions }: { sessions: SessionsState }) {
                 <SessionItem
                   key={r.key}
                   row={r}
+                  hit={hits?.get(r.key) ?? null}
                   open={open === r.key}
                   onToggle={() => setOpen((k) => (k === r.key ? null : r.key))}
                   onCopy={copy}
+                  onFlash={setFlash}
                 />
               ))}
             </ul>
@@ -161,17 +215,29 @@ export function HistoryView({ sessions }: { sessions: SessionsState }) {
 
 function SessionItem({
   row,
+  hit,
   open,
   onToggle,
   onCopy,
+  onFlash,
 }: {
   row: SessionRow;
+  hit: SearchRow | null;
   open: boolean;
   onToggle: () => void;
   onCopy: (text: string, what: string) => void;
+  onFlash: (message: string) => void;
 }) {
   const d = row.display;
   const s = row.session;
+  const [exporting, setExporting] = useState(false);
+  const save = (redact: boolean) => {
+    setExporting(true);
+    void exportSession(row.key, redact)
+      .then((r) => onFlash(r.message))
+      .catch((e: unknown) => onFlash(String(e)))
+      .finally(() => setExporting(false));
+  };
   const meta = [d.project, s.git_branch ? `⎇ ${s.git_branch}` : null, d.models || null].filter(Boolean).join(" · ");
 
   return (
@@ -184,7 +250,10 @@ function SessionItem({
       >
         <span className="min-w-0">
           <span className="flex items-center gap-1.5">
-            <span className={`truncate text-title font-title ${d.untitled ? "text-ink-3" : "text-ink"}`} title={d.title}>
+            <span
+              className={`truncate text-title font-title ${d.untitled ? "text-ink-3" : d.from_prompt ? "text-ink-2" : "text-ink"}`}
+              title={d.title}
+            >
               {d.title}
             </span>
             {d.tags.map((t) => (
@@ -195,7 +264,9 @@ function SessionItem({
           </span>
           <span className="block truncate text-meta text-ink-3" title={meta}>
             {meta}
+            {hit ? ` · ${hit.matches}` : ""}
           </span>
+          {hit?.snippets.map((sn, i) => <Snippet key={i} snippet={sn} />)}
         </span>
         <span className="truncate text-meta text-ink-2">{d.agent}</span>
         <span className="truncate text-meta text-ink-3">{d.active ?? ""}</span>
@@ -206,6 +277,12 @@ function SessionItem({
 
       {open && (
         <div className="rise grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1 px-2.5 pt-1 pb-3 text-meta">
+          {d.prompt && (
+            <>
+              <Term>asked</Term>
+              <span className="line-clamp-3 text-ink-2">{d.prompt}</span>
+            </>
+          )}
           <Term>id</Term>
           <span className="flex min-w-0 items-center gap-2">
             <span className="tnum truncate font-mono text-ink-2">{s.id}</span>
@@ -250,9 +327,35 @@ function SessionItem({
             {d.size} in {s.paths.length} {s.paths.length === 1 ? "path" : "paths"}
             {s.skipped_lines > 0 ? ` · ${s.skipped_lines} unreadable line${s.skipped_lines === 1 ? "" : "s"}` : ""}
           </span>
+          {!s.subagent && (
+            <>
+              <Term>export</Term>
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <Button size="sm" variant="tint" icon={<Icon.Download />} disabled={exporting} onClick={() => save(true)}>
+                  {exporting ? "Saving…" : "Save as Markdown"}
+                </Button>
+                <span className="text-ink-3">to Downloads, secrets masked.</span>
+                <Button size="sm" disabled={exporting} onClick={() => save(false)} title="Keeps API keys, tokens, and passwords exactly as written">
+                  Save unmasked
+                </Button>
+              </span>
+            </>
+          )}
         </div>
       )}
     </li>
+  );
+}
+
+/** `You: …before **match** after…` under a row that matched by content. */
+function Snippet({ snippet }: { snippet: SnippetLine }) {
+  return (
+    <span className="block truncate text-meta text-ink-2">
+      <span className="text-ink-3">{snippet.who}: </span>
+      {snippet.before}
+      <mark className="rounded-badge bg-accent/25 px-px text-ink">{snippet.matched}</mark>
+      {snippet.after}
+    </span>
   );
 }
 

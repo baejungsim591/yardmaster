@@ -2,13 +2,12 @@
 //!
 //! Like `view` for ports, every label the WebView shows is computed here from
 //! `portkit-agents`; the frontend only filters and renders. Read-only: nothing in this
-//! module deletes or moves files (Reclaim deletion will go through `prune_safely`).
+//! module deletes or moves files (Reclaim goes through `prune_safely` in `reclaim`).
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use portkit_agents::{Scan, Session};
-use portkit_core::Agent;
+use portkit_agents::{resume_command, Scan, Session};
 use serde::Serialize;
 
 use crate::view::human_age;
@@ -50,10 +49,14 @@ pub struct SessionRow {
 pub struct SessionDisplay {
     /// `Claude Code`, `Codex`.
     pub agent: String,
-    /// Title, or `Untitled` when the vendor recorded none.
+    /// The vendor's title, else the first prompt, else `Untitled`.
     pub title: String,
-    /// True when `title` is the fallback.
+    /// True when `title` is the first prompt rather than a recorded title.
+    pub from_prompt: bool,
+    /// True when `title` is the `Untitled` fallback.
     pub untitled: bool,
+    /// The first thing the user asked, on one line (shown in the detail row).
+    pub prompt: Option<String>,
     /// Last path component of the working directory.
     pub project: String,
     /// Full working directory, home shortened to `~`.
@@ -68,7 +71,7 @@ pub struct SessionDisplay {
     pub models: String,
     /// Short tags: `+15 subagents`, `subagent`, `archived`.
     pub tags: Vec<String>,
-    /// Command that resumes the session, run from `folder`; none for subagents.
+    /// `cd <folder> && claude --resume <id>`; none for subagents.
     pub resume: Option<String>,
 }
 
@@ -149,10 +152,19 @@ fn row(session: Session, now_s: u64, home: Option<&Path>) -> SessionRow {
     if session.archived {
         tags.push("archived".to_owned());
     }
+    let prompt = session
+        .first_prompt
+        .as_deref()
+        .map(portkit_core::redact::strip_control);
+    let from_prompt = title.is_none() && prompt.is_some();
     let display = SessionDisplay {
         agent: session.agent.label(),
-        untitled: title.is_none(),
-        title: title.unwrap_or_else(|| "Untitled".to_owned()),
+        untitled: title.is_none() && prompt.is_none(),
+        from_prompt,
+        title: title
+            .or_else(|| prompt.clone())
+            .unwrap_or_else(|| "Untitled".to_owned()),
+        prompt,
         project: project_label(session.cwd.as_deref()),
         folder: session.cwd.as_deref().map(|c| tilde(c, home)),
         active: session.modified_ms.map(|ms| human_age(now_s, ms / 1000)),
@@ -163,22 +175,15 @@ fn row(session: Session, now_s: u64, home: Option<&Path>) -> SessionRow {
         resume: resume_command(&session),
     };
     SessionRow {
-        key: format!("{}:{}", agent_slug(&session), session.id),
+        key: key(&session),
         display,
         session,
     }
 }
 
-/// `claude --resume <id>` / `codex resume <id>`. Both CLIs document these forms.
-fn resume_command(session: &Session) -> Option<String> {
-    if session.subagent || session.id.is_empty() {
-        return None;
-    }
-    match session.agent {
-        Agent::ClaudeCode => Some(format!("claude --resume {}", session.id)),
-        Agent::Codex => Some(format!("codex resume {}", session.id)),
-        _ => None,
-    }
+/// Stable row key: `agent:id`.
+pub(crate) fn key(session: &Session) -> String {
+    format!("{}:{}", agent_slug(session), session.id)
 }
 
 fn agent_slug(session: &Session) -> String {
@@ -332,6 +337,8 @@ fn count_label(n: u64) -> String {
 mod tests {
     use std::path::PathBuf;
 
+    use portkit_core::Agent;
+
     use super::*;
 
     fn session(agent: Agent, id: &str, cwd: Option<&str>, bytes: u64) -> Session {
@@ -401,12 +408,22 @@ mod tests {
         assert_eq!(r.key, "claude-code:id1");
         assert_eq!(r.display.title, "Untitled");
         assert!(r.display.untitled);
+        assert!(!r.display.from_prompt);
         assert_eq!(r.display.project, "portkit");
         assert_eq!(r.display.size, "30.0 MB");
         assert_eq!(r.display.tokens, "1.5M");
         assert_eq!(r.display.active.as_deref(), Some("3 hours ago"));
         assert_eq!(r.display.tags, vec!["+2 subagents", "archived"]);
-        assert_eq!(r.display.resume.as_deref(), Some("claude --resume id1"));
+        assert_eq!(
+            r.display.resume.as_deref(),
+            Some("cd /home/u/portkit && claude --resume id1")
+        );
+        let mut s2 = session(Agent::Codex, "id2", None, 0);
+        s2.first_prompt = Some("fix the build".into());
+        let r2 = row(s2, 0, None);
+        assert_eq!(r2.display.title, "fix the build");
+        assert!(r2.display.from_prompt && !r2.display.untitled);
+        assert_eq!(r2.display.resume.as_deref(), Some("codex resume id2"));
         let mut sub = session(Agent::Codex, "x", None, 0);
         sub.subagent = true;
         assert_eq!(row(sub, 0, None).display.resume, None);

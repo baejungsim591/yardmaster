@@ -280,6 +280,8 @@ export interface Session {
   agent: Agent;
   id: string;
   title: string | null;
+  /** The first thing the user asked, on one line. */
+  first_prompt: string | null;
   cwd: string | null;
   git_branch: string | null;
   agent_version: string | null;
@@ -299,8 +301,13 @@ export interface Session {
 
 export interface SessionDisplay {
   agent: string;
+  /** The vendor's title, else the first prompt, else `Untitled`. */
   title: string;
+  /** `title` is the first prompt rather than a recorded title. */
+  from_prompt: boolean;
   untitled: boolean;
+  /** The first prompt, for the detail row. */
+  prompt: string | null;
   project: string;
   folder: string | null;
   active: string | null;
@@ -308,7 +315,7 @@ export interface SessionDisplay {
   tokens: string;
   models: string;
   tags: string[];
-  /** Command that resumes the session, run from `folder`. */
+  /** `cd <folder> && claude --resume <id>`. */
   resume: string | null;
 }
 
@@ -334,6 +341,40 @@ export interface Storage {
   sessions: number;
   by_agent: StorageGroup[];
   by_project: StorageGroup[];
+}
+
+/** Mirrors `history::SnippetLine`: one match with context, already redacted. */
+export interface SnippetLine {
+  /** `You`, `Claude Code`. */
+  who: string;
+  before: string;
+  matched: string;
+  after: string;
+}
+
+/** Mirrors `history::SearchRow`. */
+export interface SearchRow {
+  /** Same key as the History row. */
+  key: string;
+  /** `3 matches`. */
+  matches: string;
+  snippets: SnippetLine[];
+}
+
+/** Mirrors `history::SearchPayload`. */
+export interface SearchPayload {
+  query: string;
+  /** Newest first. */
+  hits: SearchRow[];
+  /** `Searched 484.6 MB in 0.12 s`. */
+  summary: string;
+}
+
+/** Mirrors `history::ExportResult`. */
+export interface ExportResult {
+  path: string;
+  /** `Saved codex-api-aaaaaaaa.md to Downloads`. */
+  message: string;
 }
 
 export interface SessionsPayload {

@@ -17,6 +17,7 @@ import type {
   DashboardTabPayload,
   Diff,
   ErrorPayload,
+  ExportResult,
   KillReport,
   NavigatePayload,
   Opener,
@@ -24,6 +25,7 @@ import type {
   PruneRequest,
   ReclaimResult,
   RowKey,
+  SearchPayload,
   SessionsPayload,
   SnapshotPayload,
   StopSummary,
@@ -91,6 +93,10 @@ interface Backend {
   onDashboardTab(handler: (tab: DashboardTab) => void): Promise<UnlistenFn>;
   /** Read-only scan of every agent's session files. */
   listSessions(): Promise<SessionsPayload>;
+  /** Full-text search of prompts and replies in the last listed sessions. */
+  searchSessions(query: string): Promise<SearchPayload>;
+  /** Save one session as Markdown in Downloads (never overwrites) and reveal it. */
+  exportSession(key: string, redact: boolean): Promise<ExportResult>;
   /** End a live agent session and everything it started. */
   endAgentSession(key: string, force: boolean): Promise<StopSummary>;
   /** Stop the given leftovers, or every sweepable one when `keys` is null. */
@@ -149,6 +155,8 @@ const tauriBackend: Backend = {
   takeDashboardTab: () => invoke<DashboardTab | null>("take_dashboard_tab"),
   onDashboardTab: (handler) => listen<DashboardTabPayload>(EVENTS.dashboardTab, (e) => handler(e.payload.tab)),
   listSessions: () => invoke<SessionsPayload>("list_sessions"),
+  searchSessions: (query) => invoke<SearchPayload>("search_sessions", { query }),
+  exportSession: (key, redact) => invoke<ExportResult>("export_session", { key, redact }),
   endAgentSession: (key, force) => invoke<StopSummary>("end_agent_session", { key, force }),
   stopLeftovers: (keys, force) => invoke<StopSummary>("stop_leftovers", { keys, force }),
   previewPrune: (request) => invoke<PrunePreview>("preview_prune", { request }),
@@ -192,6 +200,8 @@ export const {
   takeDashboardTab,
   onDashboardTab,
   listSessions,
+  searchSessions,
+  exportSession,
   endAgentSession,
   stopLeftovers,
   previewPrune,

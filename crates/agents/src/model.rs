@@ -66,6 +66,10 @@ pub struct Session {
     pub id: String,
     /// User-set title, else the vendor's generated title.
     pub title: Option<String>,
+    /// The first thing the user typed, injected context removed, on one line and cut
+    /// to [`crate::transcript::FIRST_PROMPT_CHARS`].
+    #[serde(default)]
+    pub first_prompt: Option<String>,
     /// Working directory the session ran in (the latest one if it moved).
     pub cwd: Option<PathBuf>,
     /// Git branch recorded by the agent (the latest one).
@@ -106,6 +110,7 @@ impl Session {
             agent,
             id,
             title: None,
+            first_prompt: None,
             cwd: None,
             git_branch: None,
             agent_version: None,
