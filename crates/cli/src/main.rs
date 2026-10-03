@@ -1,6 +1,9 @@
 //! `portkit` command line interface.
 
+mod reclaim;
+
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
@@ -120,6 +123,30 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Move stored agent sessions into portkit's archive (dry run unless --yes).
+    /// Running and recently written sessions are never touched
+    Prune {
+        /// Sessions whose newest file is older than this (e.g. 30d, 2w, 12h)
+        #[arg(long, value_parser = reclaim::parse_age)]
+        older_than: Option<u64>,
+        /// Only sessions of this agent
+        #[arg(long, value_enum)]
+        agent: Option<AgentFilter>,
+        /// Only sessions that ran in this folder or below it
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Only this session (id or its first characters); repeatable
+        #[arg(long = "session")]
+        sessions: Vec<String>,
+        /// Actually move them; without this flag only a dry run is printed
+        #[arg(long)]
+        yes: bool,
+    },
+    /// List, restore, or empty the archive of pruned sessions
+    Archive {
+        #[command(subcommand)]
+        action: Option<reclaim::ArchiveAction>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -129,6 +156,13 @@ enum AgentFilter {
 }
 
 impl AgentFilter {
+    fn agent(self) -> portkit_core::Agent {
+        match self {
+            Self::Claude => portkit_core::Agent::ClaudeCode,
+            Self::Codex => portkit_core::Agent::Codex,
+        }
+    }
+
     fn matches(self, agent: &portkit_core::Agent) -> bool {
         matches!(
             (self, agent),
@@ -188,6 +222,14 @@ fn main() -> anyhow::Result<()> {
             sessions(json, agent, limit);
             Ok(())
         }
+        Command::Prune {
+            older_than,
+            agent,
+            project,
+            sessions,
+            yes,
+        } => reclaim::prune(json, older_than, agent, project, &sessions, yes),
+        Command::Archive { action } => reclaim::archive(json, action),
         Command::Config => {
             let config = Config::load()?;
             if !json {

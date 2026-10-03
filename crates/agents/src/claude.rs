@@ -10,6 +10,11 @@
 //!   is deduplicated by `(message.id, requestId)`, keeping the largest counts;
 //! - titles come from `custom-title` (set by the user) and `ai-title` lines, last wins.
 //!
+//! Outside `projects/`, Claude Code keeps more per-session data keyed by the session id:
+//! `file-history/<id>/` (checkpoints of edited files), `session-env/<id>/`, and
+//! `debug/<id>.txt`. They are added to [`Session::paths`] so the size is honest and a
+//! prune leaves nothing behind.
+//!
 //! `projects/<dir>/memory/` and other per-project files are not sessions and are never
 //! reported here.
 
@@ -73,7 +78,10 @@ impl Vendor for ClaudeCode {
             };
             for file in files {
                 match read_session(&file) {
-                    Ok(session) => scan.sessions.push(session),
+                    Ok(mut session) => {
+                        attach_session_data(&self.root, &mut session);
+                        scan.sessions.push(session);
+                    }
                     Err(err) => scan.notes.push(format!(
                         "Claude Code: cannot read {}: {err}",
                         file.display()
@@ -85,6 +93,30 @@ impl Vendor for ClaudeCode {
         scan.sort_newest_first();
         Ok(scan)
     }
+}
+
+/// Per-session data Claude Code keeps outside `projects/`, relative to the root; `{}`
+/// is the session id.
+pub(crate) const SESSION_DATA: [&str; 3] = ["file-history/{}", "session-env/{}", "debug/{}.txt"];
+
+/// Add the per-session files outside `projects/` that exist (links are skipped).
+fn attach_session_data(root: &Path, session: &mut Session) {
+    if !is_plain_name(&session.id) {
+        return;
+    }
+    for pattern in SESSION_DATA {
+        let path = root.join(pattern.replace("{}", &session.id));
+        let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink());
+        if plain {
+            session.bytes = session.bytes.saturating_add(tree_bytes(&path));
+            session.paths.push(path);
+        }
+    }
+}
+
+/// A single path component that is not hidden, `.` or `..`.
+pub(crate) fn is_plain_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
 }
 
 /// Add one note summarising unparsable lines, if any.

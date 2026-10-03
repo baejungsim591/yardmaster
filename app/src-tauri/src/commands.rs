@@ -4,6 +4,7 @@
 //! state. Stopping a
 //! process goes through [`portkit_core::kill_safely`] (ports) or, via `portkit-agents`,
 //! [`portkit_core::stop_process_safely`] (sessions, leftovers) like every other client.
+//! Moving or deleting agent data goes through `portkit_agents::prune` only.
 
 // Tauri's command macro requires `State` and `AppHandle` arguments by value.
 #![allow(clippy::needless_pass_by_value)]
@@ -11,6 +12,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use portkit_agents::Archive;
 use portkit_core::{kill_safely, AppSettings, KillOptions, KillReport};
 use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -19,6 +21,9 @@ use tauri_plugin_opener::OpenerExt;
 use crate::agents_view::{self, AgentsPayload, StopSummary};
 use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
+use crate::reclaim::{
+    self, ArchivePayload, PendingPlan, PrunePreview, PruneRequest, ReclaimResult,
+};
 use crate::sessions::{self, SessionsPayload};
 use crate::view::{self, RowKey, SnapshotPayload};
 use crate::{dashboard, explain, shortcut, tray};
@@ -422,4 +427,127 @@ pub async fn stop_leftovers(
     }
     shared.request_scan();
     Ok(agents_view::stop_summary(&reports))
+}
+
+fn archive() -> Result<Archive, String> {
+    Archive::default_location().ok_or_else(|| "no data directory for the archive".to_owned())
+}
+
+/// The Reclaim dry run: scan stored sessions, pick the ones `request` selects, refuse
+/// what must stay, and keep the plan so `run_prune` executes exactly what was shown.
+///
+/// # Errors
+///
+/// Returns a message when no archive location is known or the task fails.
+#[tauri::command]
+pub async fn preview_prune(
+    pending: State<'_, PendingPlan>,
+    request: PruneRequest,
+) -> Result<PrunePreview, String> {
+    let archive = archive()?;
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        let scan = portkit_agents::scan_all();
+        portkit_agents::plan_prune(
+            &portkit_agents::Roots::default_locations(),
+            &scan.sessions,
+            &request.selection(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let plan_id = plan.planned_at_ms();
+    let home = portkit_agents::paths::home();
+    let shown = reclaim::preview(
+        &plan,
+        plan_id,
+        now_ms() / 1000,
+        archive.root(),
+        home.as_deref(),
+    );
+    *pending.0.lock().map_err(|e| e.to_string())? = Some((plan_id, plan));
+    Ok(shown)
+}
+
+/// Move the previewed sessions into the archive (`prune_safely` checks each again).
+///
+/// # Errors
+///
+/// Returns a message when `plan_id` is not the latest preview or the task fails.
+#[tauri::command]
+pub async fn run_prune(
+    pending: State<'_, PendingPlan>,
+    plan_id: u64,
+) -> Result<ReclaimResult, String> {
+    let plan = {
+        let mut slot = pending.0.lock().map_err(|e| e.to_string())?;
+        match slot.take() {
+            Some((id, plan)) if id == plan_id => plan,
+            other => {
+                *slot = other;
+                return Err("that preview is out of date; review again".into());
+            }
+        }
+    };
+    let archive = archive()?;
+    let report =
+        tauri::async_runtime::spawn_blocking(move || portkit_agents::prune_safely(&plan, &archive))
+            .await
+            .map_err(|e| e.to_string())?;
+    Ok(reclaim::prune_result(&report))
+}
+
+/// Archived batches, newest first.
+///
+/// # Errors
+///
+/// Returns a message when no archive location is known or the task fails.
+#[tauri::command]
+pub async fn get_archive() -> Result<ArchivePayload, String> {
+    let archive = archive()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (batches, notes) = archive.batches();
+        let home = portkit_agents::paths::home();
+        reclaim::archive_payload(
+            &batches,
+            notes,
+            archive.root(),
+            now_ms() / 1000,
+            home.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Move an archived batch back where it came from (never overwrites).
+///
+/// # Errors
+///
+/// Returns a message when the batch is unknown or unreadable, or the task fails.
+#[tauri::command]
+pub async fn restore_archive(id: String) -> Result<ReclaimResult, String> {
+    let archive = archive()?;
+    let report = tauri::async_runtime::spawn_blocking(move || archive.restore(&id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(reclaim::restore_result(&report))
+}
+
+/// Delete archived batches for good: the ones in `ids`, or all of them when null. The
+/// UI confirms first.
+///
+/// # Errors
+///
+/// Returns a message when the task fails; per-batch errors are in the result.
+#[tauri::command]
+pub async fn empty_archive(ids: Option<Vec<String>>) -> Result<ReclaimResult, String> {
+    let archive = archive()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let ids = ids.unwrap_or_else(|| archive.batches().0.into_iter().map(|b| b.id).collect());
+        let results: Vec<_> = ids.iter().map(|id| archive.purge(id)).collect();
+        reclaim::purge_result(&results)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }

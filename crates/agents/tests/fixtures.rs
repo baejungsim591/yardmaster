@@ -53,9 +53,16 @@ fn claude_sessions_from_fixture() {
         "subagent activity counts"
     );
     assert_eq!(s.skipped_lines, 1, "the half-written last line");
-    assert_eq!(s.paths.len(), 2, "transcript and sidecar directory");
+    assert_eq!(
+        s.paths.len(),
+        4,
+        "transcript, sidecar directory, file history, debug log: {:?}",
+        s.paths
+    );
     assert!(s.paths[1].is_dir());
-    let on_disk: u64 = walk(&s.paths[1]) + std::fs::metadata(&s.paths[0]).unwrap().len();
+    assert!(s.paths[2].ends_with("file-history/11111111-1111-4111-8111-111111111111"));
+    assert!(s.paths[3].ends_with("debug/11111111-1111-4111-8111-111111111111.txt"));
+    let on_disk: u64 = s.paths.iter().map(|p| walk(p)).sum();
     assert_eq!(s.bytes, on_disk);
 
     let old = find(&scan.sessions, "22222222");

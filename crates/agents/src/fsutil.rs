@@ -39,6 +39,32 @@ pub(crate) fn modified_ms(path: &Path) -> Option<u64> {
     u64::try_from(ms).ok()
 }
 
+/// Latest modification time of a file, or of a directory and everything below it
+/// (bounded depth, links not followed), in milliseconds since the Unix epoch.
+pub(crate) fn tree_modified_ms(path: &Path) -> Option<u64> {
+    walk_modified(path, 0)
+}
+
+fn walk_modified(path: &Path, depth: usize) -> Option<u64> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let own = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| u64::try_from(d.as_millis()).ok());
+    if !meta.is_dir() || depth >= MAX_DEPTH {
+        return own;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return own;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| walk_modified(&e.path(), depth + 1))
+        .chain(own)
+        .max()
+}
+
 /// Regular files directly inside `dir` with extension `ext`, sorted by path.
 pub(crate) fn files_with_ext(dir: &Path, ext: &str) -> std::io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();

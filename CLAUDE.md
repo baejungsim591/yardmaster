@@ -34,7 +34,8 @@ comment; FSL and unlicensed repos are ideas-only.
 crates/core   portkit-core  — discovery, project detection, attribution, safe kill. No UI deps.
 crates/agents portkit-agents — read-only vendor adapters (Claude Code, Codex): sessions,
                               sizes, tokens from the files agents keep on disk; live
-                              sessions, leftovers, and `stop` (via core).
+                              sessions, leftovers, `stop` (via core), and `prune`
+                              (Reclaim: dry run, archive, restore, purge).
 crates/cli    portkit-cli   — `portkit` binary (clap). Thin wrapper over core.
 crates/mcp    portkit-mcp   — `portkit-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          portkit-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
@@ -86,12 +87,15 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   `--force`, app second click, MCP `force: true`); the MCP server additionally refuses protected processes (no override) and
   servers owned by another live agent session (`crates/mcp/src/policy.rs`).
 - **Deletion invariant:** every removal of agent data (transcripts, sidecars, caches,
-  worktrees) will go through one `prune_safely` path in `portkit-agents` (lands with
-  Reclaim; until then nothing in the repo deletes agent data). It must: dry-run first;
-  refuse live sessions (a live process or a write in the last few minutes); never touch
-  memory, config, credentials, or OAuth files; move to an app-owned archive or the OS
-  trash before any hard delete; verify afterwards. No client calls `fs::remove_*` on
-  vendor directories directly.
+  worktrees) goes through `portkit-agents::prune`: `plan_prune` (the dry run; a
+  `PrunePlan` cannot be built any other way) then `prune_safely`, which re-checks and
+  moves into the app-owned archive (`portkit_core::data_dir()/archive`). It must:
+  dry-run first; refuse live sessions (a live process or a write in the last 10
+  minutes); never touch memory, config, credentials, or OAuth files (the path
+  whitelist in `prune::is_session_shape`); move to the archive before any hard delete;
+  verify afterwards. `Archive::purge` is the only hard delete, and only inside the
+  archive. No client calls `fs::remove_*` on vendor directories directly; caches and
+  worktrees extend `prune`, they do not get their own path.
 - **Vendor files are read-only by default.** Adapters never write vendor files; future
   writes to app-owned files (`~/.claude.json`, …) go through the vendor's own CLI. Never
   call vendor usage/OAuth endpoints. Transcripts contain secrets: test fixtures are

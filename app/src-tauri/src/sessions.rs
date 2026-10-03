@@ -287,14 +287,14 @@ fn percent(part: u64, total: u64) -> u8 {
     u8::try_from(p.min(100)).unwrap_or(100)
 }
 
-fn project_label(cwd: Option<&Path>) -> String {
+pub(crate) fn project_label(cwd: Option<&Path>) -> String {
     cwd.and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned())
         .or_else(|| cwd.map(|c| c.display().to_string()))
         .unwrap_or_else(|| NO_FOLDER.to_owned())
 }
 
-fn tilde(path: &Path, home: Option<&Path>) -> String {
+pub(crate) fn tilde(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
@@ -303,7 +303,7 @@ fn tilde(path: &Path, home: Option<&Path>) -> String {
 }
 
 #[allow(clippy::cast_precision_loss)] // display only
-fn size_label(bytes: u64) -> String {
+pub(crate) fn size_label(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;

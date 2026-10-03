@@ -6,6 +6,8 @@ import type {
   AgentRow,
   AgentsPayload,
   AppSettings,
+  ArchivePayload,
+  BatchRow,
   Config,
   ConfigPayload,
   DashboardTab,
@@ -13,6 +15,9 @@ import type {
   KillReport,
   LeftoverRow,
   PortRow,
+  PrunePreview,
+  PruneRequest,
+  ReclaimResult,
   RowKey,
   SessionRow,
   SessionsPayload,
@@ -309,7 +314,7 @@ function session(p: {
   };
 }
 
-const sessionRows: SessionRow[] = [
+let sessionRows: SessionRow[] = [
   session({ agent: "claude-code", id: "11111111-1111-4111-8111-111111111111", title: "Add a health check endpoint", cwd: "/Users/me/code/storefront", hoursAgo: 0.2, mb: 1.2, turns: 6, tokens: 2_900_000, models: ["claude-opus-5-5"] }),
   session({ agent: "codex", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "Fix flaky checkout test", cwd: "/Users/me/code/storefront", hoursAgo: 3, mb: 43.3, turns: 148, tokens: 141_600_000, models: ["gpt-5.5-codex"], subagents: 1 }),
   session({ agent: "claude-code", id: "22222222-2222-4222-8222-222222222222", title: "Research comparable tools", cwd: "/Users/me/code/portkit", hoursAgo: 7, mb: 29.1, turns: 36, tokens: 149_200_000, models: ["claude-opus-5-5", "claude-haiku-4-5-20251001"], subagents: 15 }),
@@ -465,6 +470,48 @@ function stopped(processes: number): Promise<StopSummary> {
       resolve({ result: "done", message: `Stopped ${processes} process${processes === 1 ? "" : "es"} in 38 ms`, can_force: false });
     }, 600),
   );
+}
+
+/* --- reclaim ------------------------------------------------------------------------- */
+
+interface MockBatch {
+  id: string;
+  at: number;
+  rows: SessionRow[];
+}
+
+let pendingPlan: { id: number; rows: SessionRow[] } | null = null;
+let archiveBatches: MockBatch[] = [
+  {
+    id: String(Date.now() - 12 * 86_400_000),
+    at: Date.now() - 12 * 86_400_000,
+    rows: [
+      session({ agent: "codex", id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", title: "Old spike", cwd: "/Users/me/code/spike", hoursAgo: 2000, mb: 61.5, turns: 3, tokens: 0, models: [] }),
+      session({ agent: "claude-code", id: "44444444-4444-4444-8444-444444444444", title: null, cwd: "/Users/me/code/api", hoursAgo: 1900, mb: 4.1, turns: 1, tokens: 0, models: [] }),
+    ],
+  },
+];
+
+const mb = (bytes: number) => (bytes >= MB ? `${(bytes / MB).toFixed(1)} MB` : `${(bytes / 1024).toFixed(1)} KB`);
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const later = <T,>(value: T, ms = 500) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+
+function archivePayload(): ArchivePayload {
+  const batches: BatchRow[] = archiveBatches.map((b) => {
+    const bytes = b.rows.reduce((n, r) => n + r.session.bytes, 0);
+    const agents = [...new Set(b.rows.map((r) => r.display.agent))].sort().join(", ");
+    const projects = [...new Set(b.rows.map((r) => r.display.project))].join(", ");
+    const days = Math.round((Date.now() - b.at) / 86_400_000);
+    return {
+      id: b.id,
+      title: plural(b.rows.length, "session", "sessions"),
+      detail: `archived ${days < 1 ? "just now" : `${days} days ago`} · ${agents} · ${projects}`,
+      size: mb(bytes),
+      bytes,
+    };
+  });
+  const bytes = batches.reduce((n, b) => n + b.bytes, 0);
+  return { bytes, total: mb(bytes), dir: "~/Library/Application Support/portkit/archive", batches, notes: [] };
 }
 
 const query = new URLSearchParams(window.location.search);
@@ -672,6 +719,62 @@ export const mockBackend = {
   },
   onDashboardTab(): Promise<() => void> {
     return Promise.resolve(() => undefined);
+  },
+  previewPrune(request: PruneRequest): Promise<PrunePreview> {
+    const cutoff = request.older_than_days === undefined ? null : Date.now() - request.older_than_days * 86_400_000;
+    const ids = request.ids ?? [];
+    const picked = sessionRows.filter(
+      (r) =>
+        (ids.length > 0 || cutoff !== null) &&
+        (ids.length === 0 || ids.includes(r.session.id)) &&
+        (cutoff === null || (r.session.modified_ms ?? Infinity) < cutoff) &&
+        (!request.agent || r.session.agent === request.agent),
+    );
+    const recent = picked.filter((r) => Date.now() - (r.session.modified_ms ?? 0) < 600_000);
+    const rows = picked.filter((r) => !recent.includes(r));
+    const bytes = rows.reduce((n, r) => n + r.session.bytes, 0);
+    pendingPlan = { id: Date.now(), rows };
+    return later({
+      plan_id: pendingPlan.id,
+      sessions: rows.length,
+      size: mb(bytes),
+      summary: rows.length === 0 ? "Nothing to move" : `${plural(rows.length, "session", "sessions")} · ${mb(bytes)}`,
+      refused: recent.length ? `${recent.length} stay: ${recent.length} running now` : null,
+      items: [...rows]
+        .sort((a, b) => b.session.bytes - a.session.bytes)
+        .map((r) => ({ key: r.key, agent: r.display.agent, title: r.display.title, project: r.display.project, active: r.display.active, size: r.display.size })),
+      more: 0,
+      archive_dir: "~/Library/Application Support/portkit/archive",
+    });
+  },
+  runPrune(planId: number): Promise<ReclaimResult> {
+    if (!pendingPlan || pendingPlan.id !== planId) return Promise.reject(new Error("that preview is out of date; review again"));
+    const { rows } = pendingPlan;
+    pendingPlan = null;
+    sessionRows = sessionRows.filter((r) => !rows.includes(r));
+    archiveBatches = [{ id: String(Date.now()), at: Date.now(), rows }, ...archiveBatches];
+    const bytes = rows.reduce((n, r) => n + r.session.bytes, 0);
+    return later({
+      result: "done",
+      message: `Moved ${plural(rows.length, "session", "sessions")} (${mb(bytes)}) to the archive. Restore them there, or delete the batch to free the space.`,
+    }, 900);
+  },
+  getArchive(): Promise<ArchivePayload> {
+    return later(archivePayload(), 200);
+  },
+  restoreArchive(id: string): Promise<ReclaimResult> {
+    const batch = archiveBatches.find((b) => b.id === id);
+    if (!batch) return Promise.reject(new Error(`no archived batch named "${id}"`));
+    archiveBatches = archiveBatches.filter((b) => b !== batch);
+    sessionRows = [...sessionRows, ...batch.rows].sort((a, b) => (b.session.modified_ms ?? 0) - (a.session.modified_ms ?? 0));
+    const bytes = batch.rows.reduce((n, r) => n + r.session.bytes, 0);
+    return later({ result: "done", message: `Restored ${plural(batch.rows.length, "session", "sessions")} (${mb(bytes)}).` });
+  },
+  emptyArchive(ids: string[] | null): Promise<ReclaimResult> {
+    const gone = archiveBatches.filter((b) => ids === null || ids.includes(b.id));
+    archiveBatches = archiveBatches.filter((b) => !gone.includes(b));
+    const bytes = gone.reduce((n, b) => n + b.rows.reduce((m, r) => m + r.session.bytes, 0), 0);
+    return later(gone.length ? { result: "done", message: `Deleted for good. Freed ${mb(bytes)}.` } : { result: "nothing", message: "Nothing was deleted." });
   },
   listSessions(): Promise<SessionsPayload> {
     const payload: SessionsPayload = {

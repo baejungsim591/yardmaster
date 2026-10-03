@@ -622,7 +622,7 @@ fn codex_title(root: &Path, id: &str) -> Option<String> {
         .filter(|n| !n.trim().is_empty())
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))

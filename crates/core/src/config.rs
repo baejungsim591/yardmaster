@@ -275,6 +275,42 @@ pub fn config_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join(FILE_NAME))
 }
 
+/// Directory for data the app owns (the Reclaim archive), or `None` when no home
+/// directory is known. Not the config directory on Linux and Windows, because archived
+/// sessions are large and must not roam:
+///
+/// | OS | Path |
+/// |---|---|
+/// | macOS | `~/Library/Application Support/portkit/` |
+/// | Linux | `$XDG_DATA_HOME/portkit/` (default `~/.local/share/portkit/`) |
+/// | Windows | `%LOCALAPPDATA%\portkit\` |
+///
+/// `PORTKIT_DATA_DIR` overrides it (tests).
+#[must_use]
+pub fn data_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("PORTKIT_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home().map(|h| h.join("Library/Application Support").join(DIR_NAME))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join("AppData/Local")))
+            .map(|d| d.join(DIR_NAME))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".local/share")))
+            .map(|d| d.join(DIR_NAME))
+    }
+}
+
 fn config_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("PORTKIT_CONFIG_DIR") {
         return Some(PathBuf::from(dir));

@@ -10,6 +10,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AgentsPayload,
   AnchorPayload,
+  ArchivePayload,
   AppSettings,
   ConfigPayload,
   DashboardTab,
@@ -19,6 +20,9 @@ import type {
   KillReport,
   NavigatePayload,
   Opener,
+  PrunePreview,
+  PruneRequest,
+  ReclaimResult,
   RowKey,
   SessionsPayload,
   SnapshotPayload,
@@ -91,6 +95,16 @@ interface Backend {
   endAgentSession(key: string, force: boolean): Promise<StopSummary>;
   /** Stop the given leftovers, or every sweepable one when `keys` is null. */
   stopLeftovers(keys: string[] | null, force: boolean): Promise<StopSummary>;
+  /** Reclaim dry run; nothing moves until `runPrune` with its `plan_id`. */
+  previewPrune(request: PruneRequest): Promise<PrunePreview>;
+  /** Move the previewed sessions into the archive. */
+  runPrune(planId: number): Promise<ReclaimResult>;
+  /** Archived batches, newest first. */
+  getArchive(): Promise<ArchivePayload>;
+  /** Move a batch back where it came from (never overwrites). */
+  restoreArchive(id: string): Promise<ReclaimResult>;
+  /** Delete batches for good: the given ones, or all when `ids` is null. */
+  emptyArchive(ids: string[] | null): Promise<ReclaimResult>;
 }
 
 const tauriBackend: Backend = {
@@ -137,6 +151,11 @@ const tauriBackend: Backend = {
   listSessions: () => invoke<SessionsPayload>("list_sessions"),
   endAgentSession: (key, force) => invoke<StopSummary>("end_agent_session", { key, force }),
   stopLeftovers: (keys, force) => invoke<StopSummary>("stop_leftovers", { keys, force }),
+  previewPrune: (request) => invoke<PrunePreview>("preview_prune", { request }),
+  runPrune: (planId) => invoke<ReclaimResult>("run_prune", { planId }),
+  getArchive: () => invoke<ArchivePayload>("get_archive"),
+  restoreArchive: (id) => invoke<ReclaimResult>("restore_archive", { id }),
+  emptyArchive: (ids) => invoke<ReclaimResult>("empty_archive", { ids }),
 };
 
 const hasTauri = "__TAURI_INTERNALS__" in window;
@@ -175,4 +194,9 @@ export const {
   listSessions,
   endAgentSession,
   stopLeftovers,
+  previewPrune,
+  runPrune,
+  getArchive,
+  restoreArchive,
+  emptyArchive,
 } = backend;

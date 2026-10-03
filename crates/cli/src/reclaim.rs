@@ -1,0 +1,370 @@
+//! `portkit prune` and `portkit archive`: the CLI side of Reclaim. Every move and delete
+//! happens in `portkit_agents::prune`; this module picks, prints, and asks for `--yes`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context};
+use clap::Subcommand;
+use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
+use portkit_agents::prune::{Archive, PruneItem};
+use portkit_agents::{plan_prune, prune_safely, PrunePlan, PruneReport, Roots, Selection};
+
+use super::{human_bytes, human_uptime, plural, truncate, AgentFilter};
+
+/// Rows of a plan printed before folding the rest into "… and N more".
+const SHOWN: usize = 20;
+
+#[derive(Subcommand)]
+pub(crate) enum ArchiveAction {
+    /// List archived batches (default)
+    List,
+    /// Move a batch's sessions back where they came from (never overwrites)
+    Restore {
+        /// Batch id, as shown by `portkit archive`
+        batch: String,
+    },
+    /// Delete archived batches for good to free the space
+    Empty {
+        /// Only these batches (default: all of them)
+        batches: Vec<String>,
+        /// Only batches archived longer ago than this (e.g. 30d, 2w)
+        #[arg(long, value_parser = parse_age)]
+        older_than: Option<u64>,
+        /// Actually delete; without this flag only a dry run is printed
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// Parse `30d`, `2w`, `12h`, `90m`; a bare number is days. Returns milliseconds.
+pub(crate) fn parse_age(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let n: u64 = number
+        .parse()
+        .map_err(|_| format!("'{text}' is not an age like 30d, 2w, 12h"))?;
+    let unit_ms: u64 = match unit {
+        "" | "d" => 86_400_000,
+        "w" => 7 * 86_400_000,
+        "h" => 3_600_000,
+        "m" => 60_000,
+        _ => return Err(format!("unknown unit '{unit}' (use m, h, d, or w)")),
+    };
+    n.checked_mul(unit_ms)
+        .ok_or_else(|| format!("'{text}' is too large"))
+}
+
+pub(crate) fn prune(
+    json: bool,
+    older_than: Option<u64>,
+    agent: Option<AgentFilter>,
+    project: Option<PathBuf>,
+    sessions: &[String],
+    yes: bool,
+) -> anyhow::Result<()> {
+    if older_than.is_none() && sessions.is_empty() {
+        bail!("say what to prune: --older-than 30d, or --session <id> (see `portkit sessions`)");
+    }
+    let scan = portkit_agents::scan_all();
+    let ids = resolve_ids(&scan.sessions, sessions)?;
+    let project = project
+        .map(|p| std::path::absolute(&p).with_context(|| format!("bad path {}", p.display())))
+        .transpose()?;
+    let selection = Selection {
+        ids,
+        older_than_ms: older_than,
+        agent: agent.map(AgentFilter::agent),
+        project,
+    };
+    let plan = plan_prune(&Roots::default_locations(), &scan.sessions, &selection);
+    let archive = Archive::default_location().context("no data directory for the archive")?;
+
+    if !yes {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+        } else {
+            print_plan(&plan, archive.root());
+            if !plan.is_empty() {
+                println!(
+                    "Re-run with --yes to move them. Nothing is deleted: `portkit archive restore <batch>` puts them back."
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    let report = prune_safely(&plan, &archive);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "plan": plan, "report": report }))?
+        );
+    } else {
+        print_report(&report, &plan);
+    }
+    if !report.failed.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Full session ids for the given prefixes (at least 4 characters, unambiguous).
+fn resolve_ids(
+    sessions: &[portkit_agents::Session],
+    wanted: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for w in wanted {
+        if w.len() < 4 {
+            bail!("session id '{w}' is too short; give at least 4 characters");
+        }
+        let matches: Vec<&str> = sessions
+            .iter()
+            .map(|s| s.id.as_str())
+            .filter(|id| id.starts_with(w.as_str()))
+            .collect();
+        match matches.as_slice() {
+            [one] => ids.push((*one).to_owned()),
+            [] => bail!("no stored session matches '{w}' (see `portkit sessions`)"),
+            _ => bail!(
+                "'{w}' matches {} sessions; give more of the id",
+                matches.len()
+            ),
+        }
+    }
+    Ok(ids)
+}
+
+fn print_plan(plan: &PrunePlan, archive: &Path) {
+    if plan.is_empty() && plan.refused().is_empty() {
+        println!("No stored session matches.");
+        return;
+    }
+    if !plan.is_empty() {
+        println!(
+            "Would move {} ({}) to the archive in {}:",
+            plural(plan.items().len(), "session", "sessions"),
+            human_bytes(plan.bytes()),
+            archive.display()
+        );
+        let mut table = Table::new();
+        table
+            .load_preset(UTF8_FULL_CONDENSED)
+            .set_content_arrangement(ContentArrangement::Dynamic)
+            .set_header(["AGENT", "PROJECT", "TITLE", "ACTIVE", "SIZE"]);
+        for item in plan.items().iter().take(SHOWN) {
+            table.add_row(item_row(item));
+        }
+        println!("{table}");
+        if plan.items().len() > SHOWN {
+            println!("… and {} more", plan.items().len() - SHOWN);
+        }
+    }
+    print_refused(plan.refused());
+}
+
+fn item_row(item: &PruneItem) -> Vec<Cell> {
+    let project = item
+        .cwd
+        .as_deref()
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let active = item
+        .modified_ms
+        .map(|ms| format!("{} ago", human_uptime(ms / 1000)))
+        .unwrap_or_default();
+    vec![
+        Cell::new(item.agent.label()),
+        Cell::new(project),
+        Cell::new(truncate(item.title.as_deref().unwrap_or(""), 48)),
+        Cell::new(active),
+        Cell::new(human_bytes(item.bytes)),
+    ]
+}
+
+fn print_refused(refused: &[portkit_agents::prune::Refused]) {
+    if refused.is_empty() {
+        return;
+    }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for r in refused {
+        let label = r.reason.label();
+        match counts.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((label, 1)),
+        }
+    }
+    let parts: Vec<String> = counts.iter().map(|(l, n)| format!("{n} {l}")).collect();
+    println!("Left in place: {}.", parts.join(" · "));
+}
+
+fn print_report(report: &PruneReport, plan: &PrunePlan) {
+    match &report.batch {
+        Some(batch) => {
+            println!(
+                "Moved {} ({}) to the archive, batch {batch}.",
+                plural(report.archived.len(), "session", "sessions"),
+                human_bytes(report.bytes)
+            );
+            println!(
+                "Undo: portkit archive restore {batch}   Free the space: portkit archive empty {batch} --yes"
+            );
+        }
+        None if plan.is_empty() => println!("Nothing to move."),
+        None => println!("Nothing was moved."),
+    }
+    print_refused(&report.refused);
+    for f in &report.failed {
+        eprintln!("failed: {} {}: {}", f.agent.label(), f.session_id, f.error);
+    }
+    for note in &report.notes {
+        eprintln!("note: {note}");
+    }
+}
+
+pub(crate) fn archive(json: bool, action: Option<ArchiveAction>) -> anyhow::Result<()> {
+    let archive = Archive::default_location().context("no data directory for the archive")?;
+    match action.unwrap_or(ArchiveAction::List) {
+        ArchiveAction::List => list(json, &archive),
+        ArchiveAction::Restore { batch } => {
+            let report = archive.restore(&batch)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Restored {} ({}).",
+                    plural(report.restored.len(), "session", "sessions"),
+                    human_bytes(report.bytes)
+                );
+                for (id, reason) in &report.skipped {
+                    println!("Kept in the archive: {id} ({reason})");
+                }
+            }
+            if !report.skipped.is_empty() {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        ArchiveAction::Empty {
+            batches,
+            older_than,
+            yes,
+        } => empty(json, &archive, &batches, older_than, yes),
+    }
+}
+
+fn list(json: bool, archive: &Archive) -> anyhow::Result<()> {
+    let (batches, notes) = archive.batches();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&batches)?);
+    } else if batches.is_empty() {
+        println!("The archive is empty ({}).", archive.root().display());
+    } else {
+        let mut table = Table::new();
+        table
+            .load_preset(UTF8_FULL_CONDENSED)
+            .set_content_arrangement(ContentArrangement::Dynamic)
+            .set_header(["BATCH", "ARCHIVED", "SESSIONS", "SIZE"]);
+        for b in &batches {
+            table.add_row([
+                Cell::new(&b.id),
+                Cell::new(format!("{} ago", human_uptime(b.created_at_ms / 1000))),
+                Cell::new(b.sessions.len()),
+                Cell::new(human_bytes(b.bytes)),
+            ]);
+        }
+        println!("{table}");
+        let total = batches.iter().fold(0u64, |a, b| a.saturating_add(b.bytes));
+        println!("{} in {}.", human_bytes(total), archive.root().display());
+    }
+    for note in notes {
+        eprintln!("note: {note}");
+    }
+    Ok(())
+}
+
+fn empty(
+    json: bool,
+    archive: &Archive,
+    wanted: &[String],
+    older_than: Option<u64>,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let (batches, _) = archive.batches();
+    for w in wanted {
+        if !batches.iter().any(|b| &b.id == w) {
+            bail!("no archived batch '{w}' (see `portkit archive`)");
+        }
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let chosen: Vec<&portkit_agents::Batch> = batches
+        .iter()
+        .filter(|b| wanted.is_empty() || wanted.contains(&b.id))
+        .filter(|b| older_than.is_none_or(|age| now_ms.saturating_sub(b.created_at_ms) > age))
+        .collect();
+    let bytes = chosen.iter().fold(0u64, |a, b| a.saturating_add(b.bytes));
+    if !yes {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&chosen)?);
+        } else if chosen.is_empty() {
+            println!("Nothing to delete.");
+        } else {
+            println!(
+                "Would delete {} ({}) for good. Re-run with --yes to do it.",
+                plural(chosen.len(), "archived batch", "archived batches"),
+                human_bytes(bytes)
+            );
+        }
+        return Ok(());
+    }
+    let mut freed = 0u64;
+    let mut errors = Vec::new();
+    for b in &chosen {
+        match archive.purge(&b.id) {
+            Ok(n) => freed = freed.saturating_add(n),
+            Err(err) => errors.push(err.to_string()),
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "deleted": chosen.len() - errors.len(), "bytes": freed, "errors": errors })
+        );
+    } else {
+        println!(
+            "Deleted {}, freed {}.",
+            plural(chosen.len() - errors.len(), "batch", "batches"),
+            human_bytes(freed)
+        );
+        for e in &errors {
+            eprintln!("error: {e}");
+        }
+    }
+    if !errors.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_age;
+
+    #[test]
+    fn ages_parse_with_units() {
+        assert_eq!(parse_age("30d"), Ok(30 * 86_400_000));
+        assert_eq!(parse_age("30"), Ok(30 * 86_400_000));
+        assert_eq!(parse_age("2w"), Ok(14 * 86_400_000));
+        assert_eq!(parse_age("12h"), Ok(12 * 3_600_000));
+        assert_eq!(parse_age("90m"), Ok(90 * 60_000));
+        assert!(parse_age("d").is_err());
+        assert!(parse_age("3y").is_err());
+        assert!(parse_age("-1d").is_err());
+    }
+}

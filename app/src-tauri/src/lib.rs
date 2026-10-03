@@ -19,6 +19,7 @@ pub mod explain;
 pub mod glyph;
 pub mod openers;
 pub mod poller;
+pub mod reclaim;
 pub mod sessions;
 pub mod shortcut;
 pub mod tray;
@@ -40,6 +41,7 @@ pub fn run() {
         )
         .manage(Arc::clone(&shared))
         .manage(dashboard::PendingTab::default())
+        .manage(reclaim::PendingPlan::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
             commands::rescan,
@@ -66,6 +68,11 @@ pub fn run() {
             commands::get_agents,
             commands::end_agent_session,
             commands::stop_leftovers,
+            commands::preview_prune,
+            commands::run_prune,
+            commands::get_archive,
+            commands::restore_archive,
+            commands::empty_archive,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

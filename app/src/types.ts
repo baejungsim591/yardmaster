@@ -462,3 +462,52 @@ export interface StopSummary {
   message: string;
   can_force: boolean;
 }
+
+/** Mirrors `reclaim::PruneRequest`: what the Reclaim view asks to move. */
+export interface PruneRequest {
+  older_than_days?: number;
+  agent?: "claude-code" | "codex";
+  ids?: string[];
+}
+
+export interface PreviewItem {
+  key: string;
+  agent: string;
+  title: string;
+  project: string;
+  active: string | null;
+  size: string;
+}
+
+/** The dry run; `plan_id` runs exactly this plan. */
+export interface PrunePreview {
+  plan_id: number;
+  sessions: number;
+  size: string;
+  summary: string;
+  refused: string | null;
+  items: PreviewItem[];
+  more: number;
+  archive_dir: string;
+}
+
+export interface ReclaimResult {
+  result: "done" | "partial" | "nothing";
+  message: string;
+}
+
+export interface BatchRow {
+  id: string;
+  title: string;
+  detail: string;
+  size: string;
+  bytes: number;
+}
+
+export interface ArchivePayload {
+  bytes: number;
+  total: string;
+  dir: string;
+  batches: BatchRow[];
+  notes: string[];
+}
