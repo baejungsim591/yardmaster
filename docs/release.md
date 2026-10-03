@@ -17,9 +17,9 @@ The workflow builds:
 
 | Job | Output |
 |---|---|
-| `cli` × 5 targets | `portkit-vX.Y.Z-<target>.tar.gz` (`.zip` on Windows) with `portkit`, `portkit-mcp`, LICENSE, README, plus a `.sha256` |
+| `cli` × 5 targets | `yardmaster-vX.Y.Z-<target>.tar.gz` (`.zip` on Windows) with `yardmaster`, `yardmaster-mcp`, LICENSE, README, plus a `.sha256` |
 | `app` × 3 OSes | macOS universal `.dmg` + `.app.tar.gz`, Windows `.msi` + `.exe` (NSIS), Linux `.deb` + `.AppImage` |
-| `publish` | attaches the CLI archives and rendered `portkit.rb` / `portkit-app.rb` to the same draft release |
+| `publish` | attaches the CLI archives and rendered `yardmaster.rb` / `yardmaster-app.rb` to the same draft release |
 
 Everything lands on a **draft** GitHub Release named after the tag. Review the assets,
 paste the changelog section into the body, then publish. A tag containing `-` (e.g.
@@ -48,29 +48,29 @@ SmartScreen warnings are expected until it is.
 ## 3. Homebrew
 
 The tap lives in a separate repository, `baristanriverdi/homebrew-tap`, with
-`Formula/portkit.rb` (CLI + MCP server) and `Casks/portkit-app.rb` (tray app).
+`Formula/yardmaster.rb` (CLI + MCP server) and `Casks/yardmaster-app.rb` (tray app).
 
 After publishing a release:
 
-1. Download `portkit.rb` from the release assets into the tap's `Formula/`. Its
+1. Download `yardmaster.rb` from the release assets into the tap's `Formula/`. Its
    checksums were filled in by the workflow.
-2. Download `portkit-app.rb`, compute `shasum -a 256 PortKit_X.Y.Z_universal.dmg`, put it
+2. Download `yardmaster-app.rb`, compute `shasum -a 256 Yardmaster_X.Y.Z_universal.dmg`, put it
    in the `sha256` line, and copy into `Casks/`.
 3. Commit and push the tap. Users then run:
 
 ```bash
 brew tap baristanriverdi/tap
-brew install portkit             # CLI + MCP server
-brew install --cask portkit-app  # tray app
+brew install yardmaster             # CLI + MCP server
+brew install --cask yardmaster-app  # tray app
 ```
 
 Once the project is renamed, update the class/cask names in `packaging/homebrew/`.
 
 ## 4. Other install paths
 
-- `cargo install --git https://github.com/baristanriverdi/portkit portkit-cli portkit-mcp`
+- `cargo install --git https://github.com/baristanriverdi/yardmaster yardmaster-cli yardmaster-mcp`
   works today; crates.io publishing waits for the final name.
-- Linux: the `.deb` installs to `/usr/bin/portkit-app`; the AppImage is self-contained.
+- Linux: the `.deb` installs to `/usr/bin/yardmaster-app`; the AppImage is self-contained.
   A tray icon requires an AppIndicator-capable desktop (GNOME needs the AppIndicator
   extension).
 - Windows: the NSIS installer is per-user and needs no admin rights.
@@ -79,18 +79,18 @@ Once the project is renamed, update the class/cask names in `packaging/homebrew/
 
 Screen recording is a human step (the tool cannot capture the screen for you):
 
-1. `pnpm tauri build` and run `target/release/bundle/macos/PortKit.app`.
+1. `pnpm tauri build` and run `target/release/bundle/macos/Yardmaster.app`.
 2. Start a dev server or two so the list is not empty, plus something Claude Code
    started so the agent badge shows.
 3. Record with QuickTime (File → New Screen Recording, select just the popover), or
    `cmd+shift+5`, keep it under 10 s: click the tray icon, expand a row, press Stop.
 4. Convert: `ffmpeg -i rec.mov -vf "fps=15,scale=800:-1" -loop 0 docs/demo.gif` or use
    `gifski --fps 15 --width 800 -o docs/demo.gif rec.mov`.
-5. Reference it from the README as `![PortKit demo](docs/demo.gif)`.
+5. Reference it from the README as `![Yardmaster demo](docs/demo.gif)`.
 
 ## 6. Checklist before the first public release
 
-- [ ] Final project name chosen; rename crates, binary, identifier `dev.portkit.app`,
+- [ ] Final project name chosen; rename crates, binary, identifier `dev.yardmaster.app`,
       Homebrew templates, `repository` URLs.
 - [ ] LICENSE holder name spelled as intended.
 - [ ] `CHANGELOG.md` has a dated section.

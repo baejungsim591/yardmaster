@@ -19,8 +19,8 @@ cargo fmt --all
 Try things:
 
 ```bash
-cargo run -p portkit-cli -- list
-cargo run -p portkit-mcp                # speaks MCP over stdio
+cargo run -p yardmaster-cli -- list
+cargo run -p yardmaster-mcp                # speaks MCP over stdio
 cd app && pnpm tauri dev                # tray app with hot reload
 cd app && pnpm dev                      # UI only, in a browser, with fixture data
 ```
@@ -36,7 +36,7 @@ section before touching discovery, attribution, or kill code.
 - `cargo fmt`, clippy `pedantic` with warnings as errors, and tests on macOS, Linux,
   and Windows. Anything OS-specific goes behind `cfg` with a fallback.
 - No `unwrap`/`expect` outside tests; `unsafe` is forbidden workspace-wide.
-- Public items in `portkit-core` carry doc comments.
+- Public items in `yardmaster-core` carry doc comments.
 - Strict TypeScript, no `any`; the frontend never computes port facts itself.
 
 ## Rules that reviewers enforce
@@ -58,7 +58,7 @@ logical change per commit is ideal but not required for a PR.
 
 ## Reporting a port that is misattributed
 
-Open an issue with the output of `portkit whois <port> --json` (command lines are
+Open an issue with the output of `yardmaster whois <port> --json` (command lines are
 redacted, but skim it first) and what you expected. Detection heuristics live in
 `crates/core/src/project/` and `crates/core/src/agent.rs`; tests next to them are the
 best place to encode a new case.

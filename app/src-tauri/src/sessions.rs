@@ -1,14 +1,14 @@
 //! Agent sessions for the main window's History and Reclaim views.
 //!
 //! Like `view` for ports, every label the WebView shows is computed here from
-//! `portkit-agents`; the frontend only filters and renders. Read-only: nothing in this
+//! `yardmaster-agents`; the frontend only filters and renders. Read-only: nothing in this
 //! module deletes or moves files (Reclaim goes through `prune_safely` in `reclaim`).
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use portkit_agents::{resume_command, Scan, Session};
 use serde::Serialize;
+use yardmaster_agents::{resume_command, Scan, Session};
 
 use crate::view::human_age;
 
@@ -93,7 +93,7 @@ pub struct Storage {
 /// Bytes and session count for one agent or project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StorageGroup {
-    /// `Codex`, `portkit`, `12 other projects`.
+    /// `Codex`, `yardmaster`, `12 other projects`.
     pub label: String,
     /// Folder or agent list, for a second line.
     pub detail: Option<String>,
@@ -155,7 +155,7 @@ fn row(session: Session, now_s: u64, home: Option<&Path>) -> SessionRow {
     let prompt = session
         .first_prompt
         .as_deref()
-        .map(portkit_core::redact::strip_control);
+        .map(yardmaster_core::redact::strip_control);
     let from_prompt = title.is_none() && prompt.is_some();
     let display = SessionDisplay {
         agent: session.agent.label(),
@@ -337,7 +337,7 @@ fn count_label(n: u64) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use portkit_core::Agent;
+    use yardmaster_core::Agent;
 
     use super::*;
 
@@ -396,7 +396,7 @@ mod tests {
         let mut s = session(
             Agent::ClaudeCode,
             "id1",
-            Some("/home/u/portkit"),
+            Some("/home/u/yardmaster"),
             30 * 1024 * 1024,
         );
         s.subagents = 2;
@@ -409,14 +409,14 @@ mod tests {
         assert_eq!(r.display.title, "Untitled");
         assert!(r.display.untitled);
         assert!(!r.display.from_prompt);
-        assert_eq!(r.display.project, "portkit");
+        assert_eq!(r.display.project, "yardmaster");
         assert_eq!(r.display.size, "30.0 MB");
         assert_eq!(r.display.tokens, "1.5M");
         assert_eq!(r.display.active.as_deref(), Some("3 hours ago"));
         assert_eq!(r.display.tags, vec!["+2 subagents", "archived"]);
         assert_eq!(
             r.display.resume.as_deref(),
-            Some("cd /home/u/portkit && claude --resume id1")
+            Some("cd /home/u/yardmaster && claude --resume id1")
         );
         let mut s2 = session(Agent::Codex, "id2", None, 0);
         s2.first_prompt = Some("fix the build".into());

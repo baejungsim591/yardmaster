@@ -1,6 +1,6 @@
 //! Attribute a listener to the AI coding agent or editor that started it.
 //!
-//! Evidence, in order of trust: a declared owner (`PORTKIT_OWNER`), allowlisted
+//! Evidence, in order of trust: a declared owner (`YARDMASTER_OWNER`), allowlisted
 //! environment markers merged from the process and its ancestors (nearest wins,
 //! stopping at terminal multiplexers and init), and finally the ancestor process
 //! signatures. Marker *values* are never serialised. Adapted from PortNanny
@@ -76,7 +76,7 @@ pub enum Confidence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Evidence {
-    /// `PORTKIT_OWNER` (or `PORTNANNY_OWNER`) was set explicitly.
+    /// `YARDMASTER_OWNER` (or `PORTNANNY_OWNER`) was set explicitly.
     Declared,
     /// Environment markers on the process or its launcher chain.
     Environment,
@@ -197,10 +197,10 @@ fn from_markers(markers: &BTreeMap<&'static str, &str>) -> Option<AgentOwner> {
         entrypoint: None,
     };
 
-    if let Some(name) = get("PORTKIT_OWNER").or_else(|| get("PORTNANNY_OWNER")) {
+    if let Some(name) = get("YARDMASTER_OWNER").or_else(|| get("PORTNANNY_OWNER")) {
         let mut o = owner(Agent::Other(name.to_owned()), Confidence::Agent);
         o.evidence = Evidence::Declared;
-        o.session_id = get("PORTKIT_SESSION")
+        o.session_id = get("YARDMASTER_SESSION")
             .or_else(|| get("PORTNANNY_SESSION"))
             .map(short);
         return Some(o);

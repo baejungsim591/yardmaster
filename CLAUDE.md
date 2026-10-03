@@ -15,8 +15,10 @@ used by agent data and safe cleanup (Reclaim), a cross-vendor session browser
 (History), then usage/cost, config, and hygiene. Ports become a sub-view of Now. Order
 and scope: `notes/pivot-roadmap.md` (the "Decision 2026-10-02" paragraph wins).
 
-`portkit` is a **placeholder name**. Expect a rename before launch; keep the name in as
-few places as possible (workspace `Cargo.toml`, crate names, CLI binary name).
+The name is **Yardmaster** (chosen 2026-10-03, replacing the placeholder `portkit`).
+Keep it in as few places as possible (workspace `Cargo.toml`, crate names, binary
+names, `tauri.conf.json`, `APP_NAME`); the only remaining `portkit` is the legacy
+config folder that `Config::load` carries over once.
 
 `docs/architecture.md` describes the code layout and invariants and is the only
 published design doc. Private planning material (market research, v1 scope, weekly
@@ -31,15 +33,15 @@ comment; FSL and unlicensed repos are ideas-only.
 ## Repository layout
 
 ```
-crates/core   portkit-core  — discovery, project detection, attribution, safe kill. No UI deps.
-crates/agents portkit-agents — read-only vendor adapters (Claude Code, Codex): sessions,
+crates/core   yardmaster-core  — discovery, project detection, attribution, safe kill. No UI deps.
+crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Codex): sessions,
                               sizes, tokens from the files agents keep on disk; live
                               sessions, leftovers, `stop` (via core), and `prune`
                               (Reclaim: dry run, archive, restore, purge);
                               transcripts, full-text search, Markdown export (History).
-crates/cli    portkit-cli   — `portkit` binary (clap). Thin wrapper over core.
-crates/mcp    portkit-mcp   — `portkit-mcp` stdio MCP server (rmcp). Thin wrapper over core.
-app/          portkit-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
+crates/cli    yardmaster-cli   — `yardmaster` binary (clap). Thin wrapper over core.
+crates/mcp    yardmaster-mcp   — `yardmaster-mcp` stdio MCP server (rmcp). Thin wrapper over core.
+app/          yardmaster-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
                               React + TypeScript + Vite + Tailwind in src/.
 docs/         published docs (architecture, design system, release process).
 packaging/    Homebrew formula/cask templates rendered by the release workflow.
@@ -54,8 +56,8 @@ cargo build --workspace                 # build everything
 cargo test --workspace                  # unit + integration tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
-cargo run -p portkit-cli -- list        # try the CLI
-cargo run -p portkit-cli -- list --json
+cargo run -p yardmaster-cli -- list        # try the CLI
+cargo run -p yardmaster-cli -- list --json
 
 cd app && pnpm install                  # once
 pnpm build                              # required before cargo builds the workspace:
@@ -80,17 +82,17 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   behind `cfg` with a documented fallback. Do not shell out to `lsof`, `netstat`, or
   `ss` for discovery; use the OS socket tables via the `listeners` crate.
 - **Safety invariant:** every process termination goes through the single engine in
-  `portkit-core::kill` (protected-process list, identity re-check, SIGTERM → wait →
+  `yardmaster-core::kill` (protected-process list, identity re-check, SIGTERM → wait →
   verify → optional SIGKILL), reached only via `kill_safely` (a port's owner) or
-  `stop_process_safely` (an agent session or its leftovers, via `portkit-agents::stop`).
+  `stop_process_safely` (an agent session or its leftovers, via `yardmaster-agents::stop`).
   The CLI, MCP server, and app must not bypass it.
   Every client is graceful-only unless the caller explicitly asks to force (CLI
   `--force`, app second click, MCP `force: true`); the MCP server additionally refuses protected processes (no override) and
   servers owned by another live agent session (`crates/mcp/src/policy.rs`).
 - **Deletion invariant:** every removal of agent data (transcripts, sidecars, caches,
-  worktrees) goes through `portkit-agents::prune`: `plan_prune` (the dry run; a
+  worktrees) goes through `yardmaster-agents::prune`: `plan_prune` (the dry run; a
   `PrunePlan` cannot be built any other way) then `prune_safely`, which re-checks and
-  moves into the app-owned archive (`portkit_core::data_dir()/archive`). It must:
+  moves into the app-owned archive (`yardmaster_core::data_dir()/archive`). It must:
   dry-run first; refuse live sessions (a live process or a write in the last 10
   minutes); never touch memory, config, credentials, or OAuth files (the path
   whitelist in `prune::is_session_shape`); move to the archive before any hard delete;
@@ -105,7 +107,7 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   (update check, tunnels) and those must be opt-in and documented.
 - Keep the core crate free of Tauri, tokio-heavy, or UI dependencies.
 - **One config file.** Labels, pins, hidden ports, extra protected names, and app
-  settings live in `portkit_core::Config` (OS config dir, `PORTKIT_CONFIG_DIR` overrides
+  settings live in `yardmaster_core::Config` (OS config dir, `YARDMASTER_CONFIG_DIR` overrides
   it for tests). Do not add per-client preference files.
 
 ## Code standards
@@ -116,7 +118,7 @@ Rust
 - Clippy `pedantic` is enabled as warnings and CI treats warnings as errors. Fix the
   lint; only `#[allow]` with a one-line reason when the lint is genuinely wrong.
 - No `unwrap()` / `expect()` in library or binary code. Tests may use them.
-- Public items in `portkit-core` need doc comments (`missing_docs` is on). Document
+- Public items in `yardmaster-core` need doc comments (`missing_docs` is on). Document
   `# Errors` on fallible functions.
 - Errors: `thiserror` enums in `core`, `anyhow` at binary boundaries only.
 - Prefer small, pure functions with unit tests over large stateful ones. Tests live in

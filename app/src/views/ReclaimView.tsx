@@ -11,7 +11,7 @@ import { ViewHeader } from "./ViewHeader";
  * Disk used by agent session files, by agent and by project, plus the one way to free
  * it: a dry run (`previewPrune`), then moving exactly that plan into the app's archive
  * (`runPrune`). Only the Archive section deletes for good. Every check (live sessions,
- * recent writes, which paths may move) happens in Rust, in `portkit_agents::prune`.
+ * recent writes, which paths may move) happens in Rust, in `yardmaster_agents::prune`.
  */
 export function ReclaimView({ sessions }: { sessions: SessionsState }) {
   const { data, loading, error, refresh } = sessions;

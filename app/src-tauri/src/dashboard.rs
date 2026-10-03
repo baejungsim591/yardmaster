@@ -68,7 +68,7 @@ pub fn open(app: &AppHandle, tab: Option<&str>) -> tauri::Result<()> {
             pending.set(tab.map(str::to_owned));
         }
         WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-            .title("PortKit")
+            .title("Yardmaster")
             .inner_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1)
             .min_inner_size(MIN_SIZE.0, MIN_SIZE.1)
             .resizable(true)
@@ -107,7 +107,7 @@ fn set_regular_app(app: &AppHandle, regular: bool) {
         tauri::ActivationPolicy::Accessory
     };
     if let Err(e) = app.set_activation_policy(policy) {
-        eprintln!("portkit: activation policy: {e}");
+        eprintln!("yardmaster: activation policy: {e}");
     }
 }
 

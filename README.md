@@ -1,15 +1,15 @@
-# portkit (placeholder name)
+# yardmaster (placeholder name)
 
 > See, name, and safely stop everything running on your local ports — and let your AI
 > coding agents do the same without fighting over port 3000.
 
-[![CI](https://github.com/baristanriverdi/portkit/actions/workflows/ci.yml/badge.svg)](https://github.com/baristanriverdi/portkit/actions/workflows/ci.yml)
+[![CI](https://github.com/baristanriverdi/yardmaster/actions/workflows/ci.yml/badge.svg)](https://github.com/baristanriverdi/yardmaster/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Status: 0.1.0 pre-release.** Everything below works today on macOS, Windows, and
 Linux. Signed builds, a Homebrew tap, and the final name are coming.
 
-<!-- ![PortKit demo](docs/demo.gif) — recorded per docs/release.md §5 -->
+<!-- ![Yardmaster demo](docs/demo.gif) — recorded per docs/release.md §5 -->
 
 ```
 ┌──────┬───────┬────────────────────────────┬──────────────────────┬────────────┬────────┬───────────────────────────────────────┬─────────┬───────┐
@@ -22,11 +22,11 @@ Linux. Signed builds, a Homebrew tap, and the final name are coming.
 ## Why
 
 - `lsof -i :3000` again? You should not need to remember it, and nothing should poll it
-  every two seconds either. PortKit reads the OS socket tables directly.
+  every two seconds either. Yardmaster reads the OS socket tables directly.
 - Port 3000 is taken, but by *which* project, on *which* branch, and is it safe to kill?
-  PortKit reads the manifest, the git head, and the process tree, not just the name.
+  Yardmaster reads the manifest, the git head, and the process tree, not just the name.
 - Claude Code, Cursor, and Codex start dev servers, forget them, and fight over ports.
-  PortKit says which agent session started what, whether that session is still alive,
+  Yardmaster says which agent session started what, whether that session is still alive,
   and refuses to let one agent kill another's server.
 - "Kill" should mean SIGTERM, wait, verify the port is free, and only then, if you say
   so, SIGKILL. Databases, Docker, editors, and OS services are refused by default.
@@ -39,25 +39,25 @@ agent badge, and orphan warnings; open in browser, copy port, reveal folder, sto
 Pin, label, or hide ports; get notified when a dev server appears or is left behind;
 launch at login. About 33 MB of memory and under half a percent CPU while hidden.
 
-**CLI** (`portkit`).
+**CLI** (`yardmaster`).
 
 ```bash
-portkit list                 # dev ports with project, framework, branch, agent
-portkit list --all           # include system daemons and editors
-portkit whois 3000           # everything known about one port (or why it is bound)
-portkit kill 3000            # SIGTERM, wait, verify; --force to escalate
-portkit clean                # dry-run list of orphaned dev servers; --yes stops them
-portkit free-port            # first free port in 3000-3999
-portkit --json list          # machine-readable, secrets redacted
-portkit config               # where labels, pins, and extra protected names live
+yardmaster list                 # dev ports with project, framework, branch, agent
+yardmaster list --all           # include system daemons and editors
+yardmaster whois 3000           # everything known about one port (or why it is bound)
+yardmaster kill 3000            # SIGTERM, wait, verify; --force to escalate
+yardmaster clean                # dry-run list of orphaned dev servers; --yes stops them
+yardmaster free-port            # first free port in 3000-3999
+yardmaster --json list          # machine-readable, secrets redacted
+yardmaster config               # where labels, pins, and extra protected names live
 ```
 
-**MCP server** (`portkit-mcp`) for Claude Code, Cursor, Codex, and anything else that
+**MCP server** (`yardmaster-mcp`) for Claude Code, Cursor, Codex, and anything else that
 speaks MCP.
 
 ```bash
-claude mcp add portkit -- portkit-mcp                 # Claude Code
-# other clients: { "mcpServers": { "portkit": { "command": "portkit-mcp" } } }
+claude mcp add yardmaster -- yardmaster-mcp                 # Claude Code
+# other clients: { "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
 ```
 
 Tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`.
@@ -68,18 +68,18 @@ two agents on one machine cannot kill each other's work.
 ## Install
 
 Pre-built binaries for every release are on the
-[Releases](https://github.com/baristanriverdi/portkit/releases) page: CLI + MCP
+[Releases](https://github.com/baristanriverdi/yardmaster/releases) page: CLI + MCP
 archives for macOS (Apple Silicon, Intel), Linux (x86_64, arm64), and Windows, plus the
 tray app as a macOS DMG, Windows installer, and Linux deb/AppImage.
 
 ```bash
 # Homebrew (tap goes live with the first tagged release)
 brew tap baristanriverdi/tap
-brew install portkit                # CLI + MCP server
-brew install --cask portkit-app     # tray app
+brew install yardmaster                # CLI + MCP server
+brew install --cask yardmaster-app     # tray app
 
 # From source
-cargo install --git https://github.com/baristanriverdi/portkit portkit-cli portkit-mcp
+cargo install --git https://github.com/baristanriverdi/yardmaster yardmaster-cli yardmaster-mcp
 ```
 
 Until builds are signed, macOS will warn about an unidentified developer for the tray
@@ -89,7 +89,7 @@ app; right-click → Open once.
 
 From public READMEs as of September 2026; corrections welcome.
 
-| | PortKit | Port Kill | PortNanny | Ports / Seeports (Mac App Store) | Raycast Port Manager |
+| | Yardmaster | Port Kill | PortNanny | Ports / Seeports (Mac App Store) | Raycast Port Manager |
 |---|---|---|---|---|---|
 | Platforms | macOS, Windows, Linux | macOS, Windows, Linux | macOS | macOS | macOS |
 | License | MIT | FSL-1.1 (non-compete) | MIT | proprietary, paid | MIT (extension) |

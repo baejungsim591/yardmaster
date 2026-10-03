@@ -1,9 +1,9 @@
-//! Tray app for `portkit`.
+//! Tray app for `yardmaster`.
 //!
-//! The Rust side owns all facts: a poll thread (`poller`) scans with `portkit-core`, turns
+//! The Rust side owns all facts: a poll thread (`poller`) scans with `yardmaster-core`, turns
 //! snapshots into rows (`view`), and pushes diffs to the WebView. The tray (`tray`) shows
 //! the count and toggles the popover. The main window (`dashboard`) adds Now, Reclaim,
-//! and History views; agent sessions come from `portkit-agents` (`sessions`). IPC
+//! and History views; agent sessions come from `yardmaster-agents` (`sessions`). IPC
 //! (`commands`) is a thin wrapper over the core crates.
 
 use std::sync::Arc;
@@ -86,7 +86,7 @@ pub fn run() {
             tray::build(app.handle(), &settings)?;
             tray::apply_size(app.handle(), settings.window_width, settings.window_height);
             if let Err(e) = shortcut::apply(app.handle(), settings.shortcut.as_deref()) {
-                eprintln!("portkit: {e}");
+                eprintln!("yardmaster: {e}");
             }
             poller::spawn(app.handle().clone(), Arc::clone(&shared));
             Ok(())
@@ -102,7 +102,7 @@ pub fn run() {
     match app {
         Ok(app) => app.run(|_, _| {}),
         Err(e) => {
-            eprintln!("portkit: failed to start: {e}");
+            eprintln!("yardmaster: failed to start: {e}");
             std::process::exit(1);
         }
     }

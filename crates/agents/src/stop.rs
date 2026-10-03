@@ -1,8 +1,8 @@
 //! Stopping what agent sessions hold. Every signal goes through
-//! [`portkit_core::stop_process_safely`] (protected list, identity re-check, graceful
+//! [`yardmaster_core::stop_process_safely`] (protected list, identity re-check, graceful
 //! first, force only when the caller asks); nothing here signals a process directly.
 
-use portkit_core::{stop_process_safely, KillOptions, StopReport};
+use yardmaster_core::{stop_process_safely, KillOptions, StopReport};
 
 use crate::leftovers::Leftover;
 use crate::live::LiveSession;
@@ -79,7 +79,7 @@ pub fn sweep<'a>(
 mod tests {
     use std::path::PathBuf;
 
-    use portkit_core::{Agent, KillOutcome, ProcessTarget};
+    use yardmaster_core::{Agent, KillOutcome, ProcessTarget};
 
     use super::*;
     use crate::leftovers::LeftoverReason;

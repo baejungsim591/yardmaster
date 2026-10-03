@@ -27,8 +27,8 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use portkit_core::Agent;
 use serde::{Deserialize, Serialize};
+use yardmaster_core::Agent;
 
 use crate::claude::{is_plain_name, SESSION_DATA};
 use crate::fsutil::{tree_bytes, tree_modified_ms};
@@ -884,10 +884,10 @@ impl Archive {
         Self { root: root.into() }
     }
 
-    /// `archive/` in the app's data directory ([`portkit_core::config::data_dir`]).
+    /// `archive/` in the app's data directory ([`yardmaster_core::config::data_dir`]).
     #[must_use]
     pub fn default_location() -> Option<Self> {
-        portkit_core::config::data_dir().map(|d| Self::at(d.join("archive")))
+        yardmaster_core::config::data_dir().map(|d| Self::at(d.join("archive")))
     }
 
     /// The archive directory.
@@ -1112,7 +1112,7 @@ mod tests {
     impl Temp {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
-                "portkit-prune-{name}-{}-{}",
+                "yardmaster-prune-{name}-{}-{}",
                 std::process::id(),
                 now_ms()
             ));
@@ -1486,7 +1486,7 @@ mod tests {
             started_at_ms: None,
             entrypoint: None,
             transcript: None,
-            process: portkit_core::ProcessTarget::default(),
+            process: yardmaster_core::ProcessTarget::default(),
             detached: Vec::new(),
             footprint: crate::Footprint::default(),
         };

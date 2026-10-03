@@ -1,14 +1,14 @@
 # Architecture
 
 Status: week 6 complete (core, CLI, tray app, MCP server, release pipeline); pivot
-phase 0 done (`portkit-agents`, main window), phase 1 Now done (live sessions,
+phase 0 done (`yardmaster-agents`, main window), phase 1 Now done (live sessions,
 footprint, leftovers, end session, sweep), phase 2a Reclaim done (`prune_safely`,
 archive, restore, purge), phase 3 History done (first prompt, full-text search,
 Markdown export, resume with `cd`). This document grows as modules land.
 
 ## Principles
 
-1. **One core, thin clients.** `portkit-core` owns all facts and all side effects. The
+1. **One core, thin clients.** `yardmaster-core` owns all facts and all side effects. The
    CLI, MCP server, and Tauri app format and present; they do not compute.
 2. **Cheap polling.** Discovery reads OS socket tables directly (`listeners` crate) and
    refreshes only the PIDs that own sockets plus their ancestors (`sysinfo` with
@@ -23,7 +23,7 @@ Markdown export, resume with `cd`). This document grows as modules land.
 5. **Cross-platform first.** Everything must build and pass tests on macOS, Linux, and
    Windows in CI. OS-specific code sits behind `cfg` with a documented fallback.
 
-## Crate: `portkit-core`
+## Crate: `yardmaster-core`
 
 | Module | Responsibility | Status |
 |---|---|---|
@@ -37,7 +37,7 @@ Markdown export, resume with `cd`). This document grows as modules land.
 | `redact` | Secret masking (`KEY=…`, `--flag=…`, URL credentials, bearer tokens) and control-character stripping. | done |
 | `free_port` | First free TCP port in a range, checked against the snapshot and a real bind. | done |
 | `error` | `Error` / `Result`. | done |
-| `config` | One JSON file in the OS config dir (`~/Library/Application Support/portkit/config.json`, `$XDG_CONFIG_HOME/portkit/`, `%APPDATA%\portkit\`; override with `PORTKIT_CONFIG_DIR`). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles for new ports, orphans, and agents, show-hidden, theme, accent, panel opacity, text size and weight, window size, tray icon/count/pulse/attention, assistant, search engine; enums serialise lowercase, numeric fields are clamped by `AppSettings::clamped` on load and update). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `portkit config` prints it) and app. `data_dir()` is the app's own data folder (the Reclaim archive lives there): `~/Library/Application Support/portkit`, `$XDG_DATA_HOME/portkit` or `~/.local/share/portkit`, `%LOCALAPPDATA%\portkit`; override with `PORTKIT_DATA_DIR`. | done |
+| `config` | One JSON file in the OS config dir (`~/Library/Application Support/yardmaster/config.json`, `$XDG_CONFIG_HOME/yardmaster/`, `%APPDATA%\yardmaster\`; override with `YARDMASTER_CONFIG_DIR`; a `portkit/config.json` from before the rename is carried over on the first load when the new file is missing). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles for new ports, orphans, and agents, show-hidden, theme, accent, panel opacity, text size and weight, window size, tray icon/count/pulse/attention, assistant, search engine; enums serialise lowercase, numeric fields are clamped by `AppSettings::clamped` on load and update). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `yardmaster config` prints it) and app. `data_dir()` is the app's own data folder (the Reclaim archive lives there): `~/Library/Application Support/yardmaster`, `$XDG_DATA_HOME/yardmaster` or `~/.local/share/yardmaster`, `%LOCALAPPDATA%\yardmaster`; override with `YARDMASTER_DATA_DIR`. | done |
 
 ### Data flow
 
@@ -112,14 +112,14 @@ OS socket tables ──listeners──▶ raw Listener set
   Kill uses `taskkill /PID <pid> /T` then `/F`; "Access is denied" maps to
   `PermissionDenied`.
 
-## Crate: `portkit-agents` (`crates/agents`)
+## Crate: `yardmaster-agents` (`crates/agents`)
 
 Read-only adapters for the files AI coding agents keep on disk. Depends on
-`portkit-core` for the `Agent` enum (so sessions and port owners share one vocabulary);
+`yardmaster-core` for the `Agent` enum (so sessions and port owners share one vocabulary);
 no other dependencies beyond serde, serde_json (`raw_value` feature), and thiserror.
 No network, no credentials, no writes to vendor files. Two side effects, each behind one
 module: `stop` (ending sessions, sweeping leftovers) only calls
-`portkit_core::stop_process_safely`; `prune` (moving session data into the app's
+`yardmaster_core::stop_process_safely`; `prune` (moving session data into the app's
 archive, restoring it, deleting it for good) is the only code that moves or removes
 agent data.
 
@@ -136,7 +136,7 @@ agent data.
 | `prune` | Reclaim. `plan_prune(&Roots, &[Session], &Selection) -> PrunePlan` is the dry run: a `Selection` (ids and/or `older_than_ms`, optional agent and project folder; picks nothing without ids or an age, and an unknown age is never old) becomes `PruneItem`s and `Refused` entries. `PruneRefusal`: `live` (the session's id, or a file name containing it, is in a fresh `LiveScanner` scan; a live session with an unknown id protects its agent's sessions in the same folder, or all of them when the folder is unknown too), `recently_written` (newest mtime in the session's tree within `RECENT_WRITE_MS` = 10 min), `not_session_data` (a path outside the whitelist below, or resolving outside its vendor root), `link`, `gone`, `unsupported_agent`. Whitelist (`is_session_shape`): Claude `projects/<dir>/<id>.jsonl`, `projects/<dir>/<id>/`, `file-history/<id>`, `session-env/<id>`, `debug/<id>.txt`; Codex `sessions/…/rollout-*.jsonl`, `archived_sessions/rollout-*.jsonl`; no path component may be memory, `CLAUDE.md`, `AGENTS.md`, settings, credentials, `auth.json`, `config.toml`, `.claude.json`, skills, plugins, commands, hooks, or rules. `PrunePlan` has private fields and no `Deserialize`, so the only way to get one is the dry run. `prune_safely(&PrunePlan, &Archive) -> PruneReport` re-vets every item against a new live scan, writes the batch manifest, then moves each session all-or-nothing (rename, or copy + byte check + remove across devices; links and special files refused; rollback on failure), verifies the source is gone and the sizes match, and rewrites the manifest. `Archive` (`<data_dir>/archive/<batch>/manifest.json` + `claude-code/…`, `codex/…`; batch id = epoch ms): `batches()`, `bytes()`, `restore(id)` (never overwrites, re-checks shapes, removes the batch when empty), `purge(id)`, the only hard delete in the repo (batch-id names with a manifest only). |
 | `transcript` | What was said in one session, in order: `Entry::Message { speaker: user / assistant, text, at }` and `Entry::Tool { name, detail, at }` (detail = the command, file path, pattern, URL, or query; `apply_patch` → the files it touches). `read(&Session)` reads the main transcript only (subagents are not included). Left out: tool output, reasoning, meta / sidechain / compact-summary / transcript-only lines, Claude lines whose `origin` is not human, and injected context, recognised by shape (`<system-reminder>`, `<local-command-stdout>`, `<task-notification>`, Codex `<environment_context>`, `<user_instructions>`, `# AGENTS.md instructions…`). Slash-command wrappers become `/name args`; Codex's `# Context from my IDE setup:` keeps only the request. `claude_prompt` / `codex_prompt` give the adapters their `first_prompt` (a bare `/clear` is not a prompt). |
 | `search` | `search(&[Session], query, SearchOptions { limit, snippets }) -> SearchResult`: case-insensitive full-text search of prompts and replies (not tools or their output), up to 8 threads over the transcripts. Each raw line is first checked for the longest plain-ASCII run of the lowered query, ASCII-lowercased (with a slow path folding `İ` and the Kelvin sign), so only candidate lines are parsed. Hits keep the input order (newest first) with a match count (capped at 999) and snippets (60 chars before, 120 after, whitespace collapsed). `İ` folds to `i` so "şirket" finds "ŞİRKET". |
-| `export` | `session_markdown(&Session, ExportOptions { redact })`: a header (agent and version, folder, branch, started, last activity, models, id, resume command, subagent count) and then `## You · time` / `## <Agent>` sections, consecutive agent output under one heading, tool calls as `- Bash: \`cmd\``. With `redact` (the default everywhere) every string goes through `portkit_core::redact::redact_text` and the header says so. `resume_command`: `cd <folder> && claude --resume <id>` / `codex resume <id>` (Claude Code looks sessions up by folder; the path is single-quoted only when needed). |
+| `export` | `session_markdown(&Session, ExportOptions { redact })`: a header (agent and version, folder, branch, started, last activity, models, id, resume command, subagent count) and then `## You · time` / `## <Agent>` sections, consecutive agent output under one heading, tool calls as `- Bash: \`cmd\``. With `redact` (the default everywhere) every string goes through `yardmaster_core::redact::redact_text` and the header says so. `resume_command`: `cd <folder> && claude --resume <id>` / `codex resume <id>` (Claude Code looks sessions up by folder; the path is single-quoted only when needed). |
 | `jsonl` / `fsutil` | Byte-oriented line reader (invalid UTF-8 or a half-written last line is a skipped line, never an error); bounded, symlink-free tree sizes; mtimes, newest mtime in a tree. |
 
 Invariants:
@@ -155,24 +155,24 @@ Invariants:
 
 Measured 2026-10-02 on the maintainer's Mac, release build: 318 sessions, 653 MB of
 transcripts (Claude Code 219 MB, Codex 434 MB) scanned in 0.67 s wall time. Search,
-2026-10-03: 485 MB of main transcripts in 0.06–0.13 s; `portkit search` end to end
+2026-10-03: 485 MB of main transcripts in 0.06–0.13 s; `yardmaster search` end to end
 (scan included) 0.46 s.
 
-## Crate: `portkit-cli`
+## Crate: `yardmaster-cli`
 
 ```
-portkit [--json] list [--all] [--udp]
-portkit [--json] whois <port>
-portkit [--json] kill <port> [--grace N] [--force] [--no-tree] [--allow-protected]
-portkit [--json] free-port [--from N] [--to N]
-portkit [--json] sessions [--agent claude|codex] [--limit N]
-portkit [--json] now
-portkit [--json] sweep [--yes] [--force] [--grace N]
-portkit [--json] end <pid | session-id prefix> [--force] [--grace N]
-portkit [--json] prune [--older-than 30d] [--session <id prefix>]… [--agent claude|codex] [--project DIR] [--yes]
-portkit [--json] archive [list | restore <batch> | empty [<batch>…] [--older-than AGE] [--yes]]
-portkit [--json] search <text>… [--agent claude|codex] [--limit N]
-portkit [--json] export <session-id prefix> [-o FILE] [--no-redact]
+yardmaster [--json] list [--all] [--udp]
+yardmaster [--json] whois <port>
+yardmaster [--json] kill <port> [--grace N] [--force] [--no-tree] [--allow-protected]
+yardmaster [--json] free-port [--from N] [--to N]
+yardmaster [--json] sessions [--agent claude|codex] [--limit N]
+yardmaster [--json] now
+yardmaster [--json] sweep [--yes] [--force] [--grace N]
+yardmaster [--json] end <pid | session-id prefix> [--force] [--grace N]
+yardmaster [--json] prune [--older-than 30d] [--session <id prefix>]… [--agent claude|codex] [--project DIR] [--yes]
+yardmaster [--json] archive [list | restore <batch> | empty [<batch>…] [--older-than AGE] [--yes]]
+yardmaster [--json] search <text>… [--agent claude|codex] [--limit N]
+yardmaster [--json] export <session-id prefix> [-o FILE] [--no-redact]
 ```
 
 `search` prints matching sessions newest first (agent · project · title · age · match
@@ -184,7 +184,7 @@ unless `--no-redact`.
 
 `prune` is a dry run (what would move, size, what stays and why) unless `--yes`, which
 runs `prune_safely` on that plan and prints the batch id with the undo
-(`portkit archive restore <batch>`) and free-space commands. At least one of `--older-than` and `--session` is required. Ages take `m`, `h`, `d`,
+(`yardmaster archive restore <batch>`) and free-space commands. At least one of `--older-than` and `--session` is required. Ages take `m`, `h`, `d`,
 `w` (a bare number is days); session prefixes need four characters and must be
 unambiguous. `archive empty` is likewise a dry run until `--yes`. Both exit 1 when
 something failed.
@@ -217,10 +217,10 @@ sockets belong to processes the current user cannot inspect (counted from
 `/proc/net/tcp*` LISTEN rows minus attributed entries), because the `listeners` crate
 silently drops those.
 
-## Crate: `portkit-mcp` (`crates/mcp`)
+## Crate: `yardmaster-mcp` (`crates/mcp`)
 
 stdio MCP server on the official Rust SDK (`rmcp`, Apache-2.0). One `Discovery` behind a
-mutex, every call runs the sync core in `spawn_blocking`. Binary `portkit-mcp`; stdout is
+mutex, every call runs the sync core in `spawn_blocking`. Binary `yardmaster-mcp`; stdout is
 the protocol, stderr is logs.
 
 | Tool | Does | Annotations |
@@ -233,7 +233,7 @@ the protocol, stderr is logs.
 | `my_footprint {}` | the calling session (the live session whose tree contains the server): processes, memory, ports, detached trees, and leftovers of ended sessions under its folder, with a hint | read-only, idempotent |
 
 The MCP server never ends sessions or sweeps leftovers; `my_footprint` tells the agent to
-ask the user (`portkit sweep`, the app).
+ask the user (`yardmaster sweep`, the app).
 
 `PortSummary` (`summary.rs`) is a flat, token-cheap projection of `PortEntry` with the
 user label applied; agents never see raw bind addresses or manifest deps.
@@ -258,14 +258,14 @@ server exits when stdin closes.
 Client setup:
 
 ```bash
-claude mcp add portkit -- portkit-mcp          # Claude Code
+claude mcp add yardmaster -- yardmaster-mcp          # Claude Code
 ```
 
 ```json
-{ "mcpServers": { "portkit": { "command": "portkit-mcp" } } }
+{ "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
 ```
 
-## Crate: `portkit-app` (`app/`)
+## Crate: `yardmaster-app` (`app/`)
 
 Tauri 2 tray app. Rust in `app/src-tauri`, React + TypeScript + Vite + Tailwind in
 `app/src`. The crate is a workspace member, so `cargo clippy`/`cargo test` cover it; it
@@ -285,12 +285,12 @@ the workspace (CI does this).
 | `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. Each opener carries its icon from `app_icon` when available. |
 | `dashboard` | The main window (label `dashboard`): created on demand with `WebviewWindowBuilder` (1040×700, min 760×480, decorated, resizable), destroyed on close. While it exists macOS switches to `ActivationPolicy::Regular` (Dock icon, ⌘-Tab) and back to `Accessory` on `Destroyed`. Opening hides the popover and tells the poller someone is watching. A tab requested before the WebView listens is parked in `PendingTab` and fetched once with `take_dashboard_tab`; an open window gets `dashboard://tab`. Only known tabs (`now`, `reclaim`, `history`, `settings`) pass. |
 | `agents_view` | `AgentsPayload` for live sessions: `AgentRow { key: pid:session, display, live }` with title (session title, else project, else agent), status label, `for 4 minutes`, host (`in a terminal`, `in Claude Desktop`, …), `5 processes · 520 MB · 7% CPU` (CPU from 1 %), ports; summary `2 agents · 1 waiting`. `signature` rounds memory to 16 MB and CPU to tens of percent. `notifications`: "<agent> finished" on working → idle and "<agent> needs you" on → waiting, only between two scans, only while the popover is hidden, gated by `notify_agents`, never for `claude-desktop` sessions (the desktop app notifies itself), at most 3 per scan. |
-| `sessions` | `SessionsPayload` for History and Reclaim, built from one `portkit_agents::scan_all()`: `SessionRow { key, display, session }` with every label computed here (title or `Untitled`, project, `~`-shortened folder, age at scan time, size, tokens, models, tags, `title` falling back to the first prompt with `from_prompt`, `prompt`, resume command from `portkit_agents::resume_command`), and `Storage` grouped by agent and by folder (largest first, tail beyond 12 folded into "N other projects", percent of total). Read-only. |
+| `sessions` | `SessionsPayload` for History and Reclaim, built from one `yardmaster_agents::scan_all()`: `SessionRow { key, display, session }` with every label computed here (title or `Untitled`, project, `~`-shortened folder, age at scan time, size, tokens, models, tags, `title` falling back to the first prompt with `from_prompt`, `prompt`, resume command from `yardmaster_agents::resume_command`), and `Storage` grouped by agent and by folder (largest first, tail beyond 12 folded into "N other projects", percent of total). Read-only. |
 | `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS. Window events go to `dashboard::on_window_event` first; the popover keeps hide-on-blur unless pinned and close → hide. |
 
 Each poll tick also runs one `LiveScanner` scan with the fresh port snapshot, stores the
 `AgentsPayload` in `Shared`, emits `agents://snapshot` when the signature changes (or on a
-full snapshot), and refreshes the tray: tooltip `PortKit — 5 ports listening · 2 agents ·
+full snapshot), and refreshes the tray: tooltip `Yardmaster — 5 ports listening · 2 agents ·
 1 waiting`, attention badge also while a session waits (`tray_attention`). Command
 `get_agents`. The Now view (popover and window) shows an Agents section above the port
 list (`components/AgentsSection.tsx`), filtered by the same query, then "Left behind"
@@ -298,7 +298,7 @@ list (`components/AgentsSection.tsx`), filtered by the same query, then "Left be
 shows while something is sweepable. `leftover_notifications` sends one notice when an
 ended session leaves new sweepable trees ("Claude Code left 2 processes running").
 Commands `end_agent_session {key, force}` and `stop_leftovers {keys | null, force}` run
-`portkit_agents::stop` in `spawn_blocking` and return a `StopSummary` (`result`,
+`yardmaster_agents::stop` in `spawn_blocking` and return a `StopSummary` (`result`,
 `message`, `can_force`) labelled in `agents_view`.
 
 Reclaim (`reclaim` module, commands in `commands`): `preview_prune {request}` runs

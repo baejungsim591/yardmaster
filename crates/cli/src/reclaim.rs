@@ -1,13 +1,13 @@
-//! `portkit prune` and `portkit archive`: the CLI side of Reclaim. Every move and delete
-//! happens in `portkit_agents::prune`; this module picks, prints, and asks for `--yes`.
+//! `yardmaster prune` and `yardmaster archive`: the CLI side of Reclaim. Every move and delete
+//! happens in `yardmaster_agents::prune`; this module picks, prints, and asks for `--yes`.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
 use clap::Subcommand;
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
-use portkit_agents::prune::{Archive, PruneItem};
-use portkit_agents::{plan_prune, prune_safely, PrunePlan, PruneReport, Roots, Selection};
+use yardmaster_agents::prune::{Archive, PruneItem};
+use yardmaster_agents::{plan_prune, prune_safely, PrunePlan, PruneReport, Roots, Selection};
 
 use super::{human_bytes, human_uptime, plural, truncate, AgentFilter};
 
@@ -20,7 +20,7 @@ pub(crate) enum ArchiveAction {
     List,
     /// Move a batch's sessions back where they came from (never overwrites)
     Restore {
-        /// Batch id, as shown by `portkit archive`
+        /// Batch id, as shown by `yardmaster archive`
         batch: String,
     },
     /// Delete archived batches for good to free the space
@@ -66,9 +66,9 @@ pub(crate) fn prune(
     yes: bool,
 ) -> anyhow::Result<()> {
     if older_than.is_none() && sessions.is_empty() {
-        bail!("say what to prune: --older-than 30d, or --session <id> (see `portkit sessions`)");
+        bail!("say what to prune: --older-than 30d, or --session <id> (see `yardmaster sessions`)");
     }
-    let scan = portkit_agents::scan_all();
+    let scan = yardmaster_agents::scan_all();
     let ids = resolve_ids(&scan.sessions, sessions)?;
     let project = project
         .map(|p| std::path::absolute(&p).with_context(|| format!("bad path {}", p.display())))
@@ -89,7 +89,7 @@ pub(crate) fn prune(
             print_plan(&plan, archive.root());
             if !plan.is_empty() {
                 println!(
-                    "Re-run with --yes to move them. Nothing is deleted: `portkit archive restore <batch>` puts them back."
+                    "Re-run with --yes to move them. Nothing is deleted: `yardmaster archive restore <batch>` puts them back."
                 );
             }
         }
@@ -113,7 +113,7 @@ pub(crate) fn prune(
 
 /// Full session ids for the given prefixes (at least 4 characters, unambiguous).
 pub(crate) fn resolve_ids(
-    sessions: &[portkit_agents::Session],
+    sessions: &[yardmaster_agents::Session],
     wanted: &[String],
 ) -> anyhow::Result<Vec<String>> {
     let mut ids = Vec::new();
@@ -128,7 +128,7 @@ pub(crate) fn resolve_ids(
             .collect();
         match matches.as_slice() {
             [one] => ids.push((*one).to_owned()),
-            [] => bail!("no stored session matches '{w}' (see `portkit sessions`)"),
+            [] => bail!("no stored session matches '{w}' (see `yardmaster sessions`)"),
             _ => bail!(
                 "'{w}' matches {} sessions; give more of the id",
                 matches.len()
@@ -186,7 +186,7 @@ fn item_row(item: &PruneItem) -> Vec<Cell> {
     ]
 }
 
-fn print_refused(refused: &[portkit_agents::prune::Refused]) {
+fn print_refused(refused: &[yardmaster_agents::prune::Refused]) {
     if refused.is_empty() {
         return;
     }
@@ -211,7 +211,7 @@ fn print_report(report: &PruneReport, plan: &PrunePlan) {
                 human_bytes(report.bytes)
             );
             println!(
-                "Undo: portkit archive restore {batch}   Free the space: portkit archive empty {batch} --yes"
+                "Undo: yardmaster archive restore {batch}   Free the space: yardmaster archive empty {batch} --yes"
             );
         }
         None if plan.is_empty() => println!("Nothing to move."),
@@ -297,13 +297,13 @@ fn empty(
     let (batches, _) = archive.batches();
     for w in wanted {
         if !batches.iter().any(|b| &b.id == w) {
-            bail!("no archived batch '{w}' (see `portkit archive`)");
+            bail!("no archived batch '{w}' (see `yardmaster archive`)");
         }
     }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let chosen: Vec<&portkit_agents::Batch> = batches
+    let chosen: Vec<&yardmaster_agents::Batch> = batches
         .iter()
         .filter(|b| wanted.is_empty() || wanted.contains(&b.id))
         .filter(|b| older_than.is_none_or(|age| now_ms.saturating_sub(b.created_at_ms) > age))

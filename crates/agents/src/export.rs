@@ -3,13 +3,13 @@
 //! [`transcript`](crate::transcript) for what is left out).
 //!
 //! Transcripts contain secrets. With [`ExportOptions::redact`] (the default in every
-//! client) all text goes through `portkit_core::redact::redact_text`, a best-effort
+//! client) all text goes through `yardmaster_core::redact::redact_text`, a best-effort
 //! filter; the export says so in its header.
 
 use std::fmt::Write as _;
 
-use portkit_core::redact::redact_text;
-use portkit_core::Agent;
+use yardmaster_core::redact::redact_text;
+use yardmaster_core::Agent;
 
 use crate::model::Session;
 use crate::transcript::{self, one_line, Entry, Speaker};
@@ -91,7 +91,7 @@ pub fn markdown(session: &Session, entries: &[Entry], options: ExportOptions) ->
     }
     let _ = writeln!(
         out,
-        "\n_Exported by portkit. {}Tool output, reasoning, and injected context are not included._",
+        "\n_Exported by yardmaster. {}Tool output, reasoning, and injected context are not included._",
         if options.redact {
             "Secrets in common formats are masked as `***`; check before sharing. "
         } else {

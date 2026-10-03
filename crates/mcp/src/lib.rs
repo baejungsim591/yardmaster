@@ -1,8 +1,8 @@
-//! stdio MCP server for `portkit`.
+//! stdio MCP server for `yardmaster`.
 //!
-//! Thin wrapper over `portkit-core` and `portkit-agents`: every tool is a snapshot plus
+//! Thin wrapper over `yardmaster-core` and `yardmaster-agents`: every tool is a snapshot plus
 //! formatting, and the only side effect (`kill_port`) goes through
-//! [`portkit_core::kill_safely`] after the stricter agent policy in [`policy`]. Graceful
+//! [`yardmaster_core::kill_safely`] after the stricter agent policy in [`policy`]. Graceful
 //! by default; `force` is explicit. `my_footprint` is read-only: an agent can see what
 //! it holds and what earlier sessions left in its project, but the MCP server never
 //! ends sessions or sweeps leftovers (the user does that from the CLI or the app).
@@ -13,15 +13,15 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use portkit_core::{
-    free_port, kill_safely, AgentOwner, Config, Discovery, KillOptions, KillOutcome, PortEntry,
-    PortProbe, Snapshot,
-};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use yardmaster_core::{
+    free_port, kill_safely, AgentOwner, Config, Discovery, KillOptions, KillOutcome, PortEntry,
+    PortProbe, Snapshot,
+};
 
 pub mod policy;
 pub mod summary;
@@ -37,7 +37,7 @@ const MAX_WAIT_MS: u64 = 300_000;
 const WAIT_POLL: Duration = Duration::from_millis(250);
 
 /// Instructions sent to the client at initialize time.
-const INSTRUCTIONS: &str = "portkit shows what is listening on this machine's local ports \
+const INSTRUCTIONS: &str = "yardmaster shows what is listening on this machine's local ports \
 and who started it (project, framework, git branch, AI agent session). Use list_ports before \
 choosing a port, whois to learn who owns a busy port, get_free_port to pick one, and \
 wait_for_port after starting a dev server, and my_footprint before finishing a task to see \
@@ -48,21 +48,21 @@ different, still-running agent session started; in those cases ask the user inst
 
 /// The MCP server. Cheap to clone; the discovery engine is shared.
 #[derive(Clone)]
-pub struct PortKitServer {
+pub struct YardmasterServer {
     discovery: Arc<Mutex<Discovery>>,
     /// Agent session that launched this server, if any (usually the calling agent).
     self_owner: Option<AgentOwner>,
 }
 
-impl std::fmt::Debug for PortKitServer {
+impl std::fmt::Debug for YardmasterServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PortKitServer")
+        f.debug_struct("YardmasterServer")
             .field("self_owner", &self.self_owner)
             .finish_non_exhaustive()
     }
 }
 
-impl Default for PortKitServer {
+impl Default for YardmasterServer {
     fn default() -> Self {
         Self::new()
     }
@@ -252,7 +252,7 @@ pub struct WaitOutput {
 type ToolResult<T> = Result<Json<T>, ErrorData>;
 
 #[tool_router]
-impl PortKitServer {
+impl YardmasterServer {
     /// Create a server and work out which agent session launched it.
     #[must_use]
     pub fn new() -> Self {
@@ -294,7 +294,7 @@ impl PortKitServer {
         let ports = snapshot
             .entries
             .iter()
-            .filter(|e| args.include_udp || e.protocol == portkit_core::Protocol::Tcp)
+            .filter(|e| args.include_udp || e.protocol == yardmaster_core::Protocol::Tcp)
             .filter(|e| args.include_hidden || !e.classification.hidden_by_default)
             .filter(|e| !args.only_orphans || e.orphan.is_some())
             .map(|e| PortSummary::from_entry(e, &config))
@@ -414,7 +414,7 @@ impl PortKitServer {
         let snapshot = self.snapshot().await?;
         let protected = Self::load_config().protected;
         let scan = tokio::task::spawn_blocking(move || {
-            let mut scanner = portkit_agents::LiveScanner::new();
+            let mut scanner = yardmaster_agents::LiveScanner::new();
             scanner.set_protected(protected);
             scanner.scan(Some(&snapshot))
         })
@@ -458,10 +458,10 @@ impl PortKitServer {
 // The macro generates `async fn` trait methods without awaits; that is rmcp's shape.
 #[allow(clippy::unused_async_trait_impl)]
 #[tool_handler]
-impl ServerHandler for PortKitServer {
+impl ServerHandler for YardmasterServer {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("portkit", env!("CARGO_PKG_VERSION")));
+            .with_server_info(Implementation::new("yardmaster", env!("CARGO_PKG_VERSION")));
         info.instructions = Some(INSTRUCTIONS.into());
         info
     }
@@ -472,7 +472,7 @@ fn mb(bytes: u64) -> u64 {
 }
 
 /// The session whose tree contains `me`, plus leftovers under its working directory.
-fn footprint_output(scan: &portkit_agents::LiveScan, me: u32) -> FootprintOutput {
+fn footprint_output(scan: &yardmaster_agents::LiveScan, me: u32) -> FootprintOutput {
     let Some(session) = scan
         .sessions
         .iter()
@@ -505,8 +505,8 @@ fn footprint_output(scan: &portkit_agents::LiveScan, me: u32) -> FootprintOutput
             ports: l.footprint.ports.clone(),
             memory_mb: mb(l.footprint.memory_bytes),
             reason: match l.reason {
-                portkit_agents::LeftoverReason::SessionEnded => "session_ended".into(),
-                portkit_agents::LeftoverReason::SessionUnknown => "session_unknown".into(),
+                yardmaster_agents::LeftoverReason::SessionEnded => "session_ended".into(),
+                yardmaster_agents::LeftoverReason::SessionUnknown => "session_unknown".into(),
             },
         })
         .collect();
@@ -527,7 +527,7 @@ fn footprint_output(scan: &portkit_agents::LiveScan, me: u32) -> FootprintOutput
     if !left.is_empty() {
         hint.push_str(
             " Earlier sessions left processes in this project; tell the user, who can run \
-             `portkit sweep` or use the app.",
+             `yardmaster sweep` or use the app.",
         );
     }
     FootprintOutput {
@@ -580,7 +580,7 @@ fn refused(target: &PortEntry, refusal: &Refusal) -> KillOutput {
     }
 }
 
-fn kill_output(report: &portkit_core::KillReport) -> KillOutput {
+fn kill_output(report: &yardmaster_core::KillReport) -> KillOutput {
     let (outcome, detail) = match &report.outcome {
         KillOutcome::AlreadyGone => ("already_gone", None),
         KillOutcome::Terminated => ("terminated", None),
@@ -615,7 +615,9 @@ fn elapsed_ms(since: Instant) -> u64 {
 ///
 /// Returns the transport or initialization error.
 pub async fn serve_stdio() -> anyhow::Result<()> {
-    let service = PortKitServer::new().serve(rmcp::transport::stdio()).await?;
+    let service = YardmasterServer::new()
+        .serve(rmcp::transport::stdio())
+        .await?;
     service.waiting().await?;
     Ok(())
 }
@@ -624,8 +626,10 @@ pub async fn serve_stdio() -> anyhow::Result<()> {
 mod tests {
     use std::path::PathBuf;
 
-    use portkit_agents::{Footprint, Leftover, LeftoverReason, LiveScan, LiveSession, LiveStatus};
-    use portkit_core::{Agent, ProcessTarget};
+    use yardmaster_agents::{
+        Footprint, Leftover, LeftoverReason, LiveScan, LiveSession, LiveStatus,
+    };
+    use yardmaster_core::{Agent, ProcessTarget};
 
     use super::*;
 
@@ -689,7 +693,7 @@ mod tests {
         assert_eq!(out.detached[0].name, "vite");
         assert_eq!(out.left_in_this_project.len(), 1);
         assert_eq!(out.left_in_this_project[0].pid, 400);
-        assert!(out.hint.contains("5173") && out.hint.contains("portkit sweep"));
+        assert!(out.hint.contains("5173") && out.hint.contains("yardmaster sweep"));
 
         let none = footprint_output(&scan, 999);
         assert!(!none.found);

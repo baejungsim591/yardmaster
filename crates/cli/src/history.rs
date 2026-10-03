@@ -1,4 +1,4 @@
-//! `portkit search` and `portkit export`: find a past conversation and take it with you.
+//! `yardmaster search` and `yardmaster export`: find a past conversation and take it with you.
 
 use std::fs::OpenOptions;
 use std::io::{IsTerminal, Write};
@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{bail, Context};
-use portkit_agents::export::ExportOptions;
-use portkit_agents::transcript::{self, Entry};
-use portkit_agents::{search as search_sessions, SearchOptions, Session, Snippet, Speaker};
-use portkit_core::redact::{redact_text, strip_control};
+use yardmaster_agents::export::ExportOptions;
+use yardmaster_agents::transcript::{self, Entry};
+use yardmaster_agents::{search as search_sessions, SearchOptions, Session, Snippet, Speaker};
+use yardmaster_core::redact::{redact_text, strip_control};
 
 use super::{human_bytes, human_uptime, plural, reclaim::resolve_ids, truncate, AgentFilter};
 
@@ -34,7 +34,7 @@ pub(crate) fn search(
     if query.trim().chars().count() < 2 {
         bail!("give at least 2 characters to search for");
     }
-    let mut scan = portkit_agents::scan_all();
+    let mut scan = yardmaster_agents::scan_all();
     if let Some(filter) = agent {
         scan.sessions.retain(|s| filter.matches(&s.agent));
     }
@@ -108,7 +108,7 @@ pub(crate) fn search(
             }
         }
         println!();
-        println!("Open one with `portkit export <id>`.");
+        println!("Open one with `yardmaster export <id>`.");
     }
     if result.unreadable > 0 {
         eprintln!(
@@ -119,7 +119,7 @@ pub(crate) fn search(
     Ok(())
 }
 
-/// `Claude Code · portkit · Health endpoint · 3 days ago · 4 matches · 1a2b3c4d`
+/// `Claude Code · yardmaster · Health endpoint · 3 days ago · 4 matches · 1a2b3c4d`
 fn heading(s: &Session, matches: u32) -> String {
     let mut parts = vec![s.agent.label()];
     if let Some(project) = s.cwd.as_deref().and_then(std::path::Path::file_name) {
@@ -164,7 +164,7 @@ pub(crate) fn export(
     output: Option<PathBuf>,
     no_redact: bool,
 ) -> anyhow::Result<()> {
-    let scan = portkit_agents::scan_all();
+    let scan = yardmaster_agents::scan_all();
     let ids = resolve_ids(&scan.sessions, &[session.to_owned()])?;
     let Some(session) = scan.sessions.iter().find(|s| Some(&s.id) == ids.first()) else {
         bail!("no stored session matches '{session}'");
@@ -190,7 +190,7 @@ pub(crate) fn export(
         out.push('\n');
         out
     } else {
-        portkit_agents::session_markdown(session, options)?
+        yardmaster_agents::session_markdown(session, options)?
     };
 
     match output {

@@ -21,12 +21,12 @@ fn rpc(id: u64, method: &str, params: &Value) -> String {
 /// Spawn the server, send every message, close stdin, and collect the JSON responses.
 /// The server must exit on its own once stdin reaches EOF.
 fn run_session(messages: &[String]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_portkit-mcp"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yardmaster-mcp"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .expect("spawn portkit-mcp");
+        .expect("spawn yardmaster-mcp");
     let mut stdin = child.stdin.take().expect("stdin");
     let stdout = child.stdout.take().expect("stdout");
 
@@ -79,7 +79,7 @@ fn handshake_list_tools_and_call() {
             &json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": { "name": "portkit-test", "version": "0" }
+                "clientInfo": { "name": "yardmaster-test", "version": "0" }
             }),
         ),
         json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string(),
@@ -104,7 +104,7 @@ fn handshake_list_tools_and_call() {
     let by_id = |id: u64| by_id(&responses, id);
 
     let init = by_id(1);
-    assert_eq!(init["result"]["serverInfo"]["name"], "portkit");
+    assert_eq!(init["result"]["serverInfo"]["name"], "yardmaster");
     assert!(init["result"]["instructions"]
         .as_str()
         .is_some_and(|s| s.contains("kill_port")));

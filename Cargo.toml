@@ -6,12 +6,12 @@ members = ["crates/core", "crates/agents", "crates/cli", "crates/mcp", "app/src-
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/baristanriverdi/portkit"
+repository = "https://github.com/baristanriverdi/yardmaster"
 rust-version = "1.85"
 
 [workspace.dependencies]
-portkit-core = { path = "crates/core" }
-portkit-agents = { path = "crates/agents" }
+yardmaster-core = { path = "crates/core" }
+yardmaster-agents = { path = "crates/agents" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

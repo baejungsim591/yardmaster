@@ -4,13 +4,13 @@
 //! Nothing here talks to the network. Opening one of these URLs happens only when the
 //! user clicks "Ask" or "Search", through the OS default browser, and the settings pick
 //! which assistant and search engine to use. The prompt is built from the same
-//! redacted snapshot the list shows, so secrets stripped by `portkit-core` never end up
+//! redacted snapshot the list shows, so secrets stripped by `yardmaster-core` never end up
 //! in a query string.
 
 use std::fmt::Write as _;
 
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
-use portkit_core::{Assistant, BindScope, SearchEngine};
+use yardmaster_core::{Assistant, BindScope, SearchEngine};
 
 use crate::view::{human_age, PortRow};
 
@@ -151,7 +151,7 @@ fn encode(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::view;
-    use portkit_core::{Category, Classification, Config, PortEntry, Protocol};
+    use yardmaster_core::{Category, Classification, Config, PortEntry, Protocol};
 
     fn entry() -> PortEntry {
         PortEntry {

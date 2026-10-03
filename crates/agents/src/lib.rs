@@ -6,7 +6,7 @@
 //! are, which project and branch they belong to, and what they consumed. Adapters never
 //! write, never touch credentials, and never make network calls. The crate has two
 //! side effects: [`stop`], which ends sessions and sweeps [`leftovers`] through
-//! `portkit_core::stop_process_safely`, and [`prune`], the one path that moves session
+//! `yardmaster_core::stop_process_safely`, and [`prune`], the one path that moves session
 //! data out of vendor directories (dry run first, into an app-owned archive). Transcript formats are
 //! internal to each vendor and change without notice, so parsers are tolerant: unknown
 //! line types and fields are ignored, unparsable lines are counted, never fatal.
@@ -14,7 +14,7 @@
 //! # Example
 //!
 //! ```no_run
-//! let scan = portkit_agents::scan_all();
+//! let scan = yardmaster_agents::scan_all();
 //! for session in &scan.sessions {
 //!     println!("{} {} {} bytes", session.agent.label(), session.id, session.bytes);
 //! }
@@ -50,7 +50,7 @@ pub use search::{search, SearchHit, SearchOptions, SearchResult, Snippet};
 pub use stop::{end_session, stop_leftover, sweep, EndRefused};
 pub use transcript::{Entry, Speaker};
 
-use portkit_core::Agent;
+use yardmaster_core::Agent;
 
 /// A vendor whose on-disk data this crate can read.
 pub trait Vendor {

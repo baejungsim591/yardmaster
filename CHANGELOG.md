@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Renamed to Yardmaster.** Crates `yardmaster-core`, `-agents`, `-cli`, `-mcp`,
+  `-app`; binaries `yardmaster` and `yardmaster-mcp`; app bundle id
+  `dev.yardmaster.app`; environment variables `YARDMASTER_CONFIG_DIR`,
+  `YARDMASTER_DATA_DIR`, `YARDMASTER_OWNER`, `YARDMASTER_SESSION`. The config folder
+  is now `…/yardmaster/`; an existing `…/portkit/config.json` is carried over on first
+  load.
+
 ## [0.1.0] - 2026-09-26
 
 First public pre-release. `portkit` is a placeholder name.

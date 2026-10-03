@@ -1,4 +1,4 @@
-//! `portkit` command line interface.
+//! `yardmaster` command line interface.
 
 mod history;
 mod reclaim;
@@ -10,14 +10,14 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use clap::{Parser, Subcommand, ValueEnum};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
-use portkit_core::{
+use yardmaster_core::{
     free_port, kill_safely, BindScope, Confidence, Config, KillOptions, KillOutcome, OrphanReason,
     PortEntry, Protocol, Snapshot,
 };
 
 #[derive(Parser)]
 #[command(
-    name = "portkit",
+    name = "yardmaster",
     version,
     about = "See what is listening on your local ports"
 )]
@@ -106,7 +106,7 @@ enum Command {
     /// End a running agent session and every process it started (graceful; add
     /// --force to escalate)
     End {
-        /// The agent's PID or the start of its session id (as shown by `portkit now`)
+        /// The agent's PID or the start of its session id (as shown by `yardmaster now`)
         session: String,
         /// Escalate to SIGKILL / taskkill /F when a process ignores the graceful stop
         #[arg(long)]
@@ -124,7 +124,7 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Move stored agent sessions into portkit's archive (dry run unless --yes).
+    /// Move stored agent sessions into yardmaster's archive (dry run unless --yes).
     /// Running and recently written sessions are never touched
     Prune {
         /// Sessions whose newest file is older than this (e.g. 30d, 2w, 12h)
@@ -163,7 +163,7 @@ enum Command {
     },
     /// Print one stored session as Markdown (secrets masked unless --no-redact)
     Export {
-        /// The session id or its first characters (as shown by `portkit sessions`)
+        /// The session id or its first characters (as shown by `yardmaster sessions`)
         session: String,
         /// Write to this file instead of stdout; an existing file is never overwritten
         #[arg(short, long)]
@@ -181,18 +181,18 @@ enum AgentFilter {
 }
 
 impl AgentFilter {
-    fn agent(self) -> portkit_core::Agent {
+    fn agent(self) -> yardmaster_core::Agent {
         match self {
-            Self::Claude => portkit_core::Agent::ClaudeCode,
-            Self::Codex => portkit_core::Agent::Codex,
+            Self::Claude => yardmaster_core::Agent::ClaudeCode,
+            Self::Codex => yardmaster_core::Agent::Codex,
         }
     }
 
-    fn matches(self, agent: &portkit_core::Agent) -> bool {
+    fn matches(self, agent: &yardmaster_core::Agent) -> bool {
         matches!(
             (self, agent),
-            (Self::Claude, portkit_core::Agent::ClaudeCode)
-                | (Self::Codex, portkit_core::Agent::Codex)
+            (Self::Claude, yardmaster_core::Agent::ClaudeCode)
+                | (Self::Codex, yardmaster_core::Agent::Codex)
         )
     }
 }
@@ -268,7 +268,7 @@ fn main() -> anyhow::Result<()> {
         Command::Config => {
             let config = Config::load()?;
             if !json {
-                match portkit_core::config::config_path() {
+                match yardmaster_core::config::config_path() {
                     Some(path) => println!("# {}", path.display()),
                     None => println!("# no config directory known"),
                 }
@@ -281,9 +281,9 @@ fn main() -> anyhow::Result<()> {
 
 /// One live scan with ports joined in. `cpu` primes a first scan so CPU percentages
 /// mean something (they are deltas between two refreshes).
-fn live_scan(cpu: bool) -> anyhow::Result<portkit_agents::LiveScan> {
+fn live_scan(cpu: bool) -> anyhow::Result<yardmaster_agents::LiveScan> {
     let snapshot = take_snapshot()?;
-    let mut scanner = portkit_agents::LiveScanner::new();
+    let mut scanner = yardmaster_agents::LiveScanner::new();
     scanner.set_protected(Config::load()?.protected);
     if cpu {
         let _ = scanner.scan(None);
@@ -308,13 +308,13 @@ fn now(json: bool) -> anyhow::Result<()> {
         print_leftovers(&live.leftovers);
         let sweepable = live.leftovers.iter().filter(|l| l.sweepable()).count();
         if sweepable > 0 {
-            println!("`portkit sweep --yes` stops the {sweepable} marked \"ended\".");
+            println!("`yardmaster sweep --yes` stops the {sweepable} marked \"ended\".");
         }
     }
     Ok(())
 }
 
-fn print_sessions(live: &portkit_agents::LiveScan) {
+fn print_sessions(live: &yardmaster_agents::LiveScan) {
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL_CONDENSED)
@@ -369,7 +369,7 @@ fn print_sessions(live: &portkit_agents::LiveScan) {
     }
 }
 
-fn print_leftovers(leftovers: &[portkit_agents::Leftover]) {
+fn print_leftovers(leftovers: &[yardmaster_agents::Leftover]) {
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL_CONDENSED)
@@ -409,7 +409,7 @@ fn print_leftovers(leftovers: &[portkit_agents::Leftover]) {
     println!("{table}");
 }
 
-fn leftover_state(l: &portkit_agents::Leftover) -> String {
+fn leftover_state(l: &yardmaster_agents::Leftover) -> String {
     if let Some(matched) = &l.protected {
         return format!("kept (protected: {matched})");
     }
@@ -417,8 +417,8 @@ fn leftover_state(l: &portkit_agents::Leftover) -> String {
         return "kept (another user)".into();
     }
     match l.reason {
-        portkit_agents::LeftoverReason::SessionEnded => "ended".into(),
-        portkit_agents::LeftoverReason::SessionUnknown => {
+        yardmaster_agents::LeftoverReason::SessionEnded => "ended".into(),
+        yardmaster_agents::LeftoverReason::SessionUnknown => {
             "unsure (same agent still running)".into()
         }
     }
@@ -436,7 +436,7 @@ fn stop_options(force: bool, grace: u64) -> anyhow::Result<KillOptions> {
 
 fn sweep(json: bool, yes: bool, force: bool, grace: u64) -> anyhow::Result<()> {
     let live = live_scan(false)?;
-    let targets: Vec<&portkit_agents::Leftover> =
+    let targets: Vec<&yardmaster_agents::Leftover> =
         live.leftovers.iter().filter(|l| l.sweepable()).collect();
     if !yes {
         if json {
@@ -452,14 +452,14 @@ fn sweep(json: bool, yes: bool, force: bool, grace: u64) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let reports = portkit_agents::sweep(targets, &stop_options(force, grace)?);
+    let reports = yardmaster_agents::sweep(targets, &stop_options(force, grace)?);
     report_stops(json, &reports, "Nothing to sweep.")
 }
 
 fn end(json: bool, wanted: &str, force: bool, grace: u64) -> anyhow::Result<()> {
     let live = live_scan(false)?;
     let pid: Option<u32> = wanted.parse().ok();
-    let matches: Vec<&portkit_agents::LiveSession> = live
+    let matches: Vec<&yardmaster_agents::LiveSession> = live
         .sessions
         .iter()
         .filter(|s| {
@@ -472,16 +472,16 @@ fn end(json: bool, wanted: &str, force: bool, grace: u64) -> anyhow::Result<()> 
         .collect();
     let session = match matches.as_slice() {
         [one] => *one,
-        [] => bail!("no running agent session matches '{wanted}' (see `portkit now`)"),
+        [] => bail!("no running agent session matches '{wanted}' (see `yardmaster now`)"),
         _ => bail!("'{wanted}' matches several sessions; use the PID"),
     };
-    let reports = portkit_agents::end_session(session, &stop_options(force, grace)?)?;
+    let reports = yardmaster_agents::end_session(session, &stop_options(force, grace)?)?;
     report_stops(json, &reports, "Nothing to stop.")
 }
 
 fn report_stops(
     json: bool,
-    reports: &[portkit_core::StopReport],
+    reports: &[yardmaster_core::StopReport],
     empty: &str,
 ) -> anyhow::Result<()> {
     if json {
@@ -499,7 +499,7 @@ fn report_stops(
     Ok(())
 }
 
-fn summarize_stop(report: &portkit_core::StopReport) -> String {
+fn summarize_stop(report: &yardmaster_core::StopReport) -> String {
     let target = format!(
         "{} (pid {}{})",
         report.process_name,
@@ -546,8 +546,8 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn status_label(status: portkit_agents::LiveStatus) -> &'static str {
-    use portkit_agents::LiveStatus as S;
+fn status_label(status: yardmaster_agents::LiveStatus) -> &'static str {
+    use yardmaster_agents::LiveStatus as S;
     match status {
         S::Working => "working",
         S::Waiting => "waiting for you",
@@ -557,7 +557,7 @@ fn status_label(status: portkit_agents::LiveStatus) -> &'static str {
 }
 
 fn sessions(json: bool, agent: Option<AgentFilter>, limit: usize) {
-    let mut scan = portkit_agents::scan_all();
+    let mut scan = yardmaster_agents::scan_all();
     if let Some(filter) = agent {
         scan.sessions.retain(|s| filter.matches(&s.agent));
     }
@@ -613,7 +613,7 @@ fn sessions(json: bool, agent: Option<AgentFilter>, limit: usize) {
     }
 }
 
-fn session_row(s: &portkit_agents::Session) -> Vec<Cell> {
+fn session_row(s: &yardmaster_agents::Session) -> Vec<Cell> {
     let project = s
         .cwd
         .as_deref()
@@ -626,7 +626,7 @@ fn session_row(s: &portkit_agents::Session) -> Vec<Cell> {
     } else if let Some(prompt) = s.first_prompt.as_deref() {
         parts.push(format!(
             "\"{}\"",
-            truncate(&portkit_core::redact::strip_control(prompt), 46)
+            truncate(&yardmaster_core::redact::strip_control(prompt), 46)
         ));
     }
     if s.subagents > 0 {
@@ -674,7 +674,7 @@ fn human_count(n: u64) -> String {
 }
 
 fn take_snapshot() -> anyhow::Result<Snapshot> {
-    portkit_core::snapshot().context("could not read listening sockets")
+    yardmaster_core::snapshot().context("could not read listening sockets")
 }
 
 fn list(json: bool, all: bool, udp: bool) -> anyhow::Result<()> {
@@ -792,11 +792,11 @@ fn whois(json: bool, port: u16) -> anyhow::Result<()> {
             return Ok(());
         }
         match probe {
-            portkit_core::PortProbe::Free => {
+            yardmaster_core::PortProbe::Free => {
                 println!("nothing is listening on tcp/{port}; the port is free");
                 return Ok(());
             }
-            portkit_core::PortProbe::Bound { error, hint } => {
+            yardmaster_core::PortProbe::Bound { error, hint } => {
                 bail!("no visible listener on tcp/{port}, but binding it failed ({error}): {hint}");
             }
         }
@@ -831,7 +831,7 @@ fn kill(json: bool, port: u16, options: &KillOptions) -> anyhow::Result<()> {
     }
 }
 
-fn summarize_kill(report: &portkit_core::KillReport) -> String {
+fn summarize_kill(report: &yardmaster_core::KillReport) -> String {
     let target = format!(
         "{} (pid {}) on tcp/{}",
         report.process_name, report.pid, report.port
@@ -879,9 +879,9 @@ fn summarize_kill(report: &portkit_core::KillReport) -> String {
     out
 }
 
-fn describe_refusal(reason: &portkit_core::RefuseReason) -> String {
+fn describe_refusal(reason: &yardmaster_core::RefuseReason) -> String {
     match reason {
-        portkit_core::RefuseReason::Protected { .. } => {
+        yardmaster_core::RefuseReason::Protected { .. } => {
             format!("{}; pass --allow-protected", reason.describe())
         }
         _ => reason.describe(),
@@ -1016,7 +1016,7 @@ fn row(entry: &PortEntry, config: &Config) -> Vec<Cell> {
         Cell::new(
             project
                 .and_then(|p| p.framework.as_ref())
-                .map(portkit_core::FrameworkTag::display)
+                .map(yardmaster_core::FrameworkTag::display)
                 .unwrap_or_default(),
         ),
         Cell::new(
@@ -1038,8 +1038,8 @@ fn scope_label(scope: BindScope) -> &'static str {
     }
 }
 
-fn kind_label(kind: portkit_core::ProjectKind) -> &'static str {
-    use portkit_core::ProjectKind as K;
+fn kind_label(kind: yardmaster_core::ProjectKind) -> &'static str {
+    use yardmaster_core::ProjectKind as K;
     match kind {
         K::Node => "node",
         K::Rust => "rust",
@@ -1054,7 +1054,7 @@ fn kind_label(kind: portkit_core::ProjectKind) -> &'static str {
     }
 }
 
-fn agent_label(agent: &portkit_core::AgentOwner) -> String {
+fn agent_label(agent: &yardmaster_core::AgentOwner) -> String {
     let mut label = agent.agent.label();
     if agent.confidence == Confidence::EditorTerminal {
         label.push_str(" terminal");

@@ -1,4 +1,4 @@
-// Mirrors the serde shapes of `portkit-core` and `portkit-app`. Keep in sync by hand;
+// Mirrors the serde shapes of `yardmaster-core` and `yardmaster-app`. Keep in sync by hand;
 // the Rust side is the source of truth and the UI never derives port facts itself.
 
 export type Protocol = "tcp" | "udp";
@@ -200,7 +200,7 @@ export type TrayCount = "off" | "all" | "dev";
 export type Assistant = "claude" | "chatgpt" | "perplexity";
 export type SearchEngine = "duckduckgo" | "google" | "kagi";
 
-/** Mirrors `portkit_core::AppSettings`; ranges are clamped on the Rust side too. */
+/** Mirrors `yardmaster_core::AppSettings`; ranges are clamped on the Rust side too. */
 export interface AppSettings {
   shortcut: string | null;
   notify_new_ports: boolean;
@@ -264,9 +264,9 @@ export function rowId(key: RowKey): string {
   return `${key.pid}:${key.port}:${key.protocol}`;
 }
 
-/* --- agent sessions (portkit-agents, app `sessions.rs`) ------------------------------ */
+/* --- agent sessions (yardmaster-agents, app `sessions.rs`) ------------------------------ */
 
-/** Mirrors `portkit_agents::TokenTotals`. `input` never includes cached input. */
+/** Mirrors `yardmaster_agents::TokenTotals`. `input` never includes cached input. */
 export interface TokenTotals {
   input: number;
   cache_read: number;
@@ -275,7 +275,7 @@ export interface TokenTotals {
   reasoning: number;
 }
 
-/** Mirrors `portkit_agents::Session`. */
+/** Mirrors `yardmaster_agents::Session`. */
 export interface Session {
   agent: Agent;
   id: string;
@@ -392,7 +392,7 @@ export interface DashboardTabPayload {
   tab: DashboardTab;
 }
 
-/* --- live agent sessions (portkit-agents::live, app `agents_view.rs`) --------------- */
+/* --- live agent sessions (yardmaster-agents::live, app `agents_view.rs`) --------------- */
 
 export type LiveStatus = "working" | "waiting" | "idle" | "unknown";
 

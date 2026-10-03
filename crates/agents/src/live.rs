@@ -24,11 +24,11 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use portkit_core::agent::signature;
-use portkit_core::{
+use serde::{Deserialize, Serialize};
+use yardmaster_core::agent::signature;
+use yardmaster_core::{
     Agent, Confidence, ProcessFacts, ProcessScanner, ProcessTable, ProcessTarget, Snapshot,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::fsutil::{files_with_ext, subdirs};
 use crate::leftovers::{self, Leftover};
@@ -632,7 +632,7 @@ pub(crate) fn now_ms() -> u64 {
 mod tests {
     use std::collections::BTreeMap;
 
-    use portkit_core::{BindScope, Category, Classification, PortEntry, Protocol};
+    use yardmaster_core::{BindScope, Category, Classification, PortEntry, Protocol};
 
     use super::*;
 
@@ -745,7 +745,7 @@ mod tests {
                 facts(20, Some(1), "claude", "/bin/claude", 10),
                 facts(21, Some(20), "claude", "/bin/claude", 11),
                 facts(30, Some(1), "gemini", "/usr/local/bin/gemini", 10),
-                facts(999, Some(1), "portkit", "/bin/portkit", 10),
+                facts(999, Some(1), "yardmaster", "/bin/yardmaster", 10),
             ],
             999,
         );
@@ -756,7 +756,7 @@ mod tests {
 
     #[test]
     fn stale_claude_session_files_are_ignored() {
-        let dir = std::env::temp_dir().join(format!("portkit-live-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yardmaster-live-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
         let write = |pid: u32, started_ms: u64| {
             let body = format!(
@@ -771,7 +771,7 @@ mod tests {
             vec![
                 facts(20, Some(1), "claude", "/bin/claude", 10),
                 facts(40, Some(1), "claude", "/bin/claude", 5_000),
-                facts(999, Some(1), "portkit", "/bin/portkit", 1),
+                facts(999, Some(1), "yardmaster", "/bin/yardmaster", 1),
             ],
             999,
         );

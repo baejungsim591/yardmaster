@@ -12,7 +12,6 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use portkit_core::{AppSettings, TrayCount, TrayIcon};
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -20,6 +19,7 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, Rect, WebviewWindow,
 };
 use tauri_plugin_autostart::ManagerExt;
+use yardmaster_core::{AppSettings, TrayCount, TrayIcon};
 
 use crate::agents_view::AgentsPayload;
 use crate::glyph::{self, Spec};
@@ -77,7 +77,7 @@ impl TrayState {
 ///
 /// Returns the Tauri error when the icon or its menu cannot be created.
 pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, MENU_OPEN, "Open PortKit", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, MENU_OPEN, "Open Yardmaster", true, None::<&str>)?;
     let window = MenuItem::with_id(app, MENU_WINDOW, "Open Window…", true, None::<&str>)?;
     let rescan = MenuItem::with_id(app, MENU_RESCAN, "Rescan Now", true, Some("CmdOrCtrl+R"))?;
     let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
@@ -92,7 +92,7 @@ pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
     app.manage(autostart.clone());
     let settings_item =
         MenuItem::with_id(app, MENU_SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?;
-    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit PortKit", true, Some("CmdOrCtrl+Q"))?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Yardmaster", true, Some("CmdOrCtrl+Q"))?;
     let menu = Menu::with_items(
         app,
         &[
@@ -116,7 +116,7 @@ pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .icon_as_template(true)
-        .tooltip("PortKit")
+        .tooltip("Yardmaster")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| on_menu(app, &event))
@@ -144,7 +144,7 @@ fn on_menu(app: &AppHandle, event: &MenuEvent) {
         MENU_OPEN => show(app, None),
         MENU_WINDOW => {
             if let Err(e) = crate::dashboard::open(app, None) {
-                eprintln!("portkit: main window: {e}");
+                eprintln!("yardmaster: main window: {e}");
             }
         }
         MENU_RESCAN => {
@@ -160,7 +160,7 @@ fn on_menu(app: &AppHandle, event: &MenuEvent) {
                 manager.enable()
             };
             if let Err(e) = result {
-                eprintln!("portkit: launch at login: {e}");
+                eprintln!("yardmaster: launch at login: {e}");
             }
             // The check mark follows the real state; re-read it rather than trusting the toggle.
             if let Some(item) = autostart_item(app) {
@@ -183,9 +183,9 @@ fn autostart_item(app: &AppHandle) -> Option<CheckMenuItem<tauri::Wry>> {
         .map(|item| item.inner().clone())
 }
 
-/// `PortKit — 5 ports listening · 2 agents · 1 waiting`.
+/// `Yardmaster — 5 ports listening · 2 agents · 1 waiting`.
 fn tooltip(listening: usize, noun: &str, agents: &[&str]) -> String {
-    let mut out = format!("PortKit — {listening} {noun} listening");
+    let mut out = format!("Yardmaster — {listening} {noun} listening");
     for part in agents.iter().filter(|p| !p.is_empty()) {
         out.push_str(" · ");
         out.push_str(part);
@@ -254,7 +254,7 @@ fn pulse(app: AppHandle) {
     }
     let handle = app.clone();
     let spawned = thread::Builder::new()
-        .name("portkit-tray-pulse".into())
+        .name("yardmaster-tray-pulse".into())
         .spawn(move || {
             if let (Some(tray), Some(state)) =
                 (app.tray_by_id(TRAY_ID), app.try_state::<TrayState>())

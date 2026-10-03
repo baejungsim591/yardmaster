@@ -8,8 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-use portkit_agents::export::ExportOptions;
-use portkit_agents::{
+use yardmaster_agents::export::ExportOptions;
+use yardmaster_agents::{
     search, session_markdown, ClaudeCode, Codex, SearchOptions, Session, TokenTotals, Vendor,
 };
 

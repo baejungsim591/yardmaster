@@ -1,7 +1,7 @@
 //! Row model sent to the WebView and the diff between two polls.
 //!
 //! The frontend never derives port facts on its own: every label it shows (`Next.js 14`,
-//! `Claude Code`, `agent session ended`) is computed here from `portkit-core` methods and
+//! `Claude Code`, `agent session ended`) is computed here from `yardmaster-core` methods and
 //! shipped alongside the raw [`PortEntry`].
 //!
 //! Diffing is keyed by `(pid, port, protocol)` and gated by a stable signature, so idle
@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 
-use portkit_core::{Config, PortEntry, Protocol, Snapshot};
 use serde::{Deserialize, Serialize};
+use yardmaster_core::{Config, PortEntry, Protocol, Snapshot};
 
 /// Identity of a row across polls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -156,7 +156,7 @@ pub fn row_with_lan(
         project: project.map(|p| p.name.clone()),
         framework: project
             .and_then(|p| p.framework.as_ref())
-            .map(portkit_core::FrameworkTag::display),
+            .map(yardmaster_core::FrameworkTag::display),
         branch: git.and_then(|g| g.branch()).map(str::to_string),
         worktree: git
             .and_then(|g| g.worktree.as_ref())
@@ -184,7 +184,7 @@ fn http_url(entry: &PortEntry) -> Option<String> {
     }
     if matches!(
         entry.classification.category,
-        portkit_core::Category::Database | portkit_core::Category::System
+        yardmaster_core::Category::Database | yardmaster_core::Category::System
     ) {
         return None;
     }
@@ -193,7 +193,7 @@ fn http_url(entry: &PortEntry) -> Option<String> {
 
 /// LAN URL when the listener is reachable from other machines.
 fn lan_url(entry: &PortEntry, lan_ip: Option<IpAddr>) -> Option<String> {
-    if entry.scope != portkit_core::BindScope::Network || http_url(entry).is_none() {
+    if entry.scope != yardmaster_core::BindScope::Network || http_url(entry).is_none() {
         return None;
     }
     lan_ip.map(|ip| match ip {
@@ -204,7 +204,7 @@ fn lan_url(entry: &PortEntry, lan_ip: Option<IpAddr>) -> Option<String> {
 
 /// One sentence a person can act on. Kept deliberately plain.
 fn safety(entry: &PortEntry, now_ms: u64) -> String {
-    use portkit_core::Category;
+    use yardmaster_core::Category;
     let age = entry
         .started_at
         .filter(|_| now_ms > 0)
@@ -240,13 +240,13 @@ fn safety(entry: &PortEntry, now_ms: u64) -> String {
     };
     let when = age.map(|a| format!(" {a}")).unwrap_or_default();
     match entry.orphan {
-        Some(portkit_core::OrphanReason::CwdDeleted) => {
+        Some(yardmaster_core::OrphanReason::CwdDeleted) => {
             format!("Its folder no longer exists and it was {who}{when}. Safe to stop.")
         }
-        Some(portkit_core::OrphanReason::AgentSessionEnded) => {
+        Some(yardmaster_core::OrphanReason::AgentSessionEnded) => {
             format!("Nobody is driving it: {who}{when}. Safe to stop.")
         }
-        Some(portkit_core::OrphanReason::LauncherGone) => {
+        Some(yardmaster_core::OrphanReason::LauncherGone) => {
             format!("Its launcher is gone; it was {who}{when}. Probably safe to stop.")
         }
         None => format!("Dev server {who}{when}. Stopping sends SIGTERM first."),
@@ -283,7 +283,7 @@ fn signature(entry: &PortEntry, display: &RowDisplay) -> u64 {
         p.name.hash(&mut h);
         p.framework
             .as_ref()
-            .map(portkit_core::FrameworkTag::display)
+            .map(yardmaster_core::FrameworkTag::display)
             .hash(&mut h);
         p.git.as_ref().and_then(|g| g.branch()).hash(&mut h);
     }
@@ -332,7 +332,9 @@ pub fn visible_count(rows: &[PortRow]) -> usize {
 #[must_use]
 pub fn dev_count(rows: &[PortRow]) -> usize {
     rows.iter()
-        .filter(|r| is_shown(r) && r.entry.classification.category == portkit_core::Category::Dev)
+        .filter(|r| {
+            is_shown(r) && r.entry.classification.category == yardmaster_core::Category::Dev
+        })
         .count()
 }
 
@@ -359,7 +361,7 @@ fn human_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portkit_core::{BindScope, Category, Classification};
+    use yardmaster_core::{BindScope, Category, Classification};
 
     fn cfg() -> Config {
         Config::default()
@@ -459,7 +461,7 @@ mod tests {
         e.classification.category = Category::Database;
         assert!(safety(&e, now_ms).starts_with("Database server."));
         e.classification.category = Category::Dev;
-        e.orphan = Some(portkit_core::OrphanReason::CwdDeleted);
+        e.orphan = Some(yardmaster_core::OrphanReason::CwdDeleted);
         assert!(safety(&e, now_ms).ends_with("Safe to stop."));
         e.same_user = false;
         assert!(safety(&e, now_ms).contains("another user"));
@@ -483,7 +485,7 @@ mod tests {
         assert!(needs_attention(&rows));
         assert!(!needs_attention(&rows[..1]));
         let mut orphan = entry(4000, 4, 0);
-        orphan.orphan = Some(portkit_core::OrphanReason::CwdDeleted);
+        orphan.orphan = Some(yardmaster_core::OrphanReason::CwdDeleted);
         assert!(needs_attention(&[row(&orphan, &config)]));
     }
 

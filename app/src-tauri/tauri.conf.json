@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "PortKit",
+  "productName": "Yardmaster",
   "version": "0.1.0",
-  "identifier": "dev.portkit.app",
+  "identifier": "dev.yardmaster.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "PortKit",
+        "title": "Yardmaster",
         "width": 400,
         "height": 520,
         "minWidth": 340,
@@ -55,8 +55,8 @@
     },
     "publisher": "Baris Tanriverdi",
     "copyright": "Copyright © 2026 Baris Tanriverdi. MIT License.",
-    "homepage": "https://github.com/baristanriverdi/portkit",
-    "longDescription": "PortKit lives in the menu bar and shows every port something is listening on, which project owns it, which framework and git branch it runs, and which AI coding agent started it. Stop processes safely with a graceful signal first, pin and label ports, and get notified when a dev server appears or is left behind.",
+    "homepage": "https://github.com/baristanriverdi/yardmaster",
+    "longDescription": "Yardmaster lives in the menu bar and shows every port something is listening on, which project owns it, which framework and git branch it runs, and which AI coding agent started it. Stop processes safely with a graceful signal first, pin and label ports, and get notified when a dev server appears or is left behind.",
     "linux": {
       "deb": {
         "section": "devel"

@@ -13,15 +13,15 @@
 //! - a **leftover** once the session has ended: listed for the user to sweep.
 //!
 //! Detection only reads. Stopping goes through [`crate::stop`], which calls
-//! `portkit_core::stop_process_safely`.
+//! `yardmaster_core::stop_process_safely`.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use portkit_core::agent::{attribute, signature};
-use portkit_core::redact::redact_cmdline;
-use portkit_core::{Agent, Confidence, ProcessFacts, ProcessTable, ProcessTarget, Snapshot};
 use serde::{Deserialize, Serialize};
+use yardmaster_core::agent::{attribute, signature};
+use yardmaster_core::redact::redact_cmdline;
+use yardmaster_core::{Agent, Confidence, ProcessFacts, ProcessTable, ProcessTarget, Snapshot};
 
 use crate::live::{footprint, Footprint, LiveSession};
 
@@ -189,7 +189,7 @@ fn agent_alive(table: &ProcessTable, tree: &ProcessFacts, spid: u32, agent: &Age
 fn owning_session(
     table: &ProcessTable,
     facts: &ProcessFacts,
-    owner: &portkit_core::AgentOwner,
+    owner: &yardmaster_core::AgentOwner,
     sessions: &[LiveSession],
 ) -> Option<usize> {
     if let Some(spid) = owner.session_pid {
@@ -236,7 +236,7 @@ fn command_line(facts: &ProcessFacts) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
-    use portkit_core::ProcessFacts;
+    use yardmaster_core::ProcessFacts;
 
     use super::*;
     use crate::live::{Footprint, LiveStatus};
@@ -308,7 +308,7 @@ mod tests {
                 facts(50, Some(51), "node", 50), // adopted by a subreaper
                 facts(51, Some(1), "systemd", 5),
                 facts(60, Some(1), "node", 60), // claimed by a live session
-                facts(999, Some(1), "portkit", 1),
+                facts(999, Some(1), "yardmaster", 1),
             ],
             999,
         );
@@ -323,7 +323,7 @@ mod tests {
                 facts(1, None, "launchd", 1),
                 claude_child(10, "4000", 100),
                 facts(11, Some(10), "esbuild", 101),
-                facts(999, Some(1), "portkit", 1),
+                facts(999, Some(1), "yardmaster", 1),
             ],
             999,
         );
@@ -346,7 +346,7 @@ mod tests {
                 facts(1, None, "launchd", 1),
                 facts(4000, Some(1), "claude", 50),
                 claude_child(10, "4000", 100),
-                facts(999, Some(1), "portkit", 1),
+                facts(999, Some(1), "yardmaster", 1),
             ],
             999,
         );
@@ -369,7 +369,7 @@ mod tests {
                 facts(1, None, "launchd", 1),
                 facts(4000, Some(1), "claude", 500),
                 claude_child(10, "4000", 100),
-                facts(999, Some(1), "portkit", 1),
+                facts(999, Some(1), "yardmaster", 1),
             ],
             999,
         );
@@ -404,7 +404,7 @@ mod tests {
                     facts(40, Some(1), "node", 10),
                     &[("TERM_PROGRAM", "vscode")],
                 ),
-                facts(999, Some(1), "portkit", 1),
+                facts(999, Some(1), "yardmaster", 1),
             ],
             999,
         );
@@ -425,7 +425,7 @@ mod tests {
                     facts(10, Some(1), "postgres", 10),
                     &[("CLAUDECODE", "1"), ("CLAUDE_PID", "4000")],
                 ),
-                facts(999, Some(1), "portkit", 1),
+                facts(999, Some(1), "yardmaster", 1),
             ],
             999,
         );

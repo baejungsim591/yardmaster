@@ -37,15 +37,15 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - name: Build
-        run: cargo build --release --locked -p portkit-cli -p portkit-mcp --target ${{ matrix.target }}
+        run: cargo build --release --locked -p yardmaster-cli -p yardmaster-mcp --target ${{ matrix.target }}
       - name: Package (unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          name="portkit-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="yardmaster-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/portkit" "target/${{ matrix.target }}/release/portkit-mcp" LICENSE README.md "dist/$name/"
+          cp "target/${{ matrix.target }}/release/yardmaster" "target/${{ matrix.target }}/release/yardmaster-mcp" LICENSE README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
           rm -rf "dist/$name"
@@ -53,9 +53,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $name = "portkit-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          $name = "yardmaster-$env:GITHUB_REF_NAME-${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/portkit.exe","target/${{ matrix.target }}/release/portkit-mcp.exe",LICENSE,README.md "dist/$name/"
+          Copy-Item "target/${{ matrix.target }}/release/yardmaster.exe","target/${{ matrix.target }}/release/yardmaster-mcp.exe",LICENSE,README.md "dist/$name/"
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
           $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "dist/$name.zip.sha256"
@@ -122,7 +122,7 @@ jobs:
           tauriScript: pnpm tauri
           args: ${{ matrix.args }}
           tagName: ${{ github.ref_name }}
-          releaseName: PortKit ${{ github.ref_name }}
+          releaseName: Yardmaster ${{ github.ref_name }}
           releaseBody: See CHANGELOG.md for details.
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
@@ -143,16 +143,16 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          sha() { cut -d' ' -f1 "dist/portkit-${GITHUB_REF_NAME}-$1.tar.gz.sha256"; }
+          sha() { cut -d' ' -f1 "dist/yardmaster-${GITHUB_REF_NAME}-$1.tar.gz.sha256"; }
           sed -e "s/__VERSION__/$version/g" \
               -e "s/__SHA_MAC_ARM__/$(sha aarch64-apple-darwin)/" \
               -e "s/__SHA_MAC_INTEL__/$(sha x86_64-apple-darwin)/" \
               -e "s/__SHA_LINUX_ARM__/$(sha aarch64-unknown-linux-gnu)/" \
               -e "s/__SHA_LINUX_INTEL__/$(sha x86_64-unknown-linux-gnu)/" \
-              packaging/homebrew/portkit.rb.tmpl > dist/portkit.rb
+              packaging/homebrew/yardmaster.rb.tmpl > dist/yardmaster.rb
           # The cask needs the DMG's sha, which tauri-action uploaded directly; the
           # maintainer fills it in from the release page (docs/release.md).
-          sed -e "s/__VERSION__/$version/g" packaging/homebrew/portkit-app.rb.tmpl > dist/portkit-app.rb
+          sed -e "s/__VERSION__/$version/g" packaging/homebrew/yardmaster-app.rb.tmpl > dist/yardmaster-app.rb
           ls -la dist
       - uses: softprops/action-gh-release@v2
         with:

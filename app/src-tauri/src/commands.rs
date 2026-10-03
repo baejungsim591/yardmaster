@@ -1,10 +1,10 @@
 //! IPC commands exposed to the WebView.
 //!
-//! Every command is a thin wrapper over `portkit-core`, `portkit-agents`, or the poller
+//! Every command is a thin wrapper over `yardmaster-core`, `yardmaster-agents`, or the poller
 //! state. Stopping a
-//! process goes through [`portkit_core::kill_safely`] (ports) or, via `portkit-agents`,
-//! [`portkit_core::stop_process_safely`] (sessions, leftovers) like every other client.
-//! Moving or deleting agent data goes through `portkit_agents::prune` only.
+//! process goes through [`yardmaster_core::kill_safely`] (ports) or, via `yardmaster-agents`,
+//! [`yardmaster_core::stop_process_safely`] (sessions, leftovers) like every other client.
+//! Moving or deleting agent data goes through `yardmaster_agents::prune` only.
 
 // Tauri's command macro requires `State` and `AppHandle` arguments by value.
 #![allow(clippy::needless_pass_by_value)]
@@ -12,11 +12,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use portkit_agents::Archive;
-use portkit_core::{kill_safely, AppSettings, KillOptions, KillReport};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
+use yardmaster_agents::Archive;
+use yardmaster_core::{kill_safely, AppSettings, KillOptions, KillReport};
 
 use crate::agents_view::{self, AgentsPayload, StopSummary};
 use crate::history::{self, ExportResult, SearchPayload, SessionCache};
@@ -341,13 +341,13 @@ pub fn take_dashboard_tab(pending: State<'_, dashboard::PendingTab>) -> Option<S
 pub async fn list_sessions(app: AppHandle) -> Result<SessionsPayload, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
-        let scan = portkit_agents::scan_all();
+        let scan = yardmaster_agents::scan_all();
         app.state::<SessionCache>().store(scan.sessions.clone());
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let home = portkit_agents::paths::home();
+        let home = yardmaster_agents::paths::home();
         sessions::payload(scan, now_ms, duration_ms, home.as_deref())
     })
     .await
@@ -456,7 +456,7 @@ pub async fn end_agent_session(
         .ok_or("that session is no longer running")?;
     let options = agent_stop_options(&shared, force);
     let reports = tauri::async_runtime::spawn_blocking(move || {
-        portkit_agents::end_session(&session, &options)
+        yardmaster_agents::end_session(&session, &options)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -483,9 +483,9 @@ pub async fn stop_leftovers(
         Some(keys) => rows
             .iter()
             .filter(|r| keys.contains(&r.key) && r.display.stoppable)
-            .map(|r| portkit_agents::stop_leftover(&r.leftover, &options))
+            .map(|r| yardmaster_agents::stop_leftover(&r.leftover, &options))
             .collect::<Vec<_>>(),
-        None => portkit_agents::sweep(rows.iter().map(|r| &r.leftover), &options),
+        None => yardmaster_agents::sweep(rows.iter().map(|r| &r.leftover), &options),
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -513,9 +513,9 @@ pub async fn preview_prune(
 ) -> Result<PrunePreview, String> {
     let archive = archive()?;
     let plan = tauri::async_runtime::spawn_blocking(move || {
-        let scan = portkit_agents::scan_all();
-        portkit_agents::plan_prune(
-            &portkit_agents::Roots::default_locations(),
+        let scan = yardmaster_agents::scan_all();
+        yardmaster_agents::plan_prune(
+            &yardmaster_agents::Roots::default_locations(),
             &scan.sessions,
             &request.selection(),
         )
@@ -523,7 +523,7 @@ pub async fn preview_prune(
     .await
     .map_err(|e| e.to_string())?;
     let plan_id = plan.planned_at_ms();
-    let home = portkit_agents::paths::home();
+    let home = yardmaster_agents::paths::home();
     let shown = reclaim::preview(
         &plan,
         plan_id,
@@ -556,10 +556,11 @@ pub async fn run_prune(
         }
     };
     let archive = archive()?;
-    let report =
-        tauri::async_runtime::spawn_blocking(move || portkit_agents::prune_safely(&plan, &archive))
-            .await
-            .map_err(|e| e.to_string())?;
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        yardmaster_agents::prune_safely(&plan, &archive)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(reclaim::prune_result(&report))
 }
 
@@ -573,7 +574,7 @@ pub async fn get_archive() -> Result<ArchivePayload, String> {
     let archive = archive()?;
     tauri::async_runtime::spawn_blocking(move || {
         let (batches, notes) = archive.batches();
-        let home = portkit_agents::paths::home();
+        let home = yardmaster_agents::paths::home();
         reclaim::archive_payload(
             &batches,
             notes,

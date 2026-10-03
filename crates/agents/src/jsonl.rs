@@ -36,7 +36,7 @@ mod tests {
 
     #[test]
     fn counts_unparsable_lines_and_skips_blank_ones() {
-        let dir = std::env::temp_dir().join(format!("portkit-jsonl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yardmaster-jsonl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsonl");
         std::fs::write(&path, b"{\"a\":1}\n\n  \nnot json\n\xff\xfe\n{\"a\":2}").unwrap();

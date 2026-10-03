@@ -1,5 +1,5 @@
 [package]
-name = "portkit-app"
+name = "yardmaster-app"
 version = "0.1.0"
 description = "Tray app that shows what is listening on localhost and lets you stop it safely"
 edition.workspace = true
@@ -9,15 +9,15 @@ repository.workspace = true
 publish = false
 
 [lib]
-name = "portkit_app_lib"
+name = "yardmaster_app_lib"
 crate-type = ["lib"]
 
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
-portkit-core.workspace = true
-portkit-agents.workspace = true
+yardmaster-core.workspace = true
+yardmaster-agents.workspace = true
 # Already a core dependency; used here only for the network interface table (LAN URL).
 sysinfo = "0.38"
 serde.workspace = true

@@ -7,8 +7,8 @@
 //! menu bar. A tiny supersampled coverage rasteriser is plenty for a ring, a stem, and
 //! two dots.
 
-use portkit_core::TrayIcon;
 use tauri::image::Image;
+use yardmaster_core::TrayIcon;
 
 /// Pixel size of the rendered icon: 18 pt at 2×. macOS scales it to 18 pt itself,
 /// Windows and Linux panels resample to their own size.

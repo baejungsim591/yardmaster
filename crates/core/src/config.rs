@@ -5,9 +5,9 @@
 //!
 //! | OS | Path |
 //! |---|---|
-//! | macOS | `~/Library/Application Support/portkit/config.json` |
-//! | Linux | `$XDG_CONFIG_HOME/portkit/config.json` (default `~/.config/portkit/`) |
-//! | Windows | `%APPDATA%\portkit\config.json` |
+//! | macOS | `~/Library/Application Support/yardmaster/config.json` |
+//! | Linux | `$XDG_CONFIG_HOME/yardmaster/config.json` (default `~/.config/yardmaster/`) |
+//! | Windows | `%APPDATA%\yardmaster\config.json` |
 //!
 //! Ports are keyed by [`port_key`] (`tcp:3000`) rather than by PID, because a pin or
 //! label is about "whatever runs on 3000", which survives restarts.
@@ -22,7 +22,9 @@ use crate::error::{Error, Result};
 use crate::model::Protocol;
 
 /// Directory name under the OS config root. Renamed together with the project.
-const DIR_NAME: &str = "portkit";
+const DIR_NAME: &str = "yardmaster";
+/// The directory before the 2026-10-03 rename; its config is read once and carried over.
+const LEGACY_DIR_NAME: &str = "portkit";
 const FILE_NAME: &str = "config.json";
 
 /// Default global shortcut that toggles the popover. `Alt+Shift+P` avoids the common
@@ -281,14 +283,14 @@ pub fn config_path() -> Option<PathBuf> {
 ///
 /// | OS | Path |
 /// |---|---|
-/// | macOS | `~/Library/Application Support/portkit/` |
-/// | Linux | `$XDG_DATA_HOME/portkit/` (default `~/.local/share/portkit/`) |
-/// | Windows | `%LOCALAPPDATA%\portkit\` |
+/// | macOS | `~/Library/Application Support/yardmaster/` |
+/// | Linux | `$XDG_DATA_HOME/yardmaster/` (default `~/.local/share/yardmaster/`) |
+/// | Windows | `%LOCALAPPDATA%\yardmaster\` |
 ///
-/// `PORTKIT_DATA_DIR` overrides it (tests).
+/// `YARDMASTER_DATA_DIR` overrides it (tests).
 #[must_use]
 pub fn data_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("PORTKIT_DATA_DIR").filter(|d| !d.is_empty()) {
+    if let Some(dir) = std::env::var_os("YARDMASTER_DATA_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
     #[cfg(target_os = "macos")]
@@ -312,7 +314,7 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 fn config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("PORTKIT_CONFIG_DIR") {
+    if let Some(dir) = std::env::var_os("YARDMASTER_CONFIG_DIR") {
         return Some(PathBuf::from(dir));
     }
     #[cfg(target_os = "macos")]
@@ -349,9 +351,29 @@ impl Config {
     /// Returns [`Error::Config`] when the file exists but cannot be read or parsed; a
     /// corrupt file is reported rather than silently replaced.
     pub fn load() -> Result<Self> {
-        match config_path() {
-            Some(path) => Self::load_from(&path),
-            None => Ok(Self::default()),
+        let Some(path) = config_path() else {
+            return Ok(Self::default());
+        };
+        let overridden = std::env::var_os("YARDMASTER_CONFIG_DIR").is_some();
+        let legacy = path
+            .parent()
+            .and_then(Path::parent)
+            .map(|root| root.join(LEGACY_DIR_NAME).join(FILE_NAME))
+            .filter(|_| !overridden);
+        Self::load_or_carry_over(&path, legacy.as_deref())
+    }
+
+    /// Load `path`; when it does not exist but `legacy` does, load that and save it to
+    /// `path` (best effort: a failed save still returns the loaded config, and the
+    /// legacy file is left in place).
+    fn load_or_carry_over(path: &Path, legacy: Option<&Path>) -> Result<Self> {
+        match legacy {
+            Some(old) if !path.exists() && old.is_file() => {
+                let config = Self::load_from(old)?;
+                let _ = config.save_to(path);
+                Ok(config)
+            }
+            _ => Self::load_from(path),
         }
     }
 
@@ -550,11 +572,31 @@ mod tests {
     #[test]
     fn config_dir_override() {
         // Only checks the override branch; the platform branches need a real HOME.
-        std::env::set_var("PORTKIT_CONFIG_DIR", "/tmp/portkit-test-cfg");
+        std::env::set_var("YARDMASTER_CONFIG_DIR", "/tmp/yardmaster-test-cfg");
         assert_eq!(
             config_path(),
-            Some(PathBuf::from("/tmp/portkit-test-cfg/config.json"))
+            Some(PathBuf::from("/tmp/yardmaster-test-cfg/config.json"))
         );
-        std::env::remove_var("PORTKIT_CONFIG_DIR");
+        std::env::remove_var("YARDMASTER_CONFIG_DIR");
+    }
+
+    #[test]
+    fn carries_over_the_legacy_config_once() {
+        let root = std::env::temp_dir().join(format!("yardmaster-legacy-{}", std::process::id()));
+        let old = root.join(LEGACY_DIR_NAME).join(FILE_NAME);
+        let new = root.join(DIR_NAME).join(FILE_NAME);
+        let mut legacy = Config::default();
+        legacy.protected.push("my-db".into());
+        legacy.save_to(&old).unwrap();
+
+        let loaded = Config::load_or_carry_over(&new, Some(&old)).unwrap();
+        assert_eq!(loaded.protected, vec!["my-db".to_owned()]);
+        assert!(new.is_file() && old.is_file());
+
+        // Once the new file exists, the legacy one is ignored.
+        Config::default().save_to(&new).unwrap();
+        let again = Config::load_or_carry_over(&new, Some(&old)).unwrap();
+        assert!(again.protected.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

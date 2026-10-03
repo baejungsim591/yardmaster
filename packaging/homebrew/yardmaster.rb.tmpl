@@ -1,0 +1,41 @@
+# Homebrew formula for the CLI and MCP server. Rendered by the release workflow
+# (placeholders filled with the tarball checksums) and attached to the GitHub Release as
+# `yardmaster.rb`; copy it into the tap repo's `Formula/` directory.
+class Yardmaster < Formula
+  desc "See, name, and safely stop everything listening on localhost"
+  homepage "https://github.com/baristanriverdi/yardmaster"
+  version "__VERSION__"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/baristanriverdi/yardmaster/releases/download/v__VERSION__/yardmaster-v__VERSION__-aarch64-apple-darwin.tar.gz"
+      sha256 "__SHA_MAC_ARM__"
+    end
+    on_intel do
+      url "https://github.com/baristanriverdi/yardmaster/releases/download/v__VERSION__/yardmaster-v__VERSION__-x86_64-apple-darwin.tar.gz"
+      sha256 "__SHA_MAC_INTEL__"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/baristanriverdi/yardmaster/releases/download/v__VERSION__/yardmaster-v__VERSION__-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "__SHA_LINUX_ARM__"
+    end
+    on_intel do
+      url "https://github.com/baristanriverdi/yardmaster/releases/download/v__VERSION__/yardmaster-v__VERSION__-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "__SHA_LINUX_INTEL__"
+    end
+  end
+
+  def install
+    bin.install "yardmaster"
+    bin.install "yardmaster-mcp"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/yardmaster --version")
+    assert_match "listening", shell_output("#{bin}/yardmaster whois 65500 2>&1", 0)
+  end
+end

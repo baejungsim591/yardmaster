@@ -1,6 +1,6 @@
 //! Live agent sessions for the Now view, the tray, and notifications.
 //!
-//! Like `view` for ports: every label is computed here from `portkit-agents`, the
+//! Like `view` for ports: every label is computed here from `yardmaster-agents`, the
 //! WebView only renders. The poller compares a stable signature between scans so CPU
 //! jitter never re-renders, and decides which state changes deserve a notification.
 //! Leftovers (process trees whose session ended) and the result of ending a session or
@@ -11,9 +11,9 @@ use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-use portkit_agents::{Leftover, LeftoverReason, LiveScan, LiveSession, LiveStatus};
-use portkit_core::{AppSettings, KillOutcome, StopReport};
 use serde::Serialize;
+use yardmaster_agents::{Leftover, LeftoverReason, LiveScan, LiveSession, LiveStatus};
+use yardmaster_core::{AppSettings, KillOutcome, StopReport};
 
 use crate::poller::Notice;
 
@@ -509,8 +509,8 @@ pub fn leftover_notifications(
 mod tests {
     use std::path::PathBuf;
 
-    use portkit_agents::Footprint;
-    use portkit_core::{Agent, ChildOutcome, ProcessTarget, RefuseReason};
+    use yardmaster_agents::Footprint;
+    use yardmaster_core::{Agent, ChildOutcome, ProcessTarget, RefuseReason};
 
     use super::*;
 

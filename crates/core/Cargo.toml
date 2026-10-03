@@ -1,5 +1,5 @@
 [package]
-name = "portkit-core"
+name = "yardmaster-core"
 description = "Discover, identify, and safely stop processes listening on localhost ports"
 version.workspace = true
 edition.workspace = true

@@ -71,4 +71,4 @@ jobs:
           pnpm build
       - run: cargo test --workspace
       - name: Smoke-run the CLI
-        run: cargo run -p portkit-cli -- list --json
+        run: cargo run -p yardmaster-cli -- list --json

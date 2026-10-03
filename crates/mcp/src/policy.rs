@@ -6,8 +6,8 @@
 //! calling agent started itself, one whose session has ended, or one with no known owner
 //! is fair game (the core still applies its own refusals: other users, system PIDs).
 
-use portkit_core::{kill, AgentOwner, Confidence, PortEntry};
 use serde::{Deserialize, Serialize};
+use yardmaster_core::{kill, AgentOwner, Confidence, PortEntry};
 
 /// Why `kill_port` will not proceed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +88,7 @@ fn same_session(owner: &AgentOwner, me: Option<&AgentOwner>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portkit_core::{Agent, BindScope, Category, Classification, Evidence, Protocol};
+    use yardmaster_core::{Agent, BindScope, Category, Classification, Evidence, Protocol};
 
     fn entry(name: &str) -> PortEntry {
         PortEntry {

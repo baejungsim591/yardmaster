@@ -28,7 +28,7 @@ import {
 import { rowId, type ConfigPayload, type Opener, type PortRow } from "./types";
 
 /** Placeholder brand name; one place to change before launch. */
-export const APP_NAME = "PortKit";
+export const APP_NAME = "Yardmaster";
 
 function matches(row: PortRow, query: string): boolean {
   if (!query) return true;

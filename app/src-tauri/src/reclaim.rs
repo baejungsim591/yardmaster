@@ -1,5 +1,5 @@
 //! Reclaim actions for the main window: the prune preview, the prune itself, and the
-//! archive. Every move and delete happens in `portkit_agents::prune`; this module keeps
+//! archive. Every move and delete happens in `yardmaster_agents::prune`; this module keeps
 //! the last preview so "Move to archive" runs exactly the plan the user reviewed, and
 //! computes every label the view shows.
 
@@ -7,10 +7,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Mutex;
 
-use portkit_agents::prune::{PruneItem, Refused, RestoreReport};
-use portkit_agents::{Batch, PrunePlan, PruneReport, Selection};
-use portkit_core::Agent;
 use serde::{Deserialize, Serialize};
+use yardmaster_agents::prune::{PruneItem, Refused, RestoreReport};
+use yardmaster_agents::{Batch, PrunePlan, PruneReport, Selection};
+use yardmaster_core::Agent;
 
 use crate::sessions::{project_label, size_label, tilde};
 use crate::view::human_age;
@@ -35,7 +35,7 @@ pub struct PruneRequest {
 }
 
 impl PruneRequest {
-    /// The selection for `portkit_agents::plan_prune`.
+    /// The selection for `yardmaster_agents::plan_prune`.
     #[must_use]
     pub fn selection(&self) -> Selection {
         Selection {
@@ -118,7 +118,7 @@ pub struct BatchRow {
     pub id: String,
     /// `142 sessions`.
     pub title: String,
-    /// `archived 3 days ago · Claude Code, Codex · portkit, app, +4`.
+    /// `archived 3 days ago · Claude Code, Codex · yardmaster, app, +4`.
     pub detail: String,
     /// `1.2 GB`.
     pub size: String,
@@ -260,7 +260,7 @@ pub fn restore_result(report: &RestoreReport) -> ReclaimResult {
 
 /// Label what deleting batches did.
 #[must_use]
-pub fn purge_result(results: &[portkit_agents::Result<u64>]) -> ReclaimResult {
+pub fn purge_result(results: &[yardmaster_agents::Result<u64>]) -> ReclaimResult {
     let freed = results
         .iter()
         .filter_map(|r| r.as_ref().ok())
@@ -350,8 +350,8 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use portkit_agents::prune::{ArchivedSession, PruneFailure, Pruned};
-    use portkit_agents::PruneRefusal;
+    use yardmaster_agents::prune::{ArchivedSession, PruneFailure, Pruned};
+    use yardmaster_agents::PruneRefusal;
 
     use super::*;
 

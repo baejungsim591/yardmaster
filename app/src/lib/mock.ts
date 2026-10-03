@@ -173,11 +173,11 @@ const fixture: PortRow[] = [
     port: 1420,
     pid: 35900,
     name: "node",
-    title: "portkit-app",
-    project: "portkit-app",
+    title: "yardmaster-app",
+    project: "yardmaster-app",
     framework: "Vite 8",
     branch: "main",
-    cwd: "/Users/me/repos/portkit/app",
+    cwd: "/Users/me/repos/yardmaster/app",
     mem: 70 << 20,
   }),
   row({ port: 5000, pid: 640, name: "ControlCenter", title: "ControlCenter", category: "system", hidden: true, protectedRow: true, mem: 30 << 20 }),
@@ -237,7 +237,7 @@ function applyConfig(): void {
       },
     };
   });
-  onConfig?.({ config: structuredClone(config), path: "/Users/me/Library/Application Support/portkit/config.json", error: null });
+  onConfig?.({ config: structuredClone(config), path: "/Users/me/Library/Application Support/yardmaster/config.json", error: null });
   onSnapshot?.({ taken_at_ms: Date.now(), rows });
 }
 
@@ -326,7 +326,7 @@ function session(p: {
 let sessionRows: SessionRow[] = [
   session({ agent: "claude-code", id: "11111111-1111-4111-8111-111111111111", title: "Add a health check endpoint", prompt: "Add a /healthz endpoint that returns 200 and the build sha", cwd: "/Users/me/code/storefront", hoursAgo: 0.2, mb: 1.2, turns: 6, tokens: 2_900_000, models: ["claude-opus-5-5"] }),
   session({ agent: "codex", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "Fix flaky checkout test", prompt: "The checkout e2e test fails one run in five, find out why", cwd: "/Users/me/code/storefront", hoursAgo: 3, mb: 43.3, turns: 148, tokens: 141_600_000, models: ["gpt-5.5-codex"], subagents: 1 }),
-  session({ agent: "claude-code", id: "22222222-2222-4222-8222-222222222222", title: "Research comparable tools", cwd: "/Users/me/code/portkit", hoursAgo: 7, mb: 29.1, turns: 36, tokens: 149_200_000, models: ["claude-opus-5-5", "claude-haiku-4-5-20251001"], subagents: 15 }),
+  session({ agent: "claude-code", id: "22222222-2222-4222-8222-222222222222", title: "Research comparable tools", cwd: "/Users/me/code/yardmaster", hoursAgo: 7, mb: 29.1, turns: 36, tokens: 149_200_000, models: ["claude-opus-5-5", "claude-haiku-4-5-20251001"], subagents: 15 }),
   session({ agent: "claude-code", id: "33333333-3333-4333-8333-333333333333", title: null, prompt: "why does the rate limiter reset on deploy?", cwd: "/Users/me/code/api", hoursAgo: 30, mb: 0.002, turns: 0, tokens: 0, models: [] }),
   session({ agent: "codex", id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", title: null, cwd: "/Users/me/code/api", hoursAgo: 50, mb: 0.1, turns: 1, tokens: 15_300, models: ["gpt-5.5-codex"], subagent: true }),
   session({ agent: "codex", id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", title: "Generate App Store screenshots", cwd: "/Users/me/code/mobile", hoursAgo: 1200, mb: 28.4, turns: 6, tokens: 10_800_000, models: ["gpt-5.5-codex"], archived: true }),
@@ -425,7 +425,7 @@ function agent(p: {
 let agentRows: AgentRow[] = [
   agent({ pid: 4101, agent: "claude-code", title: "Add a health check endpoint", project: "storefront", status: "waiting", since: "for 2 minutes", host: "in a terminal", procs: 6, mb: 612, cpu: 3, ports: [5173] }),
   agent({ pid: 4220, agent: "codex", title: "Fix flaky checkout test", project: "storefront", status: "working", since: null, host: "in a terminal", procs: 4, mb: 380, cpu: 41, ports: [] }),
-  agent({ pid: 3990, agent: "claude-code", title: "Research comparable tools", project: "portkit", status: "idle", since: "for 18 minutes", host: "in Claude Desktop", procs: 1, mb: 270, cpu: 0, ports: [] }),
+  agent({ pid: 3990, agent: "claude-code", title: "Research comparable tools", project: "yardmaster", status: "idle", since: "for 18 minutes", host: "in Claude Desktop", procs: 1, mb: 270, cpu: 0, ports: [] }),
 ];
 
 function leftover(p: {
@@ -468,7 +468,7 @@ function leftover(p: {
 
 let leftoverRows: LeftoverRow[] = [
   leftover({ pid: 7710, command: "node vite --port 5174", project: "admin", procs: 2, mb: 186, ports: [5174], ended: true }),
-  leftover({ pid: 7802, command: "python3 -m http.server 8000", project: "portkit", procs: 1, mb: 24, ports: [8000], ended: false }),
+  leftover({ pid: 7802, command: "python3 -m http.server 8000", project: "yardmaster", procs: 1, mb: 24, ports: [8000], ended: false }),
 ];
 
 let onAgents: ((a: AgentsPayload) => void) | undefined;
@@ -535,7 +535,7 @@ function archivePayload(): ArchivePayload {
     };
   });
   const bytes = batches.reduce((n, b) => n + b.bytes, 0);
-  return { bytes, total: mb(bytes), dir: "~/Library/Application Support/portkit/archive", batches, notes: [] };
+  return { bytes, total: mb(bytes), dir: "~/Library/Application Support/yardmaster/archive", batches, notes: [] };
 }
 
 const query = new URLSearchParams(window.location.search);
@@ -613,7 +613,7 @@ export const mockBackend = {
     return navigator.clipboard.writeText(text);
   },
   getConfig(): Promise<ConfigPayload> {
-    return Promise.resolve({ config: structuredClone(config), path: "/Users/me/Library/Application Support/portkit/config.json", error: null });
+    return Promise.resolve({ config: structuredClone(config), path: "/Users/me/Library/Application Support/yardmaster/config.json", error: null });
   },
   setLabel(key: RowKey, label: string | null): Promise<void> {
     if (label) config.labels[keyOf(key)] = label;
@@ -768,7 +768,7 @@ export const mockBackend = {
         .sort((a, b) => b.session.bytes - a.session.bytes)
         .map((r) => ({ key: r.key, agent: r.display.agent, title: r.display.title, project: r.display.project, active: r.display.active, size: r.display.size })),
       more: 0,
-      archive_dir: "~/Library/Application Support/portkit/archive",
+      archive_dir: "~/Library/Application Support/yardmaster/archive",
     });
   },
   runPrune(planId: number): Promise<ReclaimResult> {

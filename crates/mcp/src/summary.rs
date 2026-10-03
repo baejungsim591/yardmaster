@@ -4,9 +4,9 @@
 //! plain fields and drops what an agent never needs (raw bind addresses, manifest deps).
 //! Command lines arrive already redacted from the core.
 
-use portkit_core::{BindScope, Category, Config, PortEntry, Protocol};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use yardmaster_core::{BindScope, Category, Config, PortEntry, Protocol};
 
 /// One listening socket and everything known about its owner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -88,7 +88,7 @@ impl PortSummary {
             project: project.map(|p| p.name.clone()),
             framework: project
                 .and_then(|p| p.framework.as_ref())
-                .map(portkit_core::FrameworkTag::display),
+                .map(yardmaster_core::FrameworkTag::display),
             branch: git.and_then(|g| g.branch()).map(str::to_string),
             worktree: git
                 .and_then(|g| g.worktree.as_ref())
@@ -114,7 +114,7 @@ impl PortSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portkit_core::Classification;
+    use yardmaster_core::Classification;
 
     fn entry() -> PortEntry {
         PortEntry {

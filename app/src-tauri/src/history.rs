@@ -11,10 +11,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use portkit_agents::export::ExportOptions;
-use portkit_agents::{SearchOptions, Session, Snippet, Speaker};
-use portkit_core::redact::{redact_text, strip_control};
 use serde::Serialize;
+use yardmaster_agents::export::ExportOptions;
+use yardmaster_agents::{SearchOptions, Session, Snippet, Speaker};
+use yardmaster_core::redact::{redact_text, strip_control};
 
 use crate::sessions::{self, project_label, size_label};
 
@@ -36,7 +36,7 @@ impl SessionCache {
         if !cached.is_empty() {
             return cached;
         }
-        let sessions = portkit_agents::scan_all().sessions;
+        let sessions = yardmaster_agents::scan_all().sessions;
         self.store(sessions.clone());
         Arc::new(sessions)
     }
@@ -87,7 +87,7 @@ pub struct SnippetLine {
 #[must_use]
 pub fn search(sessions: &[Session], query: &str) -> SearchPayload {
     let started = std::time::Instant::now();
-    let result = portkit_agents::search(
+    let result = yardmaster_agents::search(
         sessions,
         query,
         SearchOptions {
@@ -163,7 +163,7 @@ fn lead_in(before: &str) -> String {
 pub struct ExportResult {
     /// Full path of the written file.
     pub path: String,
-    /// `Saved claude-code-portkit-1a2b3c4d.md to Downloads`.
+    /// `Saved claude-code-yardmaster-1a2b3c4d.md to Downloads`.
     pub message: String,
 }
 
@@ -173,7 +173,7 @@ pub struct ExportResult {
 ///
 /// Returns a message when the transcript cannot be read or no file can be created.
 pub fn export(session: &Session, redact: bool, dir: &Path) -> Result<PathBuf, String> {
-    let text = portkit_agents::session_markdown(session, ExportOptions { redact })
+    let text = yardmaster_agents::session_markdown(session, ExportOptions { redact })
         .map_err(|e| e.to_string())?;
     let stem = file_stem(session);
     for n in 1..=99 {
@@ -199,7 +199,7 @@ pub fn export(session: &Session, redact: bool, dir: &Path) -> Result<PathBuf, St
     ))
 }
 
-/// `claude-code-portkit-1a2b3c4d`: agent, project, and the start of the id, reduced to
+/// `claude-code-yardmaster-1a2b3c4d`: agent, project, and the start of the id, reduced to
 /// characters every file system accepts.
 fn file_stem(session: &Session) -> String {
     let project = session
@@ -228,7 +228,7 @@ fn file_stem(session: &Session) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portkit_core::Agent;
+    use yardmaster_core::Agent;
 
     #[test]
     fn lead_in_keeps_the_end_from_a_word() {
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn export_never_overwrites() {
-        let dir = std::env::temp_dir().join(format!("portkit-export-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yardmaster-export-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let transcript = dir.join("t.jsonl");
         std::fs::write(&transcript, "").unwrap();

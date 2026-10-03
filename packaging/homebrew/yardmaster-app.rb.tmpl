@@ -1,0 +1,23 @@
+# Homebrew cask for the tray app. Rendered by the release workflow and attached to the
+# GitHub Release as `yardmaster-app.rb`; fill in the DMG's sha256 from the release page
+# (`shasum -a 256 Yardmaster_<version>_universal.dmg`) and copy into the tap's `Casks/`.
+cask "yardmaster-app" do
+  version "__VERSION__"
+  sha256 "__SHA_DMG__"
+
+  url "https://github.com/baristanriverdi/yardmaster/releases/download/v#{version}/Yardmaster_#{version}_universal.dmg"
+  name "Yardmaster"
+  desc "Menu-bar app that shows what is listening on localhost and stops it safely"
+  homepage "https://github.com/baristanriverdi/yardmaster"
+
+  depends_on macos: ">= :monterey"
+
+  app "Yardmaster.app"
+
+  zap trash: [
+    "~/Library/Application Support/dev.yardmaster.app",
+    "~/Library/Application Support/yardmaster",
+    "~/Library/Caches/dev.yardmaster.app",
+    "~/Library/WebKit/dev.yardmaster.app",
+  ]
+end

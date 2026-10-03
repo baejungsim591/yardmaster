@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn sizes_files_and_trees() {
-        let dir = std::env::temp_dir().join(format!("portkit-fsutil-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yardmaster-fsutil-{}", std::process::id()));
         fs::create_dir_all(dir.join("a/b")).unwrap();
         fs::write(dir.join("x.jsonl"), b"12345").unwrap();
         fs::write(dir.join("a/b/y.txt"), b"123").unwrap();

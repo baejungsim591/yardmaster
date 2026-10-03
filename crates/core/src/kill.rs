@@ -171,7 +171,7 @@ impl RefuseReason {
     pub fn describe(&self) -> String {
         match self {
             Self::Protected { matched } => format!("protected process matching '{matched}'"),
-            Self::OwnProcess => "that is portkit itself".into(),
+            Self::OwnProcess => "that is yardmaster itself".into(),
             Self::SystemPid => "system process".into(),
             Self::OtherUser => "owned by another user".into(),
             Self::IdentityMismatch { expected, actual } => {

@@ -7,11 +7,11 @@
 //! # Example
 //!
 //! ```no_run
-//! let snapshot = portkit_core::snapshot()?;
+//! let snapshot = yardmaster_core::snapshot()?;
 //! for entry in &snapshot.entries {
 //!     println!("{} {} (pid {})", entry.port, entry.process_name, entry.pid);
 //! }
-//! # Ok::<(), portkit_core::Error>(())
+//! # Ok::<(), yardmaster_core::Error>(())
 //! ```
 
 pub mod agent;

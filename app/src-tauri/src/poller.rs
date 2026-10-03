@@ -4,7 +4,7 @@
 //! delta between two refreshes, so the engine must persist). It scans on a cadence that
 //! depends on whether the popover is visible, backs off while nothing changes, and emits
 //! only diffs to the WebView. Each tick also scans the live agent sessions
-//! (`portkit-agents::LiveScanner`) and emits them when their signature changes. The same
+//! (`yardmaster-agents::LiveScanner`) and emits them when their signature changes. The same
 //! thread decides which changes deserve a desktop notification.
 //!
 //! Cadence ideas: foreground/background intervals and sliced sleeps so a tray click takes
@@ -17,12 +17,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use portkit_agents::LiveScanner;
-use portkit_core::{Config, Discovery, PortEntry};
 use serde::Serialize;
 use sysinfo::Networks;
 use tauri::{AppHandle, Emitter, Rect};
 use tauri_plugin_notification::NotificationExt;
+use yardmaster_agents::LiveScanner;
+use yardmaster_core::{Config, Discovery, PortEntry};
 
 use crate::agents_view::{self, AgentsPayload};
 use crate::tray;
@@ -216,7 +216,7 @@ impl Shared {
     pub fn config_payload(&self) -> ConfigPayload {
         ConfigPayload {
             config: self.config(),
-            path: portkit_core::config::config_path().map(|p| p.display().to_string()),
+            path: yardmaster_core::config::config_path().map(|p| p.display().to_string()),
             error: self
                 .config_error
                 .lock()
@@ -302,10 +302,10 @@ struct ErrorPayload {
 
 /// Start the poll thread. Returns immediately.
 pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
-    let builder = thread::Builder::new().name("portkit-poller".into());
+    let builder = thread::Builder::new().name("yardmaster-poller".into());
     let spawned = builder.spawn(move || run(&app, &shared));
     if let Err(e) = spawned {
-        eprintln!("portkit: could not start poll thread: {e}");
+        eprintln!("yardmaster: could not start poll thread: {e}");
     }
 }
 
@@ -317,7 +317,7 @@ fn run(app: &AppHandle, shared: &Shared) {
     let mut tick: u32 = 0;
     let mut lan_ip = None;
     let mut live = LiveScanner::new();
-    let home = portkit_agents::paths::home();
+    let home = yardmaster_agents::paths::home();
     let mut agents_signature: Option<u64> = None;
 
     loop {
@@ -418,7 +418,7 @@ pub struct Notice {
 pub fn notifications(
     prev: &[PortRow],
     diff: &Diff,
-    settings: &portkit_core::AppSettings,
+    settings: &yardmaster_core::AppSettings,
     visible: bool,
 ) -> Vec<Notice> {
     let mut out = Vec::new();
@@ -442,7 +442,7 @@ pub fn notifications(
     }
 
     if settings.notify_orphans {
-        let before: HashMap<RowKey, Option<portkit_core::OrphanReason>> =
+        let before: HashMap<RowKey, Option<yardmaster_core::OrphanReason>> =
             prev.iter().map(|r| (r.key, r.entry.orphan)).collect();
         let newly_orphaned = diff
             .added
@@ -454,7 +454,7 @@ pub fn notifications(
             let reason = r
                 .entry
                 .orphan
-                .map(portkit_core::OrphanReason::label)
+                .map(yardmaster_core::OrphanReason::label)
                 .unwrap_or_default();
             out.push(Notice {
                 title: format!("Port {} looks orphaned", r.key.port),
@@ -507,7 +507,7 @@ fn notify(app: &AppHandle, notice: &Notice) {
         .body(&notice.body)
         .show();
     if let Err(e) = result {
-        eprintln!("portkit: notification failed: {e}");
+        eprintln!("yardmaster: notification failed: {e}");
     }
 }
 
@@ -532,14 +532,16 @@ fn sleep_until_due(shared: &Shared, unchanged: u32) {
 
 fn emit<T: Serialize + Clone>(app: &AppHandle, event: &str, payload: &T) {
     if let Err(e) = app.emit(event, payload.clone()) {
-        eprintln!("portkit: emit {event} failed: {e}");
+        eprintln!("yardmaster: emit {event} failed: {e}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portkit_core::{AppSettings, BindScope, Category, Classification, OrphanReason, Protocol};
+    use yardmaster_core::{
+        AppSettings, BindScope, Category, Classification, OrphanReason, Protocol,
+    };
 
     fn entry(port: u16, pid: u32) -> PortEntry {
         PortEntry {
@@ -588,7 +590,7 @@ mod tests {
 
     #[test]
     fn showing_the_popover_requests_a_full_scan() {
-        std::env::set_var("PORTKIT_CONFIG_DIR", "/nonexistent/portkit-test");
+        std::env::set_var("YARDMASTER_CONFIG_DIR", "/nonexistent/yardmaster-test");
         let s = Shared::new();
         s.full_next.store(false, Ordering::Relaxed);
         s.set_visible(true);
@@ -602,7 +604,7 @@ mod tests {
 
     #[test]
     fn main_window_counts_as_watched_but_not_as_popover_visible() {
-        std::env::set_var("PORTKIT_CONFIG_DIR", "/nonexistent/portkit-test");
+        std::env::set_var("YARDMASTER_CONFIG_DIR", "/nonexistent/yardmaster-test");
         let s = Shared::new();
         s.full_next.store(false, Ordering::Relaxed);
         s.set_dashboard_open(true);
@@ -615,7 +617,7 @@ mod tests {
 
     #[test]
     fn rescan_request_wakes_the_sleep_early() {
-        std::env::set_var("PORTKIT_CONFIG_DIR", "/nonexistent/portkit-test");
+        std::env::set_var("YARDMASTER_CONFIG_DIR", "/nonexistent/yardmaster-test");
         let s = Shared::new();
         s.request_scan();
         let t = Instant::now();
