@@ -205,6 +205,7 @@ export interface AppSettings {
   shortcut: string | null;
   notify_new_ports: boolean;
   notify_orphans: boolean;
+  notify_agents: boolean;
   show_hidden: boolean;
   theme: Theme;
   accent: Accent;
@@ -348,4 +349,57 @@ export type DashboardTab = "now" | "reclaim" | "history" | "settings";
 
 export interface DashboardTabPayload {
   tab: DashboardTab;
+}
+
+/* --- live agent sessions (portkit-agents::live, app `agents_view.rs`) --------------- */
+
+export type LiveStatus = "working" | "waiting" | "idle" | "unknown";
+
+export interface Footprint {
+  pids: number[];
+  memory_bytes: number;
+  cpu_percent: number;
+  ports: number[];
+  children: string[];
+}
+
+export interface LiveSession {
+  agent: Agent;
+  pid: number;
+  session_id: string | null;
+  title: string | null;
+  cwd: string | null;
+  status: LiveStatus;
+  status_since_ms: number | null;
+  started_at_ms: number | null;
+  entrypoint: string | null;
+  transcript: string | null;
+  footprint: Footprint;
+}
+
+export interface AgentDisplay {
+  agent: string;
+  title: string;
+  project: string | null;
+  folder: string | null;
+  status: LiveStatus;
+  status_label: string;
+  since: string | null;
+  host: string | null;
+  meta: string;
+  ports: number[];
+}
+
+export interface AgentRow {
+  key: string;
+  display: AgentDisplay;
+  live: LiveSession;
+}
+
+export interface AgentsPayload {
+  taken_at_ms: number;
+  rows: AgentRow[];
+  waiting: number;
+  /** `2 agents · 1 waiting`; empty when nothing runs. */
+  summary: string;
 }

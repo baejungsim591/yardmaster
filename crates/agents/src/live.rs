@@ -1,0 +1,732 @@
+//! Agent sessions running right now, what state they are in, and what they hold.
+//!
+//! Sources, in order of trust:
+//!
+//! - **Claude Code** writes `~/.claude/sessions/<pid>.json` for each live session
+//!   (`pid`, `sessionId`, `cwd`, `startedAt`, `entrypoint`, `name`, `status` =
+//!   `busy` / `idle` / …, `statusUpdatedAt`). A file counts only when its PID is alive,
+//!   looks like Claude Code, and started no later than the session did, so a stale file
+//!   whose PID was recycled is ignored.
+//! - **Codex** has no such file. A `codex` process is matched to its rollout by the
+//!   `CODEX_THREAD_ID` marker its tool processes carry, else by working directory and
+//!   modification time; the state comes from the last turn event in the rollout's tail.
+//! - **Everything else** (Gemini CLI, OpenCode, Copilot CLI, Aider, …) is found by
+//!   process signature only; the state is unknown.
+//!
+//! Footprint = the root process plus its descendants: count, resident memory, CPU,
+//! and the ports they listen on (joined from a port [`Snapshot`]). Read-only.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use portkit_core::agent::signature;
+use portkit_core::{Agent, Confidence, ProcessFacts, ProcessScanner, ProcessTable, Snapshot};
+use serde::{Deserialize, Serialize};
+
+use crate::fsutil::{files_with_ext, subdirs};
+use crate::paths;
+
+/// Bytes read from the end of a rollout to find its latest turn event.
+const TAIL_BYTES: u64 = 64 * 1024;
+
+/// Descendants whose markers are read to find a Codex thread id.
+const MARKER_PROBE: usize = 64;
+
+/// A session started up to this long before its process is still plausible
+/// (clock skew between `startedAt` and the kernel's start time).
+const START_SLACK_S: u64 = 60;
+
+/// What a live session is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveStatus {
+    /// Running a turn.
+    Working,
+    /// Blocked on the user: a permission prompt or a question.
+    Waiting,
+    /// Finished its turn; the next prompt is the user's.
+    Idle,
+    /// Running, state not readable for this agent.
+    Unknown,
+}
+
+/// Processes, memory, CPU, and ports held by a session's process tree.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Footprint {
+    /// The root process and every descendant.
+    pub pids: Vec<u32>,
+    /// Resident memory summed over `pids`.
+    pub memory_bytes: u64,
+    /// CPU percent summed over `pids` (100 = one core).
+    pub cpu_percent: f32,
+    /// Ports any of `pids` listens on, sorted.
+    pub ports: Vec<u16>,
+    /// Distinct process names below the root, most frequent first, at most eight.
+    pub children: Vec<String>,
+}
+
+/// One agent session that is running now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveSession {
+    /// Which agent.
+    pub agent: Agent,
+    /// The agent's own process (the root of [`Footprint::pids`]).
+    pub pid: u32,
+    /// Vendor session id, when known; matches [`crate::Session::id`].
+    pub session_id: Option<String>,
+    /// Session title as the vendor shows it.
+    pub title: Option<String>,
+    /// Working directory.
+    pub cwd: Option<PathBuf>,
+    /// Current state.
+    pub status: LiveStatus,
+    /// When the state last changed, milliseconds since the Unix epoch.
+    pub status_since_ms: Option<u64>,
+    /// When the session started, milliseconds since the Unix epoch.
+    pub started_at_ms: Option<u64>,
+    /// How it was launched (`cli`, `claude-desktop`, `vscode`, `app-server`).
+    pub entrypoint: Option<String>,
+    /// Transcript file, when found.
+    pub transcript: Option<PathBuf>,
+    /// What its process tree holds.
+    pub footprint: Footprint,
+}
+
+/// Result of one live scan.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LiveScan {
+    /// Live sessions, Claude Code first, then by start time.
+    pub sessions: Vec<LiveSession>,
+    /// When the scan ran, milliseconds since the Unix epoch.
+    pub taken_at_ms: u64,
+}
+
+impl LiveScan {
+    /// How many sessions are blocked on the user.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| s.status == LiveStatus::Waiting)
+            .count()
+    }
+}
+
+/// Stateful scanner: keep one alive so CPU percentages are meaningful and the Codex
+/// rollout index is reused.
+#[derive(Debug)]
+pub struct LiveScanner {
+    processes: ProcessScanner,
+    claude_root: Option<PathBuf>,
+    codex_root: Option<PathBuf>,
+    /// Codex thread id → rollout path, rebuilt when an id is missing.
+    rollouts: HashMap<String, PathBuf>,
+}
+
+impl Default for LiveScanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LiveScanner {
+    /// Scanner reading the default vendor directories.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_roots(paths::claude_root(), paths::codex_root())
+    }
+
+    /// Scanner reading the given vendor directories (tests).
+    #[must_use]
+    pub fn with_roots(claude_root: Option<PathBuf>, codex_root: Option<PathBuf>) -> Self {
+        Self {
+            processes: ProcessScanner::new(),
+            claude_root,
+            codex_root,
+            rollouts: HashMap::new(),
+        }
+    }
+
+    /// Scan processes and vendor files once. Pass the latest port snapshot to fill in
+    /// [`Footprint::ports`].
+    pub fn scan(&mut self, ports: Option<&Snapshot>) -> LiveScan {
+        let mut table = self.processes.all();
+        let mut sessions = Vec::new();
+        let mut claimed = BTreeSet::new();
+
+        if let Some(root) = self.claude_root.clone() {
+            for s in claude_sessions(&root, &table) {
+                claimed.insert(s.pid);
+                sessions.push(s);
+            }
+        }
+        for (pid, agent) in agent_roots(&table, &claimed) {
+            let mut s = from_process(&table, pid, agent);
+            if s.agent == Agent::Codex {
+                self.codex_details(&mut table, &mut s);
+            }
+            sessions.push(s);
+        }
+        for s in &mut sessions {
+            s.footprint = footprint(&table, s.pid, ports);
+        }
+        sessions.sort_by(|a, b| {
+            (a.agent != Agent::ClaudeCode)
+                .cmp(&(b.agent != Agent::ClaudeCode))
+                .then(a.started_at_ms.cmp(&b.started_at_ms))
+                .then(a.pid.cmp(&b.pid))
+        });
+        LiveScan {
+            sessions,
+            taken_at_ms: now_ms(),
+        }
+    }
+
+    fn codex_details(&mut self, table: &mut ProcessTable, s: &mut LiveSession) {
+        let Some(root) = self.codex_root.clone() else {
+            return;
+        };
+        if table
+            .get(s.pid)
+            .is_some_and(|f| f.cmdline.iter().any(|a| a == "app-server"))
+        {
+            s.entrypoint = Some("app-server".into());
+        }
+        let probe: Vec<u32> = table
+            .descendants(s.pid)
+            .iter()
+            .take(MARKER_PROBE)
+            .map(|f| f.pid)
+            .collect();
+        self.processes.load_markers(table, &probe);
+        let thread = probe
+            .iter()
+            .filter_map(|pid| table.get(*pid))
+            .find_map(|f| f.markers.get("CODEX_THREAD_ID").cloned())
+            .filter(|t| !t.is_empty());
+
+        let started_s = table.get(s.pid).and_then(|f| f.started_at);
+        let rollout = match &thread {
+            Some(id) => self.rollout_for(&root, id),
+            None => newest_rollout_in(&root, s.cwd.as_deref(), started_s),
+        };
+        if let Some(path) = rollout {
+            if let Some(meta) = read_meta(&path) {
+                s.session_id = meta.id.or(thread);
+            }
+            s.status = codex_status(&path).unwrap_or(LiveStatus::Unknown);
+            s.transcript = Some(path);
+        } else {
+            s.session_id = thread;
+        }
+        if let Some(id) = &s.session_id {
+            s.title = codex_title(&root, id);
+        }
+    }
+
+    fn rollout_for(&mut self, root: &Path, id: &str) -> Option<PathBuf> {
+        if !self.rollouts.contains_key(id) {
+            self.rollouts = index_rollouts(root);
+        }
+        self.rollouts.get(id).cloned()
+    }
+}
+
+/// Claude Code sessions from `sessions/*.json` whose process is alive and plausible.
+fn claude_sessions(root: &Path, table: &ProcessTable) -> Vec<LiveSession> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct File {
+        pid: Option<u32>,
+        session_id: Option<String>,
+        cwd: Option<String>,
+        started_at: Option<u64>,
+        entrypoint: Option<String>,
+        name: Option<String>,
+        status: Option<String>,
+        status_updated_at: Option<u64>,
+    }
+    let dir = root.join("sessions");
+    let mut out = Vec::new();
+    for path in files_with_ext(&dir, "json").unwrap_or_default() {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(file) = serde_json::from_slice::<File>(&bytes) else {
+            continue;
+        };
+        let Some(pid) = file.pid else {
+            continue;
+        };
+        let Some(facts) = table.get(pid) else {
+            continue; // stale file: the process is gone
+        };
+        if !is_claude(facts)
+            || !started_in_time(facts, file.started_at)
+            || !table.is_current_user(facts.user.as_deref())
+        {
+            continue;
+        }
+        let transcript = file
+            .session_id
+            .as_deref()
+            .and_then(|id| find_claude_transcript(root, id));
+        out.push(LiveSession {
+            agent: Agent::ClaudeCode,
+            pid,
+            session_id: file.session_id,
+            title: file.name.filter(|n| !n.trim().is_empty()),
+            cwd: file.cwd.map(PathBuf::from).or_else(|| facts.cwd.clone()),
+            status: claude_status(file.status.as_deref()),
+            status_since_ms: file.status_updated_at,
+            started_at_ms: file.started_at,
+            entrypoint: file.entrypoint,
+            transcript,
+            footprint: Footprint::default(),
+        });
+    }
+    out
+}
+
+fn is_claude(facts: &ProcessFacts) -> bool {
+    matches!(signature(facts), Some((Agent::ClaudeCode, _)))
+        || facts.exe_basename().trim_end_matches(".exe") == "claude"
+}
+
+/// The process must have started before (or within slack of) the session.
+fn started_in_time(facts: &ProcessFacts, session_started_ms: Option<u64>) -> bool {
+    match (facts.started_at, session_started_ms) {
+        (Some(proc_s), Some(session_ms)) => proc_s <= session_ms / 1000 + START_SLACK_S,
+        _ => true,
+    }
+}
+
+/// Map Claude Code's `status` string. Unknown strings that sound like a block on the
+/// user count as waiting; anything else unknown stays unknown.
+#[must_use]
+pub fn claude_status(status: Option<&str>) -> LiveStatus {
+    let Some(s) = status.map(str::to_ascii_lowercase) else {
+        return LiveStatus::Unknown;
+    };
+    match s.as_str() {
+        "busy" | "working" | "running" => LiveStatus::Working,
+        "idle" | "done" => LiveStatus::Idle,
+        "waiting" | "blocked" => LiveStatus::Waiting,
+        _ if s.contains("permission") || s.contains("input") || s.contains("approval") => {
+            LiveStatus::Waiting
+        }
+        _ => LiveStatus::Unknown,
+    }
+}
+
+fn find_claude_transcript(root: &Path, id: &str) -> Option<PathBuf> {
+    let name = format!("{id}.jsonl");
+    subdirs(&root.join("projects"))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|dir| dir.join(&name))
+        .find(|p| p.is_file())
+}
+
+/// Top-most processes that look like an agent (not an editor terminal), same user,
+/// not already claimed by a session file. A child of the same agent is not a root.
+fn agent_roots(table: &ProcessTable, claimed: &BTreeSet<u32>) -> Vec<(u32, Agent)> {
+    let mut out = Vec::new();
+    for facts in table.iter() {
+        let Some((agent, Confidence::Agent)) = signature(facts) else {
+            continue;
+        };
+        if claimed.contains(&facts.pid)
+            || facts.pid == table.current_pid()
+            || !table.is_current_user(facts.user.as_deref())
+        {
+            continue;
+        }
+        let parent_is_same = facts
+            .parent_pid
+            .and_then(|p| table.get(p))
+            .and_then(signature)
+            .is_some_and(|(a, _)| a == agent);
+        // A Claude Code process under a claimed session (a subagent or helper) belongs
+        // to that session's footprint, not a session of its own.
+        let under_claimed = table
+            .ancestors(facts.pid)
+            .iter()
+            .any(|a| claimed.contains(&a.pid));
+        if !parent_is_same && !under_claimed {
+            out.push((facts.pid, agent));
+        }
+    }
+    out
+}
+
+fn from_process(table: &ProcessTable, pid: u32, agent: Agent) -> LiveSession {
+    let facts = table.get(pid);
+    LiveSession {
+        agent,
+        pid,
+        session_id: None,
+        title: None,
+        cwd: facts.and_then(|f| f.cwd.clone()),
+        status: LiveStatus::Unknown,
+        status_since_ms: None,
+        started_at_ms: facts.and_then(|f| f.started_at).map(|s| s * 1000),
+        entrypoint: None,
+        transcript: None,
+        footprint: Footprint::default(),
+    }
+}
+
+/// Root plus descendants, with ports from `ports` and the most common child names.
+#[must_use]
+pub fn footprint(table: &ProcessTable, pid: u32, ports: Option<&Snapshot>) -> Footprint {
+    let mut members: Vec<&ProcessFacts> = table.get(pid).into_iter().collect();
+    let below = table.descendants(pid);
+    let mut names: HashMap<&str, usize> = HashMap::new();
+    for f in &below {
+        *names.entry(f.name.as_str()).or_default() += 1;
+    }
+    members.extend(below);
+    let pids: Vec<u32> = members.iter().map(|f| f.pid).collect();
+    let set: BTreeSet<u32> = pids.iter().copied().collect();
+    let mut port_list: Vec<u16> = ports
+        .map(|snap| {
+            snap.entries
+                .iter()
+                .filter(|e| set.contains(&e.pid))
+                .map(|e| e.port)
+                .collect()
+        })
+        .unwrap_or_default();
+    port_list.sort_unstable();
+    port_list.dedup();
+    let mut children: Vec<(&str, usize)> = names.into_iter().collect();
+    children.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    Footprint {
+        memory_bytes: members
+            .iter()
+            .fold(0u64, |acc, f| acc.saturating_add(f.memory_bytes)),
+        cpu_percent: members.iter().map(|f| f.cpu_percent).sum(),
+        pids,
+        ports: port_list,
+        children: children
+            .into_iter()
+            .take(8)
+            .map(|(n, _)| n.to_owned())
+            .collect(),
+    }
+}
+
+/* --- Codex ---------------------------------------------------------------------- */
+
+#[derive(Deserialize)]
+struct MetaLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    payload: Option<MetaPayload>,
+}
+
+#[derive(Deserialize)]
+struct MetaPayload {
+    id: Option<String>,
+    cwd: Option<String>,
+}
+
+fn read_meta(path: &Path) -> Option<MetaPayload> {
+    let mut first = String::new();
+    let file = File::open(path).ok()?;
+    // A session_meta line can hold long base instructions; cap the read.
+    file.take(1024 * 1024).read_to_string(&mut first).ok();
+    let line = first.lines().next()?;
+    let parsed: MetaLine = serde_json::from_str(line).ok()?;
+    (parsed.kind.as_deref() == Some("session_meta")).then_some(parsed.payload?)
+}
+
+fn index_rollouts(root: &Path) -> HashMap<String, PathBuf> {
+    let mut out = HashMap::new();
+    let mut stack = vec![(root.join("sessions"), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        for file in files_with_ext(&dir, "jsonl").unwrap_or_default() {
+            if let Some(id) = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.get(s.len().saturating_sub(36)..))
+            {
+                out.insert(id.to_owned(), file);
+            }
+        }
+        if depth < 4 {
+            for sub in subdirs(&dir).unwrap_or_default() {
+                stack.push((sub, depth + 1));
+            }
+        }
+    }
+    out
+}
+
+/// Without a thread id: the most recently written rollout from the last two day
+/// directories whose `session_meta.cwd` matches and that changed after the process
+/// started.
+fn newest_rollout_in(root: &Path, cwd: Option<&Path>, started_s: Option<u64>) -> Option<PathBuf> {
+    let cwd = cwd?;
+    let mut days: Vec<PathBuf> = Vec::new();
+    for year in subdirs(&root.join("sessions")).unwrap_or_default() {
+        for month in subdirs(&year).unwrap_or_default() {
+            days.extend(subdirs(&month).unwrap_or_default());
+        }
+    }
+    days.sort();
+    let mut best: Option<(u64, PathBuf)> = None;
+    for day in days.iter().rev().take(2) {
+        for file in files_with_ext(day, "jsonl").unwrap_or_default() {
+            let Some(modified) = crate::fsutil::modified_ms(&file) else {
+                continue;
+            };
+            if started_s.is_some_and(|s| modified / 1000 + START_SLACK_S < s) {
+                continue;
+            }
+            if best.as_ref().is_some_and(|(m, _)| *m >= modified) {
+                continue;
+            }
+            let same_dir = read_meta(&file)
+                .and_then(|m| m.cwd)
+                .is_some_and(|c| Path::new(&c) == cwd);
+            if same_dir {
+                best = Some((modified, file));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// State from the last turn event in the rollout's tail.
+fn codex_status(path: &Path) -> Option<LiveStatus> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    codex_status_from_tail(&tail)
+}
+
+/// Walk lines from the end and map the first turn-level event found.
+#[must_use]
+pub fn codex_status_from_tail(tail: &[u8]) -> Option<LiveStatus> {
+    #[derive(Deserialize)]
+    struct Line {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        payload: Option<Event>,
+    }
+    #[derive(Deserialize)]
+    struct Event {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+    }
+    for raw in tail.split(|b| *b == b'\n').rev() {
+        let Ok(line) = serde_json::from_slice::<Line>(raw.trim_ascii()) else {
+            continue; // the first piece of the tail is usually a partial line
+        };
+        if line.kind.as_deref() != Some("event_msg") {
+            continue;
+        }
+        let Some(kind) = line.payload.and_then(|p| p.kind) else {
+            continue;
+        };
+        let status = match kind.as_str() {
+            "task_started" => LiveStatus::Working,
+            "task_complete" | "turn_aborted" | "shutdown_complete" => LiveStatus::Idle,
+            k if k.ends_with("approval_request")
+                || k.contains("request_user_input")
+                || k.contains("elicitation") =>
+            {
+                LiveStatus::Waiting
+            }
+            _ => continue,
+        };
+        return Some(status);
+    }
+    None
+}
+
+fn codex_title(root: &Path, id: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Entry {
+        id: Option<String>,
+        thread_name: Option<String>,
+    }
+    let text = std::fs::read_to_string(root.join("session_index.jsonl")).ok()?;
+    text.lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .find(|e| e.id.as_deref() == Some(id))
+        .and_then(|e| e.thread_name)
+        .filter(|n| !n.trim().is_empty())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use portkit_core::{BindScope, Category, Classification, PortEntry, Protocol};
+
+    use super::*;
+
+    fn facts(pid: u32, parent: Option<u32>, name: &str, exe: &str, started: u64) -> ProcessFacts {
+        ProcessFacts {
+            pid,
+            parent_pid: parent,
+            name: name.into(),
+            exe: Some(PathBuf::from(exe)),
+            cmdline: vec![exe.into()],
+            cwd: Some(PathBuf::from("/work/app")),
+            started_at: Some(started),
+            user: Some("501".into()),
+            cpu_percent: 1.5,
+            memory_bytes: 100,
+            markers: BTreeMap::new(),
+        }
+    }
+
+    fn port(pid: u32, port: u16) -> PortEntry {
+        PortEntry {
+            port,
+            protocol: Protocol::Tcp,
+            pid,
+            process_name: "node".into(),
+            exe: None,
+            cmdline: Vec::new(),
+            cwd: None,
+            bind_addrs: vec!["127.0.0.1".parse().unwrap()],
+            scope: BindScope::Loopback,
+            cwd_exists: true,
+            started_at: None,
+            memory_bytes: 0,
+            cpu_percent: 0.0,
+            user: None,
+            same_user: true,
+            parent_pid: None,
+            project: None,
+            agent: None,
+            classification: Classification {
+                category: Category::Dev,
+                hidden_by_default: false,
+                helper_port: false,
+                protected_by_default: false,
+            },
+            orphan: None,
+        }
+    }
+
+    #[test]
+    fn claude_status_strings() {
+        assert_eq!(claude_status(Some("busy")), LiveStatus::Working);
+        assert_eq!(claude_status(Some("idle")), LiveStatus::Idle);
+        assert_eq!(claude_status(Some("waiting")), LiveStatus::Waiting);
+        assert_eq!(
+            claude_status(Some("awaiting_permission")),
+            LiveStatus::Waiting
+        );
+        assert_eq!(claude_status(Some("something-new")), LiveStatus::Unknown);
+        assert_eq!(claude_status(None), LiveStatus::Unknown);
+    }
+
+    #[test]
+    fn codex_tail_reads_the_last_turn_event() {
+        let tail = br#"ial line that was cut"}
+{"timestamp":"t","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"t","type":"response_item","payload":{"type":"message"}}
+{"timestamp":"t","type":"event_msg","payload":{"type":"token_count","info":null}}
+"#;
+        assert_eq!(codex_status_from_tail(tail), Some(LiveStatus::Working));
+        let done = br#"{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"event_msg","payload":{"type":"task_complete"}}"#;
+        assert_eq!(codex_status_from_tail(done), Some(LiveStatus::Idle));
+        let ask = br#"{"type":"event_msg","payload":{"type":"exec_approval_request"}}"#;
+        assert_eq!(codex_status_from_tail(ask), Some(LiveStatus::Waiting));
+        assert_eq!(codex_status_from_tail(b"{}\n"), None);
+    }
+
+    #[test]
+    fn footprint_sums_the_tree_and_joins_ports() {
+        let table = ProcessTable::from_facts(
+            vec![
+                facts(100, Some(1), "claude", "/bin/claude", 10),
+                facts(101, Some(100), "node", "/bin/node", 11),
+                facts(102, Some(101), "node", "/bin/node", 12),
+                facts(103, Some(100), "zsh", "/bin/zsh", 13),
+                facts(200, Some(1), "node", "/bin/node", 14),
+            ],
+            999,
+        );
+        let snap = Snapshot {
+            taken_at_ms: 0,
+            entries: vec![port(102, 5173), port(200, 3000), port(101, 5173)],
+            notes: Vec::new(),
+        };
+        let fp = footprint(&table, 100, Some(&snap));
+        assert_eq!(fp.pids.len(), 4);
+        assert_eq!(fp.memory_bytes, 400);
+        assert_eq!(fp.ports, vec![5173]);
+        assert_eq!(fp.children, vec!["node".to_owned(), "zsh".to_owned()]);
+    }
+
+    #[test]
+    fn agent_roots_skip_children_of_the_same_agent_and_claimed_trees() {
+        let table = ProcessTable::from_facts(
+            vec![
+                facts(1, None, "launchd", "/sbin/launchd", 1),
+                facts(10, Some(1), "codex", "/usr/local/bin/codex", 10),
+                facts(11, Some(10), "codex", "/usr/local/bin/codex", 11),
+                facts(20, Some(1), "claude", "/bin/claude", 10),
+                facts(21, Some(20), "claude", "/bin/claude", 11),
+                facts(30, Some(1), "gemini", "/usr/local/bin/gemini", 10),
+                facts(999, Some(1), "portkit", "/bin/portkit", 10),
+            ],
+            999,
+        );
+        let roots = agent_roots(&table, &BTreeSet::from([20]));
+        let pids: Vec<u32> = roots.iter().map(|(p, _)| *p).collect();
+        assert_eq!(pids, vec![10, 30]);
+    }
+
+    #[test]
+    fn stale_claude_session_files_are_ignored() {
+        let dir = std::env::temp_dir().join(format!("portkit-live-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        let write = |pid: u32, started_ms: u64| {
+            let body = format!(
+                r#"{{"pid":{pid},"sessionId":"s{pid}","cwd":"/work/app","startedAt":{started_ms},"name":"Fix it","status":"busy","statusUpdatedAt":5}}"#
+            );
+            std::fs::write(dir.join(format!("sessions/{pid}.json")), body).unwrap();
+        };
+        write(20, 20_000); // process started at 10 s, session at 20 s: live
+        write(40, 1_000); // recycled pid: process started long after the session
+        write(50, 20_000); // no such process
+        let table = ProcessTable::from_facts(
+            vec![
+                facts(20, Some(1), "claude", "/bin/claude", 10),
+                facts(40, Some(1), "claude", "/bin/claude", 5_000),
+                facts(999, Some(1), "portkit", "/bin/portkit", 1),
+            ],
+            999,
+        );
+        let live = claude_sessions(&dir, &table);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].pid, 20);
+        assert_eq!(live[0].status, LiveStatus::Working);
+        assert_eq!(live[0].title.as_deref(), Some("Fix it"));
+        assert_eq!(live[0].status_since_ms, Some(5));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

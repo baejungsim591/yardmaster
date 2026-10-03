@@ -14,6 +14,10 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 /// Maximum number of parent hops followed when building the table.
 pub const MAX_ANCESTOR_DEPTH: usize = 24;
 
+/// Most descendants [`ProcessTable::descendants`] returns; a fork bomb should not
+/// turn one footprint into an unbounded walk.
+pub const MAX_DESCENDANTS: usize = 4096;
+
 /// Environment variables that may be read from other processes. Everything else is
 /// ignored, because environments hold secrets (`CLAUDE_CODE_MESSAGING_TOKEN`,
 /// `AIDER_API_KEY`, database URLs). Keep this list short and reviewable.
@@ -93,6 +97,45 @@ impl ProcessFacts {
     }
 }
 
+/// Owns the `sysinfo` state for repeated whole-machine process scans, so crates outside
+/// the core never depend on `sysinfo` directly. Keep one alive between scans: CPU
+/// percentages are deltas between two refreshes.
+pub struct ProcessScanner {
+    system: System,
+}
+
+impl Default for ProcessScanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for ProcessScanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessScanner").finish_non_exhaustive()
+    }
+}
+
+impl ProcessScanner {
+    /// Scanner with an empty process cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            system: System::new(),
+        }
+    }
+
+    /// Every visible process, without environment markers ([`ProcessTable::collect_all`]).
+    pub fn all(&mut self) -> ProcessTable {
+        ProcessTable::collect_all(&mut self.system)
+    }
+
+    /// Read allowlisted markers for `pids` into `table` ([`ProcessTable::load_markers`]).
+    pub fn load_markers(&mut self, table: &mut ProcessTable, pids: &[u32]) {
+        table.load_markers(&mut self.system, pids);
+    }
+}
+
 /// Process facts keyed by PID, plus the identity of the current process.
 #[derive(Debug, Default)]
 pub struct ProcessTable {
@@ -133,6 +176,60 @@ impl ProcessTable {
 
         table.current_user = table.facts.get(&current_pid).and_then(|f| f.user.clone());
         table
+    }
+
+    /// Build a table of **every** process the OS lets this user see, without
+    /// environment markers (reading hundreds of environments is slow and needless).
+    /// Use [`ProcessTable::load_markers`] for the few PIDs whose markers matter.
+    /// `system` is reused between calls so CPU percentages are meaningful.
+    pub fn collect_all(system: &mut System) -> Self {
+        let current_pid = sysinfo::get_current_pid().map_or(0, Pid::as_u32);
+        let kind = ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .with_cmd(UpdateKind::OnlyIfNotSet)
+            .with_cwd(UpdateKind::OnlyIfNotSet)
+            .with_exe(UpdateKind::OnlyIfNotSet)
+            .with_user(UpdateKind::OnlyIfNotSet);
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+        let facts: BTreeMap<u32, ProcessFacts> = system
+            .processes()
+            .values()
+            .map(|p| {
+                let mut f = facts_from(p);
+                // A process refreshed earlier with its environment keeps it in
+                // `system`; only `load_markers` decides whose markers are exposed.
+                f.markers.clear();
+                (f.pid, f)
+            })
+            .collect();
+        let current_user = facts.get(&current_pid).and_then(|f| f.user.clone());
+        Self {
+            facts,
+            current_pid,
+            current_user,
+        }
+    }
+
+    /// Read the allowlisted environment markers of `pids` (already in the table).
+    pub fn load_markers(&mut self, system: &mut System, pids: &[u32]) {
+        let wanted: Vec<Pid> = pids
+            .iter()
+            .filter(|p| self.facts.contains_key(p))
+            .map(|p| Pid::from_u32(*p))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let kind = ProcessRefreshKind::nothing().with_environ(UpdateKind::OnlyIfNotSet);
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&wanted), false, kind);
+        for pid in wanted {
+            if let (Some(process), Some(facts)) =
+                (system.process(pid), self.facts.get_mut(&pid.as_u32()))
+            {
+                facts.markers = extract_markers(process.environ());
+            }
+        }
     }
 
     /// Make sure `pids` are present (used for session PIDs learned from markers).
@@ -201,6 +298,40 @@ impl ProcessTable {
             };
             out.push(facts);
             current = facts.parent_pid;
+        }
+        out
+    }
+
+    /// Every process below `pid`, breadth first, excluding `pid` itself. A child must
+    /// not have started before its parent, so a recycled PID that happens to name the
+    /// old parent is not adopted. Bounded by [`MAX_DESCENDANTS`].
+    #[must_use]
+    pub fn descendants(&self, pid: u32) -> Vec<&ProcessFacts> {
+        let mut children: BTreeMap<u32, Vec<&ProcessFacts>> = BTreeMap::new();
+        for facts in self.facts.values() {
+            if let Some(parent) = facts.parent_pid.filter(|p| *p != facts.pid) {
+                children.entry(parent).or_default().push(facts);
+            }
+        }
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::from([pid]);
+        let mut queue = std::collections::VecDeque::from([pid]);
+        while let Some(parent) = queue.pop_front() {
+            let parent_start = self.facts.get(&parent).and_then(|f| f.started_at);
+            for child in children.get(&parent).map(Vec::as_slice).unwrap_or_default() {
+                let plausible = match (parent_start, child.started_at) {
+                    (Some(p), Some(c)) => c >= p,
+                    _ => true,
+                };
+                if !plausible || !seen.insert(child.pid) {
+                    continue;
+                }
+                if out.len() >= MAX_DESCENDANTS {
+                    return out;
+                }
+                out.push(*child);
+                queue.push_back(child.pid);
+            }
         }
         out
     }
@@ -392,6 +523,53 @@ mod tests {
         let markers = extract_markers(&env);
         assert_eq!(markers.get("CLAUDECODE").map(String::as_str), Some("1"));
         assert_eq!(markers.len(), 1);
+    }
+
+    fn facts(pid: u32, parent: Option<u32>, started: u64) -> ProcessFacts {
+        ProcessFacts {
+            pid,
+            parent_pid: parent,
+            name: format!("p{pid}"),
+            exe: None,
+            cmdline: Vec::new(),
+            cwd: None,
+            started_at: Some(started),
+            user: Some("501".into()),
+            cpu_percent: 0.0,
+            memory_bytes: 1,
+            markers: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn descendants_walk_the_tree_and_skip_recycled_pids() {
+        let table = ProcessTable::from_facts(
+            vec![
+                facts(10, Some(1), 100),
+                facts(11, Some(10), 110),
+                facts(12, Some(11), 120),
+                facts(13, Some(10), 105),
+                // Started before its "parent": pid 10 was recycled, not its child.
+                facts(14, Some(10), 50),
+                facts(20, Some(1), 100),
+            ],
+            10,
+        );
+        let mut pids: Vec<u32> = table.descendants(10).iter().map(|f| f.pid).collect();
+        pids.sort_unstable();
+        assert_eq!(pids, vec![11, 12, 13]);
+        assert!(table.descendants(12).is_empty());
+    }
+
+    #[test]
+    fn collect_all_sees_this_process_without_markers_until_asked() {
+        let mut system = System::new();
+        let me = sysinfo::get_current_pid().expect("pid").as_u32();
+        let mut table = ProcessTable::collect_all(&mut system);
+        assert!(table.get(me).is_some());
+        assert!(table.iter().count() > 1);
+        assert!(table.get(me).expect("own facts").markers.is_empty());
+        table.load_markers(&mut system, &[me]);
     }
 
     #[test]

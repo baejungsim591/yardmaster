@@ -83,6 +83,8 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         grace: u64,
     },
+    /// Show the AI agent sessions running right now and what they hold
+    Now,
     /// List AI agent sessions stored on this machine, newest first
     Sessions {
         /// Only sessions of this agent
@@ -149,6 +151,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Clean { yes, force, grace } => clean(json, yes, force, grace),
+        Command::Now => now(json),
         Command::Sessions { agent, limit } => {
             sessions(json, agent, limit);
             Ok(())
@@ -164,6 +167,80 @@ fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&config)?);
             Ok(())
         }
+    }
+}
+
+fn now(json: bool) -> anyhow::Result<()> {
+    let snapshot = take_snapshot()?;
+    let mut scanner = portkit_agents::LiveScanner::new();
+    // CPU usage is a delta between two refreshes; the first scan only primes it.
+    let _ = scanner.scan(None);
+    std::thread::sleep(Duration::from_millis(300));
+    let live = scanner.scan(Some(&snapshot));
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&live)?);
+        return Ok(());
+    }
+    if live.sessions.is_empty() {
+        println!("No agent sessions running.");
+        return Ok(());
+    }
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header([
+            "AGENT", "PID", "PROJECT", "TITLE", "STATUS", "PROCS", "MEM", "CPU", "PORTS",
+        ]);
+    for s in &live.sessions {
+        let project = s
+            .cwd
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ports = s
+            .footprint
+            .ports
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        table.add_row(vec![
+            Cell::new(s.agent.label()),
+            Cell::new(s.pid),
+            Cell::new(project),
+            Cell::new(truncate(s.title.as_deref().unwrap_or_default(), 40)),
+            Cell::new(status_label(s.status)),
+            Cell::new(s.footprint.pids.len()),
+            Cell::new(human_bytes(s.footprint.memory_bytes)),
+            Cell::new(format!("{:.1}%", s.footprint.cpu_percent)),
+            Cell::new(ports),
+        ]);
+    }
+    println!("{table}");
+    let waiting = live.waiting();
+    println!(
+        "{} agent session{} running{}",
+        live.sessions.len(),
+        if live.sessions.len() == 1 { "" } else { "s" },
+        if waiting > 0 {
+            format!(", {waiting} waiting for you")
+        } else {
+            String::new()
+        }
+    );
+    Ok(())
+}
+
+fn status_label(status: portkit_agents::LiveStatus) -> &'static str {
+    use portkit_agents::LiveStatus as S;
+    match status {
+        S::Working => "working",
+        S::Waiting => "waiting for you",
+        S::Idle => "idle",
+        S::Unknown => "running",
     }
 }
 

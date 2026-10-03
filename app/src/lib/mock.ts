@@ -3,6 +3,8 @@
 // `ipc.ts` only imports it when `import.meta.env.DEV` and Tauri internals are absent.
 
 import type {
+  AgentRow,
+  AgentsPayload,
   AppSettings,
   Config,
   ConfigPayload,
@@ -186,6 +188,7 @@ const config: Config = {
     shortcut: "Alt+Shift+P",
     notify_new_ports: true,
     notify_orphans: true,
+    notify_agents: true,
     show_hidden: false,
     theme: "system",
     accent: "amber",
@@ -338,12 +341,78 @@ function storageFixture(): Storage {
   };
 }
 
+/* --- live agents ----------------------------------------------------------------------- */
+
+function agent(p: {
+  pid: number;
+  agent: "claude-code" | "codex";
+  title: string;
+  project: string;
+  status: AgentRow["display"]["status"];
+  since: string | null;
+  host: string;
+  procs: number;
+  mb: number;
+  cpu: number;
+  ports: number[];
+}): AgentRow {
+  const label = p.agent === "codex" ? "Codex" : "Claude Code";
+  const statusLabel = { working: "Working", waiting: "Waiting for you", idle: "Idle", unknown: "Running" }[p.status];
+  return {
+    key: `${p.pid}:s${p.pid}`,
+    display: {
+      agent: label,
+      title: p.title,
+      project: p.project,
+      folder: `~/code/${p.project}`,
+      status: p.status,
+      status_label: statusLabel,
+      since: p.since,
+      host: p.host,
+      meta: `${p.procs} process${p.procs === 1 ? "" : "es"} · ${p.mb} MB${p.cpu >= 1 ? ` · ${p.cpu}% CPU` : ""}`,
+      ports: p.ports,
+    },
+    live: {
+      agent: p.agent,
+      pid: p.pid,
+      session_id: `s${p.pid}`,
+      title: p.title,
+      cwd: `/Users/me/code/${p.project}`,
+      status: p.status,
+      status_since_ms: null,
+      started_at_ms: Date.now() - 3600_000,
+      entrypoint: "cli",
+      transcript: null,
+      footprint: { pids: Array.from({ length: p.procs }, (_, i) => p.pid + i), memory_bytes: p.mb * MB, cpu_percent: p.cpu, ports: p.ports, children: ["node", "zsh"] },
+    },
+  };
+}
+
+let agentRows: AgentRow[] = [
+  agent({ pid: 4101, agent: "claude-code", title: "Add a health check endpoint", project: "storefront", status: "waiting", since: "for 2 minutes", host: "in a terminal", procs: 6, mb: 612, cpu: 3, ports: [5173] }),
+  agent({ pid: 4220, agent: "codex", title: "Fix flaky checkout test", project: "storefront", status: "working", since: null, host: "in a terminal", procs: 4, mb: 380, cpu: 41, ports: [] }),
+  agent({ pid: 3990, agent: "claude-code", title: "Research comparable tools", project: "portkit", status: "idle", since: "for 18 minutes", host: "in Claude Desktop", procs: 1, mb: 270, cpu: 0, ports: [] }),
+];
+
+function agentsPayload(): AgentsPayload {
+  const waiting = agentRows.filter((r) => r.display.status === "waiting").length;
+  return {
+    taken_at_ms: Date.now(),
+    rows: agentRows,
+    waiting,
+    summary: `${agentRows.length} agents${waiting ? ` · ${waiting} waiting` : ""}`,
+  };
+}
+
 const query = new URLSearchParams(window.location.search);
 let initialTab = query.get("tab") as DashboardTab | null;
 
 export const mockBackend = {
   getSnapshot(): Promise<SnapshotPayload> {
     return Promise.resolve({ taken_at_ms: Date.now(), rows });
+  },
+  getAgents(): Promise<AgentsPayload> {
+    return Promise.resolve(agentsPayload());
   },
   rescan(): Promise<void> {
     return Promise.resolve();
@@ -486,11 +555,21 @@ export const mockBackend = {
     onSnapshot: (s: SnapshotPayload) => void;
     onAnchor: (a: { arrow_x: number | null }) => void;
     onNavigate: (n: { view: "list" | "settings" }) => void;
+    onAgents: (a: AgentsPayload) => void;
   }): Promise<() => void> {
     onChanged = handlers.onChanged;
     onConfig = handlers.onConfig;
     onSnapshot = handlers.onSnapshot;
     setTimeout(() => handlers.onAnchor({ arrow_x: 312 }), 50);
+    // The Codex session finishes its turn after a while, like a real one would.
+    setTimeout(() => {
+      agentRows = agentRows.map((r) =>
+        r.live.agent === "codex"
+          ? { ...r, display: { ...r.display, status: "idle", status_label: "Idle", since: "for under a minute" } }
+          : r,
+      );
+      handlers.onAgents(agentsPayload());
+    }, 12_000);
     return Promise.resolve(() => {
       onChanged = undefined;
       onConfig = undefined;

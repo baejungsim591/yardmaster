@@ -32,6 +32,8 @@ pub enum Agent {
     Amp,
     Crush,
     Warp,
+    /// The Claude desktop app (hosts Claude Code sessions; not itself an agent CLI).
+    ClaudeDesktop,
     Other(String),
 }
 
@@ -54,6 +56,7 @@ impl Agent {
             Self::Amp => "Amp".into(),
             Self::Crush => "Crush".into(),
             Self::Warp => "Warp".into(),
+            Self::ClaudeDesktop => "Claude Desktop".into(),
             Self::Other(name) => name.clone(),
         }
     }
@@ -305,8 +308,21 @@ fn editor_from_markers(markers: &BTreeMap<&'static str, &str>) -> Option<AgentOw
     }
 }
 
-/// Does this process *look like* the given agent (used for ancestry and liveness)?
-fn signature(facts: &ProcessFacts) -> Option<(Agent, Confidence)> {
+/// Which agent or editor this process *is*, judged by its executable, its script
+/// argument (for `node`/`python` launchers), or its app bundle. Used for ancestry,
+/// liveness, and finding live agent processes.
+#[must_use]
+pub fn signature(facts: &ProcessFacts) -> Option<(Agent, Confidence)> {
+    let path = facts
+        .exe
+        .as_ref()
+        .map(|p| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
+        .unwrap_or_default();
+    // The desktop app's main binary is also called "Claude"; Claude Code's native
+    // binary lives in its own `claude.app` under `…/claude-code/<version>/`.
+    if is_claude_desktop(&path) {
+        return Some((Agent::ClaudeDesktop, Confidence::EditorTerminal));
+    }
     let exe = facts.exe_basename();
     let exe = exe.strip_suffix(".exe").unwrap_or(&exe);
     if let Some((_, agent)) = AGENT_EXECUTABLES.iter().find(|(name, _)| *name == exe) {
@@ -333,15 +349,16 @@ fn signature(facts: &ProcessFacts) -> Option<(Agent, Confidence)> {
             }
         }
     }
-    let path = facts
-        .exe
-        .as_ref()
-        .map(|p| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
-        .unwrap_or_default();
     EDITOR_BUNDLES
         .iter()
         .find(|(fragment, _)| path.contains(fragment))
         .map(|(_, agent)| (agent.clone(), Confidence::EditorTerminal))
+}
+
+/// `path` is lower-cased with forward slashes.
+fn is_claude_desktop(path: &str) -> bool {
+    (path.contains("/claude.app/contents/") && !path.contains("/claude-code/"))
+        || path.contains("/anthropicclaude/")
 }
 
 fn from_ancestry(table: &ProcessTable, pid: u32) -> Option<AgentOwner> {
@@ -465,6 +482,31 @@ mod tests {
 
     fn table(all: Vec<ProcessFacts>) -> ProcessTable {
         ProcessTable::from_facts(all, 999)
+    }
+
+    #[test]
+    fn claude_desktop_is_a_host_not_claude_code() {
+        let mut desktop = facts(1, None, "Claude", &["Claude"], &[]);
+        desktop.exe = Some(PathBuf::from(
+            "/Applications/Claude.app/Contents/MacOS/Claude",
+        ));
+        assert_eq!(
+            signature(&desktop),
+            Some((Agent::ClaudeDesktop, Confidence::EditorTerminal))
+        );
+        let mut native = facts(2, None, "claude", &["claude"], &[]);
+        native.exe = Some(PathBuf::from(
+            "/Users/u/Library/Application Support/Claude/claude-code/2.1.286/f2/claude.app/Contents/MacOS/claude",
+        ));
+        assert_eq!(
+            signature(&native),
+            Some((Agent::ClaudeCode, Confidence::Agent))
+        );
+        let mut windows = facts(3, None, "claude.exe", &["claude.exe"], &[]);
+        windows.exe = Some(PathBuf::from(
+            r"C:\Users\u\AppData\Local\AnthropicClaude\app-1.0\claude.exe",
+        ));
+        assert_eq!(signature(&windows).map(|s| s.0), Some(Agent::ClaudeDesktop));
     }
 
     #[test]

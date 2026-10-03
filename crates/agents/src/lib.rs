@@ -1,6 +1,7 @@
 //! Read-only adapters for the files AI coding agents keep on this machine.
 //!
-//! Each vendor adapter maps *files → sessions*: where the transcripts live, how big they
+//! Each vendor adapter maps *files → sessions*, and [`live`] maps *processes → the
+//! sessions running now*: where the transcripts live, how big they
 //! are, which project and branch they belong to, and what they consumed. Adapters never
 //! write, never touch credentials, and never make network calls. Transcript formats are
 //! internal to each vendor and change without notice, so parsers are tolerant: unknown
@@ -20,12 +21,14 @@ pub mod codex;
 pub mod error;
 mod fsutil;
 mod jsonl;
+pub mod live;
 pub mod model;
 pub mod paths;
 
 pub use claude::ClaudeCode;
 pub use codex::Codex;
 pub use error::{Error, Result};
+pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
 pub use model::{Scan, Session, TokenTotals};
 
 use portkit_core::Agent;

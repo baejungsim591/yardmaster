@@ -21,6 +21,7 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::agents_view::AgentsPayload;
 use crate::glyph::{self, Spec};
 use crate::poller::Shared;
 use crate::view::{self, PortRow};
@@ -182,9 +183,19 @@ fn autostart_item(app: &AppHandle) -> Option<CheckMenuItem<tauri::Wry>> {
         .map(|item| item.inner().clone())
 }
 
+/// `PortKit — 5 ports listening · 2 agents · 1 waiting`.
+fn tooltip(listening: usize, noun: &str, agents: &str) -> String {
+    let mut out = format!("PortKit — {listening} {noun} listening");
+    if !agents.is_empty() {
+        out.push_str(" · ");
+        out.push_str(agents);
+    }
+    out
+}
+
 /// Update glyph, count, and tooltip from the latest rows. Safe to call from any thread;
 /// the icon and title changes are marshalled to the main thread by Tauri.
-pub fn refresh(app: &AppHandle, rows: &[PortRow], settings: &AppSettings) {
+pub fn refresh(app: &AppHandle, rows: &[PortRow], agents: &AgentsPayload, settings: &AppSettings) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
@@ -197,14 +208,14 @@ pub fn refresh(app: &AppHandle, rows: &[PortRow], settings: &AppSettings) {
     let title = count.filter(|c| *c > 0).map(|c| c.to_string());
     let noun = if listening == 1 { "port" } else { "ports" };
     let _ = tray.set_title(title);
-    let _ = tray.set_tooltip(Some(format!("PortKit — {listening} {noun} listening")));
+    let _ = tray.set_tooltip(Some(tooltip(listening, noun, &agents.summary)));
 
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
     let want = (
         settings.tray_icon,
-        settings.tray_attention && view::needs_attention(rows),
+        settings.tray_attention && (view::needs_attention(rows) || agents.waiting > 0),
     );
     let redraw = {
         let mut drawn = state.drawn.lock().unwrap_or_else(PoisonError::into_inner);

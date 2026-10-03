@@ -134,6 +134,12 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
           checked={settings.notify_orphans}
           onChange={(v) => void save({ notify_orphans: v })}
         />
+        <Switch
+          label="An agent finishes or needs you"
+          hint="Terminal and editor sessions. Claude Desktop sends its own."
+          checked={settings.notify_agents}
+          onChange={(v) => void save({ notify_agents: v })}
+        />
       </Section>
 
       <Section title="List">

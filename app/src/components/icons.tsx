@@ -317,3 +317,37 @@ export function RuntimeTile({
     </span>
   );
 }
+
+/* --- agent tiles ---------------------------------------------------------------- */
+
+/** Brand glyphs by serde agent name; agents without a simple-icons mark get a prompt. */
+const agentGlyphs: Record<string, Glyph> = {
+  "claude-code": si.siClaude,
+  "claude-desktop": si.siClaude,
+  "gemini-cli": si.siGooglegemini,
+  "copilot-cli": si.siGithubcopilot,
+  cursor: si.siCursor,
+  "open-code": si.siOpencode,
+};
+
+/** 24px tile with the agent's mark, same shape as `RuntimeTile`. */
+export function AgentTile({ agent, label, muted = false }: { agent: string; label: string; muted?: boolean }) {
+  const glyph = agentGlyphs[agent];
+  return (
+    <span
+      className={`grid h-6 w-6 shrink-0 place-items-center rounded-control bg-tile ${muted ? "text-ink-3" : "text-ink-2"}`}
+      title={label}
+      aria-hidden
+    >
+      {glyph ? (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+          <path d={glyph.path} />
+        </svg>
+      ) : (
+        <svg width="13" height="13" viewBox="0 0 16 16" {...stroke}>
+          <path d="M3 4.5 6.5 8 3 11.5M8 11.5h5" />
+        </svg>
+      )}
+    </span>
+  );
+}

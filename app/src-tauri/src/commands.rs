@@ -15,6 +15,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
+use crate::agents_view::AgentsPayload;
 use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
 use crate::sessions::{self, SessionsPayload};
@@ -174,7 +175,7 @@ pub fn update_settings(
         tray::apply_size(&app, settings.window_width, settings.window_height);
     }
     let result = shared.update_config(&app, |c| c.app = settings.clone());
-    tray::refresh(&app, &shared.rows(), &settings);
+    tray::refresh(&app, &shared.rows(), &shared.agents(), &settings);
     result
 }
 
@@ -343,4 +344,10 @@ pub async fn list_sessions() -> Result<SessionsPayload, String> {
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Latest live agent sessions as known by the poller.
+#[tauri::command]
+pub fn get_agents(shared: SharedState<'_>) -> AgentsPayload {
+    shared.agents()
 }

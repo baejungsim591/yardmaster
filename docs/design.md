@@ -87,6 +87,14 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   count means, pulse, attention dot. *Keys*: `Kbd` grid, filter commands, config path.
   Every row is a `Field` (label + hint left, control right); `Switch` is 26×16 with a
   10 px travel.
+- **Agents section** (Now, popover and window): small-caps "Agents" label with an
+  accent "1 waiting" readout; rows reuse the port row rhythm: `AgentTile` (simple-icons
+  brand mark, CC0, or a prompt glyph) · title · status · meta line (`agent · project ·
+  5 processes · 520 MB`) · mono ports right. Status: *waiting* is the one accent badge
+  ("Waiting for you"), *working* a shimmering ink dot with the word, *idle* plain `ink-3`
+  text with "for 18 minutes", *unknown* shows nothing. A row expands into folder,
+  where it runs, pid and child names, session id. When agents are listed the port list
+  gets its "Listening" label.
 - **Main window**: opaque `surface` (the `panel` colour without alpha, because the
   window is not transparent), a 188 px sidebar on `wash` with nav items (icon · label ·
   mono readout: port count, total size, session count; active = accent wash, no bar),

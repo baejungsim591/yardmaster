@@ -37,6 +37,7 @@ pub use error::{Error, Result};
 pub use free_port::PortProbe;
 pub use kill::{kill_safely, ChildOutcome, KillOptions, KillOutcome, KillReport, RefuseReason};
 pub use model::{BindScope, PortEntry, Protocol, Snapshot};
+pub use process::{ProcessFacts, ProcessScanner, ProcessTable};
 pub use project::framework::{Framework, FrameworkTag};
 pub use project::git::{GitInfo, Head, WorktreeInfo};
 pub use project::{ProjectInfo, ProjectKind};

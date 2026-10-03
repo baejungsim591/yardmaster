@@ -8,6 +8,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  AgentsPayload,
   AnchorPayload,
   AppSettings,
   ConfigPayload,
@@ -28,6 +29,7 @@ export const EVENTS = {
   changed: "ports://changed",
   error: "ports://error",
   config: "config://changed",
+  agents: "agents://snapshot",
   anchor: "window://anchor",
   navigate: "window://navigate",
   dashboardTab: "dashboard://tab",
@@ -43,10 +45,13 @@ export interface PortListeners {
   onConfig: (config: ConfigPayload) => void;
   onAnchor: (anchor: AnchorPayload) => void;
   onNavigate: (nav: NavigatePayload) => void;
+  onAgents: (agents: AgentsPayload) => void;
 }
 
 interface Backend {
   getSnapshot(): Promise<SnapshotPayload>;
+  /** Live agent sessions as known by the poller. */
+  getAgents(): Promise<AgentsPayload>;
   rescan(): Promise<void>;
   hideWindow(): Promise<void>;
   quitApp(): Promise<void>;
@@ -85,6 +90,7 @@ interface Backend {
 
 const tauriBackend: Backend = {
   getSnapshot: () => invoke<SnapshotPayload>("get_snapshot"),
+  getAgents: () => invoke<AgentsPayload>("get_agents"),
   rescan: () => invoke("rescan"),
   hideWindow: () => invoke("hide_window"),
   quitApp: () => invoke("quit_app"),
@@ -113,6 +119,7 @@ const tauriBackend: Backend = {
       listen<ConfigPayload>(EVENTS.config, (e) => handlers.onConfig(e.payload)),
       listen<AnchorPayload>(EVENTS.anchor, (e) => handlers.onAnchor(e.payload)),
       listen<NavigatePayload>(EVENTS.navigate, (e) => handlers.onNavigate(e.payload)),
+      listen<AgentsPayload>(EVENTS.agents, (e) => handlers.onAgents(e.payload)),
     ]);
     return () => {
       for (const un of unlisteners) un();
@@ -132,6 +139,7 @@ const backend: Backend =
 
 export const {
   getSnapshot,
+  getAgents,
   rescan,
   hideWindow,
   quitApp,

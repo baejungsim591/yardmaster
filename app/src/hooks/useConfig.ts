@@ -6,6 +6,7 @@ export const defaultSettings: AppSettings = {
   shortcut: "Alt+Shift+P",
   notify_new_ports: true,
   notify_orphans: true,
+  notify_agents: true,
   show_hidden: false,
   theme: "system",
   accent: "amber",

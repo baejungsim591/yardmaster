@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
+pub mod agents_view;
 pub mod app_icon;
 pub mod commands;
 pub mod dashboard;
@@ -62,6 +63,7 @@ pub fn run() {
             commands::open_dashboard,
             commands::take_dashboard_tab,
             commands::list_sessions,
+            commands::get_agents,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

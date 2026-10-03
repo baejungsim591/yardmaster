@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
-import { getSnapshot, subscribe } from "../lib/ipc";
+import { getAgents, getSnapshot, subscribe } from "../lib/ipc";
 import {
   rowId,
+  type AgentsPayload,
   type AnchorPayload,
   type ConfigPayload,
   type NavigatePayload,
@@ -57,6 +58,7 @@ export function usePorts() {
   const [config, setConfig] = useState<ConfigPayload | null>(null);
   const [anchor, setAnchor] = useState<AnchorPayload>({ arrow_x: null });
   const [navigate, setNavigate] = useState<NavigatePayload | null>(null);
+  const [agents, setAgents] = useState<AgentsPayload | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,6 +73,7 @@ export function usePorts() {
         onConfig: setConfig,
         onAnchor: setAnchor,
         onNavigate: setNavigate,
+        onAgents: setAgents,
       });
       if (cancelled) return;
       try {
@@ -78,6 +81,12 @@ export function usePorts() {
       } catch (e) {
         dispatch({ type: "error", message: String(e) });
       }
+      // An event may already have delivered a newer payload; only fill a gap.
+      getAgents()
+        .then((a) => {
+          if (!cancelled) setAgents((current) => current ?? a);
+        })
+        .catch(() => undefined);
     })();
 
     return () => {
@@ -93,6 +102,7 @@ export function usePorts() {
     error: state.error,
     ready: state.ready,
     config,
+    agents,
     anchor,
     navigate,
     clearNavigate: () => setNavigate(null),

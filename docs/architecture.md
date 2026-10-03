@@ -26,15 +26,15 @@ modules land.
 |---|---|---|
 | `model` | `Snapshot`, `PortEntry`, `Protocol`, `BindScope`. Serde wire format shared by all clients. | done |
 | `discovery` | `Discovery` engine: enumerate sockets, merge dual-stack binds, build the process table, run project/agent/classification enrichment, redact. | done |
-| `process` | `ProcessTable`: facts for listener PIDs and their ancestors (bounded), allowlisted env markers, macOS argv/env overrun sanitiser. | done |
+| `process` | `ProcessTable`: facts for listener PIDs and their ancestors (bounded), allowlisted env markers, macOS argv/env overrun sanitiser. `collect_all` reads every visible process without markers; `load_markers` adds them for chosen PIDs; `descendants` walks the tree breadth first (a child never older than its parent, ≤ 4096). `ProcessScanner` owns the `sysinfo` state so other crates need not depend on it. | done |
 | `project` | `infer()`: bounded manifest walk, monorepo `repo/package` naming, `git` (file-based branch/worktree) and `framework` (cmdline basename rules, dependency tables) submodules. | done |
-| `agent` | Attribution to Claude Code / Codex / Cursor / … via env markers merged up the launcher chain and ancestor signatures; session liveness; orphan reasons. | done |
+| `agent` | Attribution to Claude Code / Codex / Cursor / … via env markers merged up the launcher chain and ancestor signatures; session liveness; orphan reasons. `signature` is public; the Claude desktop app (`…/Claude.app/Contents/…` outside `…/claude-code/`, or `AnthropicClaude` on Windows) is `ClaudeDesktop`, a host like an editor, never Claude Code. | done |
 | `classify` | `Category` (Dev/Database/Docker/Editor/System/Other) with hidden-by-default, helper-port, and protected-by-default flags. | done |
 | `kill` | `kill_safely`: refuse → identify → tree snapshot → graceful → backoff wait → verify → optional force. `taskkill` on Windows. Supervisor hints. | done |
 | `redact` | Secret masking (`KEY=…`, `--flag=…`, URL credentials, bearer tokens) and control-character stripping. | done |
 | `free_port` | First free TCP port in a range, checked against the snapshot and a real bind. | done |
 | `error` | `Error` / `Result`. | done |
-| `config` | One JSON file in the OS config dir (`~/Library/Application Support/portkit/config.json`, `$XDG_CONFIG_HOME/portkit/`, `%APPDATA%\portkit\`; override with `PORTKIT_CONFIG_DIR`). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles, show-hidden, theme, accent, panel opacity, text size and weight, window size, tray icon/count/pulse/attention, assistant, search engine; enums serialise lowercase, numeric fields are clamped by `AppSettings::clamped` on load and update). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `portkit config` prints it) and app. | done |
+| `config` | One JSON file in the OS config dir (`~/Library/Application Support/portkit/config.json`, `$XDG_CONFIG_HOME/portkit/`, `%APPDATA%\portkit\`; override with `PORTKIT_CONFIG_DIR`). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles for new ports, orphans, and agents, show-hidden, theme, accent, panel opacity, text size and weight, window size, tray icon/count/pulse/attention, assistant, search engine; enums serialise lowercase, numeric fields are clamped by `AppSettings::clamped` on load and update). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `portkit config` prints it) and app. | done |
 
 ### Data flow
 
@@ -123,6 +123,7 @@ No network, no writes, no credentials.
 | `paths` | Default roots: `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`. |
 | `claude` | `projects/<encoded-cwd>/<uuid>.jsonl` plus the sidecar `<uuid>/` (`subagents/*.jsonl`, `tool-results/`). Usage is deduplicated per `(message.id, requestId)` keeping the largest counts, because Claude repeats it per content block. A turn is a non-meta, non-sidechain `user` line whose content is text (decided by a visitor that never materialises the content). Title: last `custom-title`, else last `ai-title`. `memory/` is never a session. |
 | `codex` | `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/`. Current `{timestamp, type, payload}` lines and the legacy (≤ 0.4x) header-plus-bare-items format. Only `session_meta`, `turn_context`, and `event_msg` payloads are parsed (`RawValue`), the rest is skipped unallocated. Tokens: largest cumulative `total_token_usage`; cached input subtracted from `input`. Turns: `task_started` events. Subagent rollouts with `source.subagent.thread_spawn.parent_thread_id` fold into their top-most ancestor; others stay standalone with `subagent: true`. Titles from `session_index.jsonl`. |
+| `live` | `LiveScanner::scan(ports)` → `LiveScan { sessions: Vec<LiveSession> }`: agent, root pid, session id, title, cwd, `LiveStatus` (working / waiting / idle / unknown), since, entrypoint, transcript, `Footprint` (root + descendants: pids, memory, CPU, ports joined from the port snapshot, common child names). Claude Code: `sessions/<pid>.json`, kept only when the pid is alive, looks like Claude Code, belongs to this user, and started no later than the session (stale files with recycled pids are dropped); `status` busy/idle/waiting mapped. Codex: `codex` processes; thread id from the `CODEX_THREAD_ID` marker of up to 64 descendants, else newest rollout from the last two day dirs with the same cwd; state from the last turn event in the rollout's 64 KiB tail (`task_started`, `task_complete`/`turn_aborted`, `*approval_request`). Other agents: process signature only. Cost on the maintainer's Mac (690 processes): ~10–15 ms CPU per scan. |
 | `jsonl` / `fsutil` | Byte-oriented line reader (invalid UTF-8 or a half-written last line is a skipped line, never an error); bounded, symlink-free tree sizes; mtimes. |
 
 Invariants:
@@ -147,7 +148,11 @@ portkit [--json] whois <port>
 portkit [--json] kill <port> [--grace N] [--force] [--no-tree] [--allow-protected]
 portkit [--json] free-port [--from N] [--to N]
 portkit [--json] sessions [--agent claude|codex] [--limit N]
+portkit [--json] now
 ```
+
+`now` lists the agent sessions running right now with status, process count, memory,
+CPU (two scans 300 ms apart so CPU is a real delta), and held ports.
 
 `sessions` lists agent sessions newest first (agent, project, title with subagent /
 archived tags, last activity, turns, tokens, size) and a footer with the total on-disk
@@ -233,8 +238,16 @@ the workspace (CI does this).
 | `shortcut` | Global hotkey (default `Alt+Shift+P`, chosen to avoid editor command palettes) registered from Rust via `tauri-plugin-global-shortcut`; bare keys without a modifier are rejected. Toggles the popover at the last tray-click position, or top-centre of the monitor under the cursor before any click. |
 | `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. Each opener carries its icon from `app_icon` when available. |
 | `dashboard` | The main window (label `dashboard`): created on demand with `WebviewWindowBuilder` (1040×700, min 760×480, decorated, resizable), destroyed on close. While it exists macOS switches to `ActivationPolicy::Regular` (Dock icon, ⌘-Tab) and back to `Accessory` on `Destroyed`. Opening hides the popover and tells the poller someone is watching. A tab requested before the WebView listens is parked in `PendingTab` and fetched once with `take_dashboard_tab`; an open window gets `dashboard://tab`. Only known tabs (`now`, `reclaim`, `history`, `settings`) pass. |
+| `agents_view` | `AgentsPayload` for live sessions: `AgentRow { key: pid:session, display, live }` with title (session title, else project, else agent), status label, `for 4 minutes`, host (`in a terminal`, `in Claude Desktop`, …), `5 processes · 520 MB · 7% CPU` (CPU from 1 %), ports; summary `2 agents · 1 waiting`. `signature` rounds memory to 16 MB and CPU to tens of percent. `notifications`: "<agent> finished" on working → idle and "<agent> needs you" on → waiting, only between two scans, only while the popover is hidden, gated by `notify_agents`, never for `claude-desktop` sessions (the desktop app notifies itself), at most 3 per scan. |
 | `sessions` | `SessionsPayload` for History and Reclaim, built from one `portkit_agents::scan_all()`: `SessionRow { key, display, session }` with every label computed here (title or `Untitled`, project, `~`-shortened folder, age at scan time, size, tokens, models, tags, resume command `claude --resume <id>` / `codex resume <id>`), and `Storage` grouped by agent and by folder (largest first, tail beyond 12 folded into "N other projects", percent of total). Read-only. |
 | `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS. Window events go to `dashboard::on_window_event` first; the popover keeps hide-on-blur unless pinned and close → hide. |
+
+Each poll tick also runs one `LiveScanner` scan with the fresh port snapshot, stores the
+`AgentsPayload` in `Shared`, emits `agents://snapshot` when the signature changes (or on a
+full snapshot), and refreshes the tray: tooltip `PortKit — 5 ports listening · 2 agents ·
+1 waiting`, attention badge also while a session waits (`tray_attention`). Command
+`get_agents`. The Now view (popover and window) shows an Agents section above the port
+list (`components/AgentsSection.tsx`), filtered by the same query.
 
 The poller's cadence follows `Shared::is_watched()` (popover visible *or* main window open); notifications still key off the popover alone (`is_visible()`).
 

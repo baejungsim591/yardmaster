@@ -166,6 +166,8 @@ pub struct AppSettings {
     pub notify_new_ports: bool,
     /// Notify when a listener becomes an orphan (agent session ended, cwd deleted).
     pub notify_orphans: bool,
+    /// Notify when an agent session finishes its turn or starts waiting for the user.
+    pub notify_agents: bool,
     /// Show system and editor helper ports without toggling.
     pub show_hidden: bool,
     /// Light, dark, or follow the OS.
@@ -188,7 +190,8 @@ pub struct AppSettings {
     pub tray_count: TrayCount,
     /// Briefly pulse the glyph when the count changes.
     pub tray_pulse: bool,
-    /// Mark the glyph with a dot while a server is orphaned or reachable from the LAN.
+    /// Mark the glyph with a dot while a server is orphaned or reachable from the LAN, or
+    /// an agent session is waiting for the user.
     pub tray_attention: bool,
     /// Assistant for "Ask about this port".
     pub assistant: Assistant,
@@ -202,6 +205,7 @@ impl Default for AppSettings {
             shortcut: Some(DEFAULT_SHORTCUT.to_string()),
             notify_new_ports: true,
             notify_orphans: true,
+            notify_agents: true,
             show_hidden: false,
             theme: Theme::System,
             accent: Accent::Amber,

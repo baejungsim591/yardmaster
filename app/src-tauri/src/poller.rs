@@ -3,8 +3,9 @@
 //! One thread owns one [`Discovery`] for the lifetime of the app (CPU percentages are a
 //! delta between two refreshes, so the engine must persist). It scans on a cadence that
 //! depends on whether the popover is visible, backs off while nothing changes, and emits
-//! only diffs to the WebView. The same thread decides which changes deserve a desktop
-//! notification.
+//! only diffs to the WebView. Each tick also scans the live agent sessions
+//! (`portkit-agents::LiveScanner`) and emits them when their signature changes. The same
+//! thread decides which changes deserve a desktop notification.
 //!
 //! Cadence ideas: foreground/background intervals and sliced sleeps so a tray click takes
 //! effect at once (`portsy`, ideas only), adaptive backoff after unchanged ticks
@@ -16,12 +17,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use portkit_agents::LiveScanner;
 use portkit_core::{Config, Discovery, PortEntry};
 use serde::Serialize;
 use sysinfo::Networks;
 use tauri::{AppHandle, Emitter, Rect};
 use tauri_plugin_notification::NotificationExt;
 
+use crate::agents_view::{self, AgentsPayload};
 use crate::tray;
 use crate::view::{self, Diff, PortRow, RowKey, SnapshotPayload};
 
@@ -31,6 +34,8 @@ pub const EVENT_SNAPSHOT: &str = "ports://snapshot";
 pub const EVENT_CHANGED: &str = "ports://changed";
 /// Event carrying an error message when a scan failed.
 pub const EVENT_ERROR: &str = "ports://error";
+/// Event carrying the full [`AgentsPayload`] whenever live sessions change.
+pub const EVENT_AGENTS: &str = "agents://snapshot";
 /// Event carrying the full [`ConfigPayload`] after any change.
 pub const EVENT_CONFIG: &str = "config://changed";
 
@@ -61,6 +66,7 @@ pub struct ConfigPayload {
 #[derive(Debug)]
 pub struct Shared {
     rows: Mutex<Vec<PortRow>>,
+    agents: Mutex<AgentsPayload>,
     taken_at_ms: AtomicU64,
     visible: AtomicBool,
     dashboard_open: AtomicBool,
@@ -89,6 +95,7 @@ impl Shared {
         };
         Self {
             rows: Mutex::new(Vec::new()),
+            agents: Mutex::new(AgentsPayload::default()),
             taken_at_ms: AtomicU64::new(0),
             visible: AtomicBool::new(false),
             dashboard_open: AtomicBool::new(false),
@@ -107,6 +114,18 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Latest live agent sessions.
+    pub fn agents(&self) -> AgentsPayload {
+        self.agents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_agents(&self, agents: AgentsPayload) {
+        *self.agents.lock().unwrap_or_else(PoisonError::into_inner) = agents;
     }
 
     /// Latest snapshot as an event payload.
@@ -297,6 +316,9 @@ fn run(app: &AppHandle, shared: &Shared) {
     let mut first = true;
     let mut tick: u32 = 0;
     let mut lan_ip = None;
+    let mut live = LiveScanner::new();
+    let home = portkit_agents::paths::home();
+    let mut agents_signature: Option<u64> = None;
 
     loop {
         match discovery.snapshot() {
@@ -311,8 +333,9 @@ fn run(app: &AppHandle, shared: &Shared) {
                 let prev = shared.rows();
                 let diff = view::diff(&prev, &next);
                 shared.replace(next, snapshot.taken_at_ms);
+                let full = shared.full_next.swap(false, Ordering::Relaxed);
 
-                if shared.full_next.swap(false, Ordering::Relaxed) {
+                if full {
                     emit(app, EVENT_SNAPSHOT, &shared.snapshot());
                     unchanged = 0;
                 } else if diff.is_empty() {
@@ -321,13 +344,34 @@ fn run(app: &AppHandle, shared: &Shared) {
                     emit(app, EVENT_CHANGED, &diff);
                     unchanged = 0;
                 }
+                let agents = agents_view::payload(&live.scan(Some(&snapshot)), home.as_deref());
+                let prev_agents = shared.agents();
+                let signature = agents_view::signature(&agents.rows);
+                let agents_changed = agents_signature != Some(signature);
+                agents_signature = Some(signature);
+                shared.set_agents(agents.clone());
+                if full || agents_changed {
+                    emit(app, EVENT_AGENTS, &agents);
+                }
+                if agents_changed {
+                    unchanged = 0;
+                }
+
                 if !first {
-                    for n in notifications(&prev, &diff, &config.app, shared.is_visible()) {
-                        notify(app, &n);
+                    let visible = shared.is_visible();
+                    let port_notices = notifications(&prev, &diff, &config.app, visible);
+                    let agent_notices = agents_view::notifications(
+                        &prev_agents.rows,
+                        &agents.rows,
+                        &config.app,
+                        visible,
+                    );
+                    for n in port_notices.iter().chain(&agent_notices) {
+                        notify(app, n);
                     }
                 }
                 first = false;
-                tray::refresh(app, &shared.rows(), &config.app);
+                tray::refresh(app, &shared.rows(), &agents, &config.app);
             }
             Err(e) => {
                 emit(

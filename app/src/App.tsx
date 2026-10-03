@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AgentsSection, agentsMatching } from "./components/AgentsSection";
 import { ContextMenu } from "./components/ContextMenu";
 import { EmptyState } from "./components/EmptyState";
 import { Header } from "./components/Header";
@@ -82,7 +83,7 @@ interface PortsViewProps {
 
 /** Port list, filter, detail, and footer. Shared by the popover and the main window. */
 export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProps) {
-  const { rows, takenAtMs, error, ready, anchor, navigate, clearNavigate } = ports;
+  const { rows, takenAtMs, error, ready, anchor, navigate, clearNavigate, agents } = ports;
   const settings = config.config.app;
   const popover = mode === "popover";
   const [query, setQuery] = useState("");
@@ -109,6 +110,9 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
   }, [rows, showAll, query, command]);
   const hiddenCount = rows.length - rows.filter(isShown).length;
   const pinnedCount = visible.filter((r) => r.display.pinned).length;
+  // Same filter as AgentsSection, so the "Listening" header appears exactly when the
+  // agent list above it does.
+  const agentsShown = !command && agentsMatching(agents, query) > 0;
   const stoppable = rows.filter((r) => isShown(r) && canStop(r));
 
   useEffect(() => {
@@ -314,8 +318,13 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
             )}
 
             <main className="scroll flex-1 overflow-y-auto px-1.5 pb-1.5">
+              {!command && <AgentsSection agents={agents} query={query} />}
               {!ready ? (
                 <SkeletonRows />
+              ) : visible.length === 0 && agentsShown ? (
+                <p className="px-2.5 pt-3 text-meta text-ink-3">
+                  {query ? "No ports match." : "Nothing listening."}
+                </p>
               ) : visible.length === 0 ? (
                 <EmptyState
                   title={query ? "No matches" : "Nothing listening"}
@@ -335,7 +344,7 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
                     if (pinnedCount > 0 && row.display.pinned && !pinnedHeaderShown) {
                       pinnedHeaderShown = true;
                       header = "Pinned";
-                    } else if (pinnedCount > 0 && !row.display.pinned && !restHeaderShown) {
+                    } else if ((pinnedCount > 0 || agentsShown) && !row.display.pinned && !restHeaderShown) {
                       restHeaderShown = true;
                       header = "Listening";
                     }
