@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Yardmaster. Mission control for the AI coding agents on your machine.</title>
+    <meta
+      name="description"
+      content="See which AI coding agents are running, what they hold, what they cost, and what they leave behind. Live sessions, ports, disk, and tokens. Open source, local only, no telemetry."
+    />
+    <script>
+      try {
+        var t = localStorage.getItem("theme");
+        if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-256.png" />
+    <meta property="og:title" content="Yardmaster" />
+    <meta
+      property="og:description"
+      content="Mission control for the AI coding agents on your machine. Live sessions, ports, disk, tokens. Open source, local only."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/shots/now-dark.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

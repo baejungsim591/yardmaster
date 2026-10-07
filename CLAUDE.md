@@ -44,6 +44,8 @@ crates/cli    yardmaster-cli   — `yardmaster` binary (clap). Thin wrapper over
 crates/mcp    yardmaster-mcp   — `yardmaster-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          yardmaster-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
                               React + TypeScript + Vite + Tailwind in src/.
+site/         landing page (Vite + React + Tailwind, static dist/ for Cloudflare Pages);
+                              captures of the real app via site/scripts/shots.mjs.
 docs/         published docs (architecture, design system, release process).
 packaging/    Homebrew formula/cask templates rendered by the release workflow.
 scripts/      bump-version.sh.
