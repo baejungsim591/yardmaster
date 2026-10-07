@@ -447,12 +447,20 @@ function Groups({ groups }: { groups: StorageGroup[] }) {
   );
 }
 
-export function Footnotes({ durationMs, notes }: { durationMs: number; notes: string[] }) {
+export function Footnotes({
+  durationMs,
+  notes,
+  lead = "Agent files are only moved when you clean up, and only deleted from the archive.",
+}: {
+  durationMs: number;
+  notes: string[];
+  /** The sentence after the scan time. */
+  lead?: string;
+}) {
   return (
     <div className="px-2.5 pt-4 text-fine text-ink-3">
       <p className="tnum">
-        Scanned in {(durationMs / 1000).toFixed(1)} s. Agent files are only moved when you clean up, and only deleted
-        from the archive.
+        Scanned in {(durationMs / 1000).toFixed(1)} s. {lead}
       </p>
       {notes.map((n) => (
         <p key={n} className="mt-0.5">

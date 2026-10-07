@@ -2,6 +2,7 @@
 
 mod history;
 mod reclaim;
+mod usage;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -166,6 +167,25 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Show the tokens agents used, per day, agent, project, model, or session, and
+    /// Codex's last reported rate limits (read from local files, no network)
+    Usage {
+        /// Local calendar days to cover, today included (0 covers everything)
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+        /// How to break the period down
+        #[arg(long, value_enum, default_value_t = usage::By::Day)]
+        by: usage::By,
+        /// Only sessions of this agent
+        #[arg(long, value_enum)]
+        agent: Option<AgentFilter>,
+        /// Only sessions that ran in this folder or below it
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Show at most this many rows (0 shows all)
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
     /// Print one stored session as Markdown (secrets masked unless --no-redact)
     Export {
         /// The session id or its first characters (as shown by `yardmaster sessions`)
@@ -279,6 +299,13 @@ fn main() -> anyhow::Result<()> {
             output,
             no_redact,
         } => history::export(json, &session, output, no_redact),
+        Command::Usage {
+            days,
+            by,
+            agent,
+            project,
+            limit,
+        } => usage::run(json, days, by, agent, project, limit),
         Command::Config => {
             let config = Config::load()?;
             if !json {

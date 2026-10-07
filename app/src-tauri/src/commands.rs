@@ -26,6 +26,7 @@ use crate::reclaim::{
     self, ArchivePayload, PendingPlan, PrunePreview, PruneRequest, ReclaimResult,
 };
 use crate::sessions::{self, SessionsPayload};
+use crate::usage_view::{self, UsagePayload, UsageRequest};
 use crate::view::{self, RowKey, SnapshotPayload};
 use crate::{dashboard, explain, shortcut, tray};
 
@@ -349,6 +350,23 @@ pub async fn list_sessions(app: AppHandle) -> Result<SessionsPayload, String> {
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         let home = yardmaster_agents::paths::home();
         sessions::payload(scan, now_ms, duration_ms, home.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Tokens agents used in a period, from the sessions of the last `list_sessions`.
+///
+/// # Errors
+///
+/// Returns a message when the blocking task fails to run.
+#[tauri::command]
+pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<SessionCache>().get();
+        let report = yardmaster_agents::usage(&sessions, &usage_view::options(&request));
+        let home = yardmaster_agents::paths::home();
+        usage_view::payload(&report, &sessions, request.days, now_ms(), home.as_deref())
     })
     .await
     .map_err(|e| e.to_string())

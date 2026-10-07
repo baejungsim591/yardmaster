@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Usage.** `yardmaster usage` (`--days`, `--by day|agent|project|model|session`,
+  `--agent`, `--project`, `--json`), the MCP tool `get_usage`, and a Usage tab in the
+  app (⌘4) show the tokens Claude Code and Codex used per local day, agent, project,
+  model, and session, read from their local files. Codex's last reported plan limits
+  are shown with their age, and a window that has reset since is marked as out of date.
+  Token counts only, no prices yet. Codex session totals now use the largest value of
+  each counter so they equal the per-day sums (a difference of a few tokens per
+  session).
 - **Reclaim leftovers and worktrees.** `yardmaster prune --what caches,worktrees` (and
   a What control in the app's Clean up) also archives what agents leave behind:
   Claude Code debug logs with no session, shell snapshots, per-project MCP logs; Codex

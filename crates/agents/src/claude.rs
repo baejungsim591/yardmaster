@@ -28,8 +28,9 @@ use yardmaster_core::Agent;
 
 use crate::fsutil::{files_with_ext, modified_ms, subdirs, tree_bytes};
 use crate::jsonl::for_each_line;
-use crate::model::{Scan, Session, TokenTotals};
+use crate::model::{Scan, Session, SlotSink, TokenTotals};
 use crate::transcript::{self, one_line, FIRST_PROMPT_CHARS};
+use crate::usage::rfc3339_ms;
 use crate::{Error, Result, Vendor};
 
 /// Placeholder model name Claude Code writes for locally generated messages.
@@ -188,9 +189,17 @@ struct Accumulator {
     turns: u32,
     models: BTreeSet<String>,
     /// Usage per `(message.id, requestId)`; Claude repeats it per content block.
-    usage: HashMap<String, TokenTotals>,
+    usage: HashMap<String, Answer>,
     /// Usage on messages without an id (older versions); summed as is.
-    unkeyed: TokenTotals,
+    unkeyed: Vec<Answer>,
+}
+
+/// One answer's usage, with when it was written and which model wrote it.
+#[derive(Default)]
+struct Answer {
+    tokens: TokenTotals,
+    at_ms: Option<u64>,
+    model: Option<String>,
 }
 
 impl Accumulator {
@@ -235,7 +244,8 @@ impl Accumulator {
             }
             Some("assistant") => {
                 if let Some(message) = line.message {
-                    self.assistant(message, line.request_id);
+                    let at_ms = line.timestamp.as_deref().and_then(rfc3339_ms);
+                    self.assistant(message, line.request_id, at_ms);
                 }
             }
             _ => {}
@@ -243,12 +253,12 @@ impl Accumulator {
         true
     }
 
-    fn assistant(&mut self, message: Message, request_id: Option<String>) {
-        if let Some(model) = message
+    fn assistant(&mut self, message: Message, request_id: Option<String>, at_ms: Option<u64>) {
+        let model = message
             .model
-            .filter(|m| !m.is_empty() && m != SYNTHETIC_MODEL)
-        {
-            self.models.insert(model);
+            .filter(|m| !m.is_empty() && m != SYNTHETIC_MODEL);
+        if let Some(model) = &model {
+            self.models.insert(model.clone());
         }
         let Some(usage) = message.usage else {
             return;
@@ -257,10 +267,18 @@ impl Accumulator {
         match message.id {
             Some(id) => {
                 let key = format!("{id}:{}", request_id.unwrap_or_default());
-                let slot = self.usage.entry(key).or_default();
-                *slot = slot.max(tokens);
+                let answer = self.usage.entry(key).or_default();
+                answer.tokens = answer.tokens.max(tokens);
+                answer.at_ms = answer.at_ms.or(at_ms);
+                if answer.model.is_none() {
+                    answer.model = model;
+                }
             }
-            None => self.unkeyed.add(&tokens),
+            None => self.unkeyed.push(Answer {
+                tokens,
+                at_ms,
+                model,
+            }),
         }
     }
 
@@ -274,11 +292,20 @@ impl Accumulator {
         session.first_prompt = self.first_prompt.map(|p| one_line(&p, FIRST_PROMPT_CHARS));
         session.turns = self.turns;
         session.models = self.models.into_iter().collect();
-        let mut tokens = self.unkeyed;
-        for t in self.usage.values() {
-            tokens.add(t);
+        // An answer without a timestamp counts at the transcript's last write.
+        let fallback_ms = session.modified_ms.unwrap_or(0);
+        let mut tokens = TokenTotals::default();
+        let mut slots = SlotSink::default();
+        for answer in self.unkeyed.iter().chain(self.usage.values()) {
+            tokens.add(&answer.tokens);
+            slots.add(
+                answer.at_ms.unwrap_or(fallback_ms),
+                answer.model.as_deref(),
+                &answer.tokens,
+            );
         }
         session.tokens = tokens;
+        session.usage = slots.into_slots();
     }
 }
 

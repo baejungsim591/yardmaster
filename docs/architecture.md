@@ -5,7 +5,8 @@ phase 0 done (`yardmaster-agents`, main window), phase 1 Now done (live sessions
 footprint, leftovers, end session, sweep), phase 2a Reclaim done (`prune_safely`,
 archive, restore, purge), phase 2b Reclaim done (leftover caches, agent worktrees),
 phase 3 History done (first prompt, full-text search,
-Markdown export, resume with `cd`). This document grows as modules land.
+Markdown export, resume with `cd`), phase 4a Usage done (tokens per local day, agent,
+project, model, and session; Codex's last plan limits; no prices yet). This document grows as modules land.
 
 ## Principles
 
@@ -117,7 +118,9 @@ OS socket tables ──listeners──▶ raw Listener set
 
 Read-only adapters for the files AI coding agents keep on disk. Depends on
 `yardmaster-core` for the `Agent` enum (so sessions and port owners share one vocabulary);
-no other dependencies beyond serde, serde_json (`raw_value` feature), and thiserror.
+no other dependencies beyond serde, serde_json (`raw_value` feature), thiserror, and
+chrono (`clock` only; MIT/Apache-2.0, already in the tree through rmcp) for RFC 3339
+timestamps and local calendar days in `usage`.
 No network, no credentials, no writes to vendor files. Two side effects, each behind one
 module: `stop` (ending sessions, sweeping leftovers) only calls
 `yardmaster_core::stop_process_safely`; `prune` (moving session data, leftover caches,
@@ -128,10 +131,10 @@ candidates and answer shape and safety questions for `prune`; they never move an
 | Module | Responsibility |
 |---|---|
 | `lib` | `Vendor` trait (`agent()`, `root()`, `sessions() -> Scan`), `vendors()` at default roots, `scan_all()` merging every vendor newest first; a failing vendor becomes a note. |
-| `model` | `Session` (agent, id, title, `first_prompt` (one line, 240 chars, injected context removed), cwd, branch, agent version, models, first/last timestamp, mtime, turns, `TokenTotals`, subagents folded in, `subagent`/`archived` flags, `paths` on disk with total `bytes`, `skipped_lines`) and `Scan { sessions, notes }`. |
+| `model` | `Session` (agent, id, title, `first_prompt` (one line, 240 chars, injected context removed), cwd, branch, agent version, models, first/last timestamp, mtime, turns, `TokenTotals`, subagents folded in, `subagent`/`archived` flags, `paths` on disk with total `bytes`, `skipped_lines`) and `Scan { sessions, notes }`. Not serialised: `usage: Vec<UsageSlot>` (tokens per 15-minute UTC slot (`USAGE_SLOT_MS`) and model, so they sum to `tokens`; 15 minutes is the smallest UTC offset step, so a slot never straddles local midnight) and `rate_limits: Option<RateLimits>` (Codex: `at_ms`, plan, windows of `used_percent` / `window_minutes` / `resets_at_ms`, shortest first). `absorb` folds a subagent's slots and keeps the newer limits. |
 | `paths` | Default roots: `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`, and Claude Code's cache folder (`~/Library/Caches/claude-cli-nodejs`, `%LOCALAPPDATA%\claude-cli-nodejs\Cache`, `$XDG_CACHE_HOME` or `~/.cache` + `/claude-cli-nodejs`). |
-| `claude` | `projects/<encoded-cwd>/<uuid>.jsonl` plus the sidecar `<uuid>/` (`subagents/*.jsonl`, `tool-results/`). Usage is deduplicated per `(message.id, requestId)` keeping the largest counts, because Claude repeats it per content block. A turn is a non-meta, non-sidechain `user` line whose content is text (decided by a visitor that never materialises the content). Title: last `custom-title`, else last `ai-title`. `memory/` is never a session. Per-session data outside `projects/` joins `paths` when present: `file-history/<uuid>/` (edit snapshots), `session-env/<uuid>/`, `debug/<uuid>.txt`; links are skipped. |
-| `codex` | `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/`. Current `{timestamp, type, payload}` lines and the legacy (≤ 0.4x) header-plus-bare-items format. Only `session_meta`, `turn_context`, and `event_msg` payloads are parsed (`RawValue`), the rest is skipped unallocated. Tokens: largest cumulative `total_token_usage`; cached input subtracted from `input`. Turns: `task_started` events. Subagent rollouts with `source.subagent.thread_spawn.parent_thread_id` fold into their top-most ancestor; others stay standalone with `subagent: true`. Titles from `session_index.jsonl`. |
+| `claude` | `projects/<encoded-cwd>/<uuid>.jsonl` plus the sidecar `<uuid>/` (`subagents/*.jsonl`, `tool-results/`). Usage is deduplicated per `(message.id, requestId)` keeping the largest counts, because Claude repeats it per content block; each answer lands in the slot of its first timestamp under its model (`<synthetic>` has none; no timestamp → the transcript's mtime). A turn is a non-meta, non-sidechain `user` line whose content is text (decided by a visitor that never materialises the content). Title: last `custom-title`, else last `ai-title`. `memory/` is never a session. Per-session data outside `projects/` joins `paths` when present: `file-history/<uuid>/` (edit snapshots), `session-env/<uuid>/`, `debug/<uuid>.txt`; links are skipped. |
+| `codex` | `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/`. Current `{timestamp, type, payload}` lines and the legacy (≤ 0.4x) header-plus-bare-items format. Only `session_meta`, `turn_context`, and `event_msg` payloads are parsed (`RawValue`), the rest is skipped unallocated. Tokens: the field-wise largest cumulative `total_token_usage` (cached input subtracted from `input`); each growth of it is a usage event in the slot of its line's timestamp, attributed to the model of the latest `turn_context`, so slots sum to the session's tokens. `token_count` events also carry `rate_limits` (primary / secondary window, plan); the newest snapshot is kept. Turns: `task_started` events. Subagent rollouts with `source.subagent.thread_spawn.parent_thread_id` fold into their top-most ancestor; others stay standalone with `subagent: true`. Titles from `session_index.jsonl`. |
 | `live` | `LiveScanner::scan(ports)` → `LiveScan { sessions: Vec<LiveSession> }`: agent, root pid, session id, title, cwd, `LiveStatus` (working / waiting / idle / unknown), since, entrypoint, transcript, `Footprint` (root + descendants: pids, memory, CPU, ports joined from the port snapshot, common child names). Claude Code: `sessions/<pid>.json`, kept only when the pid is alive, looks like Claude Code, belongs to this user, and started no later than the session (stale files with recycled pids are dropped); `status` busy/idle/waiting mapped. Codex: `codex` processes; thread id from the `CODEX_THREAD_ID` marker of up to 64 descendants, else newest rollout from the last two day dirs with the same cwd; state from the last turn event in the rollout's 64 KiB tail (`task_started`, `task_complete`/`turn_aborted`, `*approval_request`). Other agents: process signature only. After the sessions' own trees are known, `leftovers` sorts out reparented trees (below); detached ones join their session (`LiveSession.detached`, counted in `Footprint`), the rest become `LiveScan.leftovers`. `LiveSession.process` records the agent's identity for a safe stop. Cost on the maintainer's Mac (690 processes): ~10 ms per scan, ~22 ms for the first (markers of ~380 candidates are read once and cached). |
 | `leftovers` | Trees an agent session started that are no longer below it. Candidates (`detached_roots`): the user's processes whose launcher is gone (parent ≤ 1, missing, started after the child, or an adopter such as `launchd` / `systemd --user`), never multiplexers (`tmux`, `screen`, `zellij`, `sshd`), not already in a live session. Markers are loaded for these only, then `agent::attribute` names the agent. Matched to a running session by `CLAUDE_PID` (alive, same agent, started before the tree) or session id → *detached*. Otherwise a `Leftover` with `reason`: `session_ended` when the recorded agent PID is gone or recycled, or no session of that agent runs; `session_unknown` when it cannot be decided. `protected` holds the matched protected-list entry. `sweepable()` = ended, same user, not protected. Editor-terminal markers never make a leftover. Windows fallback: no reparenting, so "launcher gone" is a dead or recycled parent PID. |
 | `stop` | `end_session(&LiveSession)`: the agent's tree, then each detached tree, via `stop_process_safely` with `kill_tree`; refuses sessions hosted by the Claude desktop app (`EndRefused`). `stop_leftover` (one, user-picked, even `session_unknown`) and `sweep` (only `sweepable`). Graceful unless the caller sets `force_after_grace`. |
@@ -141,6 +144,7 @@ candidates and answer shape and safety questions for `prune`; they never move an
 | `transcript` | What was said in one session, in order: `Entry::Message { speaker: user / assistant, text, at }` and `Entry::Tool { name, detail, at }` (detail = the command, file path, pattern, URL, or query; `apply_patch` → the files it touches). `read(&Session)` reads the main transcript only (subagents are not included). Left out: tool output, reasoning, meta / sidechain / compact-summary / transcript-only lines, Claude lines whose `origin` is not human, and injected context, recognised by shape (`<system-reminder>`, `<local-command-stdout>`, `<task-notification>`, Codex `<environment_context>`, `<user_instructions>`, `# AGENTS.md instructions…`). Slash-command wrappers become `/name args`; Codex's `# Context from my IDE setup:` keeps only the request. `claude_prompt` / `codex_prompt` give the adapters their `first_prompt` (a bare `/clear` is not a prompt). |
 | `search` | `search(&[Session], query, SearchOptions { limit, snippets }) -> SearchResult`: case-insensitive full-text search of prompts and replies (not tools or their output), up to 8 threads over the transcripts. Each raw line is first checked for the longest plain-ASCII run of the lowered query, ASCII-lowercased (with a slow path folding `İ` and the Kelvin sign), so only candidate lines are parsed. Hits keep the input order (newest first) with a match count (capped at 999) and snippets (60 chars before, 120 after, whitespace collapsed). `İ` folds to `i` so "şirket" finds "ŞİRKET". |
 | `export` | `session_markdown(&Session, ExportOptions { redact })`: a header (agent and version, folder, branch, started, last activity, models, id, resume command, subagent count) and then `## You · time` / `## <Agent>` sections, consecutive agent output under one heading, tool calls as `- Bash: \`cmd\``. With `redact` (the default everywhere) every string goes through `yardmaster_core::redact::redact_text` and the header says so. `resume_command`: `cd <folder> && claude --resume <id>` / `codex resume <id>` (Claude Code looks sessions up by folder; the path is single-quoted only when needed). |
+| `usage` | `usage(&[Session], &UsageOptions { days, agent, project }) -> UsageReport` (pure `usage_in` takes the time zone and now, for tests): sums the slots that fall on the last `days` local calendar days (today included; 0 = all), zero-filled per day (`DayUsage { date, weekday, tokens, sessions }`), per agent / working folder / model (`GroupUsage`, largest first; empty key = not recorded), per session (`SessionUsage` with its index into the input), and the newest Codex `RateLimits` of the selected sessions whatever its age. Helpers for clients: `rfc3339_ms`, `ms_rfc3339`, `local_format` (strftime in the local zone), `window_label` (`5-hour`, `weekly`, `30-day`). Tokens only; no prices, no network. |
 | `jsonl` / `fsutil` | Byte-oriented line reader (invalid UTF-8 or a half-written last line is a skipped line, never an error); bounded, symlink-free tree sizes; mtimes, newest mtime in a tree. |
 
 Invariants:
@@ -177,7 +181,15 @@ yardmaster [--json] prune [--what sessions,caches,worktrees|all] [--older-than 3
 yardmaster [--json] archive [list | restore <batch> | empty [<batch>…] [--older-than AGE] [--yes]]
 yardmaster [--json] search <text>… [--agent claude|codex] [--limit N]
 yardmaster [--json] export <session-id prefix> [-o FILE] [--no-redact]
+yardmaster [--json] usage [--days N] [--by day|agent|project|model|session] [--agent claude|codex] [--project DIR] [--limit N]
 ```
+
+`usage` prints the period's total and session count, a table broken down by `--by`
+(total, input, output, cache read, cache write, sessions; newest day first; default the
+last 7 days by day, `--days 0` for everything on disk), a per-agent split when several
+agents contributed, and Codex's last plan limits as "as of <time>", with "reset since"
+for a window whose reset time has passed (the snapshot is only written while Codex
+runs). `--json` prints the `UsageReport`.
 
 `search` prints matching sessions newest first (agent · project · title · age · match
 count · short id) with up to three snippets each, the match in bold on a terminal and in
@@ -237,6 +249,7 @@ the protocol, stderr is logs.
 | `get_free_port {from?, to?}` | first bindable port in range (default 3000-3999) | read-only |
 | `kill_port {port, force?, grace_ms?}` | `kill_safely` with `force_after_grace = force` | destructive |
 | `wait_for_port {port, timeout_ms?, until_free?}` | poll every 250 ms, cap 300 s | read-only |
+| `get_usage {days?, agent?, project?}` | tokens per day, agent, project (top 10), model, the 10 largest sessions, and Codex's last limits with `reset_since`; default 7 days, token counts only | read-only, idempotent |
 | `my_footprint {}` | the calling session (the live session whose tree contains the server): processes, memory, ports, detached trees, and leftovers of ended sessions under its folder, with a hint | read-only, idempotent |
 
 The MCP server never ends sessions or sweeps leftovers; `my_footprint` tells the agent to
@@ -287,7 +300,7 @@ the workspace (CI does this).
 | `glyph` | Dependency-free supersampled rasteriser for the tray icon: power ring or dot, optional attention badge with a transparent moat, alpha multiplier. Black (template) on macOS, brand amber elsewhere. Exists because a template image is tinted by alpha alone; the earlier opaque PNG showed as a white square. |
 | `explain` | "What is this?": a prompt describing a row (port, bind scope, process, redacted command, folder, project, age and agent, memory, the safety sentence), a short search query, and the URLs that open them in the configured assistant (Claude, ChatGPT, Perplexity) or search engine (DuckDuckGo, Google, Kagi). Only the user's click opens a URL. |
 | `app_icon` | Real icons for openers: macOS `Info.plist` → `.icns` → the PNG member nearest 32 px, Linux hicolor/pixmaps; returned as `data:` URLs. Windows falls back to a glyph in the UI. |
-| `commands` | `get_snapshot`, `rescan`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`, `open_dashboard`, `take_dashboard_tab`, `list_sessions` (runs the agent scan in `spawn_blocking` and keeps the sessions in `SessionCache`), `search_sessions`, `export_session` (History, below), `preview_prune`, `run_prune`, `get_archive`, `restore_archive`, `empty_archive` (Reclaim, below). `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
+| `commands` | `get_snapshot`, `rescan`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`, `open_dashboard`, `take_dashboard_tab`, `list_sessions` (runs the agent scan in `spawn_blocking` and keeps the sessions in `SessionCache`), `search_sessions`, `export_session` (History, below), `get_usage` (Usage, below), `preview_prune`, `run_prune`, `get_archive`, `restore_archive`, `empty_archive` (Reclaim, below). `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
 | `shortcut` | Global hotkey (default `Alt+Shift+P`, chosen to avoid editor command palettes) registered from Rust via `tauri-plugin-global-shortcut`; bare keys without a modifier are rejected. Toggles the popover at the last tray-click position, or top-centre of the monitor under the cursor before any click. |
 | `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. Each opener carries its icon from `app_icon` when available. |
 | `dashboard` | The main window (label `dashboard`): created on demand with `WebviewWindowBuilder` (1040×700, min 760×480, decorated, resizable), destroyed on close. While it exists macOS switches to `ActivationPolicy::Regular` (Dock icon, ⌘-Tab) and back to `Accessory` on `Destroyed`. Opening hides the popover and tells the poller someone is watching. A tab requested before the WebView listens is parked in `PendingTab` and fetched once with `take_dashboard_tab`; an open window gets `dashboard://tab`. Only known tabs (`now`, `reclaim`, `history`, `settings`) pass. |
@@ -329,6 +342,16 @@ with two snippets per session, redacted and control-stripped in Rust, the lead-i
 `<agent>-<project>-<id8>.md` into the Downloads folder (home if unknown) with
 `create_new`, adding `-2`, `-3`… instead of overwriting, then reveals it.
 
+Usage (`usage_view` module): `get_usage {request: {days, agent?}}` runs
+`yardmaster_agents::usage` over the `SessionCache` sessions (so a rescan of the window
+refreshes it) and returns `UsagePayload` with every label made in Rust: total and
+"tokens in N sessions · 27 Sep – 3 Oct", the input / output / cache split, bars (per day,
+or per month for all time; none for today) with heights relative to the largest,
+`Share` rows for agents, projects (`~`-shortened folder), models, and the largest
+sessions (title or first prompt, control-stripped), and Codex's limits ("As of …", a
+stale hint after a day, per window "43% used", "Resets 16:00" / "Resets Thu 22 Oct" /
+"Reset since").
+
 The poller's cadence follows `Shared::is_watched()` (popover visible *or* main window open); notifications still key off the popover alone (`is_visible()`).
 
 Main window: one bundle, two windows. `main.tsx` renders `Dashboard` when the WebView's
@@ -339,8 +362,9 @@ and on refresh, never polled) and passes them down. Sidebar: Now (⌘1, the popo
 Settings tab), Reclaim (⌘2, sizes by agent and project, Clean up, Archive), History (⌘3,
 session list filtered by labels and, from 3 characters after a 300 ms pause, by what
 was said; detail with the first prompt, id and resume command to copy, and Markdown
-export), Settings. Usage, Config,
-and Hygiene get tabs when they are built. Tray menu: Open · Open Window… · Rescan Now ·
+export), Usage (⌘4, period Today / 7 d / 30 d / All and agent filter; total and split,
+Codex limits, bars, by agent, projects, models, largest sessions), Settings. Config and
+Hygiene get tabs when they are built. Tray menu: Open · Open Window… · Rescan Now ·
 Launch at Login · Settings… · Quit; the popover header has an open-window button.
 
 Popover window: 400×520 logical by default (user-set 340–560 × 360–900, applied at startup and

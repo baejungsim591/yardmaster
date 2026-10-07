@@ -1,5 +1,6 @@
 //! Wire types shared by every vendor adapter.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -57,8 +58,85 @@ impl TokenTotals {
     }
 }
 
-/// One conversation with an agent, including the subagents it spawned.
+/// Length of a usage slot: 15 minutes, the smallest step of any UTC offset in use, so a
+/// slot never straddles midnight in any time zone.
+pub const USAGE_SLOT_MS: u64 = 15 * 60 * 1000;
+
+/// Tokens one model used in one [`USAGE_SLOT_MS`] slot of a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSlot {
+    /// Start of the slot, milliseconds since the Unix epoch (a multiple of
+    /// [`USAGE_SLOT_MS`]).
+    pub start_ms: u64,
+    /// The model that answered, when the vendor recorded it.
+    pub model: Option<String>,
+    /// Tokens used in the slot.
+    pub tokens: TokenTotals,
+}
+
+/// Collects usage events into slots: one entry per slot and model, in time order.
+#[derive(Debug, Default)]
+pub(crate) struct SlotSink(BTreeMap<(u64, Option<String>), TokenTotals>);
+
+impl SlotSink {
+    /// Add `tokens` used at `at_ms` by `model`.
+    pub(crate) fn add(&mut self, at_ms: u64, model: Option<&str>, tokens: &TokenTotals) {
+        if tokens.total() == 0 {
+            return;
+        }
+        let start = at_ms - at_ms % USAGE_SLOT_MS;
+        self.0
+            .entry((start, model.map(str::to_owned)))
+            .or_default()
+            .add(tokens);
+    }
+
+    /// Add every slot of `slots`.
+    pub(crate) fn extend(&mut self, slots: Vec<UsageSlot>) {
+        for slot in slots {
+            self.0
+                .entry((slot.start_ms, slot.model))
+                .or_default()
+                .add(&slot.tokens);
+        }
+    }
+
+    pub(crate) fn into_slots(self) -> Vec<UsageSlot> {
+        self.0
+            .into_iter()
+            .map(|((start_ms, model), tokens)| UsageSlot {
+                start_ms,
+                model,
+                tokens,
+            })
+            .collect()
+    }
+}
+
+/// A Codex rate-limit snapshot, as last reported in a rollout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateLimits {
+    /// When Codex reported it, milliseconds since the Unix epoch.
+    pub at_ms: u64,
+    /// `plus`, `pro`, `free`, … when reported.
+    pub plan: Option<String>,
+    /// The limit windows, shortest first.
+    pub windows: Vec<RateWindow>,
+}
+
+/// One rate-limit window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateWindow {
+    /// Percent of the window used, 0–100.
+    pub used_percent: f64,
+    /// Window length in minutes (300 = five hours, 10080 = a week), when reported.
+    pub window_minutes: Option<u64>,
+    /// When the window resets, milliseconds since the Unix epoch, when reported.
+    pub resets_at_ms: Option<u64>,
+}
+
+/// One conversation with an agent, including the subagents it spawned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     /// Which agent wrote it.
     pub agent: Agent,
@@ -100,6 +178,13 @@ pub struct Session {
     pub bytes: u64,
     /// Lines that could not be parsed (usually a line still being written).
     pub skipped_lines: u32,
+    /// Tokens per 15-minute slot and model, in time order; they add up to
+    /// [`Session::tokens`]. Not serialised: [`crate::usage`] reports them.
+    #[serde(skip)]
+    pub usage: Vec<UsageSlot>,
+    /// The newest Codex rate-limit snapshot in this transcript. Not serialised.
+    #[serde(skip)]
+    pub rate_limits: Option<RateLimits>,
 }
 
 impl Session {
@@ -126,6 +211,8 @@ impl Session {
             paths: vec![transcript],
             bytes: 0,
             skipped_lines: 0,
+            usage: Vec::new(),
+            rate_limits: None,
         }
     }
 
@@ -157,6 +244,16 @@ impl Session {
     pub fn absorb(&mut self, child: Session) {
         self.subagents = self.subagents.saturating_add(1 + child.subagents);
         self.tokens.add(&child.tokens);
+        if !child.usage.is_empty() {
+            let mut sink = SlotSink::default();
+            sink.extend(std::mem::take(&mut self.usage));
+            sink.extend(child.usage);
+            self.usage = sink.into_slots();
+        }
+        if child.rate_limits.as_ref().map(|r| r.at_ms) > self.rate_limits.as_ref().map(|r| r.at_ms)
+        {
+            self.rate_limits = child.rate_limits;
+        }
         self.bytes = self.bytes.saturating_add(child.bytes);
         self.skipped_lines = self.skipped_lines.saturating_add(child.skipped_lines);
         self.paths.extend(child.paths);
@@ -176,7 +273,7 @@ impl Session {
 }
 
 /// The result of scanning one or more vendors.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scan {
     /// Sessions found, newest first.
     pub sessions: Vec<Session>,
@@ -238,6 +335,13 @@ mod tests {
         child.models = vec!["a".into(), "b".into()];
         child.tokens.input = 2;
         child.modified_ms = Some(9);
+        let mut sink = SlotSink::default();
+        sink.add(USAGE_SLOT_MS + 5, Some("m"), &child.tokens);
+        child.usage = sink.into_slots();
+        let mut sink = SlotSink::default();
+        sink.add(USAGE_SLOT_MS + 9, Some("m"), &parent.tokens);
+        sink.add(1, None, &parent.tokens);
+        parent.usage = sink.into_slots();
         parent.absorb(child);
         assert_eq!(parent.bytes, 13);
         assert_eq!(parent.subagents, 1);
@@ -245,6 +349,10 @@ mod tests {
         assert_eq!(parent.tokens.input, 7);
         assert_eq!(parent.paths.len(), 2);
         assert_eq!(parent.modified_ms, Some(9));
+        assert_eq!(parent.usage.len(), 2);
+        assert_eq!(parent.usage[0].start_ms, 0);
+        assert_eq!(parent.usage[1].start_ms, USAGE_SLOT_MS);
+        assert_eq!(parent.usage[1].tokens.input, 7);
     }
 
     #[test]

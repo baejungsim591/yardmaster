@@ -10,9 +10,10 @@ import { onDashboardTab, takeDashboardTab } from "./lib/ipc";
 import type { DashboardTab } from "./types";
 import { HistoryView } from "./views/HistoryView";
 import { ReclaimView } from "./views/ReclaimView";
+import { UsageView } from "./views/UsageView";
 
-/** ⌘1 … ⌘3 in this order. */
-const PILLARS: DashboardTab[] = ["now", "reclaim", "history"];
+/** ⌘1 … ⌘4 in this order. */
+const PILLARS: DashboardTab[] = ["now", "reclaim", "history", "usage"];
 
 /**
  * The main window: a sidebar of pillars and the active view. Owns the single port
@@ -95,6 +96,7 @@ export function Dashboard() {
         >
           {storage ? String(storage.sessions) : null}
         </NavItem>
+        <NavItem label="Usage" hint="⌘4" icon={<Icon.Chart />} active={tab === "usage"} onClick={() => setTab("usage")} />
         <div className="flex-1" />
         <NavItem
           label="Settings"
@@ -109,6 +111,7 @@ export function Dashboard() {
         {tab === "now" && <PortsView ports={ports} config={config} mode="window" onOpenSettings={openSettings} />}
         {tab === "reclaim" && <ReclaimView sessions={sessions} />}
         {tab === "history" && <HistoryView sessions={sessions} />}
+        {tab === "usage" && <UsageView sessions={sessions} />}
         {tab === "settings" && (
           <div className="mx-auto flex h-full w-full max-w-[560px] flex-col pt-3">
             <Settings payload={config} onClose={() => setTab("now")} />

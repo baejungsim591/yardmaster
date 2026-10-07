@@ -40,7 +40,7 @@ const WAIT_POLL: Duration = Duration::from_millis(250);
 const INSTRUCTIONS: &str = "yardmaster shows what is listening on this machine's local ports \
 and who started it (project, framework, git branch, AI agent session). Use list_ports before \
 choosing a port, whois to learn who owns a busy port, get_free_port to pick one, and \
-wait_for_port after starting a dev server, and my_footprint before finishing a task to see \
+wait_for_port after starting a dev server, get_usage for the tokens agents used, and my_footprint before finishing a task to see \
 the processes and ports your session still holds. kill_port stops a process gracefully (SIGTERM, \
 wait, verify); pass force=true only if the graceful attempt reported still_running. It \
 refuses databases, Docker, editors, OS services, other users' processes, and servers that a \
@@ -236,6 +236,105 @@ pub struct LeftoverOutput {
     pub reason: String,
 }
 
+/// Arguments for `get_usage`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct UsageArgs {
+    /// Local calendar days to cover, today included (default 7; 1 = today; 0 = all).
+    pub days: Option<u32>,
+    /// Only `claude` (Claude Code) or `codex` sessions.
+    pub agent: Option<String>,
+    /// Only sessions that ran in this folder or below it (absolute path).
+    pub project: Option<String>,
+}
+
+/// Result of `get_usage`. Token counts only; yardmaster keeps no price table.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UsageOutput {
+    /// First local day covered (`YYYY-MM-DD`), when anything is covered.
+    pub from: Option<String>,
+    /// Today, local (`YYYY-MM-DD`).
+    pub to: String,
+    /// All tokens in the period, split by kind.
+    pub total: TokenSplit,
+    /// Sessions with any use in the period.
+    pub sessions: usize,
+    /// Tokens per local day, oldest first.
+    pub days: Vec<UsageBucket>,
+    /// Tokens per agent, largest first.
+    pub agents: Vec<UsageBucket>,
+    /// Tokens per working folder, largest first (at most 10).
+    pub projects: Vec<UsageBucket>,
+    /// Tokens per model, largest first.
+    pub models: Vec<UsageBucket>,
+    /// The largest sessions (at most 10).
+    pub top_sessions: Vec<SessionTokens>,
+    /// Codex's last reported plan limits; absent when Codex never reported any.
+    pub codex_limits: Option<LimitsOutput>,
+}
+
+/// Tokens by kind.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TokenSplit {
+    /// Every token: input, cache reads and writes, output.
+    pub total: u64,
+    /// Uncached input.
+    pub input: u64,
+    /// Input served from the prompt cache.
+    pub cache_read: u64,
+    /// Input written to the prompt cache.
+    pub cache_write: u64,
+    /// Output, reasoning included.
+    pub output: u64,
+}
+
+/// Tokens of one day, agent, folder, or model.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UsageBucket {
+    /// The date, agent, folder, or model (empty when not recorded).
+    pub key: String,
+    /// Tokens.
+    pub tokens: u64,
+    /// Sessions that contributed.
+    pub sessions: usize,
+}
+
+/// One session's tokens in the period.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SessionTokens {
+    /// `Claude Code` or `Codex`.
+    pub agent: String,
+    /// Vendor session id.
+    pub id: String,
+    /// Working folder, when recorded.
+    pub cwd: Option<String>,
+    /// Tokens.
+    pub tokens: u64,
+}
+
+/// A rate-limit snapshot.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LimitsOutput {
+    /// When Codex reported it (RFC 3339); it may be old.
+    pub as_of: String,
+    /// The plan, when reported.
+    pub plan: Option<String>,
+    /// The windows, shortest first.
+    pub windows: Vec<WindowOutput>,
+}
+
+/// One rate-limit window.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct WindowOutput {
+    /// `5-hour`, `weekly`, `30-day`, ….
+    pub window: String,
+    /// Percent used at `as_of`.
+    pub used_percent: f64,
+    /// When the window resets (RFC 3339), when reported.
+    pub resets_at: Option<String>,
+    /// True when that reset has already happened, so `used_percent` is out of date.
+    pub reset_since: bool,
+}
+
 /// Result of `wait_for_port`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct WaitOutput {
@@ -424,6 +523,40 @@ impl YardmasterServer {
     }
 
     #[tool(
+        name = "get_usage",
+        description = "Tokens AI coding agents (Claude Code, Codex) used on this machine, per \
+                       local day, agent, project folder, and model, plus the largest sessions \
+                       and Codex's last reported plan limits. Read from local files; token \
+                       counts only, no cost. Default: the last 7 days.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn get_usage(&self, Parameters(args): Parameters<UsageArgs>) -> ToolResult<UsageOutput> {
+        let agent = match args.agent.as_deref() {
+            None | Some("") => None,
+            Some("claude" | "claude-code") => Some(yardmaster_core::Agent::ClaudeCode),
+            Some("codex") => Some(yardmaster_core::Agent::Codex),
+            Some(other) => {
+                return Err(ErrorData::invalid_params(
+                    format!("unknown agent `{other}`; use `claude` or `codex`"),
+                    None,
+                ))
+            }
+        };
+        let options = yardmaster_agents::UsageOptions {
+            days: args.days.unwrap_or(7),
+            agent,
+            project: args.project.filter(|p| !p.is_empty()).map(Into::into),
+        };
+        let report = tokio::task::spawn_blocking(move || {
+            let scan = yardmaster_agents::scan_all();
+            yardmaster_agents::usage(&scan.sessions, &options)
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(Json(usage_output(&report, now_ms())))
+    }
+
+    #[tool(
         name = "wait_for_port",
         description = "Block until a TCP port is listening (default) or free (until_free=true), \
                        polling every 250 ms. Use after starting a dev server or after kill_port. \
@@ -465,6 +598,80 @@ impl ServerHandler for YardmasterServer {
         info.instructions = Some(INSTRUCTIONS.into());
         info
     }
+}
+
+/// Top projects and sessions an agent gets back; the full lists are in the CLI and app.
+const USAGE_TOP: usize = 10;
+
+fn usage_output(report: &yardmaster_agents::UsageReport, now_ms: u64) -> UsageOutput {
+    use yardmaster_agents::usage::{ms_rfc3339, window_label};
+    let buckets = |groups: &[yardmaster_agents::GroupUsage], limit: usize| {
+        groups
+            .iter()
+            .take(limit)
+            .map(|g| UsageBucket {
+                key: g.key.clone(),
+                tokens: g.tokens.total(),
+                sessions: g.sessions,
+            })
+            .collect()
+    };
+    let t = &report.total;
+    UsageOutput {
+        from: report.from.clone(),
+        to: report.to.clone(),
+        total: TokenSplit {
+            total: t.total(),
+            input: t.input,
+            cache_read: t.cache_read,
+            cache_write: t.cache_write,
+            output: t.output,
+        },
+        sessions: report.session_count,
+        days: report
+            .days
+            .iter()
+            .map(|d| UsageBucket {
+                key: d.date.clone(),
+                tokens: d.tokens.total(),
+                sessions: d.sessions,
+            })
+            .collect(),
+        agents: buckets(&report.agents, usize::MAX),
+        projects: buckets(&report.projects, USAGE_TOP),
+        models: buckets(&report.models, usize::MAX),
+        top_sessions: report
+            .sessions
+            .iter()
+            .take(USAGE_TOP)
+            .map(|s| SessionTokens {
+                agent: s.agent.label(),
+                id: s.id.clone(),
+                cwd: s.cwd.as_deref().map(|c| c.display().to_string()),
+                tokens: s.tokens.total(),
+            })
+            .collect(),
+        codex_limits: report.rate_limits.as_ref().map(|r| LimitsOutput {
+            as_of: ms_rfc3339(r.at_ms),
+            plan: r.plan.clone(),
+            windows: r
+                .windows
+                .iter()
+                .map(|w| WindowOutput {
+                    window: window_label(w.window_minutes),
+                    used_percent: w.used_percent,
+                    resets_at: w.resets_at_ms.map(ms_rfc3339),
+                    reset_since: w.resets_at_ms.is_some_and(|at| at <= now_ms),
+                })
+                .collect(),
+        }),
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn mb(bytes: u64) -> u64 {
@@ -697,5 +904,63 @@ mod tests {
 
         let none = footprint_output(&scan, 999);
         assert!(!none.found);
+    }
+
+    #[test]
+    fn usage_is_flattened_and_stale_limits_are_flagged() {
+        use yardmaster_agents::{
+            GroupUsage, RateLimits, RateWindow, SessionUsage, TokenTotals, UsageReport,
+        };
+        let tokens = TokenTotals {
+            input: 1,
+            cache_read: 2,
+            cache_write: 3,
+            output: 4,
+            reasoning: 1,
+        };
+        let group = |key: &str| GroupUsage {
+            key: key.into(),
+            tokens,
+            sessions: 1,
+        };
+        let session = |id: &str| SessionUsage {
+            index: 0,
+            agent: Agent::Codex,
+            id: id.into(),
+            cwd: Some(PathBuf::from("/w/app")),
+            tokens,
+            last_ms: 0,
+        };
+        let window = |resets_at_ms| RateWindow {
+            used_percent: 40.0,
+            window_minutes: Some(300),
+            resets_at_ms: Some(resets_at_ms),
+        };
+        let report = UsageReport {
+            from: Some("2026-10-01".into()),
+            to: "2026-10-03".into(),
+            total: tokens,
+            session_count: 12,
+            days: Vec::new(),
+            agents: vec![group("Codex")],
+            projects: (0..12).map(|i| group(&format!("/w/{i}"))).collect(),
+            models: vec![group("")],
+            sessions: (0..12).map(|i| session(&i.to_string())).collect(),
+            rate_limits: Some(RateLimits {
+                at_ms: 1_000,
+                plan: Some("plus".into()),
+                windows: vec![window(5_000), window(50_000)],
+            }),
+        };
+        let out = usage_output(&report, 10_000);
+        assert_eq!(out.total.total, 10);
+        assert_eq!(out.projects.len(), USAGE_TOP);
+        assert_eq!(out.top_sessions.len(), USAGE_TOP);
+        assert_eq!(out.top_sessions[0].cwd.as_deref(), Some("/w/app"));
+        let limits = out.codex_limits.unwrap();
+        assert_eq!(limits.as_of, "1970-01-01T00:00:01.000Z");
+        assert_eq!(limits.windows[0].window, "5-hour");
+        assert!(limits.windows[0].reset_since);
+        assert!(!limits.windows[1].reset_since);
     }
 }

@@ -137,6 +137,18 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   whose sentence says it cannot be undone, with Cancel focused and the danger action
   second. Only these two controls delete for good. A fine `ink-3` line names the
   archive folder.
+- **Usage**: a controls line under the header (period `Segmented` Today · 7 d · 30 d ·
+  All, default 7 d · agent `Segmented`). The total in mono `text-port` with the Rust
+  summary in `ink-3`, beside the split (input, output, cache reads, cache writes) as
+  fine `ink-3` terms over mono `ink-2` values. Codex limits in a wash card: title, "As
+  of …" in `ink-3`, one row per window (label · 6 px `accent/70` meter · mono "43%
+  used" · reset text); a window that reset since the snapshot greys its meter to
+  `ink-3/40` and strikes the number through, and a stale snapshot adds one fine line.
+  Bars in `accent/55`, today (or this month) in `accent`, a mono value over each bar
+  when there are 12 or fewer, else only every fifth date under the axis, ending today;
+  no gridlines, the hover title carries the exact numbers. Agents, projects, models,
+  and largest sessions reuse the Reclaim row (label and second line · bar · mono value
+  · note). The previous numbers dim to 60 % while another period loads.
 - **States**: skeleton rows while the first scan runs; composed empty state; notices
   for errors and unsaved config.
 

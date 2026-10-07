@@ -24,6 +24,7 @@ pub mod reclaim;
 pub mod sessions;
 pub mod shortcut;
 pub mod tray;
+pub mod usage_view;
 pub mod view;
 
 /// Build and run the app. Blocks until quit.
@@ -68,6 +69,7 @@ pub fn run() {
             commands::take_dashboard_tab,
             commands::list_sessions,
             commands::search_sessions,
+            commands::get_usage,
             commands::export_session,
             commands::get_agents,
             commands::end_agent_session,

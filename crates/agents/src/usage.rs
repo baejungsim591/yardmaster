@@ -1,0 +1,490 @@
+//! Usage: tokens per local day, agent, project, model, and session, from the
+//! [`UsageSlot`](crate::model::UsageSlot)s the adapters record while scanning, plus the
+//! newest Codex rate-limit snapshot. Tokens only; there is no price table yet.
+//!
+//! Slots are 15 minutes of UTC, so each falls inside one local day in every time zone
+//! and days are exact without re-reading transcripts. Nothing here reads files or calls
+//! the network: Claude Code's plan limits are not on disk, Codex's are in its rollouts.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Days, Local, NaiveDate, NaiveTime, TimeZone};
+use serde::Serialize;
+use yardmaster_core::Agent;
+
+use crate::model::{RateLimits, Session, TokenTotals};
+
+/// What a usage report covers.
+#[derive(Debug, Clone, Default)]
+pub struct UsageOptions {
+    /// Local calendar days to cover, today included (1 = today, 7 = this week so far
+    /// and the six days before); 0 covers everything on disk.
+    pub days: u32,
+    /// Only this agent's sessions.
+    pub agent: Option<Agent>,
+    /// Only sessions that ran in this folder or below it.
+    pub project: Option<PathBuf>,
+}
+
+/// Tokens in a period, broken down several ways.
+#[derive(Debug, Clone, Serialize)]
+pub struct UsageReport {
+    /// First local day covered (`YYYY-MM-DD`); none when nothing is covered.
+    pub from: Option<String>,
+    /// Today, local (`YYYY-MM-DD`).
+    pub to: String,
+    /// Every token in the period.
+    pub total: TokenTotals,
+    /// Sessions with any use in the period.
+    pub session_count: usize,
+    /// One entry per local day, oldest first; every day of the period when `days` is
+    /// set, otherwise only days with use.
+    pub days: Vec<DayUsage>,
+    /// Per agent, largest first.
+    pub agents: Vec<GroupUsage>,
+    /// Per working folder, largest first; an empty key is "no folder recorded".
+    pub projects: Vec<GroupUsage>,
+    /// Per model, largest first; an empty key is "model not recorded".
+    pub models: Vec<GroupUsage>,
+    /// Per session, largest first.
+    pub sessions: Vec<SessionUsage>,
+    /// The newest Codex rate-limit snapshot, whatever its age (`at_ms` says when).
+    /// None when Codex is filtered out or never reported one.
+    pub rate_limits: Option<RateLimits>,
+}
+
+/// Tokens on one local day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DayUsage {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    /// `Mon` … `Sun`.
+    pub weekday: String,
+    /// Tokens that day.
+    pub tokens: TokenTotals,
+    /// Sessions with use that day.
+    pub sessions: usize,
+}
+
+/// Tokens of one agent, folder, or model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GroupUsage {
+    /// Agent label, folder path, or model name.
+    pub key: String,
+    /// Tokens in the period.
+    pub tokens: TokenTotals,
+    /// Sessions that contributed.
+    pub sessions: usize,
+}
+
+/// Tokens of one session in the period.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionUsage {
+    /// Position in the sessions passed to [`usage`].
+    pub index: usize,
+    /// Which agent.
+    pub agent: Agent,
+    /// Vendor session id.
+    pub id: String,
+    /// Working directory, when recorded.
+    pub cwd: Option<PathBuf>,
+    /// Tokens in the period.
+    pub tokens: TokenTotals,
+    /// Latest use in the period, milliseconds since the Unix epoch.
+    pub last_ms: u64,
+}
+
+/// Parse an RFC 3339 timestamp (`2026-10-03T09:12:44.120Z`) to milliseconds since the
+/// Unix epoch. None for anything else, including times before 1970.
+#[must_use]
+pub fn rfc3339_ms(ts: &str) -> Option<u64> {
+    let at = DateTime::parse_from_rfc3339(ts).ok()?;
+    u64::try_from(at.timestamp_millis()).ok()
+}
+
+/// Milliseconds since the Unix epoch as RFC 3339 in UTC (`2026-10-03T09:12:44.120Z`).
+#[must_use]
+pub fn ms_rfc3339(ms: u64) -> String {
+    i64::try_from(ms)
+        .ok()
+        .and_then(DateTime::from_timestamp_millis)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_default()
+}
+
+/// Usage of `sessions` in the user's time zone, up to now.
+#[must_use]
+pub fn usage(sessions: &[Session], options: &UsageOptions) -> UsageReport {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    usage_in(sessions, options, now_ms, &Local)
+}
+
+/// [`usage`] for a given time zone and "now"; pure, for tests and other zones.
+#[must_use]
+pub fn usage_in<Tz: TimeZone>(
+    sessions: &[Session],
+    options: &UsageOptions,
+    now_ms: u64,
+    tz: &Tz,
+) -> UsageReport {
+    let today = local_date(tz, now_ms).unwrap_or_default();
+    let first_day = match options.days {
+        0 => None,
+        n => today.checked_sub_days(Days::new(u64::from(n - 1))),
+    };
+    let mut total = TokenTotals::default();
+    let mut days: BTreeMap<NaiveDate, (TokenTotals, HashSet<usize>)> = BTreeMap::new();
+    let mut agents: Groups = HashMap::new();
+    let mut projects: Groups = HashMap::new();
+    let mut models: Groups = HashMap::new();
+    let mut per_session = Vec::new();
+    let mut rate_limits: Option<&RateLimits> = None;
+
+    for (index, s) in sessions.iter().enumerate() {
+        if !selected(s, options) {
+            continue;
+        }
+        if let Some(r) = &s.rate_limits {
+            if rate_limits.is_none_or(|best| r.at_ms > best.at_ms) {
+                rate_limits = Some(r);
+            }
+        }
+        let mut tokens = TokenTotals::default();
+        let mut last_ms = 0;
+        for slot in &s.usage {
+            let Some(date) = local_date(tz, slot.start_ms) else {
+                continue;
+            };
+            if first_day.is_some_and(|first| date < first) || date > today {
+                continue;
+            }
+            tokens.add(&slot.tokens);
+            last_ms = last_ms.max(slot.start_ms);
+            let day = days.entry(date).or_default();
+            day.0.add(&slot.tokens);
+            day.1.insert(index);
+            add(
+                &mut models,
+                slot.model.clone().unwrap_or_default(),
+                &slot.tokens,
+                index,
+            );
+        }
+        if tokens.total() == 0 {
+            continue;
+        }
+        total.add(&tokens);
+        add(&mut agents, s.agent.label(), &tokens, index);
+        let folder = s.cwd.as_deref().map(|c| c.display().to_string());
+        add(&mut projects, folder.unwrap_or_default(), &tokens, index);
+        per_session.push(SessionUsage {
+            index,
+            agent: s.agent.clone(),
+            id: s.id.clone(),
+            cwd: s.cwd.clone(),
+            tokens,
+            last_ms,
+        });
+    }
+
+    if let Some(first) = first_day {
+        let mut date = first;
+        while date <= today {
+            days.entry(date).or_default();
+            match date.succ_opt() {
+                Some(next) => date = next,
+                None => break,
+            }
+        }
+    }
+    per_session.sort_by(|a, b| {
+        b.tokens
+            .total()
+            .cmp(&a.tokens.total())
+            .then_with(|| b.last_ms.cmp(&a.last_ms))
+    });
+    let from = first_day.or_else(|| days.keys().next().copied());
+    UsageReport {
+        from: from.map(|d| d.to_string()),
+        to: today.to_string(),
+        total,
+        session_count: per_session.len(),
+        days: days
+            .into_iter()
+            .map(|(date, (tokens, sessions))| DayUsage {
+                date: date.to_string(),
+                weekday: date.format("%a").to_string(),
+                tokens,
+                sessions: sessions.len(),
+            })
+            .collect(),
+        agents: ranked(agents),
+        projects: ranked(projects),
+        models: ranked(models),
+        sessions: per_session,
+        rate_limits: rate_limits.cloned(),
+    }
+}
+
+/// Milliseconds at the start of local `date` (`YYYY-MM-DD`), for labels such as "since
+/// Monday". None for a date that does not parse.
+#[must_use]
+pub fn day_start_ms<Tz: TimeZone>(tz: &Tz, date: &str) -> Option<u64> {
+    let date: NaiveDate = date.parse().ok()?;
+    let midnight = date.and_time(NaiveTime::MIN);
+    // Where midnight is skipped by a DST change, the day starts an hour later.
+    let start = tz.from_local_datetime(&midnight).earliest().or_else(|| {
+        let later = midnight.checked_add_signed(chrono::TimeDelta::hours(1))?;
+        tz.from_local_datetime(&later).earliest()
+    })?;
+    u64::try_from(start.timestamp_millis()).ok()
+}
+
+/// `ms` in the user's time zone, formatted with a `strftime` pattern such as
+/// `%a %-d %b %H:%M`. Empty for a time chrono cannot represent.
+#[must_use]
+pub fn local_format(ms: u64, pattern: &str) -> String {
+    i64::try_from(ms)
+        .ok()
+        .and_then(|ms| Local.timestamp_millis_opt(ms).single())
+        .map(|t| t.format(pattern).to_string())
+        .unwrap_or_default()
+}
+
+/// A rate-limit window by its length: `5-hour`, `daily`, `weekly`, `30-day`.
+#[must_use]
+pub fn window_label(minutes: Option<u64>) -> String {
+    const DAY: u64 = 24 * 60;
+    match minutes {
+        None | Some(0) => "usage".to_owned(),
+        Some(DAY) => "daily".to_owned(),
+        Some(m) if m == 7 * DAY => "weekly".to_owned(),
+        Some(m) if m % DAY == 0 => format!("{}-day", m / DAY),
+        Some(m) if m % 60 == 0 => format!("{}-hour", m / 60),
+        Some(m) => format!("{m}-minute"),
+    }
+}
+
+type Groups = HashMap<String, (TokenTotals, HashSet<usize>)>;
+
+fn add(groups: &mut Groups, key: String, tokens: &TokenTotals, session: usize) {
+    let entry = groups.entry(key).or_default();
+    entry.0.add(tokens);
+    entry.1.insert(session);
+}
+
+fn ranked(groups: Groups) -> Vec<GroupUsage> {
+    let mut out: Vec<GroupUsage> = groups
+        .into_iter()
+        .filter(|(_, (tokens, _))| tokens.total() > 0)
+        .map(|(key, (tokens, sessions))| GroupUsage {
+            key,
+            tokens,
+            sessions: sessions.len(),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.tokens
+            .total()
+            .cmp(&a.tokens.total())
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    out
+}
+
+fn selected(s: &Session, options: &UsageOptions) -> bool {
+    options.agent.as_ref().is_none_or(|a| *a == s.agent)
+        && options.project.as_deref().is_none_or(|p| {
+            s.cwd
+                .as_deref()
+                .is_some_and(|c| c.starts_with(p) || same_folder(c, p))
+        })
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a.starts_with(b),
+        _ => false,
+    }
+}
+
+fn local_date<Tz: TimeZone>(tz: &Tz, ms: u64) -> Option<NaiveDate> {
+    let ms = i64::try_from(ms).ok()?;
+    tz.timestamp_millis_opt(ms).single().map(|t| t.date_naive())
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::FixedOffset;
+
+    use super::*;
+    use crate::model::{RateWindow, SlotSink};
+
+    const HOUR: u64 = 3_600_000;
+    /// 2026-10-03T00:00:00Z.
+    const OCT_3: u64 = 1_790_985_600_000;
+
+    fn tokens(input: u64) -> TokenTotals {
+        TokenTotals {
+            input,
+            ..TokenTotals::default()
+        }
+    }
+
+    fn session(agent: Agent, id: &str, cwd: &str, uses: &[(u64, &str, u64)]) -> Session {
+        let mut s = Session::new(agent, id.into(), PathBuf::from(id));
+        s.cwd = Some(PathBuf::from(cwd));
+        let mut sink = SlotSink::default();
+        for (at, model, n) in uses {
+            sink.add(*at, Some(model), &tokens(*n));
+            s.tokens.add(&tokens(*n));
+        }
+        s.usage = sink.into_slots();
+        s
+    }
+
+    #[test]
+    fn timestamps_parse() {
+        assert_eq!(rfc3339_ms("1970-01-01T00:00:01.500Z"), Some(1500));
+        assert_eq!(rfc3339_ms("1970-01-01T03:00:01+03:00"), Some(1000));
+        assert_eq!(rfc3339_ms("yesterday"), None);
+        assert_eq!(rfc3339_ms("1969-12-31T23:59:59Z"), None);
+        assert_eq!(ms_rfc3339(1500), "1970-01-01T00:00:01.500Z");
+        let now = "2026-10-03T09:12:44.120Z";
+        assert_eq!(rfc3339_ms(now).map(ms_rfc3339).as_deref(), Some(now));
+    }
+
+    #[test]
+    fn days_follow_the_local_zone() {
+        let day = 24 * HOUR;
+        let base = OCT_3 - OCT_3 % day;
+        let sessions = [
+            // 22:30 UTC on day 0 is already day 1 in UTC+3.
+            session(
+                Agent::ClaudeCode,
+                "a",
+                "/w/app",
+                &[(base + 22 * HOUR + HOUR / 2, "opus", 10)],
+            ),
+            session(
+                Agent::Codex,
+                "b",
+                "/w/api",
+                &[(base + day + HOUR, "gpt", 5), (base - 3 * day, "gpt", 100)],
+            ),
+        ];
+        let now = base + day + 12 * HOUR;
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let plus3 = FixedOffset::east_opt(3 * 3600).unwrap();
+        let options = UsageOptions {
+            days: 2,
+            ..UsageOptions::default()
+        };
+
+        let report = usage_in(&sessions, &options, now, &utc);
+        assert_eq!(report.days.len(), 2);
+        assert_eq!(report.days[1].weekday, "Sun", "2026-10-04");
+        assert_eq!(report.days[0].tokens.input, 10);
+        assert_eq!(report.days[1].tokens.input, 5);
+        assert_eq!(report.total.input, 15, "the old use is outside two days");
+
+        let report = usage_in(&sessions, &options, now, &plus3);
+        assert_eq!(report.days[0].tokens.input, 0);
+        assert_eq!(report.days[1].tokens.input, 15);
+        assert_eq!(report.days[1].sessions, 2);
+
+        let today = usage_in(
+            &sessions,
+            &UsageOptions {
+                days: 1,
+                ..options.clone()
+            },
+            now,
+            &plus3,
+        );
+        assert_eq!(today.days.len(), 1);
+        assert_eq!(today.session_count, 2);
+
+        let all = usage_in(&sessions, &UsageOptions::default(), now, &utc);
+        assert_eq!(all.total.input, 115);
+        assert_eq!(all.days.len(), 3, "only days with use");
+        assert_eq!(all.from.as_deref(), Some(all.days[0].date.as_str()));
+    }
+
+    #[test]
+    fn groups_rank_and_filter() {
+        let sessions = [
+            session(
+                Agent::ClaudeCode,
+                "a",
+                "/w/app",
+                &[(OCT_3, "opus", 10), (OCT_3 + HOUR, "haiku", 1)],
+            ),
+            session(Agent::ClaudeCode, "b", "/w/app/web", &[(OCT_3, "opus", 30)]),
+            session(Agent::Codex, "c", "/w/api", &[(OCT_3, "gpt", 20)]),
+        ];
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let now = OCT_3 + 2 * HOUR;
+        let report = usage_in(&sessions, &UsageOptions::default(), now, &utc);
+        assert_eq!(report.agents[0].key, "Claude Code");
+        assert_eq!(report.agents[0].tokens.input, 41);
+        assert_eq!(report.agents[0].sessions, 2);
+        assert_eq!(report.models[0].key, "opus");
+        assert_eq!(report.models[0].sessions, 2);
+        assert_eq!(report.projects[0].key, "/w/app/web");
+        assert_eq!(report.sessions[0].id, "b");
+        assert_eq!(report.sessions[2].index, 0);
+
+        let app = UsageOptions {
+            project: Some(PathBuf::from("/w/app")),
+            ..UsageOptions::default()
+        };
+        assert_eq!(usage_in(&sessions, &app, now, &utc).total.input, 41);
+        let codex = UsageOptions {
+            agent: Some(Agent::Codex),
+            ..UsageOptions::default()
+        };
+        assert_eq!(usage_in(&sessions, &codex, now, &utc).session_count, 1);
+    }
+
+    #[test]
+    fn newest_rate_limits_win() {
+        let limits = |at_ms: u64, used: f64| RateLimits {
+            at_ms,
+            plan: None,
+            windows: vec![RateWindow {
+                used_percent: used,
+                window_minutes: Some(300),
+                resets_at_ms: None,
+            }],
+        };
+        let mut a = session(Agent::Codex, "a", "/w", &[]);
+        a.rate_limits = Some(limits(5, 10.0));
+        let mut b = session(Agent::Codex, "b", "/w", &[]);
+        b.rate_limits = Some(limits(9, 60.0));
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let report = usage_in(&[a, b], &UsageOptions::default(), OCT_3, &utc);
+        assert_eq!(report.rate_limits.map(|r| r.at_ms), Some(9));
+        assert_eq!(report.session_count, 0, "limits alone are not use");
+    }
+
+    #[test]
+    fn windows_are_named() {
+        assert_eq!(window_label(Some(300)), "5-hour");
+        assert_eq!(window_label(Some(1440)), "daily");
+        assert_eq!(window_label(Some(10080)), "weekly");
+        assert_eq!(window_label(Some(43200)), "30-day");
+        assert_eq!(window_label(Some(90)), "90-minute");
+        assert_eq!(window_label(None), "usage");
+    }
+
+    #[test]
+    fn day_starts_respect_the_zone() {
+        let plus3 = FixedOffset::east_opt(3 * 3600).unwrap();
+        assert_eq!(day_start_ms(&plus3, "1970-01-02"), Some(21 * HOUR));
+        assert_eq!(day_start_ms(&plus3, "not a date"), None);
+    }
+}

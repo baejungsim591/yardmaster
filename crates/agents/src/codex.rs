@@ -25,8 +25,9 @@ use yardmaster_core::Agent;
 use crate::claude::note_skipped;
 use crate::fsutil::{files_with_ext, modified_ms, subdirs, tree_bytes};
 use crate::jsonl::for_each_line;
-use crate::model::{Scan, Session, TokenTotals};
+use crate::model::{RateLimits, RateWindow, Scan, Session, SlotSink, TokenTotals};
 use crate::transcript::{self, one_line, FIRST_PROMPT_CHARS};
+use crate::usage::rfc3339_ms;
 use crate::{Error, Result, Vendor};
 
 /// `sessions/YYYY/MM/DD` is three levels deep; one spare level for future layouts.
@@ -241,6 +242,14 @@ struct Accumulator {
     turns: u32,
     tokens: Option<CodexUsage>,
     first_prompt: Option<String>,
+    /// The model of the latest `turn_context`; usage after it is that model's.
+    model: Option<String>,
+    /// The cumulative counts last turned into slots.
+    counted: TokenTotals,
+    slots: SlotSink,
+    /// Usage events without a timestamp, placed at the file's last write.
+    undated: Vec<(Option<String>, TokenTotals)>,
+    rate_limits: Option<RateLimits>,
 }
 
 impl Accumulator {
@@ -274,7 +283,7 @@ impl Accumulator {
         match kind {
             "session_meta" => self.meta(payload),
             "turn_context" => self.turn_context(payload),
-            "event_msg" => self.event(payload),
+            "event_msg" => self.event(payload, line.timestamp.as_deref()),
             "response_item" => {
                 // Only until the first prompt is found; the cheap text check skips
                 // reasoning, tool calls, and outputs without parsing them.
@@ -336,19 +345,24 @@ impl Accumulator {
         set_if_some(&mut self.cwd, ctx.cwd);
         if let Some(model) = ctx.model.filter(|m| !m.is_empty()) {
             if !self.models.contains(&model) {
-                self.models.push(model);
+                self.models.push(model.clone());
             }
+            self.model = Some(model);
         }
         true
     }
 
-    fn event(&mut self, payload: &RawValue) -> bool {
+    fn event(&mut self, payload: &RawValue, timestamp: Option<&str>) -> bool {
         let Ok(event) = serde_json::from_str::<Event<'_>>(payload.get()) else {
             return false;
         };
         match event.kind.as_deref() {
             Some("task_started") => self.turns += 1,
             Some("token_count") => {
+                let at_ms = timestamp.and_then(rfc3339_ms);
+                if let (Some(limits), Some(at_ms)) = (event.rate_limits, at_ms) {
+                    self.rate_limits(limits, at_ms);
+                }
                 let Some(info) = event.info else {
                     return true; // rate-limit-only update
                 };
@@ -362,6 +376,7 @@ impl Accumulator {
                         .as_ref()
                         .is_none_or(|t| usage.total_tokens >= t.total_tokens);
                     if larger {
+                        self.count(usage.totals(), at_ms);
                         self.tokens = Some(usage);
                     }
                 }
@@ -369,6 +384,55 @@ impl Accumulator {
             _ => {}
         }
         true
+    }
+
+    /// Turn the growth of the cumulative counts into a usage event.
+    fn count(&mut self, cumulative: TokenTotals, at_ms: Option<u64>) {
+        let delta = TokenTotals {
+            input: cumulative.input.saturating_sub(self.counted.input),
+            cache_read: cumulative
+                .cache_read
+                .saturating_sub(self.counted.cache_read),
+            cache_write: cumulative
+                .cache_write
+                .saturating_sub(self.counted.cache_write),
+            output: cumulative.output.saturating_sub(self.counted.output),
+            reasoning: cumulative.reasoning.saturating_sub(self.counted.reasoning),
+        };
+        self.counted = self.counted.max(cumulative);
+        match at_ms {
+            Some(ms) => self.slots.add(ms, self.model.as_deref(), &delta),
+            None => self.undated.push((self.model.clone(), delta)),
+        }
+    }
+
+    fn rate_limits(&mut self, raw: &RawValue, at_ms: u64) {
+        let Ok(limits) = serde_json::from_str::<CodexRateLimits>(raw.get()) else {
+            return;
+        };
+        if self.rate_limits.as_ref().is_some_and(|r| r.at_ms > at_ms) {
+            return;
+        }
+        let mut windows: Vec<RateWindow> = [limits.primary, limits.secondary]
+            .into_iter()
+            .flatten()
+            .filter_map(|w| {
+                Some(RateWindow {
+                    used_percent: w.used_percent?.clamp(0.0, 100.0),
+                    window_minutes: w.window_minutes,
+                    resets_at_ms: w.resets_at.map(|s| s.saturating_mul(1000)),
+                })
+            })
+            .collect();
+        if windows.is_empty() {
+            return;
+        }
+        windows.sort_by_key(|w| w.window_minutes.unwrap_or(u64::MAX));
+        self.rate_limits = Some(RateLimits {
+            at_ms,
+            plan: limits.plan_type.filter(|p| !p.is_empty()),
+            windows,
+        });
     }
 
     fn finish(mut self, session: &mut Session) -> Option<String> {
@@ -382,7 +446,15 @@ impl Accumulator {
         session.turns = self.turns;
         session.subagent = self.subagent;
         session.first_prompt = self.first_prompt.map(|p| one_line(&p, FIRST_PROMPT_CHARS));
-        session.tokens = self.tokens.map(|u| u.totals()).unwrap_or_default();
+        // The field-wise largest counts, so the session total equals the sum of its
+        // slots (uncached input can shrink between snapshots as more hits the cache).
+        session.tokens = self.counted;
+        let fallback_ms = session.modified_ms.unwrap_or(0);
+        for (model, delta) in &self.undated {
+            self.slots.add(fallback_ms, model.as_deref(), delta);
+        }
+        session.usage = self.slots.into_slots();
+        session.rate_limits = self.rate_limits;
         self.parent
     }
 }
@@ -434,6 +506,23 @@ struct Event<'a> {
     kind: Option<String>,
     #[serde(borrow)]
     info: Option<&'a RawValue>,
+    #[serde(borrow)]
+    rate_limits: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct CodexRateLimits {
+    primary: Option<CodexWindow>,
+    secondary: Option<CodexWindow>,
+    plan_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CodexWindow {
+    used_percent: Option<f64>,
+    window_minutes: Option<u64>,
+    /// Seconds since the Unix epoch.
+    resets_at: Option<u64>,
 }
 
 #[derive(Deserialize)]

@@ -38,7 +38,8 @@ crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Code
                               sizes, tokens from the files agents keep on disk; live
                               sessions, leftovers, `stop` (via core), and `prune`
                               (Reclaim: dry run, archive, restore, purge);
-                              transcripts, full-text search, Markdown export (History).
+                              transcripts, full-text search, Markdown export (History);
+                              tokens per day, project, model, Codex limits (Usage).
 crates/cli    yardmaster-cli   — `yardmaster` binary (clap). Thin wrapper over core.
 crates/mcp    yardmaster-mcp   — `yardmaster-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          yardmaster-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),

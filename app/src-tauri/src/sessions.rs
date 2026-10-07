@@ -284,7 +284,7 @@ fn sort_groups(groups: &mut [StorageGroup]) {
     groups.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.label.cmp(&b.label)));
 }
 
-fn percent(part: u64, total: u64) -> u8 {
+pub(crate) fn percent(part: u64, total: u64) -> u8 {
     if total == 0 {
         return 0;
     }
@@ -324,7 +324,7 @@ pub(crate) fn size_label(bytes: u64) -> String {
 }
 
 #[allow(clippy::cast_precision_loss)] // display only
-fn count_label(n: u64) -> String {
+pub(crate) fn count_label(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1_000..=999_999 => format!("{:.1}k", n as f64 / 1e3),

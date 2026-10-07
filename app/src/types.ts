@@ -386,7 +386,7 @@ export interface SessionsPayload {
 }
 
 /** Main window tabs; mirrors `dashboard::TABS`. */
-export type DashboardTab = "now" | "reclaim" | "history" | "settings";
+export type DashboardTab = "now" | "reclaim" | "history" | "usage" | "settings";
 
 export interface DashboardTabPayload {
   tab: DashboardTab;
@@ -557,4 +557,70 @@ export interface ArchivePayload {
   dir: string;
   batches: BatchRow[];
   notes: string[];
+}
+
+/* --- usage (yardmaster-agents::usage, app `usage_view.rs`) ----------------------------- */
+
+/** Mirrors `usage_view::UsageRequest`. */
+export interface UsageRequest {
+  /** Local days, today included; 0 is everything on disk. */
+  days: number;
+  agent?: "claude-code" | "codex";
+}
+
+/** Mirrors `usage_view::UsagePayload`. Tokens only; no prices. */
+export interface UsagePayload {
+  total: string;
+  summary: string;
+  split: UsageStat[];
+  /** Empty when there is nothing to chart. */
+  chart_title: string;
+  bars: UsageBar[];
+  agents: UsageShare[];
+  projects: UsageShare[];
+  models: UsageShare[];
+  sessions: UsageShare[];
+  limits: UsageLimits | null;
+}
+
+export interface UsageStat {
+  label: string;
+  value: string;
+  title: string;
+}
+
+export interface UsageBar {
+  label: string;
+  sub: string;
+  /** Empty for no use. */
+  value: string;
+  /** Height relative to the largest bar, 0–100. */
+  percent: number;
+  title: string;
+  current: boolean;
+}
+
+export interface UsageShare {
+  key: string;
+  label: string;
+  detail: string | null;
+  value: string;
+  note: string;
+  /** Share of the period's total, 0–100. */
+  percent: number;
+}
+
+export interface UsageLimits {
+  title: string;
+  as_of: string;
+  stale: string | null;
+  windows: UsageMeter[];
+}
+
+export interface UsageMeter {
+  label: string;
+  used: string;
+  percent: number;
+  reset: string;
+  reset_since: boolean;
 }

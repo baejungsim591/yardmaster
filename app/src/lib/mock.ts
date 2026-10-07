@@ -28,6 +28,10 @@ import type {
   StopSummary,
   Storage,
   StorageGroup,
+  UsageBar,
+  UsagePayload,
+  UsageRequest,
+  UsageShare,
 } from "../types";
 
 function row(partial: {
@@ -595,6 +599,124 @@ function archivePayload(): ArchivePayload {
   return { bytes, total: mb(bytes), dir: "~/Library/Application Support/yardmaster/archive", batches, notes: [] };
 }
 
+/* --- usage ------------------------------------------------------------------------------ */
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** Tokens per day for the last 30 days, newest last: Claude Code, Codex. */
+const DAILY: Array<[number, number]> = Array.from({ length: 30 }, (_, i) => {
+  const weekend = (i + 2) % 7 < 2;
+  const claude = weekend ? (i % 3) * 1.2e6 : 6e6 + ((i * 7919) % 11) * 5.5e6;
+  const codex = i % 4 === 0 ? 0 : 0.4e6 + ((i * 104729) % 5) * 0.3e6;
+  return [Math.round(claude), Math.round(codex)];
+});
+
+const tokenLabel = (n: number) =>
+  n < 1e3 ? String(n) : n < 1e6 ? `${(n / 1e3).toFixed(1)}k` : n < 1e9 ? `${(n / 1e6).toFixed(1)}M` : `${(n / 1e9).toFixed(1)}B`;
+
+function shareRows(rows: Array<[key: string, label: string, detail: string | null, tokens: number, note: string]>, total: number): UsageShare[] {
+  return rows
+    .filter((r) => r[3] > 0)
+    .sort((a, b) => b[3] - a[3])
+    .map(([key, label, detail, tokens, note]) => ({ key, label, detail, value: tokenLabel(tokens), note, percent: total ? Math.round((tokens / total) * 100) : 0 }));
+}
+
+function usagePayload(request: UsageRequest): UsagePayload {
+  const span = request.days === 0 ? 30 : request.days;
+  const today = new Date();
+  const days = DAILY.slice(30 - span).map(([claude, codex], i) => {
+    const date = new Date(today);
+    date.setDate(today.getDate() - (span - 1 - i));
+    const tokens = (request.agent !== "codex" ? claude : 0) + (request.agent !== "claude-code" ? codex : 0);
+    return { date, tokens, sessions: tokens ? 1 + (tokens % 4) : 0 };
+  });
+  const total = days.reduce((acc, d) => acc + d.tokens, 0);
+  const max = Math.max(...days.map((d) => d.tokens));
+  const short = (d: Date) => `${d.getDate()} ${MONTH_NAMES[d.getMonth()] ?? ""}`;
+  const bars: UsageBar[] = days.map((d, i) => {
+    const when = `${WEEKDAYS[d.date.getDay()] ?? ""} ${short(d.date)}`;
+    return {
+      label: WEEKDAYS[d.date.getDay()] ?? "",
+      sub: short(d.date),
+      value: d.tokens ? tokenLabel(d.tokens) : "",
+      percent: max ? Math.round((d.tokens / max) * 100) : 0,
+      title: d.tokens ? `${when} · ${tokenLabel(d.tokens)} tokens in ${plural(d.sessions, "session", "sessions")}` : `${when} · no use`,
+      current: i === days.length - 1,
+    };
+  });
+  const sessions = days.reduce((acc, d) => acc + d.sessions, 0);
+  const part = (f: number) => Math.round(total * f);
+  const first = days[0]?.date ?? today;
+  const codexShare = request.agent === "claude-code" ? 0 : request.agent === "codex" ? 1 : 0.06;
+  const hasCodex = request.agent !== "claude-code";
+  return {
+    total: tokenLabel(total),
+    summary: total === 0 ? "tokens · today" : `tokens in ${plural(sessions, "session", "sessions")} · ${request.days === 1 ? "today" : `${short(first)} – ${short(today)}`}`,
+    split: [
+      { label: "Input", value: tokenLabel(part(0.004)), title: "Uncached input tokens" },
+      { label: "Output", value: tokenLabel(part(0.008)), title: "Output tokens, reasoning included" },
+      { label: "Cache reads", value: tokenLabel(part(0.95)), title: "Input tokens served from the prompt cache" },
+      { label: "Cache writes", value: tokenLabel(part(0.038)), title: "Input tokens written to the prompt cache" },
+    ],
+    chart_title: request.days === 1 ? "" : request.days === 0 ? "Per month" : "Per day",
+    bars:
+      request.days === 1
+        ? []
+        : request.days === 0
+          ? [
+              { label: "Aug", sub: "2026", value: tokenLabel(part(0.35)), percent: 54, title: "Aug 2026", current: false },
+              { label: "Sep", sub: "2026", value: tokenLabel(part(0.65)), percent: 100, title: "Sep 2026", current: false },
+              { label: MONTH_NAMES[today.getMonth()] ?? "", sub: String(today.getFullYear()), value: tokenLabel(part(0.2)), percent: 31, title: "This month", current: true },
+            ]
+          : bars,
+    agents: shareRows(
+      [
+        ["Claude Code", "Claude Code", null, part(1 - codexShare), plural(Math.ceil(sessions * 0.8), "session", "sessions")],
+        ["Codex", "Codex", null, part(codexShare), plural(Math.ceil(sessions * 0.2), "session", "sessions")],
+      ],
+      total,
+    ),
+    projects: shareRows(
+      [
+        ["/Users/me/code/storefront", "storefront", "~/code/storefront", part(0.46), "9 sessions"],
+        ["/Users/me/code/api", "api", "~/code/api", part(0.31), "6 sessions"],
+        ["/Users/me/code/docs-site", "docs-site", "~/code/docs-site", part(0.15), "3 sessions"],
+        ["", "No folder recorded", null, part(0.08), "1 session"],
+      ],
+      total,
+    ),
+    models: shareRows(
+      [
+        ["claude-opus-5-5", "claude-opus-5-5", null, part((1 - codexShare) * 0.62), "11 sessions"],
+        ["claude-sonnet-5-5", "claude-sonnet-5-5", null, part((1 - codexShare) * 0.33), "5 sessions"],
+        ["claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", null, part((1 - codexShare) * 0.05), "4 sessions"],
+        ["gpt-5.5", "gpt-5.5", null, part(codexShare), "3 sessions"],
+      ],
+      total,
+    ),
+    sessions: shareRows(
+      [
+        ["claude-code:11111111", "Health endpoint + test", "storefront", part((1 - codexShare) * 0.3), "Claude Code"],
+        ["claude-code:44444444", "Migrate the checkout to the new payments API", "storefront", part((1 - codexShare) * 0.18), "Claude Code"],
+        ["codex:aaaaaaaa", "Add health check", "api", part(codexShare * 0.7), "Codex"],
+        ["claude-code:55555555", "\"why is the docs build slow?\"", "docs-site", part((1 - codexShare) * 0.09), "Claude Code"],
+      ],
+      total,
+    ),
+    limits: hasCodex
+      ? {
+          title: "Codex · Plus plan",
+          as_of: "As of Tue 22 Sep 17:53",
+          stale: "Codex records this only while you use it.",
+          windows: [
+            { label: "5-hour", used: "12% used", percent: 12, reset: "Reset since", reset_since: true },
+            { label: "Weekly", used: "43% used", percent: 43, reset: "Resets Thu 8 Oct", reset_since: false },
+          ],
+        }
+      : null,
+  };
+}
+
 const query = new URLSearchParams(window.location.search);
 let initialTab = query.get("tab") as DashboardTab | null;
 
@@ -917,6 +1039,9 @@ export const mockBackend = {
     if (!row) return Promise.reject(new Error("that session is no longer listed; scan again"));
     const name = `${row.display.agent}-${row.display.project}-${row.session.id.slice(0, 8)}`.toLowerCase().replace(/[^a-z0-9._]+/g, "-");
     return later({ path: `/Users/me/Downloads/${name}.md`, message: `Saved ${name}.md to Downloads${redact ? "" : " (not redacted)"}` });
+  },
+  getUsage(request: UsageRequest): Promise<UsagePayload> {
+    return later(usagePayload(request), 250);
   },
   listSessions(): Promise<SessionsPayload> {
     const payload: SessionsPayload = {

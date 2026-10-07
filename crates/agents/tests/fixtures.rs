@@ -9,8 +9,10 @@
 use std::path::{Path, PathBuf};
 
 use yardmaster_agents::export::ExportOptions;
+use yardmaster_agents::usage::{rfc3339_ms, usage_in};
 use yardmaster_agents::{
-    search, session_markdown, ClaudeCode, Codex, SearchOptions, Session, TokenTotals, Vendor,
+    search, session_markdown, ClaudeCode, Codex, SearchOptions, Session, TokenTotals, UsageOptions,
+    Vendor,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -175,6 +177,89 @@ fn search_and_export_fixtures() {
     assert!(md.contains("Add a health check to the API"));
     assert!(md.contains("Added GET /healthz returning 200."));
     assert!(!md.contains("environment_context"));
+}
+
+fn slot_sum(s: &Session) -> TokenTotals {
+    let mut sum = TokenTotals::default();
+    for slot in &s.usage {
+        sum.add(&slot.tokens);
+    }
+    sum
+}
+
+#[test]
+fn usage_slots_add_up() {
+    let mut sessions = ClaudeCode::at(fixture("claude"))
+        .sessions()
+        .unwrap()
+        .sessions;
+    sessions.extend(Codex::at(fixture("codex")).sessions().unwrap().sessions);
+    for s in &sessions {
+        assert_eq!(slot_sum(s), s.tokens, "slots of {}", s.id);
+    }
+
+    let claude = find(&sessions, "11111111");
+    let ten = rfc3339_ms("2026-09-30T10:00:00Z").unwrap();
+    assert!(
+        claude.usage.iter().all(|u| u.start_ms == ten),
+        "all in 10:00–10:15"
+    );
+    let models: Vec<Option<&str>> = claude.usage.iter().map(|u| u.model.as_deref()).collect();
+    assert_eq!(
+        models,
+        vec![None, Some("claude-test-1"), Some("claude-test-small")],
+        "the synthetic answer has no model; the subagent's answer is folded in"
+    );
+
+    let codex = find(&sessions, "aaaaaaaa");
+    let mini: u64 = codex
+        .usage
+        .iter()
+        .filter(|u| u.model.as_deref() == Some("gpt-test-mini"))
+        .map(|u| u.tokens.total())
+        .sum();
+    assert!(
+        mini > 0 && mini < codex.tokens.total(),
+        "deltas follow the turn's model"
+    );
+    assert!(codex
+        .usage
+        .iter()
+        .any(|u| u.model.as_deref() == Some("gpt-test-codex")));
+
+    let limits = codex.rate_limits.as_ref().unwrap();
+    assert_eq!(limits.at_ms, rfc3339_ms("2026-09-30T10:00:02Z").unwrap());
+    assert_eq!(limits.windows.len(), 1);
+    assert!((limits.windows[0].used_percent - 12.0).abs() < f64::EPSILON);
+    assert_eq!(limits.windows[0].window_minutes, Some(300));
+    assert_eq!(limits.windows[0].resets_at_ms, Some(1_790_000_000_000));
+
+    // Late evening of 30 September in UTC+14 is already 1 October.
+    let utc = chrono::FixedOffset::east_opt(0).unwrap();
+    let kiribati = chrono::FixedOffset::east_opt(14 * 3600).unwrap();
+    let now = rfc3339_ms("2026-10-01T12:00:00Z").unwrap();
+    let week = UsageOptions {
+        days: 7,
+        ..UsageOptions::default()
+    };
+    let report = usage_in(&sessions, &week, now, &utc);
+    assert_eq!(report.days.len(), 7);
+    let sept_30 = report.days.iter().find(|d| d.date == "2026-09-30").unwrap();
+    let expected = claude.tokens.total() + codex.tokens.total();
+    assert_eq!(sept_30.tokens.total(), expected);
+    assert_eq!(
+        report.total.total(),
+        expected,
+        "the September 1 session is older"
+    );
+    assert_eq!(report.rate_limits.as_ref(), Some(limits));
+    let shifted = usage_in(&sessions, &week, now, &kiribati);
+    let oct_1 = shifted
+        .days
+        .iter()
+        .find(|d| d.date == "2026-10-01")
+        .unwrap();
+    assert_eq!(oct_1.tokens.total(), expected);
 }
 
 #[test]

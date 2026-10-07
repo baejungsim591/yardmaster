@@ -14,6 +14,9 @@ serde = { workspace = true }
 # multi-megabyte tool outputs are scanned once and never allocated.
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
+# Local calendar days for Usage (the user's time zone, DST included). MIT/Apache-2.0,
+# already in the tree through rmcp; only the clock is enabled.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [lints]
 workspace = true
