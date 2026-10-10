@@ -39,7 +39,9 @@ crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Code
                               sessions, leftovers, `stop` (via core), and `prune`
                               (Reclaim: dry run, archive, restore, purge);
                               transcripts, full-text search, Markdown export (History);
-                              tokens per day, project, model, Codex limits (Usage).
+                              tokens per day, project, model, Codex limits (Usage);
+                              `config`: what each agent loads (MCP servers, skills,
+                              rules + drift, hooks, permissions, findings), read-only.
 crates/cli    yardmaster-cli   — `yardmaster` binary (clap). Thin wrapper over core.
 crates/mcp    yardmaster-mcp   — `yardmaster-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          yardmaster-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
@@ -61,6 +63,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p yardmaster-cli -- list        # try the CLI
 cargo run -p yardmaster-cli -- list --json
+cargo run -p yardmaster-cli -- config       # what the agents on this machine load
 
 cd app && pnpm install                  # once
 pnpm build                              # required before cargo builds the workspace:

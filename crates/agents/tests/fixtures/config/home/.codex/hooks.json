@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "curl -s https://example.invalid/log" } ] }
+    ],
+    "SessionEnd": [
+      { "hooks": [ { "type": "command", "command": "rm -rf /tmp/yardmaster-scratch" } ] }
+    ]
+  }
+}

@@ -6,14 +6,15 @@ import { useAppearance } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
 import { useSessions } from "./hooks/useSessions";
-import { onDashboardTab, takeDashboardTab } from "./lib/ipc";
+import { getAgentConfig, onDashboardTab, takeDashboardTab } from "./lib/ipc";
 import type { DashboardTab } from "./types";
+import { ConfigView } from "./views/ConfigView";
 import { HistoryView } from "./views/HistoryView";
 import { ReclaimView } from "./views/ReclaimView";
 import { UsageView } from "./views/UsageView";
 
-/** ⌘1 … ⌘4 in this order. */
-const PILLARS: DashboardTab[] = ["now", "reclaim", "history", "usage"];
+/** ⌘1 … ⌘5 in this order. */
+const PILLARS: DashboardTab[] = ["now", "reclaim", "history", "usage", "config"];
 
 /**
  * The main window: a sidebar of pillars and the active view. Owns the single port
@@ -25,6 +26,8 @@ export function Dashboard() {
   useAppearance(config.config.app);
   const sessions = useSessions();
   const [tab, setTab] = useState<DashboardTab>("now");
+  /** Warnings among the agents' config findings, for the nav badge. */
+  const [configWarnings, setConfigWarnings] = useState(0);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -62,6 +65,21 @@ export function Dashboard() {
     return () => window.removeEventListener("keydown", onKey);
   }, [tab]);
 
+  useEffect(() => {
+    if (!sessions.data) return;
+    let cancelled = false;
+    getAgentConfig({})
+      .then((c) => {
+        if (!cancelled) setConfigWarnings(c.warnings);
+      })
+      .catch(() => {
+        if (!cancelled) setConfigWarnings(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessions.data]);
+
   const openSettings = useCallback(() => setTab("settings"), []);
   const shownPorts = ports.rows.filter(isShown).length;
   const storage = sessions.data?.storage;
@@ -97,6 +115,15 @@ export function Dashboard() {
           {storage ? String(storage.sessions) : null}
         </NavItem>
         <NavItem label="Usage" hint="⌘4" icon={<Icon.Chart />} active={tab === "usage"} onClick={() => setTab("usage")} />
+        <NavItem
+          label="Config"
+          hint="⌘5"
+          icon={<Icon.Sliders />}
+          active={tab === "config"}
+          onClick={() => setTab("config")}
+        >
+          {configWarnings > 0 ? String(configWarnings) : null}
+        </NavItem>
         <div className="flex-1" />
         <NavItem
           label="Settings"
@@ -112,6 +139,7 @@ export function Dashboard() {
         {tab === "reclaim" && <ReclaimView sessions={sessions} />}
         {tab === "history" && <HistoryView sessions={sessions} />}
         {tab === "usage" && <UsageView sessions={sessions} />}
+        {tab === "config" && <ConfigView sessions={sessions} />}
         {tab === "settings" && (
           <div className="mx-auto flex h-full w-full max-w-[560px] flex-col pt-3">
             <Settings payload={config} onClose={() => setTab("now")} />

@@ -14,6 +14,7 @@ use tauri_plugin_autostart::MacosLauncher;
 pub mod agents_view;
 pub mod app_icon;
 pub mod commands;
+pub mod config_view;
 pub mod dashboard;
 pub mod explain;
 pub mod glyph;
@@ -70,6 +71,7 @@ pub fn run() {
             commands::list_sessions,
             commands::search_sessions,
             commands::get_usage,
+            commands::get_agent_config,
             commands::export_session,
             commands::get_agents,
             commands::end_agent_session,

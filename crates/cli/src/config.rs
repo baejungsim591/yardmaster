@@ -1,0 +1,375 @@
+//! `yardmaster config`: what the agents load from disk (MCP servers, skills, rule
+//! files, hooks, permissions) and what deserves a look.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::bail;
+use clap::ValueEnum;
+use comfy_table::{presets::UTF8_FULL_CONDENSED, ContentArrangement, Table};
+use yardmaster_agents::config::{
+    DriftState, Finding, Inventory, Scope, Severity, SkillLink, Transport,
+};
+use yardmaster_core::Agent;
+
+use super::{human_bytes, plural, truncate, AgentFilter};
+
+/// A section of the report.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum What {
+    Mcp,
+    Skills,
+    Rules,
+    Hooks,
+    Permissions,
+    Findings,
+    Files,
+}
+
+pub(crate) fn run(
+    json: bool,
+    what: &[What],
+    project: Option<PathBuf>,
+    agent: Option<AgentFilter>,
+    limit: usize,
+) -> anyhow::Result<()> {
+    let scan = yardmaster_agents::scan_all();
+    let Some(mut inv) = yardmaster_agents::inventory_for(&scan.sessions) else {
+        bail!("no home directory known");
+    };
+    if let Some(dir) = project {
+        filter_project(&mut inv, &dir);
+    }
+    if let Some(agent) = agent {
+        filter_agent(&mut inv, agent);
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&inv)?);
+        return Ok(());
+    }
+
+    let home = yardmaster_agents::paths::home();
+    let home = home.as_deref();
+    let wants = |w: What| what.is_empty() || what.contains(&w);
+    let groups = inv.mcp_groups();
+    let warnings = inv
+        .findings
+        .iter()
+        .filter(|f| f.severity == Severity::Warn)
+        .count();
+    println!(
+        "{} · {} · {} · {} · {} · {}",
+        plural(groups.len(), "MCP server", "MCP servers"),
+        plural(inv.skills.len(), "skill", "skills"),
+        plural(inv.rules.len(), "rule file", "rule files"),
+        plural(inv.hooks.len(), "hook", "hooks"),
+        plural(warnings, "warning", "warnings"),
+        plural(inv.projects.len(), "project", "projects"),
+    );
+    println!();
+
+    if wants(What::Findings) {
+        findings(&inv, home, limit);
+    }
+    if wants(What::Mcp) {
+        mcp(&inv, &groups, limit);
+    }
+    if wants(What::Skills) {
+        skills(&inv, limit);
+    }
+    if wants(What::Rules) {
+        rules(&inv, home, limit);
+    }
+    if wants(What::Hooks) {
+        hooks(&inv, home, limit);
+    }
+    if wants(What::Permissions) {
+        permissions(&inv, home, limit);
+    }
+    if wants(What::Files) {
+        files(&inv, home, limit);
+    }
+    for note in scan.notes.iter().chain(&inv.notes) {
+        eprintln!("note: {note}");
+    }
+    Ok(())
+}
+
+fn in_project(item: Option<&PathBuf>, raw: &Path, canonical: &Path) -> bool {
+    item.is_none_or(|p| p == raw || p == canonical)
+}
+
+fn filter_project(inv: &mut Inventory, dir: &Path) {
+    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let keep = |p: Option<&PathBuf>| in_project(p, dir, &canonical);
+    inv.projects = vec![canonical.clone()];
+    inv.mcp.retain(|m| keep(m.project.as_ref()));
+    for skill in &mut inv.skills {
+        skill.installs.retain(|i| keep(i.project.as_ref()));
+    }
+    inv.skills
+        .retain(|s| !s.installs.is_empty() || s.canonical.is_some());
+    inv.rules.retain(|r| keep(r.project.as_ref()));
+    inv.drift.retain(|d| keep(d.project.as_ref()));
+    inv.hooks.retain(|h| keep(h.project.as_ref()));
+    inv.permissions.retain(|p| keep(p.project.as_ref()));
+    inv.findings.retain(|f| keep(f.project.as_ref()));
+    inv.sources.retain(|s| keep(s.project.as_ref()));
+}
+
+fn filter_agent(inv: &mut Inventory, filter: AgentFilter) {
+    inv.mcp.retain(|m| filter.matches(&m.agent));
+    for skill in &mut inv.skills {
+        skill.installs.retain(|i| filter.matches(&i.agent));
+    }
+    inv.skills
+        .retain(|s| !s.installs.is_empty() || s.canonical.is_some());
+    inv.rules.retain(|r| r.readers.contains(&filter.agent()));
+    inv.hooks.retain(|h| filter.matches(&h.agent));
+    inv.permissions.retain(|p| filter.matches(&p.agent));
+    inv.sources.retain(|s| filter.matches(&s.agent));
+    inv.findings
+        .retain(|f| f.agent.as_ref().is_none_or(|a| filter.matches(a)));
+    inv.skill_hosts.retain(|h| filter.matches(&h.agent));
+}
+
+fn tilde(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home {
+        if path == home {
+            return "~".to_owned();
+        }
+        if let Ok(rest) = path.strip_prefix(home) {
+            return format!("~/{}", rest.display());
+        }
+    }
+    path.display().to_string()
+}
+
+fn table(header: &[&str]) -> Table {
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic);
+    table.set_header(header.iter().copied());
+    table
+}
+
+fn section(title: &str) {
+    println!("{title}");
+}
+
+/// Print `table` with at most `limit` of `total` rows (0 = all) and the trailing
+/// blank line; `none` when there are no rows.
+fn finish(table: &Table, total: usize, shown: usize) {
+    if total == 0 {
+        println!("none\n");
+        return;
+    }
+    println!("{table}");
+    if total > shown {
+        println!("… and {} more", total - shown);
+    }
+    println!();
+}
+
+fn cap(limit: usize, total: usize) -> usize {
+    if limit == 0 {
+        total
+    } else {
+        limit.min(total)
+    }
+}
+
+fn findings(inv: &Inventory, home: Option<&Path>, limit: usize) {
+    section("FINDINGS");
+    let shown = cap(limit, inv.findings.len());
+    if inv.findings.is_empty() {
+        println!("none\n");
+        return;
+    }
+    for f in inv.findings.iter().take(shown) {
+        println!("{}", finding_line(f, home));
+    }
+    if inv.findings.len() > shown {
+        println!("… and {} more", inv.findings.len() - shown);
+    }
+    println!();
+}
+
+fn finding_line(f: &Finding, home: Option<&Path>) -> String {
+    let level = match f.severity {
+        Severity::Warn => "WARN",
+        Severity::Info => "info",
+    };
+    format!("{level}  {}  {}", f.message, tilde(&f.source, home))
+}
+
+fn mcp(inv: &Inventory, groups: &[yardmaster_agents::config::McpGroup], limit: usize) {
+    section("MCP SERVERS");
+    let shown = cap(limit, groups.len());
+    let mut t = table(&["NAME", "HOW", "AGENTS"]);
+    for g in groups.iter().take(shown) {
+        let how = g.members.first().and_then(|i| inv.mcp.get(*i)).map_or_else(
+            || "?".to_owned(),
+            |m| match &m.transport {
+                Transport::Unknown => "?".to_owned(),
+                other => truncate(&other.label(), 60),
+            },
+        );
+        let agents = g
+            .members
+            .iter()
+            .filter_map(|i| inv.mcp.get(*i))
+            .map(|m| {
+                let mut s = m.agent.label();
+                match m.scope {
+                    Scope::User => {}
+                    Scope::Project => s.push_str(" (project)"),
+                    Scope::Local => s.push_str(" (local)"),
+                }
+                if !m.enabled {
+                    s.push_str(" (off)");
+                }
+                if m.has_secrets {
+                    s.push_str(" (secret in file)");
+                }
+                s
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        t.add_row([g.name.clone(), how, agents]);
+    }
+    finish(&t, groups.len(), shown);
+}
+
+fn skills(inv: &Inventory, limit: usize) {
+    section("SKILLS");
+    let shown = cap(limit, inv.skills.len());
+    let mut header = vec!["NAME".to_owned(), "DESCRIPTION".to_owned()];
+    header.extend(inv.skill_hosts.iter().map(|h| h.agent.label()));
+    header.push("CANONICAL".to_owned());
+    let mut t = Table::new();
+    t.load_preset(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic);
+    t.set_header(header);
+    for s in inv.skills.iter().take(shown) {
+        let mut row = vec![
+            s.name.clone(),
+            truncate(s.description.as_deref().unwrap_or(""), 50),
+        ];
+        for host in &inv.skill_hosts {
+            let cell = s
+                .installs
+                .iter()
+                .find(|i| i.agent == host.agent && i.scope == Scope::User)
+                .map_or("—", |i| match (i.link, i.in_sync) {
+                    (SkillLink::Link, _) => "link",
+                    (SkillLink::Copy, Some(false)) => "copy, stale",
+                    (SkillLink::Copy, _) => "copy",
+                    (SkillLink::Native, _) => "own",
+                });
+            row.push(cell.to_owned());
+        }
+        row.push(if s.canonical.is_some() { "yes" } else { "no" }.to_owned());
+        t.add_row(row);
+    }
+    finish(&t, inv.skills.len(), shown);
+}
+
+fn rules(inv: &Inventory, home: Option<&Path>, limit: usize) {
+    section("RULES");
+    let shown = cap(limit, inv.rules.len());
+    let mut t = table(&["FILE", "READ BY", "LINES", "SIZE", "SCOPE"]);
+    for r in inv.rules.iter().take(shown) {
+        t.add_row([
+            tilde(&r.path, home),
+            r.readers
+                .iter()
+                .map(Agent::label)
+                .collect::<Vec<_>>()
+                .join(", "),
+            r.lines.to_string(),
+            human_bytes(r.bytes),
+            r.scope.label().to_owned(),
+        ]);
+    }
+    if inv.rules.is_empty() {
+        println!("none");
+    } else {
+        println!("{t}");
+        if inv.rules.len() > shown {
+            println!("… and {} more", inv.rules.len() - shown);
+        }
+    }
+    for d in &inv.drift {
+        let state = match d.state {
+            DriftState::Same => "same",
+            DriftState::Linked => "linked",
+            DriftState::Imported => "imported",
+            DriftState::Different => "DIFFERENT",
+        };
+        let name = |p: &Path| {
+            p.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        };
+        let place = d
+            .project
+            .as_deref()
+            .map_or_else(|| "~".to_owned(), |p| tilde(p, home));
+        println!("{} ↔ {} in {place}: {state}", name(&d.left), name(&d.right));
+    }
+    println!();
+}
+
+fn with_project(scope: Scope, project: Option<&PathBuf>, home: Option<&Path>) -> String {
+    match (scope, project) {
+        (Scope::User, _) | (_, None) => scope.label().to_owned(),
+        (_, Some(p)) => format!("{} {}", scope.label(), tilde(p, home)),
+    }
+}
+
+fn hooks(inv: &Inventory, home: Option<&Path>, limit: usize) {
+    section("HOOKS");
+    let shown = cap(limit, inv.hooks.len());
+    let mut t = table(&["AGENT", "EVENT", "MATCHER", "KIND", "COMMAND", "SCOPE"]);
+    for h in inv.hooks.iter().take(shown) {
+        t.add_row([
+            h.agent.label(),
+            h.event.clone(),
+            h.matcher.clone().unwrap_or_else(|| "*".to_owned()),
+            h.kind.clone(),
+            truncate(h.command.as_deref().unwrap_or(""), 70),
+            with_project(h.scope, h.project.as_ref(), home),
+        ]);
+    }
+    finish(&t, inv.hooks.len(), shown);
+}
+
+fn permissions(inv: &Inventory, home: Option<&Path>, limit: usize) {
+    section("PERMISSIONS");
+    let shown = cap(limit, inv.permissions.len());
+    let mut t = table(&["AGENT", "SETTING", "VALUE", "SCOPE"]);
+    for p in inv.permissions.iter().take(shown) {
+        t.add_row([
+            p.agent.label(),
+            p.setting.clone(),
+            truncate(&p.values.join(", "), 70),
+            with_project(p.scope, p.project.as_ref(), home),
+        ]);
+    }
+    finish(&t, inv.permissions.len(), shown);
+}
+
+fn files(inv: &Inventory, home: Option<&Path>, limit: usize) {
+    section("FILES");
+    let shown = cap(limit, inv.sources.len());
+    let mut t = table(&["FILE", "AGENT", "SIZE", "PROBLEM"]);
+    for s in inv.sources.iter().take(shown) {
+        t.add_row([
+            tilde(&s.path, home),
+            s.agent.label(),
+            human_bytes(s.bytes),
+            s.problem.clone().unwrap_or_default(),
+        ]);
+    }
+    finish(&t, inv.sources.len(), shown);
+}

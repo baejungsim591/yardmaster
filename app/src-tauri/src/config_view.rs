@@ -1,0 +1,689 @@
+//! The Config view: what each agent loads (MCP servers, skills, rules, hooks,
+//! permissions), read from `yardmaster_agents::config`.
+//!
+//! The inventory is read-only and never carries secret values; every label the view
+//! shows (tilde paths, state words, the summary line) is made here.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use yardmaster_agents::config::{
+    DriftState, Inventory, McpServer, Scope, Severity, Skill, SkillLink, Transport,
+};
+use yardmaster_agents::usage::local_format;
+use yardmaster_core::Agent;
+
+use crate::sessions::{count_label, project_label, size_label, tilde};
+
+/// What the Config view asks for.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ConfigRequest {
+    /// Only this agent's entries; all agents when absent.
+    pub agent: Option<Agent>,
+}
+
+/// Everything the Config view shows.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigPayload {
+    /// `3 MCP servers · 41 skills · 12 rule files · 5 hooks across 9 projects`.
+    pub summary: String,
+    /// Number of warnings among the findings (the nav badge).
+    pub warnings: u32,
+    /// Most serious first.
+    pub findings: Vec<FindingRow>,
+    /// The same server across agents, one row each.
+    pub mcp: Vec<McpRow>,
+    /// Column headers of the skills table.
+    pub skill_hosts: Vec<String>,
+    /// One row per skill.
+    pub skills: Vec<SkillRow>,
+    /// Rule files, user level first.
+    pub rules: Vec<RuleRow>,
+    /// Rule file pairs that may have drifted.
+    pub drift: Vec<DriftRow>,
+    /// Hooks.
+    pub hooks: Vec<HookRow>,
+    /// Permission settings.
+    pub permissions: Vec<PermissionRow>,
+    /// Configuration files that were read.
+    pub files: Vec<FileRow>,
+    /// Project folders that were looked at.
+    pub projects: u32,
+}
+
+/// One finding.
+#[derive(Debug, Clone, Serialize)]
+pub struct FindingRow {
+    /// Stable React key.
+    pub key: String,
+    /// `warn` or `info`.
+    pub severity: String,
+    /// The finding code label (`bypass_permissions`).
+    pub code: String,
+    /// The agent concerned.
+    pub agent: Option<String>,
+    /// One sentence.
+    pub message: String,
+    /// `~/.claude/settings.json`.
+    pub file: String,
+    /// Absolute path.
+    pub path: String,
+    /// `user`, `project`, `local`.
+    pub scope: String,
+    /// The project, tilde-shortened.
+    pub project: Option<String>,
+}
+
+/// One MCP server across agents.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpRow {
+    /// Stable React key.
+    pub key: String,
+    /// The server's name.
+    pub name: String,
+    /// The command line or URL, or `no command or URL`.
+    pub how: String,
+    /// `stdio`, `http`, `sse`, `unknown`.
+    pub kind: String,
+    /// Every agent that has it.
+    pub agents: Vec<McpMember>,
+    /// Agents with user-level MCP servers that lack this one.
+    pub missing: Vec<String>,
+}
+
+/// One agent's entry for an MCP server.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpMember {
+    /// The agent's label.
+    pub agent: String,
+    /// `user`, `project`, `local`.
+    pub scope: String,
+    /// False when the file disables it.
+    pub enabled: bool,
+    /// A credential sits in the file.
+    pub secret: bool,
+    /// Tilde path of the file.
+    pub file: String,
+    /// Absolute path.
+    pub path: String,
+}
+
+/// One skill.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillRow {
+    /// Stable React key.
+    pub key: String,
+    /// The folder name.
+    pub name: String,
+    /// The front-matter description.
+    pub description: Option<String>,
+    /// Whether the canonical folder has it.
+    pub canonical: bool,
+    /// One cell per skill host, in `skill_hosts` order.
+    pub cells: Vec<SkillCell>,
+    /// Project-level installs: `Codex in ~/code/app`.
+    pub projects: Vec<String>,
+}
+
+/// One agent's user-level copy of a skill.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillCell {
+    /// The agent's label.
+    pub agent: String,
+    /// `link`, `copy`, `stale`, `own`, `none`.
+    pub state: String,
+    /// Absolute path of the install.
+    pub path: Option<String>,
+}
+
+/// One rule file.
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleRow {
+    /// Stable React key.
+    pub key: String,
+    /// Tilde path.
+    pub file: String,
+    /// Absolute path.
+    pub path: String,
+    /// `CLAUDE.md`, `AGENTS.md`, …
+    pub kind: String,
+    /// Agent labels that load it.
+    pub readers: Vec<String>,
+    /// Line count.
+    pub lines: u32,
+    /// `4.2 KB`.
+    pub size: String,
+    /// `user`, `project`, `local`.
+    pub scope: String,
+    /// The project, tilde-shortened.
+    pub project: Option<String>,
+    /// `Changed 3 Oct 2026`, or empty.
+    pub modified: String,
+    /// `@` imports.
+    pub imports: Vec<String>,
+    /// Link target when the file is a symbolic link.
+    pub link_to: Option<String>,
+}
+
+/// Two rule files that may have drifted.
+#[derive(Debug, Clone, Serialize)]
+pub struct DriftRow {
+    /// Stable React key.
+    pub key: String,
+    /// The project, tilde-shortened.
+    pub project: Option<String>,
+    /// First file name.
+    pub left: String,
+    /// Second file name.
+    pub right: String,
+    /// `same`, `linked`, `imported`, `different`.
+    pub state: String,
+    /// `CLAUDE.md and AGENTS.md differ`.
+    pub label: String,
+}
+
+/// One hook.
+#[derive(Debug, Clone, Serialize)]
+pub struct HookRow {
+    /// Stable React key.
+    pub key: String,
+    /// The agent's label.
+    pub agent: String,
+    /// `PreToolUse`, …
+    pub event: String,
+    /// The tool matcher.
+    pub matcher: Option<String>,
+    /// `command`, `prompt`, …
+    pub kind: String,
+    /// The (redacted) command line.
+    pub command: Option<String>,
+    /// `5 s`.
+    pub timeout: Option<String>,
+    /// `user`, `project`, `local`.
+    pub scope: String,
+    /// The project, tilde-shortened.
+    pub project: Option<String>,
+    /// Tilde path of the file.
+    pub file: String,
+    /// Absolute path.
+    pub path: String,
+}
+
+/// One permission setting.
+#[derive(Debug, Clone, Serialize)]
+pub struct PermissionRow {
+    /// Stable React key.
+    pub key: String,
+    /// The agent's label.
+    pub agent: String,
+    /// `permissions.allow`, …
+    pub setting: String,
+    /// The values as written.
+    pub values: Vec<String>,
+    /// `user`, `project`, `local`.
+    pub scope: String,
+    /// The project, tilde-shortened.
+    pub project: Option<String>,
+    /// Tilde path of the file.
+    pub file: String,
+    /// Absolute path.
+    pub path: String,
+}
+
+/// One configuration file that was read.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileRow {
+    /// Stable React key.
+    pub key: String,
+    /// Tilde path.
+    pub file: String,
+    /// Absolute path.
+    pub path: String,
+    /// The agent's label.
+    pub agent: String,
+    /// `user`, `project`, `local`.
+    pub scope: String,
+    /// The project, tilde-shortened.
+    pub project: Option<String>,
+    /// `1.2 KB`.
+    pub size: String,
+    /// Why it could not be read.
+    pub problem: Option<String>,
+}
+
+/// Build the view's payload from an inventory, keeping only `request.agent`'s entries.
+#[must_use]
+pub fn payload(inv: &Inventory, request: &ConfigRequest, home: Option<&Path>) -> ConfigPayload {
+    let wanted = request.agent.as_ref();
+    let keep = |agent: &Agent| wanted.is_none_or(|w| w == agent);
+    let proj = |p: &Option<std::path::PathBuf>| p.as_deref().map(|p| tilde(p, home));
+    let file = |p: &Path| tilde(p, home);
+    let path = |p: &Path| p.display().to_string();
+
+    let findings: Vec<FindingRow> = inv
+        .findings
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.agent.as_ref().is_none_or(keep))
+        .map(|(i, f)| FindingRow {
+            key: format!("f{i}"),
+            severity: severity_label(f.severity).to_owned(),
+            code: f.code.label().to_owned(),
+            agent: f.agent.as_ref().map(Agent::label),
+            message: f.message.clone(),
+            file: file(&f.source),
+            path: path(&f.source),
+            scope: f.scope.label().to_owned(),
+            project: proj(&f.project),
+        })
+        .collect();
+    let warnings =
+        u32::try_from(findings.iter().filter(|f| f.severity == "warn").count()).unwrap_or(u32::MAX);
+
+    let mcp = mcp_rows(inv, wanted, home);
+    let skill_hosts: Vec<String> = inv.skill_hosts.iter().map(|h| h.agent.label()).collect();
+    let skills = skill_rows(inv, wanted, home);
+
+    let rules = rule_rows(inv, wanted, home);
+    let drift = drift_rows(inv, home);
+    let (hooks, permissions, files) = setting_rows(inv, wanted, home);
+
+    let projects = u32::try_from(inv.projects.len()).unwrap_or(u32::MAX);
+    ConfigPayload {
+        summary: summary(mcp.len(), skills.len(), rules.len(), hooks.len(), projects),
+        warnings,
+        findings,
+        mcp,
+        skill_hosts,
+        skills,
+        rules,
+        drift,
+        hooks,
+        permissions,
+        files,
+        projects,
+    }
+}
+
+fn mcp_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Vec<McpRow> {
+    let keep = |agent: &Agent| wanted.is_none_or(|w| w == agent);
+    let file = |p: &Path| tilde(p, home);
+    let path = |p: &Path| p.display().to_string();
+    inv.mcp_groups()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| {
+            let members: Vec<&McpServer> = g.members.iter().map(|&m| &inv.mcp[m]).collect();
+            if !members.iter().any(|m| keep(&m.agent)) {
+                return None;
+            }
+            let first = members.first()?;
+            let missing = if members.iter().any(|m| m.scope == Scope::User) {
+                missing_agents(inv, &members)
+                    .into_iter()
+                    .filter(|a| keep(a))
+                    .map(|a| a.label())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some(McpRow {
+                key: format!("m{i}"),
+                name: g.name.clone(),
+                how: transport_how(&first.transport),
+                kind: transport_kind(&first.transport).to_owned(),
+                agents: members
+                    .iter()
+                    .filter(|m| keep(&m.agent))
+                    .map(|m| McpMember {
+                        agent: m.agent.label(),
+                        scope: m.scope.label().to_owned(),
+                        enabled: m.enabled,
+                        secret: m.has_secrets,
+                        file: file(&m.source),
+                        path: path(&m.source),
+                    })
+                    .collect(),
+                missing,
+            })
+        })
+        .collect()
+}
+
+fn skill_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Vec<SkillRow> {
+    let keep = |agent: &Agent| wanted.is_none_or(|w| w == agent);
+    inv.skills
+        .iter()
+        .enumerate()
+        .map(|(i, s)| SkillRow {
+            key: format!("s{i}"),
+            name: s.name.clone(),
+            description: s.description.clone(),
+            canonical: s.canonical.is_some(),
+            cells: inv
+                .skill_hosts
+                .iter()
+                .map(|h| skill_cell(s, &h.agent))
+                .collect(),
+            projects: s
+                .installs
+                .iter()
+                .filter(|n| n.scope != Scope::User && keep(&n.agent))
+                .map(|n| {
+                    format!(
+                        "{} in {}",
+                        n.agent.label(),
+                        n.project
+                            .as_deref()
+                            .map_or_else(|| "a project".to_owned(), |p| tilde(p, home))
+                    )
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn rule_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Vec<RuleRow> {
+    let proj = |p: &Option<std::path::PathBuf>| p.as_deref().map(|p| tilde(p, home));
+    let file = |p: &Path| tilde(p, home);
+    let path = |p: &Path| p.display().to_string();
+    inv.rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| wanted.is_none_or(|w| r.readers.contains(w)))
+        .map(|(i, r)| RuleRow {
+            key: format!("r{i}"),
+            file: file(&r.path),
+            path: path(&r.path),
+            kind: r.kind.label().to_owned(),
+            readers: r.readers.iter().map(Agent::label).collect(),
+            lines: r.lines,
+            size: size_label(r.bytes),
+            scope: r.scope.label().to_owned(),
+            project: proj(&r.project),
+            modified: r
+                .modified_ms
+                .map(|ms| local_format(ms, "%-d %b %Y"))
+                .filter(|s| !s.is_empty())
+                .map_or_else(String::new, |d| format!("Changed {d}")),
+            imports: r.imports.clone(),
+            link_to: r.link_to.as_deref().map(file),
+        })
+        .collect()
+}
+
+fn drift_rows(inv: &Inventory, home: Option<&Path>) -> Vec<DriftRow> {
+    let proj = |p: &Option<std::path::PathBuf>| p.as_deref().map(|p| tilde(p, home));
+    inv.drift
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let left = file_name(&d.left);
+            let right = file_name(&d.right);
+            DriftRow {
+                key: format!("d{i}"),
+                project: proj(&d.project),
+                label: drift_label(&left, &right, d.state),
+                left,
+                right,
+                state: drift_state(d.state).to_owned(),
+            }
+        })
+        .collect()
+}
+
+fn setting_rows(
+    inv: &Inventory,
+    wanted: Option<&Agent>,
+    home: Option<&Path>,
+) -> (Vec<HookRow>, Vec<PermissionRow>, Vec<FileRow>) {
+    let keep = |agent: &Agent| wanted.is_none_or(|w| w == agent);
+    let proj = |p: &Option<std::path::PathBuf>| p.as_deref().map(|p| tilde(p, home));
+    let file = |p: &Path| tilde(p, home);
+    let path = |p: &Path| p.display().to_string();
+    let hooks: Vec<HookRow> = inv
+        .hooks
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| keep(&h.agent))
+        .map(|(i, h)| HookRow {
+            key: format!("h{i}"),
+            agent: h.agent.label(),
+            event: h.event.clone(),
+            matcher: h.matcher.clone(),
+            kind: h.kind.clone(),
+            command: h.command.clone(),
+            timeout: h.timeout_s.map(|s| format!("{s} s")),
+            scope: h.scope.label().to_owned(),
+            project: proj(&h.project),
+            file: file(&h.source),
+            path: path(&h.source),
+        })
+        .collect();
+
+    let permissions: Vec<PermissionRow> = inv
+        .permissions
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| keep(&p.agent))
+        .map(|(i, p)| PermissionRow {
+            key: format!("p{i}"),
+            agent: p.agent.label(),
+            setting: p.setting.clone(),
+            values: p.values.clone(),
+            scope: p.scope.label().to_owned(),
+            project: proj(&p.project),
+            file: file(&p.source),
+            path: path(&p.source),
+        })
+        .collect();
+
+    let files: Vec<FileRow> = inv
+        .sources
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| keep(&s.agent))
+        .map(|(i, s)| FileRow {
+            key: format!("x{i}"),
+            file: file(&s.path),
+            path: path(&s.path),
+            agent: s.agent.label(),
+            scope: s.scope.label().to_owned(),
+            project: proj(&s.project),
+            size: size_label(s.bytes),
+            problem: s.problem.clone(),
+        })
+        .collect();
+
+    (hooks, permissions, files)
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!(
+        "{} {}",
+        count_label(n as u64),
+        if n == 1 { one } else { many }
+    )
+}
+
+/// `3 MCP servers · 41 skills · 12 rule files · 5 hooks across 9 projects`.
+fn summary(mcp: usize, skills: usize, rules: usize, hooks: usize, projects: u32) -> String {
+    format!(
+        "{} · {} · {} · {} across {}",
+        plural(mcp, "MCP server", "MCP servers"),
+        plural(skills, "skill", "skills"),
+        plural(rules, "rule file", "rule files"),
+        plural(hooks, "hook", "hooks"),
+        plural(projects as usize, "project", "projects"),
+    )
+}
+
+fn severity_label(s: Severity) -> &'static str {
+    match s {
+        Severity::Warn => "warn",
+        Severity::Info => "info",
+    }
+}
+
+fn transport_how(t: &Transport) -> String {
+    let label = t.label();
+    if label.trim().is_empty() {
+        "no command or URL".to_owned()
+    } else {
+        label
+    }
+}
+
+fn transport_kind(t: &Transport) -> &'static str {
+    match t {
+        Transport::Stdio { .. } => "stdio",
+        Transport::Http { .. } => "http",
+        Transport::Sse { .. } => "sse",
+        Transport::Unknown => "unknown",
+    }
+}
+
+/// Agents that have a user-level MCP server but none of this group's.
+fn missing_agents(inv: &Inventory, members: &[&McpServer]) -> Vec<Agent> {
+    let has: BTreeSet<String> = members
+        .iter()
+        .filter(|m| m.scope == Scope::User)
+        .map(|m| m.agent.label())
+        .collect();
+    let mut out: Vec<Agent> = Vec::new();
+    for s in inv.mcp.iter().filter(|s| s.scope == Scope::User) {
+        if !has.contains(&s.agent.label()) && !out.contains(&s.agent) {
+            out.push(s.agent.clone());
+        }
+    }
+    out
+}
+
+/// The state of `skill` in `agent`'s user-level skills folder.
+fn skill_cell(skill: &Skill, agent: &Agent) -> SkillCell {
+    let install = skill
+        .installs
+        .iter()
+        .find(|i| i.scope == Scope::User && &i.agent == agent);
+    SkillCell {
+        agent: agent.label(),
+        state: install
+            .map_or("none", |i| skill_state(i.link, i.in_sync))
+            .to_owned(),
+        path: install.map(|i| i.path.display().to_string()),
+    }
+}
+
+fn skill_state(link: SkillLink, in_sync: Option<bool>) -> &'static str {
+    match (link, in_sync) {
+        (SkillLink::Link, _) => "link",
+        (SkillLink::Copy, Some(false)) => "stale",
+        (SkillLink::Copy, _) => "copy",
+        (SkillLink::Native, _) => "own",
+    }
+}
+
+fn drift_state(s: DriftState) -> &'static str {
+    match s {
+        DriftState::Same => "same",
+        DriftState::Linked => "linked",
+        DriftState::Imported => "imported",
+        DriftState::Different => "different",
+    }
+}
+
+fn drift_label(left: &str, right: &str, state: DriftState) -> String {
+    match state {
+        DriftState::Same => format!("{left} and {right} are identical"),
+        DriftState::Linked => format!("{left} and {right} are linked"),
+        DriftState::Imported => format!("{left} and {right}: one imports the other"),
+        DriftState::Different => format!("{left} and {right} differ"),
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || project_label(Some(p)),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use yardmaster_agents::config::{SkillHost, SkillInstall};
+
+    use super::*;
+
+    #[test]
+    fn summary_pluralises() {
+        assert_eq!(
+            summary(3, 41, 12, 5, 9),
+            "3 MCP servers · 41 skills · 12 rule files · 5 hooks across 9 projects"
+        );
+        assert_eq!(
+            summary(1, 1, 1, 1, 1),
+            "1 MCP server · 1 skill · 1 rule file · 1 hook across 1 project"
+        );
+    }
+
+    #[test]
+    fn skill_states() {
+        assert_eq!(skill_state(SkillLink::Link, None), "link");
+        assert_eq!(skill_state(SkillLink::Copy, Some(true)), "copy");
+        assert_eq!(skill_state(SkillLink::Copy, Some(false)), "stale");
+        assert_eq!(skill_state(SkillLink::Native, None), "own");
+    }
+
+    #[test]
+    fn cells_follow_hosts_and_filter_applies() {
+        let skill = Skill {
+            name: "x".into(),
+            description: None,
+            canonical: Some(PathBuf::from("/h/.agents/skills/x")),
+            installs: vec![SkillInstall {
+                agent: Agent::Codex,
+                scope: Scope::User,
+                project: None,
+                path: PathBuf::from("/h/.codex/skills/x"),
+                link: SkillLink::Copy,
+                in_sync: Some(false),
+            }],
+        };
+        let inv = Inventory {
+            skills: vec![skill],
+            skill_hosts: vec![
+                SkillHost {
+                    agent: Agent::ClaudeCode,
+                    path: PathBuf::from("/h/.claude/skills"),
+                },
+                SkillHost {
+                    agent: Agent::Codex,
+                    path: PathBuf::from("/h/.codex/skills"),
+                },
+            ],
+            ..Inventory::default()
+        };
+        let p = payload(
+            &inv,
+            &ConfigRequest {
+                agent: Some(Agent::Codex),
+            },
+            Some(Path::new("/h")),
+        );
+        assert_eq!(p.skill_hosts, vec!["Claude Code", "Codex"]);
+        assert_eq!(p.skills[0].cells[0].state, "none");
+        assert_eq!(p.skills[0].cells[1].state, "stale");
+        assert_eq!(p.warnings, 0);
+    }
+
+    #[test]
+    fn drift_labels_name_both_files() {
+        assert_eq!(
+            drift_label("CLAUDE.md", "AGENTS.md", DriftState::Different),
+            "CLAUDE.md and AGENTS.md differ"
+        );
+    }
+}

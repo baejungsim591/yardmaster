@@ -1,5 +1,6 @@
 //! `yardmaster` command line interface.
 
+mod config;
 mod history;
 mod reclaim;
 mod usage;
@@ -73,8 +74,24 @@ enum Command {
         #[arg(long, default_value_t = free_port::DEFAULT_RANGE.1)]
         to: u16,
     },
-    /// Print the config file path and its contents (labels, pins, protected names)
-    Config,
+    /// Print Yardmaster's own config file path and contents (labels, pins, protected names)
+    Settings,
+    /// Show what the agents load from disk: MCP servers, skills, rule files, hooks,
+    /// permissions, and what deserves a look (read-only, no network)
+    Config {
+        /// Only these sections (repeatable or comma-separated; default is everything)
+        #[arg(long, value_enum, value_delimiter = ',')]
+        what: Vec<config::What>,
+        /// Only this folder's project-level files, plus user-level ones
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Only this agent's settings
+        #[arg(long, value_enum)]
+        agent: Option<AgentFilter>,
+        /// Show at most this many rows per table (0 shows all)
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
+    },
     /// List orphaned dev servers (agent session ended, working directory deleted) and
     /// optionally stop them
     Clean {
@@ -306,18 +323,26 @@ fn main() -> anyhow::Result<()> {
             project,
             limit,
         } => usage::run(json, days, by, agent, project, limit),
-        Command::Config => {
-            let config = Config::load()?;
-            if !json {
-                match yardmaster_core::config::config_path() {
-                    Some(path) => println!("# {}", path.display()),
-                    None => println!("# no config directory known"),
-                }
-            }
-            println!("{}", serde_json::to_string_pretty(&config)?);
-            Ok(())
+        Command::Config {
+            what,
+            project,
+            agent,
+            limit,
+        } => config::run(json, &what, project, agent, limit),
+        Command::Settings => settings(json),
+    }
+}
+
+fn settings(json: bool) -> anyhow::Result<()> {
+    let config = Config::load()?;
+    if !json {
+        match yardmaster_core::config::config_path() {
+            Some(path) => println!("# {}", path.display()),
+            None => println!("# no config directory known"),
         }
     }
+    println!("{}", serde_json::to_string_pretty(&config)?);
+    Ok(())
 }
 
 /// One live scan with ports joined in. `cpu` primes a first scan so CPU percentages

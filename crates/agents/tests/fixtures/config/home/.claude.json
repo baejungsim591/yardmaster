@@ -1,0 +1,23 @@
+{
+  "numStartups": 3,
+  "hasCompletedOnboarding": true,
+  "mcpServers": {
+    "atlassian": { "type": "http", "url": "https://mcp.atlassian.com/v1/mcp" },
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_TOKEN": "ghp_testtesttesttesttesttesttesttest00" }
+    }
+  },
+  "projects": {
+    "/tmp/yardmaster-config-fixture/alpha": {
+      "allowedTools": ["Bash(git log:*)"],
+      "hasTrustDialogAccepted": true,
+      "mcpServers": {
+        "alpha-db": { "command": "node", "args": ["db.js"] }
+      },
+      "enabledMcpjsonServers": [],
+      "disabledMcpjsonServers": ["noisy"]
+    }
+  }
+}

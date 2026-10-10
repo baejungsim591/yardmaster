@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "defaultMode": "bypassPermissions",
+    "allow": ["Bash(git *)", "Bash"],
+    "deny": ["Read(.env)"]
+  },
+  "enableAllProjectMcpServers": true,
+  "hooks": {
+    "Notification": [
+      { "hooks": [ { "type": "command", "command": "notify-send 'Claude needs you'" } ] }
+    ]
+  }
+}

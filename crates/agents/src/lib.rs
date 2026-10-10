@@ -24,6 +24,7 @@
 pub mod caches;
 pub mod claude;
 pub mod codex;
+pub mod config;
 pub mod error;
 pub mod export;
 mod fsutil;
@@ -41,6 +42,7 @@ pub mod worktrees;
 
 pub use claude::ClaudeCode;
 pub use codex::Codex;
+pub use config::{inventory, inventory_for, ConfigRoots, Inventory};
 pub use error::{Error, Result};
 pub use export::{resume_command, session_markdown, ExportOptions};
 pub use leftovers::{Leftover, LeftoverReason};

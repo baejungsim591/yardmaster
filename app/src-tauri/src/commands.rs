@@ -19,6 +19,9 @@ use yardmaster_agents::Archive;
 use yardmaster_core::{kill_safely, AppSettings, KillOptions, KillReport};
 
 use crate::agents_view::{self, AgentsPayload, StopSummary};
+use crate::config_view::{
+    self, ConfigPayload as AgentConfigPayload, ConfigRequest as AgentConfigRequest,
+};
 use crate::history::{self, ExportResult, SearchPayload, SessionCache};
 use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
@@ -370,6 +373,29 @@ pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePay
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// What each agent loads from disk (MCP servers, skills, rules, hooks, permissions),
+/// read fresh from their files. Named apart from `get_config`, which is the app's own
+/// settings.
+///
+/// # Errors
+///
+/// Returns a message when no home directory is known or the blocking task fails.
+#[tauri::command]
+pub async fn get_agent_config(
+    app: AppHandle,
+    request: AgentConfigRequest,
+) -> Result<AgentConfigPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<SessionCache>().get();
+        let inv = yardmaster_agents::inventory_for(&sessions)
+            .ok_or_else(|| "no home directory known".to_owned())?;
+        let home = yardmaster_agents::paths::home();
+        Ok(config_view::payload(&inv, &request, home.as_deref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Search the prompts and replies of the sessions from the last `list_sessions`.

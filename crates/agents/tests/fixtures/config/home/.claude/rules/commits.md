@@ -1,0 +1,3 @@
+# Commits
+
+Conventional commits only.

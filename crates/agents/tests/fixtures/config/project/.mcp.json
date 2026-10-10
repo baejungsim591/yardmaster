@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "local-db": { "command": "node", "args": ["db.js"], "env": { "DB_URL": "postgres://localhost/dev" } },
+    "noisy": { "type": "sse", "url": "https://noisy.invalid/sse" }
+  }
+}

@@ -1,0 +1,26 @@
+model = "gpt-test"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[sandbox_workspace_write]
+network_access = true
+
+[projects."/tmp/yardmaster-config-fixture/alpha"]
+trust_level = "trusted"
+
+[projects."/tmp/yardmaster-config-fixture/beta"]
+trust_level = "trusted"
+
+[mcp_servers.figma]
+command = "npx"
+args = ["-y", "figma-developer-mcp"]
+env = { FIGMA_API_KEY = "fig-test-0000" }
+
+[mcp_servers.atlassian]
+url = "https://mcp.atlassian.com/v1/mcp"
+bearer_token_env_var = "ATLASSIAN_TOKEN"
+
+[mcp_servers.old]
+command = "node"
+args = ["./old.js"]
+enabled = false

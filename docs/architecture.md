@@ -6,7 +6,10 @@ footprint, leftovers, end session, sweep), phase 2a Reclaim done (`prune_safely`
 archive, restore, purge), phase 2b Reclaim done (leftover caches, agent worktrees),
 phase 3 History done (first prompt, full-text search,
 Markdown export, resume with `cd`), phase 4a Usage done (tokens per local day, agent,
-project, model, and session; Codex's last plan limits; no prices yet). This document grows as modules land.
+project, model, and session; Codex's last plan limits; no prices yet), phase 5a Config
+done (read-only inventory of MCP servers, skills, rule files with drift, hooks,
+permissions, and findings across Claude Code, Codex, Cursor, and Gemini CLI). This
+document grows as modules land.
 
 ## Principles
 
@@ -39,7 +42,7 @@ project, model, and session; Codex's last plan limits; no prices yet). This docu
 | `redact` | Secret masking (`KEY=…`, `--flag=…`, URL credentials, bearer tokens) and control-character stripping. | done |
 | `free_port` | First free TCP port in a range, checked against the snapshot and a real bind. | done |
 | `error` | `Error` / `Result`. | done |
-| `config` | One JSON file in the OS config dir (`~/Library/Application Support/yardmaster/config.json`, `$XDG_CONFIG_HOME/yardmaster/`, `%APPDATA%\yardmaster\`; override with `YARDMASTER_CONFIG_DIR`; a `portkit/config.json` from before the rename is carried over on the first load when the new file is missing). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles for new ports, orphans, and agents, show-hidden, theme, accent, panel opacity, text size and weight, window size, tray icon/count/pulse/attention, assistant, search engine; enums serialise lowercase, numeric fields are clamped by `AppSettings::clamped` on load and update). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `yardmaster config` prints it) and app. `data_dir()` is the app's own data folder (the Reclaim archive lives there): `~/Library/Application Support/yardmaster`, `$XDG_DATA_HOME/yardmaster` or `~/.local/share/yardmaster`, `%LOCALAPPDATA%\yardmaster`; override with `YARDMASTER_DATA_DIR`. | done |
+| `config` | One JSON file in the OS config dir (`~/Library/Application Support/yardmaster/config.json`, `$XDG_CONFIG_HOME/yardmaster/`, `%APPDATA%\yardmaster\`; override with `YARDMASTER_CONFIG_DIR`; a `portkit/config.json` from before the rename is carried over on the first load when the new file is missing). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles for new ports, orphans, and agents, show-hidden, theme, accent, panel opacity, text size and weight, window size, tray icon/count/pulse/attention, assistant, search engine; enums serialise lowercase, numeric fields are clamped by `AppSettings::clamped` on load and update). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `yardmaster settings` prints it) and app. `data_dir()` is the app's own data folder (the Reclaim archive lives there): `~/Library/Application Support/yardmaster`, `$XDG_DATA_HOME/yardmaster` or `~/.local/share/yardmaster`, `%LOCALAPPDATA%\yardmaster`; override with `YARDMASTER_DATA_DIR`. | done |
 
 ### Data flow
 
@@ -118,9 +121,10 @@ OS socket tables ──listeners──▶ raw Listener set
 
 Read-only adapters for the files AI coding agents keep on disk. Depends on
 `yardmaster-core` for the `Agent` enum (so sessions and port owners share one vocabulary);
-no other dependencies beyond serde, serde_json (`raw_value` feature), thiserror, and
+no other dependencies beyond serde, serde_json (`raw_value` feature), thiserror,
 chrono (`clock` only; MIT/Apache-2.0, already in the tree through rmcp) for RFC 3339
-timestamps and local calendar days in `usage`.
+timestamps and local calendar days in `usage`, and toml (`parse` only; MIT/Apache-2.0,
+already in the tree through Tauri) for Codex's `config.toml` in `config`.
 No network, no credentials, no writes to vendor files. Two side effects, each behind one
 module: `stop` (ending sessions, sweeping leftovers) only calls
 `yardmaster_core::stop_process_safely`; `prune` (moving session data, leftover caches,
@@ -145,6 +149,7 @@ candidates and answer shape and safety questions for `prune`; they never move an
 | `search` | `search(&[Session], query, SearchOptions { limit, snippets }) -> SearchResult`: case-insensitive full-text search of prompts and replies (not tools or their output), up to 8 threads over the transcripts. Each raw line is first checked for the longest plain-ASCII run of the lowered query, ASCII-lowercased (with a slow path folding `İ` and the Kelvin sign), so only candidate lines are parsed. Hits keep the input order (newest first) with a match count (capped at 999) and snippets (60 chars before, 120 after, whitespace collapsed). `İ` folds to `i` so "şirket" finds "ŞİRKET". |
 | `export` | `session_markdown(&Session, ExportOptions { redact })`: a header (agent and version, folder, branch, started, last activity, models, id, resume command, subagent count) and then `## You · time` / `## <Agent>` sections, consecutive agent output under one heading, tool calls as `- Bash: \`cmd\``. With `redact` (the default everywhere) every string goes through `yardmaster_core::redact::redact_text` and the header says so. `resume_command`: `cd <folder> && claude --resume <id>` / `codex resume <id>` (Claude Code looks sessions up by folder; the path is single-quoted only when needed). |
 | `usage` | `usage(&[Session], &UsageOptions { days, agent, project }) -> UsageReport` (pure `usage_in` takes the time zone and now, for tests): sums the slots that fall on the last `days` local calendar days (today included; 0 = all), zero-filled per day (`DayUsage { date, weekday, tokens, sessions }`), per agent / working folder / model (`GroupUsage`, largest first; empty key = not recorded), per session (`SessionUsage` with its index into the input), and the newest Codex `RateLimits` of the selected sessions whatever its age. Helpers for clients: `rfc3339_ms`, `ms_rfc3339`, `local_format` (strftime in the local zone), `window_label` (`5-hour`, `weekly`, `30-day`). Tokens only; no prices, no network. |
+| `config` | Config: `inventory(&ConfigRoots, project_hints) -> Inventory` (and `inventory_for(&[Session])` with the sessions' folders as hints) reads what every agent loads, read-only, into one structure: `McpServer` (agent, name, `Scope` user / project / local, source file, `Transport` stdio / http / sse / unknown, enabled, env *names*, `has_secrets`, and an `identity` (normalised command line or URL) so `mcp_groups()` shows the same server across tools), `Skill` (name, description from the `SKILL.md` front matter, canonical copy in `~/.agents/skills`, `SkillInstall`s per tool folder: `Link` into the canonical folder, `Copy` with `in_sync` by `SKILL.md` bytes, or `Native`; `skill_hosts` are the agents with a user-level `skills/` folder), `RuleFile` (`RuleKind` CLAUDE.md / CLAUDE.local.md / `.claude/rules` / AGENTS.md / GEMINI.md / `.cursor/rules` / `.cursorrules`, readers, lines, bytes, `@` imports, link target) with `Drift` between CLAUDE.md or GEMINI.md and AGENTS.md of the same folder (`Same`, `Linked`, `Imported` (one is just an `@` import of the other), `Different`), `Hook` (event, matcher, kind, redacted command, timeout), `Permission` (one row per setting present: Claude `permissions.*`, MCP switches, `allowedTools`, `hasTrustDialogAccepted`; Codex `approval_policy`, `sandbox_mode`, `sandbox_workspace_write.network_access`, `trust_level` per project; Gemini `tools.sandbox`, `autoAccept`, `mcp.allowed` / `excluded`, `mcpServers.<name>.trust`), `Source` (every file read, with a problem when it could not be parsed), and `Finding`s derived last from the inventory alone (`Severity::Warn`: bypass permissions, blanket `Bash` allow, Codex full access or never ask, Gemini trusted server, a destructive hook, a credential in plain text, rules drift, a stale skill copy, an unreadable file; `Info`: a hook that talks to the network, `enableAllProjectMcpServers`, a user-level server some tools lack, a tool that sees fewer skills than the canonical folder). Files per agent: Claude Code `~/.claude.json` (`mcpServers`, `projects.*` entries), `settings.json` / `settings.local.json` at user and project level, project `.mcp.json` (honouring `disabledMcpjsonServers`); Codex `config.toml` (user and project `.codex/`) and `hooks.json`; Cursor `mcp.json` and `hooks.json` (user `~/.cursor` and project `.cursor/`); Gemini `settings.json` (user `~/.gemini` and project `.gemini/`). Projects come from the hints, Claude's `projects` keys, and Codex's `[projects]` table, existing folders only, never `~`, `/`, or an agent's own folder. Credential values are never copied out: only key names and `has_secrets`; hook commands go through `redact_text`. |
 | `jsonl` / `fsutil` | Byte-oriented line reader (invalid UTF-8 or a half-written last line is a skipped line, never an error); bounded, symlink-free tree sizes; mtimes, newest mtime in a tree. |
 
 Invariants:
@@ -182,7 +187,18 @@ yardmaster [--json] archive [list | restore <batch> | empty [<batch>…] [--olde
 yardmaster [--json] search <text>… [--agent claude|codex] [--limit N]
 yardmaster [--json] export <session-id prefix> [-o FILE] [--no-redact]
 yardmaster [--json] usage [--days N] [--by day|agent|project|model|session] [--agent claude|codex] [--project DIR] [--limit N]
+yardmaster [--json] config [--what mcp,skills,rules,hooks,permissions,findings,files] [--project DIR] [--agent claude|codex] [--limit N]
+yardmaster [--json] settings
 ```
+
+`config` prints one summary line (MCP servers, skills, rule files, hooks, warnings,
+projects), then the selected sections: findings (warnings first, with the file), MCP
+servers grouped across tools (name, command or URL, which agents have it with scope,
+off, and secret-in-file marks), the skills matrix (one column per tool with a skills
+folder: link / copy / copy, stale / own / —), rule files with a drift line per
+CLAUDE.md ↔ AGENTS.md pair, hooks, permissions, and the files read. `--project`
+keeps user-level items plus that folder's; `--json` prints the `Inventory`.
+`settings` prints Yardmaster's own config file (labels, pins, protected names).
 
 `usage` prints the period's total and session count, a table broken down by `--by`
 (total, input, output, cache read, cache write, sessions; newest day first; default the
@@ -332,6 +348,19 @@ folder). `run_prune {planId}` executes exactly that stored plan, or refuses with
 `get_archive`, `restore_archive {id}`, and `empty_archive {ids | null}` wrap `Archive`.
 All run in `spawn_blocking` and answer with a labelled `ReclaimResult`
 (`done` / `partial` / `nothing`).
+
+Config (`config_view` module): `get_agent_config {request: {agent?}}` runs
+`yardmaster_agents::inventory_for` over the sessions of the last scan (their working
+folders are the project hints) in `spawn_blocking` and answers with an
+`AgentConfigPayload` where every label is made in Rust: a summary line, the warning
+count (the Config nav badge), findings (severity, code, message, file in `~` form, the
+absolute path), MCP servers grouped across agents (how, members with scope / off /
+secret-in-file, which agents lack it), the skills matrix (one column per agent with a
+skills folder: link / copy / stale / own / none), rule files with a drift list,
+hooks, permissions, and the files read. `agent` keeps that agent's servers, hooks,
+permissions, files, and findings (plus findings without an agent) and the rules it
+reads. The view (⌘5) shows one section at a time: Overview, MCP, Skills, Rules,
+Hooks, Permissions. Read-only: the app never writes an agent's files.
 
 History (`history` module): `list_sessions` stores its scan in the managed
 `SessionCache`, so `search_sessions {query}` and `export_session {key, redact}` work on

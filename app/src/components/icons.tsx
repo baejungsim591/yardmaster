@@ -189,6 +189,13 @@ export const Icon = {
       <path d="M4.5 11V8M8 11V4M11.5 11V6.5" />
     </Svg>
   ),
+  Sliders: () => (
+    <Svg>
+      <path d="M2.5 5h11M2.5 11h11" />
+      <circle cx="10" cy="5" r="1.6" />
+      <circle cx="6" cy="11" r="1.6" />
+    </Svg>
+  ),
   Sparkle: () => (
     <Svg>
       <path d="M8 2.5 9.3 6.7 13.5 8 9.3 9.3 8 13.5 6.7 9.3 2.5 8l4.2-1.3L8 2.5Z" />

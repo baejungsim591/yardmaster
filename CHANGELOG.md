@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Config (CLI).** `yardmaster config` (`--what mcp,skills,rules,hooks,permissions,findings,files`,
+  `--project`, `--agent`, `--limit`, `--json`) lists what Claude Code, Codex, Cursor,
+  and Gemini CLI load from disk and what deserves a look.
 - **Usage.** `yardmaster usage` (`--days`, `--by day|agent|project|model|session`,
   `--agent`, `--project`, `--json`), the MCP tool `get_usage`, and a Usage tab in the
   app (⌘4) show the tokens Claude Code and Codex used per local day, agent, project,
@@ -27,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **`yardmaster config` is now the Config command.** Yardmaster's own config file
+  (labels, pins, protected names) moved to `yardmaster settings`.
 - **Renamed to Yardmaster.** Crates `yardmaster-core`, `-agents`, `-cli`, `-mcp`,
   `-app`; binaries `yardmaster` and `yardmaster-mcp`; app bundle id
   `dev.yardmaster.app`; environment variables `YARDMASTER_CONFIG_DIR`,

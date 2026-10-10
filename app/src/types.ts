@@ -386,7 +386,7 @@ export interface SessionsPayload {
 }
 
 /** Main window tabs; mirrors `dashboard::TABS`. */
-export type DashboardTab = "now" | "reclaim" | "history" | "usage" | "settings";
+export type DashboardTab = "now" | "reclaim" | "history" | "usage" | "config" | "settings";
 
 export interface DashboardTabPayload {
   tab: DashboardTab;
@@ -623,4 +623,135 @@ export interface UsageMeter {
   percent: number;
   reset: string;
   reset_since: boolean;
+}
+
+/* --- agent config (yardmaster-agents::config, app `config_view.rs`) ------------------------ */
+/* Named `AgentConfig*` here because `Config` / `ConfigPayload` above are the app's own settings. */
+
+export type ConfigScope = "user" | "project" | "local";
+
+/** Mirrors `config_view::ConfigRequest` (command `get_agent_config`). */
+export interface AgentConfigRequest {
+  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli";
+}
+
+/** Mirrors `config_view::ConfigPayload`. */
+export interface AgentConfigPayload {
+  summary: string;
+  warnings: number;
+  findings: ConfigFinding[];
+  mcp: ConfigMcp[];
+  skill_hosts: string[];
+  skills: ConfigSkill[];
+  rules: ConfigRule[];
+  drift: ConfigDrift[];
+  hooks: ConfigHook[];
+  permissions: ConfigPermission[];
+  files: ConfigFile[];
+  projects: number;
+}
+
+export interface ConfigFinding {
+  key: string;
+  severity: "warn" | "info";
+  code: string;
+  agent: string | null;
+  message: string;
+  file: string;
+  path: string;
+  scope: ConfigScope;
+  project: string | null;
+}
+
+export interface ConfigMcp {
+  key: string;
+  name: string;
+  how: string;
+  kind: "stdio" | "http" | "sse" | "unknown";
+  agents: ConfigMcpMember[];
+  missing: string[];
+}
+
+export interface ConfigMcpMember {
+  agent: string;
+  scope: ConfigScope;
+  enabled: boolean;
+  secret: boolean;
+  file: string;
+  path: string;
+}
+
+export interface ConfigSkill {
+  key: string;
+  name: string;
+  description: string | null;
+  canonical: boolean;
+  cells: ConfigSkillCell[];
+  projects: string[];
+}
+
+export interface ConfigSkillCell {
+  agent: string;
+  state: "link" | "copy" | "stale" | "own" | "none";
+  path: string | null;
+}
+
+export interface ConfigRule {
+  key: string;
+  file: string;
+  path: string;
+  kind: string;
+  readers: string[];
+  lines: number;
+  size: string;
+  scope: ConfigScope;
+  project: string | null;
+  modified: string;
+  imports: string[];
+  link_to: string | null;
+}
+
+export interface ConfigDrift {
+  key: string;
+  project: string | null;
+  left: string;
+  right: string;
+  state: "same" | "linked" | "imported" | "different";
+  label: string;
+}
+
+export interface ConfigHook {
+  key: string;
+  agent: string;
+  event: string;
+  matcher: string | null;
+  kind: string;
+  command: string | null;
+  timeout: string | null;
+  scope: ConfigScope;
+  project: string | null;
+  file: string;
+  path: string;
+}
+
+export interface ConfigPermission {
+  key: string;
+  agent: string;
+  setting: string;
+  values: string[];
+  scope: ConfigScope;
+  project: string | null;
+  file: string;
+  path: string;
+}
+
+export interface ConfigFile {
+  key: string;
+  file: string;
+  path: string;
+  agent: string;
+  scope: ConfigScope;
+  project: string | null;
+  size: string;
+  problem: string | null;
 }

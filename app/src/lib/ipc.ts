@@ -11,6 +11,8 @@ import type {
   AgentsPayload,
   AnchorPayload,
   ArchivePayload,
+  AgentConfigPayload,
+  AgentConfigRequest,
   AppSettings,
   ConfigPayload,
   DashboardTab,
@@ -99,6 +101,8 @@ interface Backend {
   searchSessions(query: string): Promise<SearchPayload>;
   /** Tokens used in a period, from the last listed sessions. */
   getUsage(request: UsageRequest): Promise<UsagePayload>;
+  /** What each agent loads from disk: MCP servers, skills, rules, hooks, permissions. */
+  getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload>;
   /** Save one session as Markdown in Downloads (never overwrites) and reveal it. */
   exportSession(key: string, redact: boolean): Promise<ExportResult>;
   /** End a live agent session and everything it started. */
@@ -162,6 +166,7 @@ const tauriBackend: Backend = {
   searchSessions: (query) => invoke<SearchPayload>("search_sessions", { query }),
   exportSession: (key, redact) => invoke<ExportResult>("export_session", { key, redact }),
   getUsage: (request) => invoke<UsagePayload>("get_usage", { request }),
+  getAgentConfig: (request) => invoke<AgentConfigPayload>("get_agent_config", { request }),
   endAgentSession: (key, force) => invoke<StopSummary>("end_agent_session", { key, force }),
   stopLeftovers: (keys, force) => invoke<StopSummary>("stop_leftovers", { keys, force }),
   previewPrune: (request) => invoke<PrunePreview>("preview_prune", { request }),
@@ -208,6 +213,7 @@ export const {
   searchSessions,
   exportSession,
   getUsage,
+  getAgentConfig,
   endAgentSession,
   stopLeftovers,
   previewPrune,

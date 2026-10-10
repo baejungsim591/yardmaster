@@ -17,6 +17,9 @@ thiserror = { workspace = true }
 # Local calendar days for Usage (the user's time zone, DST included). MIT/Apache-2.0,
 # already in the tree through rmcp; only the clock is enabled.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Codex keeps its configuration in `config.toml`. MIT/Apache-2.0, maintained by the
+# toml-rs team, already in the tree through Tauri; only parsing is enabled.
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [lints]
 workspace = true

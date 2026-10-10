@@ -49,7 +49,8 @@ yardmaster kill 3000            # SIGTERM, wait, verify; --force to escalate
 yardmaster clean                # dry-run list of orphaned dev servers; --yes stops them
 yardmaster free-port            # first free port in 3000-3999
 yardmaster --json list          # machine-readable, secrets redacted
-yardmaster config               # where labels, pins, and extra protected names live
+yardmaster config               # MCP servers, skills, rules, hooks, permissions agents load; --what, --project
+yardmaster settings             # where labels, pins, and extra protected names live
 ```
 
 **MCP server** (`yardmaster-mcp`) for Claude Code, Cursor, Codex, and anything else that

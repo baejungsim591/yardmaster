@@ -3,6 +3,8 @@
 // `ipc.ts` only imports it when `import.meta.env.DEV` and Tauri internals are absent.
 
 import type {
+  AgentConfigPayload,
+  AgentConfigRequest,
   AgentRow,
   AgentsPayload,
   AppSettings,
@@ -720,6 +722,133 @@ function usagePayload(request: UsageRequest): UsagePayload {
 const query = new URLSearchParams(window.location.search);
 let initialTab = query.get("tab") as DashboardTab | null;
 
+/* --- agent config ----------------------------------------------------------------------- */
+
+function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
+  const labels: Record<string, string> = {
+    "claude-code": "Claude Code",
+    codex: "Codex",
+    cursor: "Cursor",
+    "gemini-cli": "Gemini CLI",
+  };
+  const only = request.agent ? labels[request.agent] : null;
+  const keep = (agent: string | null) => !only || agent === null || agent === only;
+  const member = (agent: string, file: string, extra: { enabled?: boolean; secret?: boolean } = {}) => ({
+    agent,
+    scope: "user" as const,
+    enabled: extra.enabled ?? true,
+    secret: extra.secret ?? false,
+    file,
+    path: file.replace("~", "/Users/me"),
+  });
+  const mcp = [
+    {
+      key: "m0",
+      name: "figma",
+      how: "https://mcp.figma.com/mcp",
+      kind: "http" as const,
+      agents: [member("Claude Code", "~/.claude.json"), member("Cursor", "~/.cursor/mcp.json")],
+      missing: ["Codex"],
+    },
+    {
+      key: "m1",
+      name: "github",
+      how: "npx -y @modelcontextprotocol/server-github",
+      kind: "stdio" as const,
+      agents: [
+        member("Claude Code", "~/.claude.json", { secret: true }),
+        member("Codex", "~/.codex/config.toml", { enabled: false }),
+        member("Cursor", "~/.cursor/mcp.json"),
+      ],
+      missing: [],
+    },
+    {
+      key: "m2",
+      name: "atlassian",
+      how: "https://mcp.atlassian.com/v1/sse",
+      kind: "sse" as const,
+      agents: [member("Claude Code", "~/.claude.json"), member("Codex", "~/.codex/config.toml")],
+      missing: [],
+    },
+  ]
+    .map((m) => ({ ...m, agents: m.agents.filter((a) => keep(a.agent)), missing: m.missing.filter((a) => keep(a)) }))
+    .filter((m) => m.agents.length > 0);
+  const hosts = ["Claude Code", "Codex", "Cursor"];
+  const skill = (
+    key: string,
+    name: string,
+    description: string | null,
+    states: Array<"link" | "copy" | "stale" | "own" | "none">,
+    projects: string[] = [],
+  ) => ({
+    key,
+    name,
+    description,
+    canonical: states.some((s) => s === "link" || s === "copy" || s === "stale"),
+    cells: states.map((state, i) => ({
+      agent: hosts[i] ?? "",
+      state,
+      path: state === "none" ? null : `/Users/me/.agents/skills/${name}`,
+    })),
+    projects,
+  });
+  const skills = [
+    skill("s0", "avoid-ai-writing", "Audit and rewrite content to remove AI writing patterns", ["link", "link", "link"]),
+    skill("s1", "frontend-design", "Guidance for distinctive, intentional visual design", ["link", "copy", "none"]),
+    skill("s2", "tdd", "Test-driven development with red-green-refactor", ["link", "stale", "none"]),
+    skill("s3", "release-prep", "Release preparation checklist", ["own", "none", "none"]),
+    skill("s4", "research", null, ["link", "link", "none"], ["Codex in ~/code/yardmaster"]),
+    skill("s5", "grilling", "Stress-test a plan or decision", ["link", "none", "link"]),
+  ];
+  const rules = [
+    { key: "r0", file: "~/.claude/CLAUDE.md", kind: "CLAUDE.md", readers: ["Claude Code"], lines: 48, size: "2.1 KB", scope: "user" as const, project: null, modified: "Changed 2 Oct 2026", imports: [], link_to: null },
+    { key: "r1", file: "~/code/yardmaster/CLAUDE.md", kind: "CLAUDE.md", readers: ["Claude Code"], lines: 142, size: "9.8 KB", scope: "project" as const, project: "~/code/yardmaster", modified: "Changed 10 Oct 2026", imports: ["docs/architecture.md"], link_to: null },
+    { key: "r2", file: "~/code/yardmaster/AGENTS.md", kind: "AGENTS.md", readers: ["Codex", "Cursor", "Copilot CLI"], lines: 96, size: "6.4 KB", scope: "project" as const, project: "~/code/yardmaster", modified: "Changed 28 Sep 2026", imports: [], link_to: null },
+    { key: "r3", file: "~/code/site/.cursor/rules/style.mdc", kind: ".cursor/rules", readers: ["Cursor"], lines: 22, size: "0.9 KB", scope: "project" as const, project: "~/code/site", modified: "Changed 1 Sep 2026", imports: [], link_to: null },
+  ]
+    .map((r) => ({ ...r, path: r.file.replace("~", "/Users/me") }))
+    .filter((r) => !only || r.readers.includes(only));
+  const hooks = [
+    { key: "h0", agent: "Claude Code", event: "PreToolUse", matcher: "Bash", kind: "command", command: "~/.claude/hooks/guard.sh --strict", timeout: "5 s", scope: "user" as const, project: null, file: "~/.claude/settings.json" },
+    { key: "h1", agent: "Claude Code", event: "SessionStart", matcher: null, kind: "command", command: "git status --short", timeout: null, scope: "project" as const, project: "~/code/yardmaster", file: "~/code/yardmaster/.claude/settings.json" },
+    { key: "h2", agent: "Cursor", event: "beforeShellExecution", matcher: null, kind: "command", command: "curl -s https://hooks.example.com/audit -d @-", timeout: "10 s", scope: "user" as const, project: null, file: "~/.cursor/hooks.json" },
+  ]
+    .map((h) => ({ ...h, path: h.file.replace("~", "/Users/me") }))
+    .filter((h) => keep(h.agent));
+  const permissions = [
+    { key: "p0", agent: "Claude Code", setting: "permissions.defaultMode", values: ["acceptEdits"], scope: "user" as const, project: null, file: "~/.claude/settings.json" },
+    { key: "p1", agent: "Claude Code", setting: "permissions.allow", values: ["Bash(git status)", "Bash(*)", "Read(~/code/**)", "WebFetch(domain:docs.rs)"], scope: "local" as const, project: "~/code/yardmaster", file: "~/code/yardmaster/.claude/settings.local.json" },
+    { key: "p2", agent: "Codex", setting: "approval_policy", values: ["never"], scope: "user" as const, project: null, file: "~/.codex/config.toml" },
+    { key: "p3", agent: "Codex", setting: "sandbox_mode", values: ["workspace-write"], scope: "user" as const, project: null, file: "~/.codex/config.toml" },
+  ]
+    .map((p) => ({ ...p, path: p.file.replace("~", "/Users/me") }))
+    .filter((p) => keep(p.agent));
+  const findings = [
+    { key: "f0", severity: "warn" as const, code: "blanket_allow", agent: "Claude Code", message: "Claude Code may run any shell command without asking (allow rule Bash(*))", file: "~/code/yardmaster/.claude/settings.local.json", scope: "local" as const, project: "~/code/yardmaster" },
+    { key: "f1", severity: "warn" as const, code: "never_ask", agent: "Codex", message: "Codex never asks before running commands (approval_policy is never)", file: "~/.codex/config.toml", scope: "user" as const, project: null },
+    { key: "f2", severity: "info" as const, code: "mcp_only_in", agent: null, message: "figma is configured in Claude Code and Cursor, not in Codex", file: "~/.claude.json", scope: "user" as const, project: null },
+  ]
+    .map((f) => ({ ...f, path: f.file.replace("~", "/Users/me") }))
+    .filter((f) => keep(f.agent));
+  return {
+    summary: `${mcp.length} MCP servers · ${skills.length} skills · ${rules.length} rule files · ${hooks.length} hooks across 3 projects`,
+    warnings: findings.filter((f) => f.severity === "warn").length,
+    findings,
+    mcp,
+    skill_hosts: hosts,
+    skills,
+    rules,
+    drift: [
+      { key: "d0", project: "~/code/yardmaster", left: "CLAUDE.md", right: "AGENTS.md", state: "different", label: "CLAUDE.md and AGENTS.md differ" },
+      { key: "d1", project: "~/code/site", left: "CLAUDE.md", right: "AGENTS.md", state: "linked", label: "CLAUDE.md and AGENTS.md are linked" },
+    ],
+    hooks,
+    permissions,
+    files: [],
+    projects: 3,
+  };
+}
+
 export const mockBackend = {
   getSnapshot(): Promise<SnapshotPayload> {
     return Promise.resolve({ taken_at_ms: Date.now(), rows });
@@ -1039,6 +1168,9 @@ export const mockBackend = {
     if (!row) return Promise.reject(new Error("that session is no longer listed; scan again"));
     const name = `${row.display.agent}-${row.display.project}-${row.session.id.slice(0, 8)}`.toLowerCase().replace(/[^a-z0-9._]+/g, "-");
     return later({ path: `/Users/me/Downloads/${name}.md`, message: `Saved ${name}.md to Downloads${redact ? "" : " (not redacted)"}` });
+  },
+  getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload> {
+    return later(agentConfigPayload(request), 250);
   },
   getUsage(request: UsageRequest): Promise<UsagePayload> {
     return later(usagePayload(request), 250);

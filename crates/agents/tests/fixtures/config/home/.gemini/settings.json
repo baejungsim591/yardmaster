@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "atlassian": { "httpUrl": "https://mcp.atlassian.com/v1/mcp" },
+    "legacy": { "url": "https://legacy.invalid/sse", "trust": true }
+  },
+  "tools": { "sandbox": true },
+  "hooks": {
+    "BeforeTool": [ { "hooks": [ { "type": "command", "command": "echo before" } ] } ]
+  }
+}
