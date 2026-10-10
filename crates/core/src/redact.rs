@@ -119,6 +119,26 @@ const TOKEN_PREFIXES: &[&str] = &[
 /// Shortest token treated as a credential when it starts with a known prefix.
 const MIN_TOKEN_LEN: usize = 20;
 
+/// The credential prefixes [`redact_text`] masks (`sk-`, `ghp_`, `AKIA`, …), for
+/// scanners that need to find what this module hides.
+#[must_use]
+pub fn credential_prefixes() -> &'static [&'static str] {
+    TOKEN_PREFIXES
+}
+
+/// Whether a key or variable name suggests its value is a credential (`token`,
+/// `secret`, `password`, `api_key`, `auth`, …; case-insensitive substring match).
+#[must_use]
+pub fn is_sensitive_key(key: &str) -> bool {
+    key_is_sensitive(key)
+}
+
+/// Whether `word` has a well-known credential shape (see [`credential_prefixes`]).
+#[must_use]
+pub fn is_credential_shape(word: &str) -> bool {
+    looks_like_token(word)
+}
+
 /// True for a word that looks like a credential in a well-known format: a known prefix
 /// and at least [`MIN_TOKEN_LEN`] characters of `[A-Za-z0-9_-]`.
 fn looks_like_token(word: &str) -> bool {

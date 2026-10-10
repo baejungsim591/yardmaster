@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
+use yardmaster_agents::hygiene::SecretOptions;
 use yardmaster_agents::Archive;
 use yardmaster_core::{kill_safely, AppSettings, KillOptions, KillReport};
 
@@ -23,6 +24,7 @@ use crate::config_view::{
     self, ConfigPayload as AgentConfigPayload, ConfigRequest as AgentConfigRequest,
 };
 use crate::history::{self, ExportResult, SearchPayload, SessionCache};
+use crate::hygiene_view::{self, AuditPayload, SecretsPayload, SecretsRequest};
 use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
 use crate::reclaim::{
@@ -393,6 +395,63 @@ pub async fn get_agent_config(
             .ok_or_else(|| "no home directory known".to_owned())?;
         let home = yardmaster_agents::paths::home();
         Ok(config_view::payload(&inv, &request, home.as_deref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Scan every transcript and configuration file for credentials (read-only). The values
+/// never leave the scanner: rows carry masked previews.
+///
+/// # Errors
+///
+/// Returns a message when no home directory is known or the blocking task fails.
+#[tauri::command]
+pub async fn scan_secrets(
+    app: AppHandle,
+    request: SecretsRequest,
+) -> Result<SecretsPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = hygiene_view::select(&app.state::<SessionCache>().get(), &request);
+        let files = yardmaster_agents::inventory_for(&sessions)
+            .map(|inv| inv.sources.iter().map(|s| s.path.clone()).collect())
+            .unwrap_or_default();
+        let started = Instant::now();
+        let report = yardmaster_agents::hygiene::scan_secrets(&sessions, &SecretOptions { files });
+        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let home = yardmaster_agents::paths::home();
+        Ok(hygiene_view::secrets_payload(
+            &report,
+            &sessions,
+            ms,
+            home.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// What one session did, from its tool calls (read-only).
+///
+/// # Errors
+///
+/// Returns a message when the session is gone, its transcript cannot be read, or the
+/// task fails.
+#[tauri::command]
+pub async fn audit_session(app: AppHandle, key: String) -> Result<AuditPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<SessionCache>().get();
+        let session = sessions
+            .iter()
+            .find(|s| sessions::key(s) == key)
+            .ok_or("that session is no longer listed; scan again")?;
+        let audit = yardmaster_agents::hygiene::audit(session).map_err(|e| e.to_string())?;
+        let home = yardmaster_agents::paths::home();
+        Ok(hygiene_view::audit_payload(
+            session,
+            &audit,
+            home.as_deref(),
+        ))
     })
     .await
     .map_err(|e| e.to_string())?

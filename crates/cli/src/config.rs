@@ -132,7 +132,7 @@ fn filter_agent(inv: &mut Inventory, filter: AgentFilter) {
     inv.skill_hosts.retain(|h| filter.matches(&h.agent));
 }
 
-fn tilde(path: &Path, home: Option<&Path>) -> String {
+pub(crate) fn tilde(path: &Path, home: Option<&Path>) -> String {
     if let Some(home) = home {
         if path == home {
             return "~".to_owned();

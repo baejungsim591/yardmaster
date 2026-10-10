@@ -10,11 +10,12 @@ import { getAgentConfig, onDashboardTab, takeDashboardTab } from "./lib/ipc";
 import type { DashboardTab } from "./types";
 import { ConfigView } from "./views/ConfigView";
 import { HistoryView } from "./views/HistoryView";
+import { HygieneView } from "./views/HygieneView";
 import { ReclaimView } from "./views/ReclaimView";
 import { UsageView } from "./views/UsageView";
 
-/** ⌘1 … ⌘5 in this order. */
-const PILLARS: DashboardTab[] = ["now", "reclaim", "history", "usage", "config"];
+/** ⌘1 … ⌘6 in this order. */
+const PILLARS: DashboardTab[] = ["now", "reclaim", "history", "usage", "config", "hygiene"];
 
 /**
  * The main window: a sidebar of pillars and the active view. Owns the single port
@@ -124,6 +125,13 @@ export function Dashboard() {
         >
           {configWarnings > 0 ? String(configWarnings) : null}
         </NavItem>
+        <NavItem
+          label="Hygiene"
+          hint="⌘6"
+          icon={<Icon.Shield />}
+          active={tab === "hygiene"}
+          onClick={() => setTab("hygiene")}
+        />
         <div className="flex-1" />
         <NavItem
           label="Settings"
@@ -140,6 +148,7 @@ export function Dashboard() {
         {tab === "history" && <HistoryView sessions={sessions} />}
         {tab === "usage" && <UsageView sessions={sessions} />}
         {tab === "config" && <ConfigView sessions={sessions} />}
+        {tab === "hygiene" && <HygieneView sessions={sessions} onOpenHistory={() => setTab("history")} />}
         {tab === "settings" && (
           <div className="mx-auto flex h-full w-full max-w-[560px] flex-col pt-3">
             <Settings payload={config} onClose={() => setTab("now")} />

@@ -2,6 +2,7 @@
 
 mod config;
 mod history;
+mod hygiene;
 mod reclaim;
 mod usage;
 
@@ -91,6 +92,33 @@ enum Command {
         /// Show at most this many rows per table (0 shows all)
         #[arg(long, default_value_t = 0)]
         limit: usize,
+    },
+    /// Find credentials agents left in transcripts, tool output, edit snapshots, and
+    /// config files (previews are masked; exits 2 when a high-confidence credential is found)
+    Hygiene {
+        /// Only this agent's sessions
+        #[arg(long, value_enum)]
+        agent: Option<AgentFilter>,
+        /// Scan only the stored sessions, not the config files
+        #[arg(long, conflicts_with = "config_only")]
+        sessions_only: bool,
+        /// Scan only the config files, not the sessions
+        #[arg(long)]
+        config_only: bool,
+        /// Show the places of at most this many credentials (0 shows all)
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Show the places of every credential
+        #[arg(long)]
+        all: bool,
+    },
+    /// What one session did: commands run, files written and read, URLs fetched, risky actions
+    Audit {
+        /// The start of a session id (as shown by `yardmaster sessions`)
+        session: String,
+        /// Only the summary and the risky actions
+        #[arg(long)]
+        risky: bool,
     },
     /// List orphaned dev servers (agent session ended, working directory deleted) and
     /// optionally stop them
@@ -239,6 +267,7 @@ impl AgentFilter {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one flat dispatch arm per command
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let json = cli.json;
@@ -329,6 +358,20 @@ fn main() -> anyhow::Result<()> {
             agent,
             limit,
         } => config::run(json, &what, project, agent, limit),
+        Command::Hygiene {
+            agent,
+            sessions_only,
+            config_only,
+            limit,
+            all,
+        } => hygiene::secrets(
+            json,
+            agent,
+            hygiene::Scope::from_flags(sessions_only, config_only),
+            limit,
+            all,
+        ),
+        Command::Audit { session, risky } => hygiene::audit(json, &session, risky),
         Command::Settings => settings(json),
     }
 }

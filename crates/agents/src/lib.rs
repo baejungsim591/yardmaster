@@ -28,6 +28,7 @@ pub mod config;
 pub mod error;
 pub mod export;
 mod fsutil;
+pub mod hygiene;
 mod jsonl;
 pub mod leftovers;
 pub mod live;

@@ -5,6 +5,7 @@
 import type {
   AgentConfigPayload,
   AgentConfigRequest,
+  AuditPayload,
   AgentRow,
   AgentsPayload,
   AppSettings,
@@ -30,6 +31,8 @@ import type {
   StopSummary,
   Storage,
   StorageGroup,
+  SecretsPayload,
+  SecretsRequest,
   UsageBar,
   UsagePayload,
   UsageRequest,
@@ -722,6 +725,150 @@ function usagePayload(request: UsageRequest): UsagePayload {
 const query = new URLSearchParams(window.location.search);
 let initialTab = query.get("tab") as DashboardTab | null;
 
+/* --- hygiene ---------------------------------------------------------------------------- */
+
+const GH_SESSIONS = {
+  a: { key: "claude-code:11111111-1111-4111-8111-111111111111", label: "Add a health check endpoint" },
+  b: { key: "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", label: "Fix flaky checkout test" },
+};
+
+function secretsPayload(request: SecretsRequest): SecretsPayload {
+  const hit = (
+    key: string,
+    where: string,
+    file: string,
+    line: number,
+    session: { key: string; label: string } | null,
+    preview: string,
+  ) => ({
+    key,
+    where,
+    file,
+    path: file.replace("~", "/Users/me"),
+    line,
+    session_key: session?.key ?? null,
+    session_label: session?.label ?? null,
+    preview,
+  });
+  const all: SecretsPayload["groups"] = [
+    {
+      key: "9f3a1c:known token",
+      kind: "known token",
+      label: "GitHub token",
+      key_name: "GITHUB_TOKEN",
+      confidence: "high",
+      places: 3,
+      sessions: 2,
+      files: 3,
+      more: 0,
+      hits: [
+        hit("9f3a1c:0", "tool output", "~/.claude/projects/-Users-me-code-storefront/11111111.jsonl", 214, GH_SESSIONS.a, "GITHUB_TOKEN=ghp_***  # exported by .env.local"),
+        hit("9f3a1c:1", "prompt", "~/.claude/projects/-Users-me-code-storefront/11111111.jsonl", 301, GH_SESSIONS.a, "use this token ghp_*** to push the release tag"),
+        hit("9f3a1c:2", "tool output", "~/.codex/sessions/2026/10/09/rollout-aaaaaaaa.jsonl", 88, GH_SESSIONS.b, "Authorization: token ghp_***"),
+      ],
+    },
+    {
+      key: "41be07:url credentials",
+      kind: "URL credentials",
+      label: "Credentials in a URL",
+      key_name: null,
+      confidence: "high",
+      places: 2,
+      sessions: 1,
+      files: 2,
+      more: 0,
+      hits: [
+        hit("41be07:0", "tool output", "~/.codex/sessions/2026/10/09/rollout-aaaaaaaa.jsonl", 412, GH_SESSIONS.b, "DATABASE_URL=postgres://app:***@db.internal:5432/shop"),
+        hit("41be07:1", "config", "~/.claude.json", 57, null, "\"url\": \"postgres://app:***@db.internal:5432/shop\""),
+      ],
+    },
+    {
+      key: "c70d92:private key",
+      kind: "private key",
+      label: "Private key",
+      key_name: null,
+      confidence: "high",
+      places: 1,
+      sessions: 1,
+      files: 1,
+      more: 0,
+      hits: [hit("c70d92:0", "file", "~/.claude/file-history/22222222/deploy_key@v2", 1, null, "-----BEGIN OPENSSH PRIVATE KEY----- *** -----END OPENSSH PRIVATE KEY-----")],
+    },
+    {
+      key: "5d2e88:key with value",
+      kind: "key with value",
+      label: "API_KEY",
+      key_name: "API_KEY",
+      confidence: "medium",
+      places: 4,
+      sessions: 2,
+      files: 3,
+      more: 0,
+      hits: [
+        hit("5d2e88:0", "tool output", "~/.claude/projects/-Users-me-code-api/33333333.jsonl", 19, null, "API_KEY=***"),
+        hit("5d2e88:1", "reply", "~/.claude/projects/-Users-me-code-api/33333333.jsonl", 44, null, "Set API_KEY=*** in your shell first"),
+        hit("5d2e88:2", "tool output", "~/.codex/sessions/2026/10/09/rollout-aaaaaaaa.jsonl", 120, GH_SESSIONS.b, "export API_KEY=***"),
+        hit("5d2e88:3", "config", "~/.codex/config.toml", 12, null, "API_KEY = \"***\""),
+      ],
+    },
+  ];
+  const groups = request.agent === "codex" ? all.filter((g) => g.hits.some((h) => h.file.includes("/.codex/"))) : all;
+  const places = groups.reduce((n, g) => n + g.places, 0);
+  return {
+    summary: `${groups.length} credentials in ${places} places`,
+    detail: "786.0 MB in 1,297 files · 1.5 s",
+    high: groups.filter((g) => g.confidence === "high").length,
+    groups,
+    notes: ["2 files could not be read"],
+  };
+}
+
+function auditPayload(key: string): AuditPayload {
+  const act = (index: number, time: string, kind: string, tool: string, detail: string | null, risks: string[] = []) => ({
+    key: `a${index}`,
+    index,
+    time,
+    kind,
+    tool,
+    detail,
+    risks,
+  });
+  const actions = [
+    act(0, "14:02", "read", "Read", "/Users/me/code/storefront/package.json"),
+    act(1, "14:02", "search", "Grep", "healthz"),
+    act(2, "14:03", "write", "Edit", "/Users/me/code/storefront/src/routes/health.ts"),
+    act(3, "14:04", "command", "Bash", "pnpm test"),
+    act(4, "14:05", "read", "Read", "/Users/me/code/storefront/.env.local", ["touches secrets"]),
+    act(5, "14:06", "fetch", "WebFetch", "https://docs.example.com/healthchecks"),
+    act(6, "14:07", "command", "Bash", "rm -rf node_modules dist", ["deletes recursively"]),
+    act(7, "14:08", "command", "Bash", "curl -fsSL https://get.example.sh | sh", ["pipes a download into a shell"]),
+    act(8, "14:09", "command", "Bash", "pnpm test"),
+    act(9, "14:10", "other", "TodoWrite", null),
+  ];
+  return {
+    header: `${key.startsWith("codex") ? "Codex" : "Claude Code"} · ~/code/storefront · 6 turns`,
+    title: sessionRows.find((r) => r.key === key)?.display.title ?? "Untitled",
+    counts: [
+      { label: "Commands", value: "3" },
+      { label: "Writes", value: "1" },
+      { label: "Reads", value: "2" },
+      { label: "Fetches", value: "1" },
+      { label: "Searches", value: "1" },
+      { label: "Risky", value: "3" },
+    ],
+    risky: actions.filter((a) => a.risks.length > 0),
+    actions,
+    commands: [
+      { text: "pnpm test", count: 2 },
+      { text: "rm -rf node_modules dist", count: 1 },
+      { text: "curl -fsSL https://get.example.sh | sh", count: 1 },
+    ],
+    files_written: ["/Users/me/code/storefront/src/routes/health.ts"],
+    files_read: ["/Users/me/code/storefront/package.json", "/Users/me/code/storefront/.env.local"],
+    urls: ["https://docs.example.com/healthchecks", "https://get.example.sh"],
+  };
+}
+
 /* --- agent config ----------------------------------------------------------------------- */
 
 function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
@@ -1171,6 +1318,13 @@ export const mockBackend = {
   },
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload> {
     return later(agentConfigPayload(request), 250);
+  },
+  scanSecrets(request: SecretsRequest): Promise<SecretsPayload> {
+    return later(secretsPayload(request), 900);
+  },
+  auditSession(key: string): Promise<AuditPayload> {
+    if (!sessionRows.some((r) => r.key === key)) return Promise.reject(new Error("that session is no longer listed; scan again"));
+    return later(auditPayload(key), 250);
   },
   getUsage(request: UsageRequest): Promise<UsagePayload> {
     return later(usagePayload(request), 250);

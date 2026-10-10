@@ -386,7 +386,7 @@ export interface SessionsPayload {
 }
 
 /** Main window tabs; mirrors `dashboard::TABS`. */
-export type DashboardTab = "now" | "reclaim" | "history" | "usage" | "config" | "settings";
+export type DashboardTab = "now" | "reclaim" | "history" | "usage" | "config" | "hygiene" | "settings";
 
 export interface DashboardTabPayload {
   tab: DashboardTab;
@@ -754,4 +754,93 @@ export interface ConfigFile {
   project: string | null;
   size: string;
   problem: string | null;
+}
+
+/* --- hygiene (yardmaster-agents::hygiene, app `hygiene_view.rs`) ----------------------- */
+
+/** Mirrors `hygiene_view::SecretsRequest` (command `scan_secrets`). */
+export interface SecretsRequest {
+  agent?: "claude-code" | "codex";
+}
+
+/** Mirrors `hygiene_view::SecretsPayload`. */
+export interface SecretsPayload {
+  /** `12 credentials in 291 places`. */
+  summary: string;
+  /** `786 MB in 1,297 files · 1.5 s`. */
+  detail: string;
+  /** High-confidence groups. */
+  high: number;
+  groups: SecretGroupRow[];
+  notes: string[];
+}
+
+/** Mirrors `hygiene_view::SecretGroupRow`. */
+export interface SecretGroupRow {
+  key: string;
+  /** `known token`, `private key`, … */
+  kind: string;
+  label: string;
+  key_name: string | null;
+  confidence: "high" | "medium";
+  places: number;
+  sessions: number;
+  files: number;
+  /** The first places, capped; `more` counts the rest. */
+  hits: SecretHitRow[];
+  more: number;
+}
+
+/** Mirrors `hygiene_view::SecretHitRow`. */
+export interface SecretHitRow {
+  key: string;
+  /** `prompt`, `tool output`, `file`, `config`, … */
+  where: string;
+  file: string;
+  /** Absolute path. */
+  path: string;
+  line: number;
+  /** `agent:id`, the same key as the History row. */
+  session_key: string | null;
+  session_label: string | null;
+  /** The line with the credential masked. */
+  preview: string;
+}
+
+/** Mirrors `hygiene_view::Stat`. */
+export interface HygieneStat {
+  label: string;
+  value: string;
+}
+
+/** Mirrors `hygiene_view::AuditPayload` (command `audit_session`). */
+export interface AuditPayload {
+  /** `Codex · ~/project · 12 turns`. */
+  header: string;
+  title: string;
+  counts: HygieneStat[];
+  risky: ActionRow[];
+  actions: ActionRow[];
+  commands: CommandRow[];
+  files_written: string[];
+  files_read: string[];
+  urls: string[];
+}
+
+/** Mirrors `hygiene_view::ActionRow`. */
+export interface ActionRow {
+  key: string;
+  index: number;
+  /** `HH:MM`, or empty. */
+  time: string;
+  kind: string;
+  tool: string;
+  detail: string | null;
+  risks: string[];
+}
+
+/** Mirrors `hygiene_view::CommandRow`. */
+export interface CommandRow {
+  text: string;
+  count: number;
 }

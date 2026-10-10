@@ -13,6 +13,7 @@ import type {
   ArchivePayload,
   AgentConfigPayload,
   AgentConfigRequest,
+  AuditPayload,
   AppSettings,
   ConfigPayload,
   DashboardTab,
@@ -31,6 +32,8 @@ import type {
   SessionsPayload,
   SnapshotPayload,
   StopSummary,
+  SecretsPayload,
+  SecretsRequest,
   UsagePayload,
   UsageRequest,
 } from "../types";
@@ -103,6 +106,10 @@ interface Backend {
   getUsage(request: UsageRequest): Promise<UsagePayload>;
   /** What each agent loads from disk: MCP servers, skills, rules, hooks, permissions. */
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload>;
+  /** Scan every transcript and config file for credentials (read-only; previews are masked). */
+  scanSecrets(request: SecretsRequest): Promise<SecretsPayload>;
+  /** What one session did, from its tool calls (`agent:id` key from History). */
+  auditSession(key: string): Promise<AuditPayload>;
   /** Save one session as Markdown in Downloads (never overwrites) and reveal it. */
   exportSession(key: string, redact: boolean): Promise<ExportResult>;
   /** End a live agent session and everything it started. */
@@ -167,6 +174,8 @@ const tauriBackend: Backend = {
   exportSession: (key, redact) => invoke<ExportResult>("export_session", { key, redact }),
   getUsage: (request) => invoke<UsagePayload>("get_usage", { request }),
   getAgentConfig: (request) => invoke<AgentConfigPayload>("get_agent_config", { request }),
+  scanSecrets: (request) => invoke<SecretsPayload>("scan_secrets", { request }),
+  auditSession: (key) => invoke<AuditPayload>("audit_session", { key }),
   endAgentSession: (key, force) => invoke<StopSummary>("end_agent_session", { key, force }),
   stopLeftovers: (keys, force) => invoke<StopSummary>("stop_leftovers", { keys, force }),
   previewPrune: (request) => invoke<PrunePreview>("preview_prune", { request }),
@@ -214,6 +223,8 @@ export const {
   exportSession,
   getUsage,
   getAgentConfig,
+  scanSecrets,
+  auditSession,
   endAgentSession,
   stopLeftovers,
   previewPrune,

@@ -8,7 +8,9 @@ phase 3 History done (first prompt, full-text search,
 Markdown export, resume with `cd`), phase 4a Usage done (tokens per local day, agent,
 project, model, and session; Codex's last plan limits; no prices yet), phase 5a Config
 done (read-only inventory of MCP servers, skills, rule files with drift, hooks,
-permissions, and findings across Claude Code, Codex, Cursor, and Gemini CLI). This
+permissions, and findings across Claude Code, Codex, Cursor, and Gemini CLI), phase 6a
+Hygiene done (read-only: credentials found in transcripts, tool output, edit
+snapshots, and config files; per-session action audit with risk flags). This
 document grows as modules land.
 
 ## Principles
@@ -125,7 +127,9 @@ no other dependencies beyond serde, serde_json (`raw_value` feature), thiserror,
 chrono (`clock` only; MIT/Apache-2.0, already in the tree through rmcp) for RFC 3339
 timestamps and local calendar days in `usage`, and toml (`parse` only; MIT/Apache-2.0,
 already in the tree through Tauri) for Codex's `config.toml` in `config`.
-No network, no credentials, no writes to vendor files. Two side effects, each behind one
+No network, no credentials, no writes to vendor files. `hygiene` reads the most
+sensitive data in the crate (credentials in transcripts) and copies none of it out: a
+hit is a fingerprint, a key name, and a masked preview. Two side effects, each behind one
 module: `stop` (ending sessions, sweeping leftovers) only calls
 `yardmaster_core::stop_process_safely`; `prune` (moving session data, leftover caches,
 and agent worktrees into the app's archive, restoring them, deleting them for good) is
@@ -150,6 +154,7 @@ candidates and answer shape and safety questions for `prune`; they never move an
 | `export` | `session_markdown(&Session, ExportOptions { redact })`: a header (agent and version, folder, branch, started, last activity, models, id, resume command, subagent count) and then `## You · time` / `## <Agent>` sections, consecutive agent output under one heading, tool calls as `- Bash: \`cmd\``. With `redact` (the default everywhere) every string goes through `yardmaster_core::redact::redact_text` and the header says so. `resume_command`: `cd <folder> && claude --resume <id>` / `codex resume <id>` (Claude Code looks sessions up by folder; the path is single-quoted only when needed). |
 | `usage` | `usage(&[Session], &UsageOptions { days, agent, project }) -> UsageReport` (pure `usage_in` takes the time zone and now, for tests): sums the slots that fall on the last `days` local calendar days (today included; 0 = all), zero-filled per day (`DayUsage { date, weekday, tokens, sessions }`), per agent / working folder / model (`GroupUsage`, largest first; empty key = not recorded), per session (`SessionUsage` with its index into the input), and the newest Codex `RateLimits` of the selected sessions whatever its age. Helpers for clients: `rfc3339_ms`, `ms_rfc3339`, `local_format` (strftime in the local zone), `window_label` (`5-hour`, `weekly`, `30-day`). Tokens only; no prices, no network. |
 | `config` | Config: `inventory(&ConfigRoots, project_hints) -> Inventory` (and `inventory_for(&[Session])` with the sessions' folders as hints) reads what every agent loads, read-only, into one structure: `McpServer` (agent, name, `Scope` user / project / local, source file, `Transport` stdio / http / sse / unknown, enabled, env *names*, `has_secrets`, and an `identity` (normalised command line or URL) so `mcp_groups()` shows the same server across tools), `Skill` (name, description from the `SKILL.md` front matter, canonical copy in `~/.agents/skills`, `SkillInstall`s per tool folder: `Link` into the canonical folder, `Copy` with `in_sync` by `SKILL.md` bytes, or `Native`; `skill_hosts` are the agents with a user-level `skills/` folder), `RuleFile` (`RuleKind` CLAUDE.md / CLAUDE.local.md / `.claude/rules` / AGENTS.md / GEMINI.md / `.cursor/rules` / `.cursorrules`, readers, lines, bytes, `@` imports, link target) with `Drift` between CLAUDE.md or GEMINI.md and AGENTS.md of the same folder (`Same`, `Linked`, `Imported` (one is just an `@` import of the other), `Different`), `Hook` (event, matcher, kind, redacted command, timeout), `Permission` (one row per setting present: Claude `permissions.*`, MCP switches, `allowedTools`, `hasTrustDialogAccepted`; Codex `approval_policy`, `sandbox_mode`, `sandbox_workspace_write.network_access`, `trust_level` per project; Gemini `tools.sandbox`, `autoAccept`, `mcp.allowed` / `excluded`, `mcpServers.<name>.trust`), `Source` (every file read, with a problem when it could not be parsed), and `Finding`s derived last from the inventory alone (`Severity::Warn`: bypass permissions, blanket `Bash` allow, Codex full access or never ask, Gemini trusted server, a destructive hook, a credential in plain text, rules drift, a stale skill copy, an unreadable file; `Info`: a hook that talks to the network, `enableAllProjectMcpServers`, a user-level server some tools lack, a tool that sees fewer skills than the canonical folder). Files per agent: Claude Code `~/.claude.json` (`mcpServers`, `projects.*` entries), `settings.json` / `settings.local.json` at user and project level, project `.mcp.json` (honouring `disabledMcpjsonServers`); Codex `config.toml` (user and project `.codex/`) and `hooks.json`; Cursor `mcp.json` and `hooks.json` (user `~/.cursor` and project `.cursor/`); Gemini `settings.json` (user `~/.gemini` and project `.gemini/`). Projects come from the hints, Claude's `projects` keys, and Codex's `[projects]` table, existing folders only, never `~`, `/`, or an agent's own folder. Credential values are never copied out: only key names and `has_secrets`; hook commands go through `redact_text`. |
+| `hygiene` | Hygiene, read-only. `secrets::scan_secrets(&[Session], &SecretOptions { files }) -> SecretReport`: every regular file of every session (transcript, `subagents/*.jsonl`, `tool-results/`, `file-history/` snapshots; links and binaries skipped, files above 512 MB noted) plus the caller's config files, read line by line in parallel (8 threads, ~1.5 s for 786 MB on the maintainer's Mac). Each line is cut into words on ASCII separators (JSON escapes `\n`, `\t`, `\"` and runs of backslashes count as separators) and each word is checked for: a known provider prefix (`redact::credential_prefixes` plus Stripe and SendGrid; `sk_test_` is medium), a `-----BEGIN … PRIVATE KEY-----` block, a JWT, `scheme://user:password@host` (placeholder passwords and `example.` hosts excluded), `Bearer <token>`, and a sensitive key with a value (`KEY=value`, `"key": "value"`, `key: value`, `--key value`). A key is sensitive when one of its parts (split on `_`, `-`, `.`, camelCase) is the whole word `token` / `secret` / `password` / `passwd` / `pwd` / `credential(s)` / `authorization` / `apikey`, or `key` next to `api` / `access` / `private` / `secret` / `client` / `consumer` / `signing` / `encryption` / `auth`; parts such as `expires`, `count`, `get`, `use`, a `/`, or a file extension make it not a key (so `accessTokenExpiresAt`, `getAccessToken`, `total_token_usage`, and `change-password.tsx` are not). A value counts when it has letters and digits, is not a date, a placeholder (`<your-key>`, `${VAR}`, `xxx`, `example`, `changeme`…), a reference (`$X`, `process.env.X`), a path, a URL, optional chaining, or followed by `(`. A keyed value that has a known shape is reported by the shape (`GITHUB_TOKEN: ghp_…` is a GitHub token with key `GITHUB_TOKEN`). `SecretHit { Location { file, line, session index, Where prompt / reply / tool output / file / config / other }, preview }`: the preview is the line around the hit with every credential span on that line masked `***`, the rest through `redact_text`, control characters stripped, whitespace collapsed, cut to 48 + 32 characters. Hits are grouped by (kind, FNV-1a fingerprint of the value; 12 hex characters, for grouping only) into `SecretGroup { kind, confidence high / medium, label (`GitHub token`, `AWS access key`, the key name), key, hits, sessions, files }`, high confidence first, then the most places. Caps: 8 hits per line, 2 000 per file (noted). `audit::audit(&Session) -> Audit`: the session's tool calls from `transcript::read` classified as `ActionKind` command / write / edit / read / search / fetch / subagent / other (Claude `Bash`, `Write`, `Edit` / `MultiEdit` / `NotebookEdit`, `Read`, `Glob` / `Grep` / `LS`, `WebFetch` / `WebSearch`, `Agent` / `Task`; Codex `shell` / `exec_command` / `local_shell_call` / `exec`, `apply_patch` (each file written), `read_file`, `grep_files` / `list_dir`, `web_search`, `spawn_agent`), with `Risk` flags per action: destructive (`rm -rf`, `git reset --hard`, `git clean -f`, `git checkout -- .`, `DROP TABLE`, `mkfs`), privileged (`sudo` / `doas`, `chmod 777`, `chown -R`), pipe to shell (`curl … \| sh`, `bash <(curl …)`), network (`curl`, `wget`, `ssh`, `nc`, `scp host:`, a URL in a non-git command), install (global `npm` / `pnpm` / `yarn`, `pip`, `brew`, `cargo`, `apt`, `gem`, `go install`), git rewrite (`push --force`, `rebase`, `commit --amend`, `filter-branch`), secrets file (`.env*` except templates, `id_rsa`, `.pem`, `.aws/`, `.ssh/`, `.netrc`, `credentials`…), outside project (an absolute path, or `cd`, outside the session's `cwd` and not under a temp dir). Leading `sudo`, `env`, `nohup`, `time`, and `VAR=x` wrappers are skipped before the command is read. Aggregates: distinct commands with counts, files written / read, URLs fetched, risky action indices, `Counts`, user turns. Nothing here writes, purges, or redacts a file on disk. |
 | `jsonl` / `fsutil` | Byte-oriented line reader (invalid UTF-8 or a half-written last line is a skipped line, never an error); bounded, symlink-free tree sizes; mtimes, newest mtime in a tree. |
 
 Invariants:
@@ -188,8 +193,18 @@ yardmaster [--json] search <text>… [--agent claude|codex] [--limit N]
 yardmaster [--json] export <session-id prefix> [-o FILE] [--no-redact]
 yardmaster [--json] usage [--days N] [--by day|agent|project|model|session] [--agent claude|codex] [--project DIR] [--limit N]
 yardmaster [--json] config [--what mcp,skills,rules,hooks,permissions,findings,files] [--project DIR] [--agent claude|codex] [--limit N]
+yardmaster [--json] hygiene [--agent claude|codex] [--sessions-only | --config-only] [--limit N] [--all]
+yardmaster [--json] audit <session-id prefix> [--risky]
 yardmaster [--json] settings
 ```
+
+`hygiene` scans the sessions' files and the config files `config` knows and prints a
+summary (credentials, places, bytes, files, time), a table per credential (kind, label
+and key, confidence, places, sessions, files, first seen) and, for the first `--limit`
+of them, up to five hits each as `where  ~/file:line  preview`; previews are masked by
+the library. Exits 2 when a high-confidence credential was found. `audit` prints one
+session's header, counts, the risky actions with their flags, distinct commands with
+counts, files written and read, URLs, and (without `--risky`) every action in order.
 
 `config` prints one summary line (MCP servers, skills, rule files, hooks, warnings,
 projects), then the selected sections: findings (warnings first, with the file), MCP
@@ -361,6 +376,18 @@ hooks, permissions, and the files read. `agent` keeps that agent's servers, hook
 permissions, files, and findings (plus findings without an agent) and the rules it
 reads. The view (⌘5) shows one section at a time: Overview, MCP, Skills, Rules,
 Hooks, Permissions. Read-only: the app never writes an agent's files.
+
+Hygiene (`hygiene_view` module): `scan_secrets {request: {agent?}}` runs
+`hygiene::scan_secrets` over the cached sessions (filtered by agent) plus the config
+files from `inventory_for`, in `spawn_blocking`, on demand only (the view shows a
+"Scan now" button, never scans by itself), and answers with a `SecretsPayload`
+(summary, detail with bytes / files / time, high-confidence count, groups with up to
+50 hits each as `where`, `~/file:line`, the session's `agent:id` key and label, the
+masked preview). `audit_session {key}` finds the session by key in `SessionCache`
+and answers with an `AuditPayload` (header, counts, risky actions with risk labels,
+every action with an `HH:MM` as written by the vendor, distinct commands, files
+written / read, URLs). The view (⌘6) has Secrets and Audit sections; "Open in
+History" switches tabs only. Read-only: nothing on disk is changed.
 
 History (`history` module): `list_sessions` stores its scan in the managed
 `SessionCache`, so `search_sessions {query}` and `export_session {key, redact}` work on

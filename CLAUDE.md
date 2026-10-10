@@ -41,7 +41,10 @@ crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Code
                               transcripts, full-text search, Markdown export (History);
                               tokens per day, project, model, Codex limits (Usage);
                               `config`: what each agent loads (MCP servers, skills,
-                              rules + drift, hooks, permissions, findings), read-only.
+                              rules + drift, hooks, permissions, findings), read-only;
+                              `hygiene`: credentials left in transcripts and configs
+                              (fingerprint + masked preview, never the value), and a
+                              per-session action audit with risk flags, read-only.
 crates/cli    yardmaster-cli   — `yardmaster` binary (clap). Thin wrapper over core.
 crates/mcp    yardmaster-mcp   — `yardmaster-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          yardmaster-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
@@ -64,6 +67,7 @@ cargo fmt --all
 cargo run -p yardmaster-cli -- list        # try the CLI
 cargo run -p yardmaster-cli -- list --json
 cargo run -p yardmaster-cli -- config       # what the agents on this machine load
+cargo run -p yardmaster-cli -- hygiene      # credentials agents left on disk (masked)
 
 cd app && pnpm install                  # once
 pnpm build                              # required before cargo builds the workspace:
@@ -110,6 +114,11 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   writes to app-owned files (`~/.claude.json`, …) go through the vendor's own CLI. Never
   call vendor usage/OAuth endpoints. Transcripts contain secrets: test fixtures are
   hand-written (`crates/agents/tests/fixtures/`), never copied from a real machine.
+- **Secret values never leave the scanner.** `yardmaster-agents::hygiene` reports a
+  credential as a kind, a key name, a fingerprint, and a preview with the value masked;
+  no client, log, test, or report may carry the value itself. Purging or redacting a
+  transcript on disk is not implemented and needs its own policy first (transcripts
+  are vendor files).
 - **No telemetry, no network calls** except features the user explicitly triggers
   (update check, tunnels) and those must be opt-in and documented.
 - Keep the core crate free of Tauri, tokio-heavy, or UI dependencies.

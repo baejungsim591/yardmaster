@@ -20,7 +20,9 @@ pub const WINDOW_LABEL: &str = "dashboard";
 pub const EVENT_TAB: &str = "dashboard://tab";
 
 /// Tabs the frontend knows. Anything else is ignored rather than forwarded.
-const TABS: [&str; 6] = ["now", "reclaim", "history", "usage", "config", "settings"];
+const TABS: [&str; 7] = [
+    "now", "reclaim", "history", "usage", "config", "hygiene", "settings",
+];
 
 const DEFAULT_SIZE: (f64, f64) = (1040.0, 700.0);
 const MIN_SIZE: (f64, f64) = (760.0, 480.0);
@@ -124,7 +126,8 @@ mod tests {
         assert_eq!(known_tab(Some("history")), Some("history"));
         assert_eq!(known_tab(Some("usage")), Some("usage"));
         assert_eq!(known_tab(Some("config")), Some("config"));
-        assert_eq!(known_tab(Some("hygiene")), None);
+        assert_eq!(known_tab(Some("hygiene")), Some("hygiene"));
+        assert_eq!(known_tab(Some("bogus")), None);
         assert_eq!(known_tab(None), None);
     }
 }

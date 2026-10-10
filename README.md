@@ -50,6 +50,8 @@ yardmaster clean                # dry-run list of orphaned dev servers; --yes st
 yardmaster free-port            # first free port in 3000-3999
 yardmaster --json list          # machine-readable, secrets redacted
 yardmaster config               # MCP servers, skills, rules, hooks, permissions agents load; --what, --project
+yardmaster hygiene              # credentials agents left in transcripts and config files; exits 2 on a high-confidence one
+yardmaster audit <session-id>   # what one session did: commands, files, URLs, risky actions; --risky
 yardmaster settings             # where labels, pins, and extra protected names live
 ```
 

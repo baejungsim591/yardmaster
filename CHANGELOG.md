@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Hygiene (CLI).** `yardmaster hygiene` (`--agent`, `--sessions-only`, `--config-only`,
+  `--limit`, `--all`, `--json`) finds credentials agents left in transcripts, tool output,
+  edit snapshots, and config files. Previews are masked; it exits 2 when a
+  high-confidence credential is found.
+- **Audit (CLI).** `yardmaster audit <session-id>` (`--risky`, `--json`) shows what one
+  session did: commands run, files written and read, URLs fetched, and risky actions.
 - **Config (CLI).** `yardmaster config` (`--what mcp,skills,rules,hooks,permissions,findings,files`,
   `--project`, `--agent`, `--limit`, `--json`) lists what Claude Code, Codex, Cursor,
   and Gemini CLI load from disk and what deserves a look.

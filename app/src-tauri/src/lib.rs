@@ -19,6 +19,7 @@ pub mod dashboard;
 pub mod explain;
 pub mod glyph;
 pub mod history;
+pub mod hygiene_view;
 pub mod openers;
 pub mod poller;
 pub mod reclaim;
@@ -72,6 +73,8 @@ pub fn run() {
             commands::search_sessions,
             commands::get_usage,
             commands::get_agent_config,
+            commands::scan_secrets,
+            commands::audit_session,
             commands::export_session,
             commands::get_agents,
             commands::end_agent_session,
