@@ -160,6 +160,25 @@ TypeScript / React (app)
 Commits (for the maintainer): Conventional Commits, e.g. `feat(core): detect git
 branch for cwd`, `fix(cli): handle empty cwd on Windows`.
 
+## Working with subagents
+
+The top-level Claude session is the decision maker: it scopes the task, designs the
+data model and invariants, writes the security-sensitive parts itself (anything that
+touches secrets, `kill`, `prune`, vendor files), reviews what comes back, and runs the
+final build / clippy / test pass. Mechanical, well-specified work goes to subagents on
+a cheaper model (Sonnet) by default; the maintainer does not need to ask for this each
+time. Rules:
+
+- Split by file ownership: no two agents edit the same file at the same time. Tell
+  each agent exactly which files are theirs and which are off limits.
+- Give each agent the exact types and signatures to use, the verification commands
+  (`cargo clippy … -D warnings`, `cargo test`, `cargo fmt`, `pnpm typecheck && pnpm
+  build` for the app), the "never commit" rule, and ask for real output in the report.
+- Scaffold compiling placeholders only to unblock parallel agents, and replace them
+  within the same task; nothing placeholder-shaped is ever left in the tree.
+- Verify the agents' claims before reporting done: run the workspace checks yourself,
+  try the result on real data once, and read the sensitive parts.
+
 ## Workflow expectations
 
 - Before implementing, read `docs/architecture.md` and the relevant module.
