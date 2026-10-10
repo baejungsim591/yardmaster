@@ -2225,6 +2225,8 @@ mod tests {
             transcript: None,
             process: yardmaster_core::ProcessTarget::default(),
             detached: Vec::new(),
+            terminal: None,
+            worktree: None,
             footprint: crate::Footprint::default(),
         };
         let live = LiveScan {

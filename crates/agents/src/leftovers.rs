@@ -276,6 +276,8 @@ mod tests {
             transcript: None,
             process: ProcessTarget::default(),
             detached: Vec::new(),
+            terminal: None,
+            worktree: None,
             footprint: Footprint {
                 pids,
                 ..Footprint::default()

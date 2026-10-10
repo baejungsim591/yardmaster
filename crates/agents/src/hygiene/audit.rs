@@ -670,6 +670,18 @@ fn is_temp(normalized: &str) -> bool {
 /// paths are inside the project by definition; with no `cwd` nothing can be said.
 #[must_use]
 pub fn outside_project(path: &str, cwd: Option<&str>) -> bool {
+    // The agent's own folders (memory, session files, skills) are where it is meant
+    // to write; they are not a surprise.
+    if let Some(home) = crate::paths::home() {
+        let own = [".claude", ".codex", ".gemini", ".cursor", ".agents"];
+        let normalised = path.replace('\\', "/");
+        if own.iter().any(|d| {
+            let dir = home.join(d).to_string_lossy().replace('\\', "/");
+            normalised == dir || normalised.starts_with(&format!("{dir}/"))
+        }) {
+            return false;
+        }
+    }
     let Some(cwd) = cwd else {
         return false;
     };

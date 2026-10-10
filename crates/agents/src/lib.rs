@@ -22,11 +22,13 @@
 //! ```
 
 pub mod caches;
+pub mod checkout;
 pub mod claude;
 pub mod codex;
 pub mod config;
 pub mod error;
 pub mod export;
+pub mod focus;
 mod fsutil;
 pub mod hygiene;
 mod jsonl;
@@ -37,15 +39,18 @@ pub mod paths;
 pub mod prune;
 pub mod search;
 pub mod stop;
+pub mod terminal;
 pub mod transcript;
 pub mod usage;
 pub mod worktrees;
 
+pub use checkout::Worktree;
 pub use claude::ClaudeCode;
 pub use codex::Codex;
 pub use config::{inventory, inventory_for, ConfigRoots, Inventory};
 pub use error::{Error, Result};
 pub use export::{resume_command, session_markdown, ExportOptions};
+pub use focus::{focus_session, FocusError, Focused};
 pub use leftovers::{Leftover, LeftoverReason};
 pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
 pub use model::{RateLimits, RateWindow, Scan, Session, TokenTotals, UsageSlot};
@@ -55,6 +60,7 @@ pub use prune::{
 };
 pub use search::{search, SearchHit, SearchOptions, SearchResult, Snippet};
 pub use stop::{end_session, stop_leftover, sweep, EndRefused};
+pub use terminal::{Terminal, TerminalKind};
 pub use transcript::{Entry, Speaker};
 pub use usage::{usage, DayUsage, GroupUsage, SessionUsage, UsageOptions, UsageReport};
 

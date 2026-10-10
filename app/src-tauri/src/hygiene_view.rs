@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::hygiene::{Action, Audit, Confidence, SecretGroup, SecretHit, SecretReport};
+use yardmaster_agents::usage::{local_format, rfc3339_ms};
 use yardmaster_agents::Session;
 use yardmaster_core::Agent;
 
@@ -359,10 +360,14 @@ fn action_row(a: &Action) -> ActionRow {
     }
 }
 
-/// `HH:MM` from an RFC 3339 timestamp as the vendor wrote it (`2026-10-09T14:32:11Z`);
-/// empty when it does not look like one.
+/// `HH:MM` in the local time zone from an RFC 3339 timestamp (`2026-10-09T14:32:11Z`).
+/// When the timestamp does not parse, the `HH:MM` as the vendor wrote it; empty when it
+/// does not look like a timestamp at all.
 fn time_label(at: Option<&str>) -> String {
     at.and_then(|t| {
+        if let Some(ms) = rfc3339_ms(t) {
+            return Some(local_format(ms, "%H:%M"));
+        }
         let (date, time) = t.split_once('T')?;
         let hm = time.get(..5)?;
         (date.len() == 10 && hm.as_bytes().get(2) == Some(&b':')).then(|| hm.to_owned())
@@ -390,8 +395,12 @@ mod tests {
     }
 
     #[test]
-    fn times_are_sliced_or_empty() {
-        assert_eq!(time_label(Some("2026-10-09T14:32:11.120Z")), "14:32");
+    fn times_are_local_or_sliced_or_empty() {
+        let at = "2026-10-09T14:32:11.120Z";
+        let local = rfc3339_ms(at).map(|ms| local_format(ms, "%H:%M"));
+        assert_eq!(Some(time_label(Some(at))), local);
+        // Unparseable but shaped like a timestamp: the written HH:MM.
+        assert_eq!(time_label(Some("2026-10-09T14:32:11")), "14:32");
         assert_eq!(time_label(Some("yesterday")), "");
         assert_eq!(time_label(None), "");
     }

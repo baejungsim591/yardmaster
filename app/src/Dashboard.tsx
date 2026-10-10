@@ -28,6 +28,8 @@ export function Dashboard() {
   const sessions = useSessions();
   const [tab, setTab] = useState<DashboardTab>("now");
   /** Warnings among the agents' config findings, for the nav badge. */
+  /** Session key (`agent:id`) History should select when it opens; cleared once done. */
+  const [historyFocus, setHistoryFocus] = useState<string | null>(null);
   const [configWarnings, setConfigWarnings] = useState(0);
 
   useEffect(() => {
@@ -145,10 +147,13 @@ export function Dashboard() {
       <section className="flex min-w-0 flex-1 flex-col">
         {tab === "now" && <PortsView ports={ports} config={config} mode="window" onOpenSettings={openSettings} />}
         {tab === "reclaim" && <ReclaimView sessions={sessions} />}
-        {tab === "history" && <HistoryView sessions={sessions} />}
+        {tab === "history" && <HistoryView sessions={sessions} focusKey={historyFocus} onFocused={() => setHistoryFocus(null)} />}
         {tab === "usage" && <UsageView sessions={sessions} />}
         {tab === "config" && <ConfigView sessions={sessions} />}
-        {tab === "hygiene" && <HygieneView sessions={sessions} onOpenHistory={() => setTab("history")} />}
+        {tab === "hygiene" && <HygieneView sessions={sessions} onOpenHistory={(key) => {
+              setHistoryFocus(key);
+              setTab("history");
+            }} />}
         {tab === "settings" && (
           <div className="mx-auto flex h-full w-full max-w-[560px] flex-col pt-3">
             <Settings payload={config} onClose={() => setTab("now")} />

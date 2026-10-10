@@ -47,6 +47,7 @@ yardmaster list --all           # include system daemons and editors
 yardmaster whois 3000           # everything known about one port (or why it is bound)
 yardmaster kill 3000            # SIGTERM, wait, verify; --force to escalate
 yardmaster clean                # dry-run list of orphaned dev servers; --yes stops them
+yardmaster focus <pid>          # bring a running agent session's terminal to the front (exact tab where possible)
 yardmaster free-port            # first free port in 3000-3999
 yardmaster --json list          # machine-readable, secrets redacted
 yardmaster config               # MCP servers, skills, rules, hooks, permissions agents load; --what, --project

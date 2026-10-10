@@ -27,7 +27,7 @@ const PICKER_ROWS = 50;
  * What agents leaked and what they did. Read-only: nothing is changed or deleted.
  * Every label is made in Rust (`hygiene_view.rs`).
  */
-export function HygieneView({ sessions, onOpenHistory }: { sessions: SessionsState; onOpenHistory: () => void }) {
+export function HygieneView({ sessions, onOpenHistory }: { sessions: SessionsState; onOpenHistory: (key: string) => void }) {
   const [section, setSection] = useState<Section>("secrets");
   const [agent, setAgent] = useState<AgentChoice>("all");
 
@@ -57,7 +57,7 @@ type ScanState =
   | { status: "done"; agent: AgentChoice; payload: SecretsPayload }
   | { status: "error"; message: string };
 
-function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: () => void }) {
+function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: (key: string) => void }) {
   const [state, setState] = useState<ScanState>({ status: "idle" });
 
   const scan = () => {
@@ -131,7 +131,7 @@ function count(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
-function GroupRow({ group, onOpenHistory }: { group: SecretGroupRow; onOpenHistory: () => void }) {
+function GroupRow({ group, onOpenHistory }: { group: SecretGroupRow; onOpenHistory: (key: string) => void }) {
   const [open, setOpen] = useState(false);
   return (
     <li className="rounded-row hover:bg-wash">
@@ -168,7 +168,7 @@ function GroupRow({ group, onOpenHistory }: { group: SecretGroupRow; onOpenHisto
                 </span>
                 {h.session_key && (
                   <span className="ml-auto shrink-0">
-                    <Button size="sm" onClick={onOpenHistory} title={h.session_label ?? "Open the session list"}>
+                    <Button size="sm" onClick={() => onOpenHistory(h.session_key ?? "")} title={h.session_label ?? "Open the session list"}>
                       Open in History
                     </Button>
                   </span>

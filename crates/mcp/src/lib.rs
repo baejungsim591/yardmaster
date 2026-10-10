@@ -886,6 +886,8 @@ mod tests {
                     name: "vite".into(),
                     ..ProcessTarget::default()
                 }],
+                terminal: None,
+                worktree: None,
                 footprint: fp(vec![100, 101, 300], vec![5173]),
             }],
             leftovers: vec![leftover(400, "/work/web/admin"), leftover(500, "/work/api")],

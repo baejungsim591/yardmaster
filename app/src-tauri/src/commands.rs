@@ -568,6 +568,40 @@ pub async fn end_agent_session(
     Ok(agents_view::stop_summary(&reports))
 }
 
+/// What `focus_agent_session` brought to the front.
+#[derive(serde::Serialize)]
+pub struct FocusedPayload {
+    /// `the iTerm2 tab`, `VS Code`, …
+    pub what: String,
+    /// The exact tab or pane, not just the application.
+    pub exact: bool,
+}
+
+/// Bring the terminal hosting a live agent session to the front.
+///
+/// # Errors
+///
+/// Returns a message when the session is gone or its terminal cannot be focused.
+#[tauri::command]
+pub async fn focus_session(shared: SharedState<'_>, key: String) -> Result<FocusedPayload, String> {
+    let session = shared
+        .agents()
+        .rows
+        .into_iter()
+        .find(|r| r.key == key)
+        .map(|r| r.live)
+        .ok_or("that session is no longer running")?;
+    let focused =
+        tauri::async_runtime::spawn_blocking(move || yardmaster_agents::focus_session(&session))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+    Ok(FocusedPayload {
+        what: focused.what,
+        exact: focused.exact,
+    })
+}
+
 /// Stop leftovers of ended sessions: the ones in `keys`, or every sweepable one when
 /// `keys` is null ("Stop all"). Graceful unless `force`; the UI confirms first.
 ///

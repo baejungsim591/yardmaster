@@ -28,6 +28,7 @@ import type {
   SessionRow,
   SessionsPayload,
   SnapshotPayload,
+  Focused,
   StopSummary,
   Storage,
   StorageGroup,
@@ -395,6 +396,8 @@ function agent(p: {
   mb: number;
   cpu: number;
   ports: number[];
+  terminal?: string;
+  branch?: string;
 }): AgentRow {
   const label = p.agent === "codex" ? "Codex" : "Claude Code";
   const statusLabel = { working: "Working", waiting: "Waiting for you", idle: "Idle", unknown: "Running" }[p.status];
@@ -409,7 +412,11 @@ function agent(p: {
       status: p.status,
       status_label: statusLabel,
       since: p.since,
-      host: p.host,
+      host: p.terminal ? `in ${p.terminal}` : p.host,
+      terminal: p.terminal ?? null,
+      can_focus: p.terminal !== undefined,
+      worktree: p.branch ? `worktree ${p.branch}` : null,
+      worktree_detail: p.branch ? `of ${p.project}` : null,
       meta: `${p.procs} process${p.procs === 1 ? "" : "es"} · ${p.mb} MB${p.cpu >= 1 ? ` · ${p.cpu}% CPU` : ""}`,
       ports: p.ports,
     },
@@ -426,13 +433,15 @@ function agent(p: {
       transcript: null,
       process: { pid: p.pid, name: p.agent === "codex" ? "codex" : "claude", exe: null, started_at: 1_700_000_000, same_user: true },
       detached: [],
+      terminal: p.terminal ? { kind: "i_term", label: p.terminal, pid: 700, session: "w0t0p0:MOCK", tmux_pane: null } : null,
+      worktree: p.branch ? { path: `/Users/me/code/${p.project}`, repo: `/Users/me/code/${p.project}-main`, branch: p.branch } : null,
       footprint: { pids: Array.from({ length: p.procs }, (_, i) => p.pid + i), memory_bytes: p.mb * MB, cpu_percent: p.cpu, ports: p.ports, children: ["node", "zsh"] },
     },
   };
 }
 
 let agentRows: AgentRow[] = [
-  agent({ pid: 4101, agent: "claude-code", title: "Add a health check endpoint", project: "storefront", status: "waiting", since: "for 2 minutes", host: "in a terminal", procs: 6, mb: 612, cpu: 3, ports: [5173] }),
+  agent({ pid: 4101, agent: "claude-code", title: "Add a health check endpoint", project: "storefront", status: "waiting", since: "for 2 minutes", host: "in a terminal", procs: 6, mb: 612, cpu: 3, ports: [5173], terminal: "iTerm2", branch: "feature/health-check" }),
   agent({ pid: 4220, agent: "codex", title: "Fix flaky checkout test", project: "storefront", status: "working", since: null, host: "in a terminal", procs: 4, mb: 380, cpu: 41, ports: [] }),
   agent({ pid: 3990, agent: "claude-code", title: "Research comparable tools", project: "yardmaster", status: "idle", since: "for 18 minutes", host: "in Claude Desktop", procs: 1, mb: 270, cpu: 0, ports: [] }),
 ];
@@ -1014,6 +1023,12 @@ export const mockBackend = {
     }
     agentRows = agentRows.filter((r) => r.key !== key);
     return stopped(target.live.footprint.pids.length);
+  },
+  focusSession(key: string): Promise<Focused> {
+    const target = agentRows.find((r) => r.key === key);
+    if (!target) return Promise.reject(new Error("that session is no longer running"));
+    if (!target.display.terminal) return Promise.reject(new Error("no terminal found for this session"));
+    return Promise.resolve({ what: `the ${target.display.terminal} tab`, exact: true });
   },
   stopLeftovers(keys: string[] | null): Promise<StopSummary> {
     const hit = leftoverRows.filter((l) => (keys ? keys.includes(l.key) : l.display.sweepable));

@@ -12,7 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use serde::Serialize;
-use yardmaster_agents::{Leftover, LeftoverReason, LiveScan, LiveSession, LiveStatus};
+use yardmaster_agents::{Leftover, LeftoverReason, LiveScan, LiveSession, LiveStatus, Worktree};
 use yardmaster_core::{AppSettings, KillOutcome, StopReport};
 
 use crate::poller::Notice;
@@ -121,6 +121,14 @@ pub struct AgentDisplay {
     pub since: Option<String>,
     /// `in Claude Desktop`, `in a terminal`, `in VS Code`.
     pub host: Option<String>,
+    /// The terminal or editor hosting the session: `iTerm2`, `VS Code`.
+    pub terminal: Option<String>,
+    /// The session's terminal is known, so it can be brought to the front.
+    pub can_focus: bool,
+    /// `worktree feature/x`, `worktree (detached HEAD)`; set for linked git worktrees.
+    pub worktree: Option<String>,
+    /// `of web-app`: the repository folder a worktree belongs to.
+    pub worktree_detail: Option<String>,
     /// `5 processes · 520 MB · 7% CPU`; CPU only from 1 %.
     pub meta: String,
     /// Ports held by the session's process tree.
@@ -326,15 +334,37 @@ fn row(s: &LiveSession, now_ms: u64, home: Option<&Path>) -> AgentRow {
                 .filter(|since| *since <= now_ms)
                 .map(|since| duration_label(now_ms - since)),
             host: s
-                .entrypoint
-                .as_deref()
-                .and_then(host_label)
-                .map(str::to_owned),
+                .terminal
+                .as_ref()
+                .map(|t| format!("in {}", t.label))
+                .or_else(|| {
+                    s.entrypoint
+                        .as_deref()
+                        .and_then(host_label)
+                        .map(str::to_owned)
+                }),
+            terminal: s.terminal.as_ref().map(|t| t.label.clone()),
+            can_focus: s.terminal.is_some(),
+            worktree: s.worktree.as_ref().map(worktree_label),
+            worktree_detail: s.worktree.as_ref().and_then(worktree_detail),
             meta,
             ports: s.footprint.ports.clone(),
         },
         live: s.clone(),
     }
+}
+
+fn worktree_label(w: &Worktree) -> String {
+    match w.branch.as_deref() {
+        Some(branch) => format!("worktree {branch}"),
+        None => "worktree (detached HEAD)".into(),
+    }
+}
+
+fn worktree_detail(w: &Worktree) -> Option<String> {
+    w.repo
+        .file_name()
+        .map(|n| format!("of {}", n.to_string_lossy()))
 }
 
 fn status_label(status: LiveStatus) -> &'static str {
@@ -528,6 +558,8 @@ mod tests {
             transcript: None,
             process: ProcessTarget::default(),
             detached: Vec::new(),
+            terminal: None,
+            worktree: None,
             footprint: Footprint {
                 pids: vec![pid, pid + 1],
                 memory_bytes: 600 * 1024 * 1024,
@@ -536,6 +568,33 @@ mod tests {
                 children: vec!["node".into()],
             },
         }
+    }
+
+    #[test]
+    fn worktree_and_terminal_are_labelled() {
+        let mut s = live(1, LiveStatus::Waiting, "cli");
+        s.terminal = Some(yardmaster_agents::Terminal {
+            kind: yardmaster_agents::TerminalKind::ITerm,
+            label: "iTerm2".into(),
+            pid: None,
+            session: None,
+            tmux_pane: None,
+        });
+        s.worktree = Some(Worktree {
+            path: PathBuf::from("/home/u/web-x"),
+            repo: PathBuf::from("/home/u/web"),
+            branch: Some("feature/x".into()),
+        });
+        let d = row(&s, 2_000, None).display;
+        assert_eq!(d.host.as_deref(), Some("in iTerm2"));
+        assert!(d.can_focus);
+        assert_eq!(d.worktree.as_deref(), Some("worktree feature/x"));
+        assert_eq!(d.worktree_detail.as_deref(), Some("of web"));
+        if let Some(w) = s.worktree.as_mut() {
+            w.branch = None;
+        }
+        let d = row(&s, 2_000, None).display;
+        assert_eq!(d.worktree.as_deref(), Some("worktree (detached HEAD)"));
     }
 
     fn scan_payload(sessions: Vec<LiveSession>, leftovers: Vec<Leftover>) -> AgentsPayload {

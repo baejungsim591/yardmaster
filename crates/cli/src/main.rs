@@ -161,6 +161,12 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         grace: u64,
     },
+    /// Bring the terminal of a running agent session to the front (the exact tab when
+    /// the terminal can be asked, else its window)
+    Focus {
+        /// The agent's PID or the start of its session id (as shown by `yardmaster now`)
+        target: String,
+    },
     /// List AI agent sessions stored on this machine, newest first
     Sessions {
         /// Only sessions of this agent
@@ -314,6 +320,7 @@ fn main() -> anyhow::Result<()> {
             force,
             grace,
         } => end(json, &session, force, grace),
+        Command::Focus { target } => focus(json, &target),
         Command::Sessions { agent, limit } => {
             sessions(json, agent, limit);
             Ok(())
@@ -429,7 +436,8 @@ fn print_sessions(live: &yardmaster_agents::LiveScan) {
         .load_preset(UTF8_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Dynamic)
         .set_header([
-            "AGENT", "PID", "PROJECT", "TITLE", "STATUS", "PROCS", "MEM", "CPU", "PORTS",
+            "AGENT", "PID", "PROJECT", "TERMINAL", "TITLE", "STATUS", "PROCS", "MEM", "CPU",
+            "PORTS",
         ]);
     for s in &live.sessions {
         let project = s
@@ -437,6 +445,20 @@ fn print_sessions(live: &yardmaster_agents::LiveScan) {
             .as_deref()
             .and_then(std::path::Path::file_name)
             .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let project = match &s.worktree {
+            Some(w) => format!(
+                "{project} · worktree {}",
+                w.branch
+                    .as_deref()
+                    .map_or_else(|| "(detached)".to_string(), |b| truncate(b, 28))
+            ),
+            None => project,
+        };
+        let terminal = s
+            .terminal
+            .as_ref()
+            .map(|t| t.label.clone())
             .unwrap_or_default();
         let ports = s
             .footprint
@@ -449,6 +471,7 @@ fn print_sessions(live: &yardmaster_agents::LiveScan) {
             Cell::new(s.agent.label()),
             Cell::new(s.pid),
             Cell::new(project),
+            Cell::new(terminal),
             Cell::new(truncate(s.title.as_deref().unwrap_or_default(), 40)),
             Cell::new(status_label(s.status)),
             Cell::new(s.footprint.pids.len()),
@@ -470,6 +493,9 @@ fn print_sessions(live: &yardmaster_agents::LiveScan) {
             String::new()
         }
     );
+    if live.sessions.iter().any(|s| s.terminal.is_some()) {
+        println!("`yardmaster focus <pid>` brings a session's terminal to the front.");
+    }
     if detached > 0 {
         println!(
             "{detached} background process tree{} outside the agents' own trees (counted above)",
@@ -565,8 +591,11 @@ fn sweep(json: bool, yes: bool, force: bool, grace: u64) -> anyhow::Result<()> {
     report_stops(json, &reports, "Nothing to sweep.")
 }
 
-fn end(json: bool, wanted: &str, force: bool, grace: u64) -> anyhow::Result<()> {
-    let live = live_scan(false)?;
+/// Find the one live session a PID or session-id prefix names.
+fn find_live_session<'a>(
+    live: &'a yardmaster_agents::LiveScan,
+    wanted: &str,
+) -> anyhow::Result<&'a yardmaster_agents::LiveSession> {
     let pid: Option<u32> = wanted.parse().ok();
     let matches: Vec<&yardmaster_agents::LiveSession> = live
         .sessions
@@ -579,11 +608,52 @@ fn end(json: bool, wanted: &str, force: bool, grace: u64) -> anyhow::Result<()> 
                         .is_some_and(|id| id.starts_with(wanted)))
         })
         .collect();
-    let session = match matches.as_slice() {
-        [one] => *one,
+    match matches.as_slice() {
+        [one] => Ok(*one),
         [] => bail!("no running agent session matches '{wanted}' (see `yardmaster now`)"),
         _ => bail!("'{wanted}' matches several sessions; use the PID"),
+    }
+}
+
+fn focus(json: bool, wanted: &str) -> anyhow::Result<()> {
+    let live = live_scan(false)?;
+    let session = match find_live_session(&live, wanted) {
+        Ok(s) => s,
+        Err(e) => {
+            if json {
+                println!("{}", serde_json::json!({ "error": e.to_string() }));
+            } else {
+                eprintln!("{e}");
+            }
+            std::process::exit(1);
+        }
     };
+    match yardmaster_agents::focus_session(session) {
+        Ok(f) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "focused": { "what": f.what, "exact": f.exact } })
+                );
+            } else {
+                println!("Brought {} to the front.", f.what);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if json {
+                println!("{}", serde_json::json!({ "error": e.to_string() }));
+            } else {
+                eprintln!("{e}");
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+fn end(json: bool, wanted: &str, force: bool, grace: u64) -> anyhow::Result<()> {
+    let live = live_scan(false)?;
+    let session = find_live_session(&live, wanted)?;
     let reports = yardmaster_agents::end_session(session, &stop_options(force, grace)?)?;
     report_stops(json, &reports, "Nothing to stop.")
 }

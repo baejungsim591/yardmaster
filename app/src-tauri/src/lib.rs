@@ -78,6 +78,7 @@ pub fn run() {
             commands::export_session,
             commands::get_agents,
             commands::end_agent_session,
+            commands::focus_session,
             commands::stop_leftovers,
             commands::preview_prune,
             commands::run_prune,

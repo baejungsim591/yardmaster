@@ -413,6 +413,47 @@ export interface ProcessTarget {
   same_user: boolean;
 }
 
+export type TerminalKind =
+  | "apple_terminal"
+  | "i_term"
+  | "kitty"
+  | "wez_term"
+  | "alacritty"
+  | "ghostty"
+  | "hyper"
+  | "warp"
+  | "windows_terminal"
+  | "con_host"
+  | "gnome_terminal"
+  | "konsole"
+  | "vs_code"
+  | "cursor"
+  | "windsurf"
+  | "zed"
+  | "other";
+
+/** The terminal or editor hosting a live session. */
+export interface Terminal {
+  kind: TerminalKind;
+  label: string;
+  pid: number | null;
+  session: string | null;
+  tmux_pane: string | null;
+}
+
+/** A linked git worktree a session works in. */
+export interface Worktree {
+  path: string;
+  repo: string;
+  branch: string | null;
+}
+
+/** What `focus_session` brought to the front. */
+export interface Focused {
+  what: string;
+  exact: boolean;
+}
+
 export interface LiveSession {
   agent: Agent;
   pid: number;
@@ -427,6 +468,8 @@ export interface LiveSession {
   process: ProcessTarget;
   /** Trees the session started that were reparented away from it. */
   detached: ProcessTarget[];
+  terminal: Terminal | null;
+  worktree: Worktree | null;
   footprint: Footprint;
 }
 
@@ -441,6 +484,14 @@ export interface AgentDisplay {
   status_label: string;
   since: string | null;
   host: string | null;
+  /** `iTerm2`, `VS Code`: where the session runs, when known. */
+  terminal: string | null;
+  /** The terminal is known, so "Go to terminal" works. */
+  can_focus: boolean;
+  /** `worktree feature/x`, `worktree (detached HEAD)`. */
+  worktree: string | null;
+  /** `of web-app`. */
+  worktree_detail: string | null;
   meta: string;
   ports: number[];
 }

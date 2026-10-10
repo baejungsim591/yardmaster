@@ -30,9 +30,11 @@ use yardmaster_core::{
     Agent, Confidence, ProcessFacts, ProcessScanner, ProcessTable, ProcessTarget, Snapshot,
 };
 
+use crate::checkout::{self, Worktree};
 use crate::fsutil::{files_with_ext, subdirs};
 use crate::leftovers::{self, Leftover};
 use crate::paths;
+use crate::terminal::{self, Terminal};
 
 /// Bytes read from the end of a rollout to find its latest turn event.
 const TAIL_BYTES: u64 = 64 * 1024;
@@ -102,6 +104,10 @@ pub struct LiveSession {
     pub detached: Vec<ProcessTarget>,
     /// What its process tree holds.
     pub footprint: Footprint,
+    /// The terminal (or editor) it runs in, when one can be seen.
+    pub terminal: Option<Terminal>,
+    /// The linked git worktree it works in, when its folder is one.
+    pub worktree: Option<Worktree>,
 }
 
 /// Result of one live scan.
@@ -189,11 +195,15 @@ impl LiveScanner {
             }
             sessions.push(s);
         }
+        let session_pids: Vec<u32> = sessions.iter().map(|s| s.pid).collect();
+        self.processes.load_markers(&mut table, &session_pids);
         for s in &mut sessions {
             if let Some(facts) = table.get(s.pid) {
                 s.process = ProcessTarget::from_facts(facts, &table);
             }
             s.footprint = footprint(&table, &[s.pid], ports);
+            s.terminal = terminal::detect(&table, s.pid);
+            s.worktree = s.cwd.as_deref().and_then(checkout::worktree_of);
         }
 
         let claimed: BTreeSet<u32> = sessions
@@ -330,6 +340,8 @@ fn claude_sessions(root: &Path, table: &ProcessTable) -> Vec<LiveSession> {
             process: ProcessTarget::default(),
             detached: Vec::new(),
             footprint: Footprint::default(),
+            terminal: None,
+            worktree: None,
         });
     }
     out
@@ -423,6 +435,8 @@ fn from_process(table: &ProcessTable, pid: u32, agent: Agent) -> LiveSession {
         process: ProcessTarget::default(),
         detached: Vec::new(),
         footprint: Footprint::default(),
+        terminal: None,
+        worktree: None,
     }
 }
 

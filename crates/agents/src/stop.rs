@@ -100,6 +100,8 @@ mod tests {
             process,
             detached: Vec::new(),
             footprint: Footprint::default(),
+            terminal: None,
+            worktree: None,
         }
     }
 

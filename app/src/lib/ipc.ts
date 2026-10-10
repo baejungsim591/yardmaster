@@ -31,6 +31,7 @@ import type {
   SearchPayload,
   SessionsPayload,
   SnapshotPayload,
+  Focused,
   StopSummary,
   SecretsPayload,
   SecretsRequest,
@@ -114,6 +115,8 @@ interface Backend {
   exportSession(key: string, redact: boolean): Promise<ExportResult>;
   /** End a live agent session and everything it started. */
   endAgentSession(key: string, force: boolean): Promise<StopSummary>;
+  /** Bring the terminal hosting a live session to the front. */
+  focusSession(key: string): Promise<Focused>;
   /** Stop the given leftovers, or every sweepable one when `keys` is null. */
   stopLeftovers(keys: string[] | null, force: boolean): Promise<StopSummary>;
   /** Reclaim dry run; nothing moves until `runPrune` with its `plan_id`. */
@@ -177,6 +180,7 @@ const tauriBackend: Backend = {
   scanSecrets: (request) => invoke<SecretsPayload>("scan_secrets", { request }),
   auditSession: (key) => invoke<AuditPayload>("audit_session", { key }),
   endAgentSession: (key, force) => invoke<StopSummary>("end_agent_session", { key, force }),
+  focusSession: (key) => invoke<Focused>("focus_session", { key }),
   stopLeftovers: (keys, force) => invoke<StopSummary>("stop_leftovers", { keys, force }),
   previewPrune: (request) => invoke<PrunePreview>("preview_prune", { request }),
   runPrune: (planId) => invoke<ReclaimResult>("run_prune", { planId }),
@@ -226,6 +230,7 @@ export const {
   scanSecrets,
   auditSession,
   endAgentSession,
+  focusSession,
   stopLeftovers,
   previewPrune,
   runPrune,

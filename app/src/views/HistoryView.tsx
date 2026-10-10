@@ -56,7 +56,16 @@ function useContentSearch(query: string, scannedAt: number | undefined): SearchS
 }
 
 /** Every agent session on this machine, newest first, with a filter and detail rows. */
-export function HistoryView({ sessions }: { sessions: SessionsState }) {
+export function HistoryView({
+  sessions,
+  focusKey = null,
+  onFocused,
+}: {
+  sessions: SessionsState;
+  /** Select and scroll to this session (`agent:id`) once the list is loaded. */
+  focusKey?: string | null;
+  onFocused?: () => void;
+}) {
   const { data, loading, error, refresh } = sessions;
   const [query, setQuery] = useState("");
   const [agent, setAgent] = useState<string>(ALL);
@@ -100,6 +109,22 @@ export function HistoryView({ sessions }: { sessions: SessionsState }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, query]);
+
+  useEffect(() => {
+    if (!focusKey || !data) return;
+    // Clear filters that could hide the row, open it, and scroll once it is rendered.
+    setQuery("");
+    setAgent(ALL);
+    if (rows.some((r) => r.key === focusKey)) {
+      setOpen(focusKey);
+      requestAnimationFrame(() => {
+        document.querySelector(`[data-session-key="${CSS.escape(focusKey)}"]`)?.scrollIntoView({ block: "center" });
+      });
+    } else {
+      setFlash("That session is no longer on disk");
+    }
+    onFocused?.();
+  }, [focusKey, data, rows, onFocused]);
 
   useEffect(() => {
     if (!flash) return;
@@ -241,7 +266,7 @@ function SessionItem({
   const meta = [d.project, s.git_branch ? `⎇ ${s.git_branch}` : null, d.models || null].filter(Boolean).join(" · ");
 
   return (
-    <li className={`rounded-row ${open ? "bg-wash" : ""}`}>
+    <li data-session-key={row.key} className={`rounded-row ${open ? "bg-wash" : ""}`}>
       <button
         type="button"
         onClick={onToggle}

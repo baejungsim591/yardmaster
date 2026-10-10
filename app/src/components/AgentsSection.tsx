@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { endAgentSession, stopLeftovers } from "../lib/ipc";
+import { useEffect, useState } from "react";
+import { endAgentSession, focusSession, stopLeftovers } from "../lib/ipc";
 import type { AgentRow, AgentsPayload, LeftoverRow, StopSummary } from "../types";
 import { AgentTile, Icon } from "./icons";
 import { Badge, Button, SectionLabel } from "./ui";
@@ -107,6 +107,11 @@ function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onTo
           <dl className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1 text-meta">
             <Term>folder</Term>
             <dd className="truncate font-mono text-ink-2">{d.folder ?? "not recorded"}</dd>
+            {d.worktree && (
+              <dd className="col-start-2 truncate text-ink-3" title={d.worktree_detail ?? undefined}>
+                {[d.worktree, d.worktree_detail].filter(Boolean).join(" · ")}
+              </dd>
+            )}
             {d.host && (
               <>
                 <Term>where</Term>
@@ -133,7 +138,8 @@ function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onTo
               </>
             )}
           </dl>
-          <div className="mt-2 border-t border-line pt-2">
+          <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5 border-t border-line pt-2">
+            {d.can_focus && <FocusButton rowKey={row.key} waiting={d.status === "waiting"} />}
             {d.can_end ? (
               <StopFlow
                 label="End session"
@@ -153,6 +159,50 @@ function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onTo
         </div>
       )}
     </li>
+  );
+}
+
+type FocusState = { phase: "idle" } | { phase: "working" } | { phase: "done"; text: string } | { phase: "failed"; message: string };
+
+/** "Go to terminal": the confirmation fades back to the button after a few seconds. */
+function FocusButton({ rowKey, waiting }: { rowKey: string; waiting: boolean }) {
+  const [state, setState] = useState<FocusState>({ phase: "idle" });
+  useEffect(() => {
+    if (state.phase !== "done") return;
+    const t = setTimeout(() => setState({ phase: "idle" }), 3000);
+    return () => clearTimeout(t);
+  }, [state]);
+  const go = () => {
+    setState({ phase: "working" });
+    focusSession(rowKey)
+      .then((f) => setState({ phase: "done", text: `Brought ${f.what} to the front` }))
+      .catch((err: unknown) => setState({ phase: "failed", message: String(err) }));
+  };
+  if (state.phase === "done") {
+    return (
+      <span className="rise inline-flex items-center gap-1 text-meta text-live" role="status">
+        <Icon.Check />
+        {state.text}
+      </span>
+    );
+  }
+  if (state.phase === "failed") {
+    return (
+      <span className="rise inline-flex items-center gap-1.5 text-meta text-danger" role="alert">
+        {state.message}
+        <Button onClick={() => setState({ phase: "idle" })}>OK</Button>
+      </span>
+    );
+  }
+  return (
+    <Button
+      variant={waiting ? "accent" : "tint"}
+      icon={<Icon.Terminal />}
+      onClick={go}
+      disabled={state.phase === "working"}
+    >
+      Go to terminal
+    </Button>
   );
 }
 

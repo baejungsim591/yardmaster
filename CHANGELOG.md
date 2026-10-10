@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Focus (CLI).** `yardmaster focus <pid | session-id>` brings the terminal of a running
+  agent session to the front: the exact tab in iTerm2 and Terminal, else its window.
+- **Terminal and worktree in `yardmaster now`.** The live-sessions table shows which
+  terminal hosts each session and, for a git worktree, `worktree <branch>` (or
+  `(detached)`) next to the project.
 - **Hygiene (CLI).** `yardmaster hygiene` (`--agent`, `--sessions-only`, `--config-only`,
   `--limit`, `--all`, `--json`) finds credentials agents left in transcripts, tool output,
   edit snapshots, and config files. Previews are masked; it exits 2 when a
