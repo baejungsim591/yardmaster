@@ -65,6 +65,103 @@ pub(super) fn read_json(path: &Path) -> Result<Option<Value>, String> {
         .map_err(|e| format!("not valid JSON: {e}"))
 }
 
+/// The file parsed as JSON with comments and trailing commas (JSONC, what OpenCode's
+/// `opencode.jsonc` allows), or why not. A missing file is `Ok(None)`.
+pub(super) fn read_jsonc(path: &Path) -> Result<Option<Value>, String> {
+    let Some(text) = read_text(path)? else {
+        return Ok(None);
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str::<Value>(&strip_jsonc(text))
+        .map(Some)
+        .map_err(|e| format!("not valid JSON: {e}"))
+}
+
+/// `text` as plain JSON: `//` and `/* */` comments outside strings removed (a block
+/// comment keeps its line breaks, so parse errors still name the right line), and a comma
+/// followed only by whitespace and a closing `}` or `]` dropped. Strings are copied as
+/// they are, escapes honoured, so `"https://example.com"` and `"/* not a comment */"`
+/// survive. An unterminated block comment swallows the rest of the text.
+pub(super) fn strip_jsonc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if c == '\\' {
+                if let Some(escaped) = chars.next() {
+                    out.push(escaped);
+                }
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                in_string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                // Up to, not including, the line break.
+                while chars.next_if(|n| *n != '\n').is_some() {}
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                out.push(' ');
+                let mut previous = '\0';
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                    }
+                    if previous == '*' && n == '/' {
+                        break;
+                    }
+                    previous = n;
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    strip_trailing_commas(&out)
+}
+
+/// Drop every comma outside a string whose next non-whitespace character is `}` or `]`.
+fn strip_trailing_commas(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        if in_string {
+            out.push(c);
+            if c == '\\' {
+                if let Some(escaped) = chars.get(i) {
+                    out.push(*escaped);
+                    i += 1;
+                }
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c == ',' {
+            let next = chars[i..].iter().find(|n| !n.is_whitespace());
+            if matches!(next, Some('}' | ']')) {
+                continue;
+            }
+        }
+        if c == '"' {
+            in_string = true;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The last path component of a command, so `/usr/local/bin/npx` and `npx` match.
 pub(super) fn base_name(command: &str) -> String {
     let trimmed = command.trim();
@@ -385,6 +482,78 @@ mod tests {
         let hooks = hooks_from_json(&cursor, &p);
         assert_eq!(hooks.len(), 1);
         assert_eq!(hooks[0].command.as_deref(), Some("./hooks/check.sh"));
+    }
+
+    fn parsed(jsonc: &str) -> Value {
+        serde_json::from_str(&strip_jsonc(jsonc)).unwrap()
+    }
+
+    #[test]
+    fn jsonc_comments_are_removed() {
+        let v = parsed(
+            r#"{
+  // a line comment
+  "a": 1, /* a block
+  comment */ "b": [1, 2], // trailing
+  /* leading */ "c": true
+}"#,
+        );
+        assert_eq!(v["a"], 1);
+        assert_eq!(v["b"], serde_json::json!([1, 2]));
+        assert_eq!(v["c"], true);
+        assert_eq!(strip_jsonc("{}"), "{}");
+        // A block comment keeps its line breaks.
+        assert_eq!(strip_jsonc("a/*\n\n*/b").matches('\n').count(), 2);
+    }
+
+    #[test]
+    fn jsonc_comment_like_text_inside_strings_survives() {
+        let v = parsed(
+            r#"{
+  "url": "https://example.com/a//b",
+  "glob": "src/**/*.ts",
+  "note": "/* not a comment */ and // not either",
+  "quote": "she said \"// still a string\" and left", // real comment
+  "k": "x" // done
+}"#,
+        );
+        assert_eq!(v["url"], "https://example.com/a//b");
+        assert_eq!(v["glob"], "src/**/*.ts");
+        assert_eq!(v["note"], "/* not a comment */ and // not either");
+        assert_eq!(v["quote"], "she said \"// still a string\" and left");
+        assert_eq!(v["k"], "x");
+    }
+
+    #[test]
+    fn jsonc_escaped_backslash_before_a_quote_ends_the_string() {
+        // The string is `a\` (an escaped backslash), so the `//` after it is a comment.
+        let v = parsed("{ \"a\": \"a\\\\\" // comment\n}");
+        assert_eq!(v["a"], "a\\");
+    }
+
+    #[test]
+    fn jsonc_trailing_commas_are_removed() {
+        let v = parsed(
+            r#"{
+  "a": [1, 2, ],
+  "b": { "c": "x,", "d": "y,]", },
+  "e": [ { "f": 1, }, ],
+}"#,
+        );
+        assert_eq!(v["a"], serde_json::json!([1, 2]));
+        assert_eq!(v["b"]["c"], "x,");
+        assert_eq!(v["b"]["d"], "y,]");
+        assert_eq!(v["e"][0]["f"], 1);
+        // A comma between values stays.
+        assert_eq!(strip_jsonc("[1,2]"), "[1,2]");
+        // A comma followed by a comment and a bracket is a trailing comma too.
+        assert_eq!(parsed("[1, // last\n]"), serde_json::json!([1]));
+    }
+
+    #[test]
+    fn jsonc_unterminated_comment_and_garbage_still_fail_to_parse() {
+        assert!(serde_json::from_str::<Value>(&strip_jsonc("{ \"a\": 1 /* open")).is_err());
+        assert!(serde_json::from_str::<Value>(&strip_jsonc("{ not json }")).is_err());
     }
 
     #[test]

@@ -44,7 +44,10 @@ crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Code
                               rules + drift, hooks, permissions, findings), read-only;
                               `hygiene`: credentials left in transcripts and configs
                               (fingerprint + masked preview, never the value), and a
-                              per-session action audit with risk flags, read-only.
+                              per-session action audit with risk flags, read-only;
+                              `write`: the only path that changes what agents load
+                              (copy an MCP server via each vendor's CLI, link skills
+                              from ~/.agents/skills; dry run, apply, verify).
 crates/cli    yardmaster-cli   — `yardmaster` binary (clap). Thin wrapper over core.
 crates/mcp    yardmaster-mcp   — `yardmaster-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          yardmaster-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
@@ -110,8 +113,20 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   branch or tag holds its `HEAD`. `Archive::purge` is the only hard delete, and only
   inside the archive. No client calls `fs::remove_*` on vendor directories directly; caches and
   worktrees extend `prune`, they do not get their own path.
-- **Vendor files are read-only by default.** Adapters never write vendor files; future
-  writes to app-owned files (`~/.claude.json`, …) go through the vendor's own CLI. Never
+- **Vendor-write policy.** Adapters never write vendor files. Every change to what an
+  agent loads goes through `yardmaster-agents::write`: a dry run (`plan_mcp_copy`,
+  `plan_skill_links`, `plan_skill_unlinks`; the plans cannot be built any other way),
+  then apply, which re-checks each step, performs it, and verifies by reading again.
+  Configuration changes run the vendor's own CLI (`claude mcp add`, `codex mcp add`,
+  `opencode mcp add`); Yardmaster never edits `~/.claude.json`, `config.toml`,
+  `opencode.json`, or any other vendor config itself, and refuses agents without such
+  a command. Skills are shared only as symlinks into `~/.agents/skills`: never copied,
+  never replacing a real folder, and unlinking removes only a link that points into
+  that folder. Transcripts are never edited. Nothing with environment values, headers,
+  or a credential-shaped argument or URL is copied, so no secret reaches a command
+  line. The MCP server has no write tools. Never run a write-capable vendor CLI
+  against the real configuration while developing or testing (a shell alias can
+  redirect `CLAUDE_CONFIG_DIR`): tests use fake binaries and temporary homes. Never
   call vendor usage/OAuth endpoints. Transcripts contain secrets: test fixtures are
   hand-written (`crates/agents/tests/fixtures/`), never copied from a real machine.
 - **Secret values never leave the scanner.** `yardmaster-agents::hygiene` reports a

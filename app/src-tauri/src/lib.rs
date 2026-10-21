@@ -28,6 +28,7 @@ pub mod shortcut;
 pub mod tray;
 pub mod usage_view;
 pub mod view;
+pub mod write_view;
 
 /// Build and run the app. Blocks until quit.
 pub fn run() {
@@ -46,6 +47,7 @@ pub fn run() {
         .manage(Arc::clone(&shared))
         .manage(dashboard::PendingTab::default())
         .manage(reclaim::PendingPlan::default())
+        .manage(write_view::PendingWrite::default())
         .manage(history::SessionCache::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
@@ -85,6 +87,9 @@ pub fn run() {
             commands::get_archive,
             commands::restore_archive,
             commands::empty_archive,
+            commands::plan_mcp_copy,
+            commands::plan_skill_links,
+            commands::apply_write,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

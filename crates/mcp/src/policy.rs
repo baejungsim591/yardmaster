@@ -64,25 +64,13 @@ pub fn check(
     if owner.confidence != Confidence::Agent || owner.session_alive != Some(true) {
         return None;
     }
-    if same_session(owner, me) {
+    if me.is_some_and(|me| owner.same_session(me)) {
         return None;
     }
     Some(Refusal::OtherAgentSession {
         agent: owner.agent.label(),
         session_id: owner.session_id.clone(),
     })
-}
-
-/// Two owners are the same session when their session PIDs match, or failing that
-/// their session ids do.
-fn same_session(owner: &AgentOwner, me: Option<&AgentOwner>) -> bool {
-    let Some(me) = me else {
-        return false;
-    };
-    match (owner.session_pid, me.session_pid) {
-        (Some(a), Some(b)) => a == b,
-        _ => owner.session_id.is_some() && owner.session_id == me.session_id,
-    }
 }
 
 #[cfg(test)]

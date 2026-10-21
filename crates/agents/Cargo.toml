@@ -20,6 +20,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # Codex keeps its configuration in `config.toml`. MIT/Apache-2.0, maintained by the
 # toml-rs team, already in the tree through Tauri; only parsing is enabled.
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+# OpenCode keeps its sessions in SQLite (`opencode.db`), opened read-only. MIT,
+# maintained by the rusqlite organisation; `bundled` compiles SQLite (public domain)
+# into the binary so every OS reads the same way, JSON functions included, with no
+# system library to find.
+rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
 
 [lints]
 workspace = true

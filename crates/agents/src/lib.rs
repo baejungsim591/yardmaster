@@ -4,11 +4,13 @@
 //! was said (for [`search`] and [`export`]), and [`live`] maps *processes → the
 //! sessions running now*, and [`usage`] adds up the tokens they used: where the transcripts live, how big they
 //! are, which project and branch they belong to, and what they consumed. Adapters never
-//! write, never touch credentials, and never make network calls. The crate has two
+//! write, never touch credentials, and never make network calls. The crate has three
 //! side effects: [`stop`], which ends sessions and sweeps [`leftovers`] through
-//! `yardmaster_core::stop_process_safely`, and [`prune`], the one path that moves agent
+//! `yardmaster_core::stop_process_safely`; [`prune`], the one path that moves agent
 //! data (sessions, [`caches`], [`worktrees`]) out of where agents keep it (dry run first,
-//! into an app-owned archive). Transcript formats are
+//! into an app-owned archive); and [`write`], the one path that changes what an agent
+//! loads (MCP servers through the vendor's own CLI, skills as links into
+//! `~/.agents/skills`, dry run first). Transcript formats are
 //! internal to each vendor and change without notice, so parsers are tolerant: unknown
 //! line types and fields are ignored, unparsable lines are counted, never fatal.
 //!
@@ -35,14 +37,17 @@ mod jsonl;
 pub mod leftovers;
 pub mod live;
 pub mod model;
+pub mod opencode;
 pub mod paths;
 pub mod prune;
+pub mod quota;
 pub mod search;
 pub mod stop;
 pub mod terminal;
 pub mod transcript;
 pub mod usage;
 pub mod worktrees;
+pub mod write;
 
 pub use checkout::Worktree;
 pub use claude::ClaudeCode;
@@ -54,10 +59,12 @@ pub use focus::{focus_session, FocusError, Focused};
 pub use leftovers::{Leftover, LeftoverReason};
 pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
 pub use model::{RateLimits, RateWindow, Scan, Session, TokenTotals, UsageSlot};
+pub use opencode::OpenCode;
 pub use prune::{
     kinds_label, plan_prune, prune_safely, Archive, Batch, Group, ItemKind, PrunePlan,
     PruneRefusal, PruneReport, Roots, Scope, Selection,
 };
+pub use quota::{alerts as quota_alerts, codex_limits, QuotaAlert};
 pub use search::{search, SearchHit, SearchOptions, SearchResult, Snippet};
 pub use stop::{end_session, stop_leftover, sweep, EndRefused};
 pub use terminal::{Terminal, TerminalKind};
@@ -86,7 +93,8 @@ pub trait Vendor {
 }
 
 /// Adapters for every supported vendor at their default locations (honouring
-/// `CLAUDE_CONFIG_DIR` and `CODEX_HOME`). Empty when no home directory is known.
+/// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `XDG_DATA_HOME`). Empty when no home directory
+/// is known.
 #[must_use]
 pub fn vendors() -> Vec<Box<dyn Vendor>> {
     let mut out: Vec<Box<dyn Vendor>> = Vec::new();
@@ -95,6 +103,9 @@ pub fn vendors() -> Vec<Box<dyn Vendor>> {
     }
     if let Some(root) = paths::codex_root() {
         out.push(Box::new(Codex::at(root)));
+    }
+    if let Some(root) = paths::opencode_root() {
+        out.push(Box::new(OpenCode::at(root)));
     }
     out
 }

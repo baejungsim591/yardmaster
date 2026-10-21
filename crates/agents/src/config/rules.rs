@@ -7,16 +7,24 @@
 //! | `CLAUDE.md` | `~/.claude/CLAUDE.md` | `CLAUDE.md`, `.claude/CLAUDE.md` |
 //! | `CLAUDE.local.md` | | `CLAUDE.local.md` |
 //! | `.claude/rules` | `~/.claude/rules/*.md` | `.claude/rules/*.md` |
-//! | `AGENTS.md` | `~/.codex/AGENTS.md` | `AGENTS.md` |
+//! | `AGENTS.md` | `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md` | `AGENTS.md` |
 //! | `GEMINI.md` | `~/.gemini/GEMINI.md` | `GEMINI.md` |
 //! | `.cursor/rules` | | `.cursor/rules/*.mdc` |
 //! | `.cursorrules` | | `.cursorrules` |
 //!
 //! Drift is checked between `CLAUDE.md` and `AGENTS.md`, and between `GEMINI.md` and
-//! `AGENTS.md`, wherever both exist for the same folder.
+//! `AGENTS.md`, wherever both exist for the same folder (at user level, against the
+//! first `AGENTS.md` found: Codex's, else OpenCode's).
+//!
+//! A project's `AGENTS.md` is read by every agent that reads that file name; a
+//! user-level one only by the agent whose folder it is in. OpenCode's own fallback to
+//! `CLAUDE.md` is not modelled: it applies to one version only and only when there is
+//! no `AGENTS.md`, so it never decides which rules apply once an `AGENTS.md` exists.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use yardmaster_core::Agent;
 
 use super::{ConfigRoots, Drift, DriftState, Inventory, RuleFile, RuleKind, Scope};
 use crate::fsutil::{files_with_ext, modified_ms};
@@ -53,13 +61,7 @@ fn user_files(roots: &ConfigRoots) -> Vec<RuleFile> {
         );
     }
     if let Some(codex) = roots.codex.as_deref() {
-        push_file(
-            &mut out,
-            RuleKind::AgentsMd,
-            Scope::User,
-            None,
-            codex.join("AGENTS.md"),
-        );
+        push_user_agents_md(&mut out, codex.join("AGENTS.md"), Agent::Codex);
     }
     if let Some(gemini) = roots.gemini.as_deref() {
         push_file(
@@ -70,7 +72,19 @@ fn user_files(roots: &ConfigRoots) -> Vec<RuleFile> {
             gemini.join("GEMINI.md"),
         );
     }
+    if let Some(opencode) = roots.opencode.as_deref() {
+        push_user_agents_md(&mut out, opencode.join("AGENTS.md"), Agent::OpenCode);
+    }
     out
+}
+
+/// A user-level `AGENTS.md`: only the agent whose folder it is in reads it, unlike a
+/// project's, which every agent that reads `AGENTS.md` loads.
+fn push_user_agents_md(out: &mut Vec<RuleFile>, path: PathBuf, reader: Agent) {
+    if let Some(mut file) = rule_file(RuleKind::AgentsMd, Scope::User, None, path) {
+        file.readers = vec![reader];
+        out.push(file);
+    }
 }
 
 fn project_files(project: &Path) -> Vec<RuleFile> {
@@ -295,6 +309,51 @@ mod tests {
         assert!(!imports_only(b"# Rules\n@AGENTS.md\n", agents));
         assert!(!imports_only(b"", agents));
         assert!(!imports_only(b"@CLAUDE.md", agents));
+    }
+
+    #[test]
+    fn user_level_agents_md_is_read_by_its_own_agent_only() {
+        let dir =
+            std::env::temp_dir().join(format!("yardmaster-rules-user-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for folder in [".claude", ".codex", ".config/opencode"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        fs::write(dir.join(".claude/CLAUDE.md"), "# Rules\n").unwrap();
+        fs::write(dir.join(".codex/AGENTS.md"), "# Rules\n").unwrap();
+        fs::write(dir.join(".config/opencode/AGENTS.md"), "# Other\n\nrules\n").unwrap();
+
+        let roots = ConfigRoots::under(&dir);
+        let files = user_files(&roots);
+        let agents: Vec<&RuleFile> = files
+            .iter()
+            .filter(|f| f.kind == RuleKind::AgentsMd)
+            .collect();
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[0].readers, vec![Agent::Codex]);
+        assert!(agents[0].path.ends_with(".codex/AGENTS.md"));
+        assert_eq!(agents[1].readers, vec![Agent::OpenCode]);
+        assert!(agents[1].path.ends_with(".config/opencode/AGENTS.md"));
+        assert_eq!(agents[1].lines, 3);
+        assert_eq!(agents[1].scope, Scope::User);
+        assert!(files
+            .iter()
+            .filter(|f| f.kind == RuleKind::ClaudeMd)
+            .all(|f| f.readers == vec![Agent::ClaudeCode]));
+
+        // Drift keeps comparing against the first AGENTS.md (Codex's).
+        let drift = drift_in(&files, None);
+        assert_eq!(drift.len(), 1);
+        assert!(drift[0].right.ends_with(".codex/AGENTS.md"));
+        assert_eq!(drift[0].state, DriftState::Same);
+
+        // OpenCode alone is enough to be compared with CLAUDE.md.
+        fs::remove_file(dir.join(".codex/AGENTS.md")).unwrap();
+        let drift = drift_in(&user_files(&roots), None);
+        assert_eq!(drift.len(), 1);
+        assert!(drift[0].right.ends_with(".config/opencode/AGENTS.md"));
+        assert_eq!(drift[0].state, DriftState::Different);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

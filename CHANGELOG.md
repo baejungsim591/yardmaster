@@ -8,6 +8,41 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Copy MCP servers and share skills.** `yardmaster mcp copy <name>` adds a server
+  one agent has to the others by running each agent's own command (`claude mcp add`,
+  `codex mcp add`, `opencode mcp add`); Yardmaster never edits their config files.
+  Servers that carry environment values, headers, or credentials are not copied.
+  `yardmaster skills link` / `unlink` share skills from `~/.agents/skills` with Claude
+  Code, Codex, Cursor, and Gemini CLI as symbolic links, never replacing a folder and
+  removing only links into that folder. Both are a dry run until `--yes`; the Config
+  tab offers the same with a preview before anything changes.
+- **OpenCode sessions.** Sessions OpenCode keeps in `opencode.db` (1.x and 2.x schemas)
+  appear in `sessions`, History, search, Markdown export, `audit`, and Usage, with
+  tokens per model and child sessions folded into their parent. The database is opened
+  read-only; Reclaim leaves these sessions alone (they share one file), and the
+  credential scan does not read them yet.
+- **Bind verdict and stable ports.** `whois` (CLI and MCP) answers "what holds this
+  port and what should I do": free, your own session, another live session, a leftover
+  of an ended session, protected, another user, or a person's server, with the action
+  (bind, reuse, stop then retry, use another port) and a free alternative.
+  `free-port --stable` and MCP `get_free_port { stable_for }` give each folder or
+  worktree the same port every run.
+- **Config: OpenCode and skill checks.** `yardmaster config` and the Config tab read
+  OpenCode's MCP servers, permissions, `AGENTS.md` rules, and skill folders (both config
+  generations, JSON with comments), and check every `SKILL.md` against the Agent Skills
+  specification (front matter, name, description, length).
+- **Quota alerts (app).** The tray app reads Codex's plan limits every minute from its
+  latest rollout and notifies when a window passes 80 % and 95 % (setting "Notify when
+  Codex limits pass 80 % and 95 %"); the tray badge turns on at 95 % and the tooltip
+  shows the shortest window.
+- **Waiting for you (tray menu).** Sessions waiting for the user are listed in the tray
+  menu; clicking one brings its terminal to the front.
+- **Limits (CLI).** `yardmaster limits` (`--json`) prints Codex's newest plan limits in
+  about 10 ms, without a session scan.
+- **MCP: `get_config` and `audit_session`.** Read-only tools: what the agents load (MCP
+  servers, skills, rules and drift, hooks, permissions, findings) and what a session did
+  (every tool call with risk flags, commands, files written; the calling session by
+  default). Secret scanning is deliberately not exposed over MCP.
 - **Focus (CLI).** `yardmaster focus <pid | session-id>` brings the terminal of a running
   agent session to the front: the exact tab in iTerm2 and Terminal, else its window.
 - **Terminal and worktree in `yardmaster now`.** The live-sessions table shows which

@@ -140,6 +140,12 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
           checked={settings.notify_agents}
           onChange={(v) => void save({ notify_agents: v })}
         />
+        <Switch
+          label="Notify when Codex limits pass 80 % and 95 %"
+          hint="Read from the newest Codex session on this machine."
+          checked={settings.notify_quota}
+          onChange={(v) => void save({ notify_quota: v })}
+        />
       </Section>
 
       <Section title="List">

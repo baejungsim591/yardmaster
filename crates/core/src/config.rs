@@ -170,6 +170,8 @@ pub struct AppSettings {
     pub notify_orphans: bool,
     /// Notify when an agent session finishes its turn or starts waiting for the user.
     pub notify_agents: bool,
+    /// Notify when a Codex plan limit window passes 80 % and 95 %.
+    pub notify_quota: bool,
     /// Show system and editor helper ports without toggling.
     pub show_hidden: bool,
     /// Light, dark, or follow the OS.
@@ -208,6 +210,7 @@ impl Default for AppSettings {
             notify_new_ports: true,
             notify_orphans: true,
             notify_agents: true,
+            notify_quota: true,
             show_hidden: false,
             theme: Theme::System,
             accent: Accent::Amber,

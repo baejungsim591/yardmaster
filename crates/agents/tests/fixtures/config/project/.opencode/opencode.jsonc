@@ -1,0 +1,4 @@
+{
+  // Ask for everything, except reading git state.
+  "permission": { "bash": { "*": "ask", "git *": "allow" } },
+}

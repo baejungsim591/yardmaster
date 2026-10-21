@@ -97,6 +97,8 @@ pub struct McpRow {
 pub struct McpMember {
     /// The agent's label.
     pub agent: String,
+    /// The agent itself, for the view to pass back to the write commands.
+    pub agent_id: Agent,
     /// `user`, `project`, `local`.
     pub scope: String,
     /// False when the file disables it.
@@ -124,6 +126,22 @@ pub struct SkillRow {
     pub cells: Vec<SkillCell>,
     /// Project-level installs: `Codex in ~/code/app`.
     pub projects: Vec<String>,
+    /// What is wrong with its `SKILL.md` against the Agent Skills specification, for
+    /// the files in view (the canonical copy's, and the selected agent's installs').
+    pub problems: Vec<SkillProblemRow>,
+}
+
+/// One way a `SKILL.md` departs from the Agent Skills specification.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillProblemRow {
+    /// The problem code label (`bad_name`, `no_description`, `long_body`, …).
+    pub code: String,
+    /// One sentence naming the offending value or count.
+    pub detail: String,
+    /// Tilde path of the `SKILL.md`.
+    pub file: String,
+    /// Absolute path.
+    pub path: String,
 }
 
 /// One agent's user-level copy of a skill.
@@ -131,6 +149,8 @@ pub struct SkillRow {
 pub struct SkillCell {
     /// The agent's label.
     pub agent: String,
+    /// The agent itself, for the view to pass back to the write commands.
+    pub agent_id: Agent,
     /// `link`, `copy`, `stale`, `own`, `none`.
     pub state: String,
     /// Absolute path of the install.
@@ -338,6 +358,7 @@ fn mcp_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Vec
                     .filter(|m| keep(&m.agent))
                     .map(|m| McpMember {
                         agent: m.agent.label(),
+                        agent_id: m.agent.clone(),
                         scope: m.scope.label().to_owned(),
                         enabled: m.enabled,
                         secret: m.has_secrets,
@@ -380,6 +401,40 @@ fn skill_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> V
                     )
                 })
                 .collect(),
+            problems: skill_problem_rows(s, wanted, home),
+        })
+        .collect()
+}
+
+/// The problems of `skill`'s files that are in view for `wanted`: all of them without
+/// an agent choice, else the canonical copy's (every agent's folder links to or copies
+/// it) and those of that agent's own installs.
+fn skill_problem_rows(
+    skill: &Skill,
+    wanted: Option<&Agent>,
+    home: Option<&Path>,
+) -> Vec<SkillProblemRow> {
+    let in_view = |file: &Path| {
+        wanted.is_none_or(|agent| {
+            skill
+                .canonical
+                .as_deref()
+                .is_some_and(|canonical| file.starts_with(canonical))
+                || skill
+                    .installs
+                    .iter()
+                    .any(|i| &i.agent == agent && file.starts_with(&i.path))
+        })
+    };
+    skill
+        .problems
+        .iter()
+        .filter(|p| in_view(&p.path))
+        .map(|p| SkillProblemRow {
+            code: p.code.label().to_owned(),
+            detail: p.detail.clone(),
+            file: tilde(&p.path, home),
+            path: p.path.display().to_string(),
         })
         .collect()
 }
@@ -568,6 +623,7 @@ fn skill_cell(skill: &Skill, agent: &Agent) -> SkillCell {
         .find(|i| i.scope == Scope::User && &i.agent == agent);
     SkillCell {
         agent: agent.label(),
+        agent_id: agent.clone(),
         state: install
             .map_or("none", |i| skill_state(i.link, i.in_sync))
             .to_owned(),
@@ -651,6 +707,7 @@ mod tests {
                 link: SkillLink::Copy,
                 in_sync: Some(false),
             }],
+            problems: Vec::new(),
         };
         let inv = Inventory {
             skills: vec![skill],
@@ -676,7 +733,70 @@ mod tests {
         assert_eq!(p.skill_hosts, vec!["Claude Code", "Codex"]);
         assert_eq!(p.skills[0].cells[0].state, "none");
         assert_eq!(p.skills[0].cells[1].state, "stale");
+        assert_eq!(p.skills[0].cells[0].agent_id, Agent::ClaudeCode);
+        assert_eq!(p.skills[0].cells[1].agent_id, Agent::Codex);
         assert_eq!(p.warnings, 0);
+    }
+
+    #[test]
+    fn skill_problems_follow_the_agent_choice() {
+        use yardmaster_agents::config::{SkillProblem, SkillProblemCode};
+        let problem = |path: &str, code| SkillProblem {
+            path: PathBuf::from(path),
+            code,
+            detail: "the front matter has no name".into(),
+        };
+        let skill = Skill {
+            name: "x".into(),
+            description: None,
+            canonical: Some(PathBuf::from("/h/.agents/skills/x")),
+            installs: vec![SkillInstall {
+                agent: Agent::Codex,
+                scope: Scope::User,
+                project: None,
+                path: PathBuf::from("/h/.codex/skills/x"),
+                link: SkillLink::Copy,
+                in_sync: Some(true),
+            }],
+            problems: vec![
+                problem("/h/.agents/skills/x/SKILL.md", SkillProblemCode::NoName),
+                problem("/h/.codex/skills/x/SKILL.md", SkillProblemCode::NoName),
+                problem("/h/.codex/skills/x/SKILL.md", SkillProblemCode::LongBody),
+            ],
+        };
+        let inv = Inventory {
+            skills: vec![skill],
+            ..Inventory::default()
+        };
+        let home = Some(Path::new("/h"));
+        let all = payload(&inv, &ConfigRequest::default(), home);
+        let rows = &all.skills[0].problems;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].code, "no_name");
+        assert_eq!(rows[0].file, "~/.agents/skills/x/SKILL.md");
+        assert_eq!(rows[0].path, "/h/.agents/skills/x/SKILL.md");
+        assert_eq!(rows[2].code, "long_body");
+
+        let claude = payload(
+            &inv,
+            &ConfigRequest {
+                agent: Some(Agent::ClaudeCode),
+            },
+            home,
+        );
+        assert_eq!(
+            claude.skills[0].problems.len(),
+            1,
+            "only the canonical copy"
+        );
+        let codex = payload(
+            &inv,
+            &ConfigRequest {
+                agent: Some(Agent::Codex),
+            },
+            home,
+        );
+        assert_eq!(codex.skills[0].problems.len(), 3);
     }
 
     #[test]

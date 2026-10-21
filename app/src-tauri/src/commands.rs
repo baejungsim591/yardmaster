@@ -4,7 +4,8 @@
 //! state. Stopping a
 //! process goes through [`yardmaster_core::kill_safely`] (ports) or, via `yardmaster-agents`,
 //! [`yardmaster_core::stop_process_safely`] (sessions, leftovers) like every other client.
-//! Moving or deleting agent data goes through `yardmaster_agents::prune` only.
+//! Moving or deleting agent data goes through `yardmaster_agents::prune` only, and changing
+//! what an agent loads (an MCP server, a skill link) through `yardmaster_agents::write` only.
 
 // Tauri's command macro requires `State` and `AppHandle` arguments by value.
 #![allow(clippy::needless_pass_by_value)]
@@ -33,6 +34,9 @@ use crate::reclaim::{
 use crate::sessions::{self, SessionsPayload};
 use crate::usage_view::{self, UsagePayload, UsageRequest};
 use crate::view::{self, RowKey, SnapshotPayload};
+use crate::write_view::{
+    self, McpCopyRequest, PendingWrite, SkillLinkRequest, WritePlan, WritePreview, WriteResult,
+};
 use crate::{dashboard, explain, shortcut, tray};
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
@@ -188,7 +192,13 @@ pub fn update_settings(
         tray::apply_size(&app, settings.window_width, settings.window_height);
     }
     let result = shared.update_config(&app, |c| c.app = settings.clone());
-    tray::refresh(&app, &shared.rows(), &shared.agents(), &settings);
+    tray::refresh(
+        &app,
+        &shared.rows(),
+        &shared.agents(),
+        &settings,
+        crate::poller::quota_hot(shared.quota().as_ref()),
+    );
     result
 }
 
@@ -584,22 +594,38 @@ pub struct FocusedPayload {
 /// Returns a message when the session is gone or its terminal cannot be focused.
 #[tauri::command]
 pub async fn focus_session(shared: SharedState<'_>, key: String) -> Result<FocusedPayload, String> {
-    let session = shared
+    let session = find_live(&shared, &key)?;
+    tauri::async_runtime::spawn_blocking(move || focus_live(&session))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn find_live(shared: &Shared, key: &str) -> Result<yardmaster_agents::LiveSession, String> {
+    shared
         .agents()
         .rows
         .into_iter()
         .find(|r| r.key == key)
         .map(|r| r.live)
-        .ok_or("that session is no longer running")?;
-    let focused =
-        tauri::async_runtime::spawn_blocking(move || yardmaster_agents::focus_session(&session))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+        .ok_or_else(|| "that session is no longer running".to_owned())
+}
+
+fn focus_live(session: &yardmaster_agents::LiveSession) -> Result<FocusedPayload, String> {
+    let focused = yardmaster_agents::focus_session(session).map_err(|e| e.to_string())?;
     Ok(FocusedPayload {
         what: focused.what,
         exact: focused.exact,
     })
+}
+
+/// Bring the terminal of the session with `key` to the front; blocking, for callers that
+/// are not async (the tray menu).
+///
+/// # Errors
+///
+/// Returns a message when the session is gone or its terminal cannot be focused.
+pub fn focus_by_key(shared: &Shared, key: &str) -> Result<FocusedPayload, String> {
+    focus_live(&find_live(shared, key)?)
 }
 
 /// Stop leftovers of ended sessions: the ones in `keys`, or every sweepable one when
@@ -755,4 +781,105 @@ pub async fn empty_archive(ids: Option<Vec<String>>) -> Result<ReclaimResult, St
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// The configuration roots of this machine, for planning a change.
+fn write_roots() -> Result<yardmaster_agents::ConfigRoots, String> {
+    yardmaster_agents::ConfigRoots::detect().ok_or_else(|| "no home directory known".to_owned())
+}
+
+/// The dry run of copying an MCP server to other agents, each through its own `mcp add`
+/// command. Writes nothing; keeps the plan so `apply_write` runs exactly what was shown.
+///
+/// # Errors
+///
+/// Returns a message when no agent has a server by that name, the name stands for
+/// different servers, no home directory is known, or the task fails.
+#[tauri::command]
+pub async fn plan_mcp_copy(
+    app: AppHandle,
+    pending: State<'_, PendingWrite>,
+    request: McpCopyRequest,
+) -> Result<WritePreview, String> {
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        let roots = write_roots()?;
+        // Project folders to read too: the working folder of each known session.
+        let hints: Vec<std::path::PathBuf> = app
+            .state::<SessionCache>()
+            .get()
+            .iter()
+            .filter_map(|s| s.cwd.clone())
+            .collect();
+        let pick = yardmaster_agents::write::McpPick {
+            name: request.name,
+            agent: request.from,
+        };
+        yardmaster_agents::write::plan_mcp_copy(&roots, &hints, &pick, &request.to)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let plan_id = write_view::next_plan_id();
+    let shown = write_view::preview(
+        plan_id,
+        &write_view::mcp_title(&plan.source().name),
+        plan.steps(),
+    );
+    pending.store(plan_id, WritePlan::Mcp(Box::new(plan)))?;
+    Ok(shown)
+}
+
+/// The dry run of linking skills into agents from `~/.agents/skills`, or (`unlink`) of
+/// removing those links. Writes nothing; keeps the plan so `apply_write` runs exactly
+/// what was shown.
+///
+/// # Errors
+///
+/// Returns a message when a skill is unknown, no home directory is known, or the task
+/// fails.
+#[tauri::command]
+pub async fn plan_skill_links(
+    pending: State<'_, PendingWrite>,
+    request: SkillLinkRequest,
+) -> Result<WritePreview, String> {
+    let SkillLinkRequest {
+        names,
+        agents,
+        unlink,
+    } = request;
+    let (plan, title) = tauri::async_runtime::spawn_blocking(move || {
+        let roots = write_roots()?;
+        let plan = if unlink {
+            yardmaster_agents::write::plan_skill_unlinks(&roots, &names, &agents)
+        } else {
+            yardmaster_agents::write::plan_skill_links(&roots, &names, &agents)
+        }
+        .map_err(|e| e.to_string())?;
+        let title = write_view::skills_title(unlink, &names, plan.steps());
+        Ok::<_, String>((plan, title))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let plan_id = write_view::next_plan_id();
+    let shown = write_view::preview(plan_id, &title, plan.steps());
+    pending.store(plan_id, WritePlan::Skills(plan))?;
+    Ok(shown)
+}
+
+/// Apply the previewed change (each step is checked against the disk again, performed,
+/// and verified). A preview applies once.
+///
+/// # Errors
+///
+/// Returns a message when `plan_id` is not the latest preview or the task fails.
+#[tauri::command]
+pub async fn apply_write(
+    pending: State<'_, PendingWrite>,
+    plan_id: u64,
+) -> Result<WriteResult, String> {
+    let plan = pending.take(plan_id)?;
+    let report = tauri::async_runtime::spawn_blocking(move || plan.apply())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(write_view::result(&report))
 }

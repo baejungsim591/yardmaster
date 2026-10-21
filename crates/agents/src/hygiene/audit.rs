@@ -276,9 +276,10 @@ fn classify_lowercase(tool: &str) -> ActionKind {
             ActionKind::Command
         }
         "write" => ActionKind::Write,
-        "apply_patch" | "edit" | "multiedit" | "notebookedit" => ActionKind::Edit,
+        // `patch` and `list` are OpenCode's.
+        "apply_patch" | "patch" | "edit" | "multiedit" | "notebookedit" => ActionKind::Edit,
         "read" | "read_file" | "view_image" => ActionKind::Read,
-        "glob" | "grep" | "ls" | "grep_files" | "list_dir" => ActionKind::Search,
+        "glob" | "grep" | "ls" | "list" | "grep_files" | "list_dir" => ActionKind::Search,
         "webfetch" | "websearch" | "web_search" | "fetch" => ActionKind::Fetch,
         "agent" | "task" | "spawn_agent" | "send_input" => ActionKind::Subagent,
         _ => ActionKind::Other,

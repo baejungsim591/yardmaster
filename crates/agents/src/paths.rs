@@ -1,7 +1,8 @@
 //! Default data directories per vendor.
 //!
-//! Both vendors document an override variable: `CLAUDE_CONFIG_DIR` for Claude Code and
-//! `CODEX_HOME` for Codex. An empty value is treated as unset.
+//! Claude Code and Codex document an override variable: `CLAUDE_CONFIG_DIR` and
+//! `CODEX_HOME`; OpenCode follows `XDG_DATA_HOME` / `XDG_CONFIG_HOME`. An empty value
+//! is treated as unset.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -28,6 +29,27 @@ pub fn codex_root() -> Option<PathBuf> {
     non_empty("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| home().map(|h| h.join(".codex")))
+}
+
+/// OpenCode's data directory (sessions in `opencode.db`). OpenCode uses
+/// `xdg-basedir` on every OS, so this is `$XDG_DATA_HOME/opencode`, else
+/// `~/.local/share/opencode`, on macOS and Windows too.
+#[must_use]
+pub fn opencode_root() -> Option<PathBuf> {
+    non_empty("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".local").join("share")))
+        .map(|d| d.join("opencode"))
+}
+
+/// OpenCode's user configuration directory (`opencode.json`, `AGENTS.md`, skills):
+/// `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`, on every OS.
+#[must_use]
+pub fn opencode_config_dir() -> Option<PathBuf> {
+    non_empty("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".config")))
+        .map(|d| d.join("opencode"))
 }
 
 /// Claude Code's cache folder (`env-paths` for `claude-cli`): MCP server logs per

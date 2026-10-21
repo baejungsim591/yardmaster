@@ -103,6 +103,23 @@ pub struct AgentOwner {
     pub entrypoint: Option<String>,
 }
 
+impl AgentOwner {
+    /// `true` when `other` is the same agent session as `self`.
+    ///
+    /// Session PIDs decide when both are known; otherwise the session ids do, and only
+    /// when both are present (two unknown sessions are not the same session).
+    #[must_use]
+    pub fn same_session(&self, other: &AgentOwner) -> bool {
+        match (self.session_pid, other.session_pid) {
+            (Some(a), Some(b)) => a == b,
+            _ => matches!(
+                (&self.session_id, &other.session_id),
+                (Some(a), Some(b)) if a == b
+            ),
+        }
+    }
+}
+
 /// Why a listener looks abandoned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

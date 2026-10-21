@@ -10,6 +10,7 @@
 // Tauri-style command macros need owned `Parameters`; the lint has no way to know.
 #![allow(clippy::needless_pass_by_value)]
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use yardmaster_core::{
     free_port, kill_safely, AgentOwner, Config, Discovery, KillOptions, KillOutcome, PortEntry,
-    PortProbe, Snapshot,
+    PortProbe, Snapshot, Verdict, VerdictContext,
 };
 
 pub mod policy;
@@ -39,9 +40,14 @@ const WAIT_POLL: Duration = Duration::from_millis(250);
 /// Instructions sent to the client at initialize time.
 const INSTRUCTIONS: &str = "yardmaster shows what is listening on this machine's local ports \
 and who started it (project, framework, git branch, AI agent session). Use list_ports before \
-choosing a port, whois to learn who owns a busy port, get_free_port to pick one, and \
+choosing a port, whois to learn who owns a busy port (its verdict says whether to reuse the \
+server, stop a leftover, or use another port), get_free_port to pick one (stable_for gives a \
+folder the same port every run), and \
 wait_for_port after starting a dev server, get_usage for the tokens agents used, and my_footprint before finishing a task to see \
-the processes and ports your session still holds. kill_port stops a process gracefully (SIGTERM, \
+the processes and ports your session still holds. get_config shows what the agents on this \
+machine load (MCP servers, skills, rule files and their drift, hooks, permissions, findings) \
+and audit_session lists what a session did (tool calls with risk flags, commands, files \
+written; your own session by default); both are read-only. kill_port stops a process gracefully (SIGTERM, \
 wait, verify); pass force=true only if the graceful attempt reported still_running. It \
 refuses databases, Docker, editors, OS services, other users' processes, and servers that a \
 different, still-running agent session started; in those cases ask the user instead.";
@@ -96,6 +102,9 @@ pub struct FreePortArgs {
     pub from: Option<u16>,
     /// Last port to try (default 3999).
     pub to: Option<u16>,
+    /// A folder path; returns that folder's stable port, the same every run while it is
+    /// free (or already held by a server running from that folder).
+    pub stable_for: Option<String>,
 }
 
 /// Arguments for `kill_port`.
@@ -143,6 +152,44 @@ pub struct WhoisOutput {
     pub listener: Option<PortSummary>,
     /// When nothing is visible: whether the port could be bound, and if not, why.
     pub probe: Option<ProbeOutput>,
+    /// What to do about the port: who holds it and whether to bind, reuse, stop it and
+    /// retry, or use another port.
+    pub verdict: VerdictOutput,
+}
+
+/// A [`Verdict`] with its enums as plain strings (the core crate has no schema types).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VerdictOutput {
+    /// The port asked about.
+    pub port: u16,
+    /// Who holds it: `free`, `unbindable`, `own_session`, `other_live_session`,
+    /// `ended_session`, `protected`, `other_user`, or `human`.
+    pub kind: String,
+    /// What to do: `bind`, `reuse`, `stop_then_retry` (a leftover; stop it with `kill_port`,
+    /// then bind), or `use_another_port`.
+    pub action: String,
+    /// One or two sentences to act on.
+    pub message: String,
+    /// A free port to use instead, when `action` is `use_another_port` or `stop_then_retry`.
+    pub alternative: Option<u16>,
+    /// The listener's pid, when something listens.
+    pub pid: Option<u32>,
+    /// True when the listener runs in the caller's project.
+    pub same_project: bool,
+}
+
+impl From<Verdict> for VerdictOutput {
+    fn from(v: Verdict) -> Self {
+        Self {
+            port: v.port,
+            kind: v.kind.as_str().into(),
+            action: v.action.as_str().into(),
+            message: v.message,
+            alternative: v.alternative,
+            pid: v.pid,
+            same_project: v.same_project,
+        }
+    }
 }
 
 /// Flattened [`PortProbe`].
@@ -159,8 +206,17 @@ pub struct ProbeOutput {
 /// Result of `get_free_port`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FreePortOutput {
-    /// A port that was free at the time of the call.
+    /// A port that was free at the time of the call; with `stable_for`, possibly the one
+    /// the folder's own server already holds (see `running_here`).
     pub port: u16,
+    /// With `stable_for`: the folder's own port from its hash. Differs from `port` when
+    /// something else holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred: Option<u16>,
+    /// With `stable_for`: true when `port` is already held by a server running from that
+    /// folder, so reuse it instead of starting another.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_here: Option<bool>,
 }
 
 /// Result of `kill_port`.
@@ -241,7 +297,7 @@ pub struct LeftoverOutput {
 pub struct UsageArgs {
     /// Local calendar days to cover, today included (default 7; 1 = today; 0 = all).
     pub days: Option<u32>,
-    /// Only `claude` (Claude Code) or `codex` sessions.
+    /// Only `claude` (Claude Code), `codex`, or `opencode` sessions.
     pub agent: Option<String>,
     /// Only sessions that ran in this folder or below it (absolute path).
     pub project: Option<String>,
@@ -348,6 +404,263 @@ pub struct WaitOutput {
     pub listener: Option<PortSummary>,
 }
 
+/// Arguments for `get_config`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ConfigArgs {
+    /// Which section: `mcp`, `skills`, `rules`, `hooks`, `permissions`, `findings`, or
+    /// `all` (default). Other sections come back empty.
+    pub what: Option<String>,
+    /// A folder (absolute path): keep user-level items plus those of this project.
+    pub project: Option<String>,
+}
+
+/// Arguments for `audit_session`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AuditArgs {
+    /// Vendor session id; default: the session that launched this server.
+    pub session_id: Option<String>,
+    /// Only actions with at least one risk flag (default false).
+    pub risky_only: Option<bool>,
+}
+
+/// Result of `get_config`. Never carries secret values, env values, or arguments.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct ConfigOutput {
+    /// MCP servers, the same server in several agents grouped.
+    pub mcp: Vec<ConfigMcp>,
+    /// Skills and where they are installed.
+    pub skills: Vec<ConfigSkill>,
+    /// `CLAUDE.md`, `AGENTS.md`, and the like.
+    pub rules: Vec<ConfigRule>,
+    /// Pairs of rule files for one folder that different agents read.
+    pub drift: Vec<ConfigDrift>,
+    /// Hooks.
+    pub hooks: Vec<ConfigHook>,
+    /// Permission settings.
+    pub permissions: Vec<ConfigPermission>,
+    /// What deserves a look.
+    pub findings: Vec<ConfigFinding>,
+    /// Problems reading configuration.
+    pub notes: Vec<String>,
+}
+
+/// One MCP server, possibly configured in several agents.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConfigMcp {
+    /// The name in the first file that has it.
+    pub name: String,
+    /// Agents that have it.
+    pub agents: Vec<String>,
+    /// `stdio <command>` or `http <url>` (no arguments, no query string).
+    pub transport: String,
+    /// False when every entry is disabled.
+    pub enabled: bool,
+    /// Whether a file holds a credential for it (the value is not shown).
+    pub has_secrets: bool,
+    /// Where each agent has it.
+    pub entries: Vec<ConfigMcpEntry>,
+}
+
+/// One agent's entry for an MCP server.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConfigMcpEntry {
+    /// The agent.
+    pub agent: String,
+    /// `user`, `project`, or `local`.
+    pub scope: String,
+    /// The project it is limited to.
+    pub project: Option<String>,
+    /// The file.
+    pub source: String,
+}
+
+/// One skill.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConfigSkill {
+    /// Folder name.
+    pub name: String,
+    /// Front-matter description.
+    pub description: Option<String>,
+    /// The canonical copy, when there is one.
+    pub canonical: Option<String>,
+    /// True when a copy no longer matches the canonical one.
+    pub stale: bool,
+    /// Every place it is installed.
+    pub installs: Vec<ConfigSkillInstall>,
+}
+
+/// One installed copy of a skill.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConfigSkillInstall {
+    /// The agent that loads it.
+    pub agent: String,
+    /// `user`, `project`, or `local`.
+    pub scope: String,
+    /// The project, for project scope.
+    pub project: Option<String>,
+    /// The folder.
+    pub path: String,
+    /// `link`, `copy`, or `native`.
+    pub link: String,
+    /// For a copy: whether it matches the canonical one.
+    pub in_sync: Option<bool>,
+}
+
+/// One rule file.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConfigRule {
+    /// `CLAUDE.md`, `AGENTS.md`, …
+    pub kind: String,
+    /// Agents that read it.
+    pub readers: Vec<String>,
+    /// `user`, `project`, or `local`.
+    pub scope: String,
+    /// The project, for project scope.
+    pub project: Option<String>,
+    /// The file.
+    pub path: String,
+    /// Line count.
+    pub lines: u32,
+}
+
+/// Two rule files for one folder.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConfigDrift {
+    /// The project, or none for the user-level pair.
+    pub project: Option<String>,
+    /// First file.
+    pub left: String,
+    /// Second file.
+    pub right: String,
+    /// `same`, `linked`, `imported`, or `different`.
+    pub state: String,
+}
+
+/// One hook.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConfigHook {
+    /// The agent.
+    pub agent: String,
+    /// `user`, `project`, or `local`.
+    pub scope: String,
+    /// The project, when scoped to one.
+    pub project: Option<String>,
+    /// Event name.
+    pub event: String,
+    /// Tool matcher.
+    pub matcher: Option<String>,
+    /// Hook kind.
+    pub kind: String,
+    /// Command line (redacted by the reader).
+    pub command: Option<String>,
+    /// The file.
+    pub source: String,
+}
+
+/// One permission setting.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConfigPermission {
+    /// The agent.
+    pub agent: String,
+    /// `user`, `project`, or `local`.
+    pub scope: String,
+    /// The project, when scoped to one.
+    pub project: Option<String>,
+    /// Setting name.
+    pub setting: String,
+    /// Values as written.
+    pub values: Vec<String>,
+    /// The file.
+    pub source: String,
+}
+
+/// One finding.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConfigFinding {
+    /// `warn` or `info`.
+    pub severity: String,
+    /// Machine-friendly kind.
+    pub code: String,
+    /// The agent concerned.
+    pub agent: Option<String>,
+    /// The project concerned.
+    pub project: Option<String>,
+    /// The file to open.
+    pub source: String,
+    /// One sentence.
+    pub message: String,
+}
+
+/// Result of `audit_session`.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct AuditOutput {
+    /// Whether the session was found.
+    pub found: bool,
+    /// `Claude Code`, `Codex`, ….
+    pub agent: Option<String>,
+    /// Vendor session id.
+    pub session_id: Option<String>,
+    /// Working folder.
+    pub cwd: Option<String>,
+    /// Tool calls in order (at most 500; see `truncated`).
+    pub actions: Vec<AuditAction>,
+    /// True when `actions` or `commands` was cut.
+    pub truncated: bool,
+    /// Distinct shell commands, most frequent first (at most 200).
+    pub commands: Vec<AuditCommand>,
+    /// Distinct paths written or edited.
+    pub files_written: Vec<String>,
+    /// Totals per kind (not affected by `risky_only` or truncation).
+    pub counts: Option<AuditCounts>,
+    /// What to do or why nothing was found.
+    pub hint: String,
+}
+
+/// One tool call.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AuditAction {
+    /// Position among the session's tool calls, from 0.
+    pub index: usize,
+    /// RFC 3339 timestamp, when recorded.
+    pub at: Option<String>,
+    /// `command`, `write`, `edit`, `read`, `search`, `fetch`, `subagent`, `other`.
+    pub kind: String,
+    /// The vendor's tool name.
+    pub tool: String,
+    /// Command, path, URL, or query (at most 200 characters).
+    pub target: Option<String>,
+    /// Risk flags, e.g. `deletes recursively`; empty for most actions.
+    pub risks: Vec<String>,
+}
+
+/// A command and how often it ran.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AuditCommand {
+    /// The command line.
+    pub text: String,
+    /// Times run.
+    pub count: u32,
+}
+
+/// Action totals.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AuditCounts {
+    /// Shell commands.
+    pub commands: u32,
+    /// Writes and edits.
+    pub writes: u32,
+    /// File reads.
+    pub reads: u32,
+    /// Web fetches and searches.
+    pub fetches: u32,
+    /// File searches.
+    pub searches: u32,
+    /// Everything else.
+    pub other: u32,
+    /// Actions with at least one risk flag.
+    pub risky: u32,
+}
+
 type ToolResult<T> = Result<Json<T>, ErrorData>;
 
 #[tool_router]
@@ -409,7 +722,11 @@ impl YardmasterServer {
         description = "Everything known about one TCP port: process, project, framework, branch, \
                        agent session, orphan status. When nothing visible is listening, reports \
                        whether the port can be bound and, if not, why (another user, reserved \
-                       range).",
+                       range). Always includes a verdict for an agent that wants to bind the \
+                       port: kind (who holds it), action (bind, reuse the running server, \
+                       stop_then_retry for a leftover of an ended session, or use_another_port), \
+                       a message to act on, and a free alternative port when the action is to \
+                       use another one.",
         annotations(read_only_hint = true, idempotent_hint = true)
     )]
     async fn whois(&self, Parameters(args): Parameters<PortArg>) -> ToolResult<WhoisOutput> {
@@ -423,18 +740,36 @@ impl YardmasterServer {
         } else {
             None
         };
+        let me = self.self_owner.clone();
+        let port = args.port;
+        let verdict = tokio::task::spawn_blocking(move || {
+            let cwd = std::env::current_dir().ok();
+            let ctx = VerdictContext {
+                me: me.as_ref(),
+                cwd: cwd.as_deref(),
+                extra_protected: &config.protected,
+            };
+            yardmaster_core::verdict::verdict(&snapshot, port, &ctx)
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(Json(WhoisOutput {
             port: args.port,
             listening: listener.is_some(),
             listener,
             probe,
+            verdict: verdict.into(),
         }))
     }
 
     #[tool(
         name = "get_free_port",
         description = "Return a TCP port nobody is listening on, checked against the socket table \
-                       and by actually binding it. Default range 3000-3999.",
+                       and by actually binding it. Default range 3000-3999. Pass stable_for (a \
+                       folder path) to get that folder's own port instead: the same one every \
+                       run while it is free, so a worktree always lands on the same port; \
+                       running_here=true means a server from that folder already holds it, so \
+                       reuse it.",
         annotations(read_only_hint = true)
     )]
     async fn get_free_port(
@@ -449,10 +784,26 @@ impl YardmasterServer {
                 None,
             ));
         }
+        let stable_for = args.stable_for.filter(|dir| !dir.trim().is_empty());
         let snapshot = self.snapshot().await?;
-        let port = free_port::find(&snapshot, from, to)
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-        Ok(Json(FreePortOutput { port }))
+        let found = tokio::task::spawn_blocking(move || match stable_for {
+            Some(dir) => {
+                free_port::stable(&snapshot, Path::new(&dir), from, to).map(|s| FreePortOutput {
+                    port: s.port,
+                    preferred: Some(s.preferred),
+                    running_here: Some(s.running_here),
+                })
+            }
+            None => free_port::find(&snapshot, from, to).map(|port| FreePortOutput {
+                port,
+                preferred: None,
+                running_here: None,
+            }),
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(Json(found))
     }
 
     #[tool(
@@ -524,7 +875,7 @@ impl YardmasterServer {
 
     #[tool(
         name = "get_usage",
-        description = "Tokens AI coding agents (Claude Code, Codex) used on this machine, per \
+        description = "Tokens AI coding agents (Claude Code, Codex, OpenCode) used on this machine, per \
                        local day, agent, project folder, and model, plus the largest sessions \
                        and Codex's last reported plan limits. Read from local files; token \
                        counts only, no cost. Default: the last 7 days.",
@@ -535,9 +886,10 @@ impl YardmasterServer {
             None | Some("") => None,
             Some("claude" | "claude-code") => Some(yardmaster_core::Agent::ClaudeCode),
             Some("codex") => Some(yardmaster_core::Agent::Codex),
+            Some("opencode" | "open-code") => Some(yardmaster_core::Agent::OpenCode),
             Some(other) => {
                 return Err(ErrorData::invalid_params(
-                    format!("unknown agent `{other}`; use `claude` or `codex`"),
+                    format!("unknown agent `{other}`; use `claude`, `codex`, or `opencode`"),
                     None,
                 ))
             }
@@ -554,6 +906,97 @@ impl YardmasterServer {
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(Json(usage_output(&report, now_ms())))
+    }
+
+    #[tool(
+        name = "get_config",
+        description = "What the AI coding agents on this machine load: MCP servers (grouped by \
+                       identity, with which agents have each), skills (where installed, links vs \
+                       copies, stale), rule files (CLAUDE.md / AGENTS.md and drift between them), \
+                       hooks, permissions, and findings (warnings/info). Read from local config \
+                       files only.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn get_config(
+        &self,
+        Parameters(args): Parameters<ConfigArgs>,
+    ) -> ToolResult<ConfigOutput> {
+        let sections = Sections::parse(args.what.as_deref())
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let project = args
+            .project
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from);
+        let out = tokio::task::spawn_blocking(move || {
+            let roots = yardmaster_agents::ConfigRoots::detect()?;
+            let hints: Vec<std::path::PathBuf> = project.iter().cloned().collect();
+            let mut inv = yardmaster_agents::inventory(&roots, &hints);
+            if let Some(dir) = &project {
+                filter_project(&mut inv, dir);
+            }
+            Some(config_output(&inv, sections))
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+        .ok_or_else(|| ErrorData::internal_error("no home directory known", None))?;
+        Ok(Json(out))
+    }
+
+    #[tool(
+        name = "audit_session",
+        description = "What an agent session actually did: every tool call in order (kind, \
+                       target, risk flags), distinct commands run, files written, and counts. \
+                       Defaults to the calling session; pass session_id to audit another. \
+                       Read-only.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn audit_session(
+        &self,
+        Parameters(args): Parameters<AuditArgs>,
+    ) -> ToolResult<AuditOutput> {
+        let snapshot = if args.session_id.is_none() {
+            Some(self.snapshot().await?)
+        } else {
+            None
+        };
+        let protected = Self::load_config().protected;
+        let risky_only = args.risky_only.unwrap_or(false);
+        let wanted = args.session_id.filter(|s| !s.is_empty());
+        let out = tokio::task::spawn_blocking(move || {
+            let id = if let Some(id) = wanted {
+                id
+            } else {
+                let mut scanner = yardmaster_agents::LiveScanner::new();
+                scanner.set_protected(protected);
+                let live = scanner.scan(snapshot.as_ref());
+                let me = std::process::id();
+                let own = live
+                    .sessions
+                    .iter()
+                    .find(|s| s.footprint.pids.contains(&me))
+                    .and_then(|s| s.session_id.clone());
+                let Some(id) = own else {
+                    return Ok(not_found(NO_OWN_SESSION));
+                };
+                id
+            };
+            let scan = yardmaster_agents::scan_all();
+            let Some(session) = scan.sessions.iter().find(|s| s.id == id) else {
+                return Ok(not_found("No session with that id was found."));
+            };
+            yardmaster_agents::hygiene::audit(session).map(|a| {
+                let meta = SessionMeta {
+                    agent: session.agent.label(),
+                    id: session.id.clone(),
+                    cwd: session.cwd.as_deref().map(path_str),
+                };
+                audit_output(meta, &a, risky_only)
+            })
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+        .map_err(|e: yardmaster_agents::Error| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(Json(out))
     }
 
     #[tool(
@@ -757,6 +1200,342 @@ fn footprint_output(scan: &yardmaster_agents::LiveScan, me: u32) -> FootprintOut
         left_in_this_project: left,
         hint,
     }
+}
+
+/// Most actions an `audit_session` call returns.
+const AUDIT_MAX_ACTIONS: usize = 500;
+/// Most distinct commands an `audit_session` call returns.
+const AUDIT_MAX_COMMANDS: usize = 200;
+/// Hint when the calling session cannot be identified.
+const NO_OWN_SESSION: &str = "No running agent session launched this MCP server; pass session_id.";
+
+/// The parts of a session an audit reports.
+struct SessionMeta {
+    agent: String,
+    id: String,
+    cwd: Option<String>,
+}
+
+fn not_found(hint: &str) -> AuditOutput {
+    AuditOutput {
+        hint: hint.into(),
+        ..AuditOutput::default()
+    }
+}
+
+fn audit_output(
+    session: SessionMeta,
+    audit: &yardmaster_agents::hygiene::Audit,
+    risky_only: bool,
+) -> AuditOutput {
+    let selected: Vec<&yardmaster_agents::hygiene::Action> = audit
+        .actions
+        .iter()
+        .filter(|a| !risky_only || !a.risks.is_empty())
+        .collect();
+    let truncated = selected.len() > AUDIT_MAX_ACTIONS || audit.commands.len() > AUDIT_MAX_COMMANDS;
+    let c = &audit.counts;
+    AuditOutput {
+        found: true,
+        agent: Some(session.agent),
+        session_id: Some(session.id),
+        cwd: session.cwd,
+        actions: selected
+            .into_iter()
+            .take(AUDIT_MAX_ACTIONS)
+            .map(|a| AuditAction {
+                index: a.index,
+                at: a.at.clone(),
+                kind: a.kind.label().into(),
+                tool: a.tool.clone(),
+                target: a
+                    .detail
+                    .as_deref()
+                    .map(yardmaster_core::redact::redact_text),
+                risks: a.risks.iter().map(|r| r.label().into()).collect(),
+            })
+            .collect(),
+        truncated,
+        commands: audit
+            .commands
+            .iter()
+            .take(AUDIT_MAX_COMMANDS)
+            .map(|k| AuditCommand {
+                text: yardmaster_core::redact::redact_text(&k.text),
+                count: k.count,
+            })
+            .collect(),
+        files_written: audit.files_written.clone(),
+        counts: Some(AuditCounts {
+            commands: c.commands,
+            writes: c.writes,
+            reads: c.reads,
+            fetches: c.fetches,
+            searches: c.searches,
+            other: c.other,
+            risky: c.risky,
+        }),
+        hint: if c.risky > 0 {
+            format!(
+                "{} action(s) carry risk flags; tell the user about them.",
+                c.risky
+            )
+        } else {
+            "No risk flags.".into()
+        },
+    }
+}
+
+/// Which sections of the inventory a `get_config` call wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // one flag per section
+struct Sections {
+    mcp: bool,
+    skills: bool,
+    rules: bool,
+    hooks: bool,
+    permissions: bool,
+    findings: bool,
+}
+
+impl Sections {
+    fn parse(what: Option<&str>) -> Result<Self, String> {
+        let all = Self {
+            mcp: true,
+            skills: true,
+            rules: true,
+            hooks: true,
+            permissions: true,
+            findings: true,
+        };
+        let none = Self {
+            mcp: false,
+            skills: false,
+            rules: false,
+            hooks: false,
+            permissions: false,
+            findings: false,
+        };
+        Ok(match what.map(str::trim) {
+            None | Some("" | "all") => all,
+            Some("mcp") => Self { mcp: true, ..none },
+            Some("skills") => Self { skills: true, ..none },
+            Some("rules") => Self { rules: true, ..none },
+            Some("hooks") => Self { hooks: true, ..none },
+            Some("permissions") => Self { permissions: true, ..none },
+            Some("findings") => Self { findings: true, ..none },
+            Some(other) => {
+                return Err(format!(
+                    "unknown section `{other}`; use mcp, skills, rules, hooks, permissions, findings, or all"
+                ))
+            }
+        })
+    }
+}
+
+/// Keep user-level items and those of `dir` (or below it).
+fn filter_project(inv: &mut yardmaster_agents::Inventory, dir: &std::path::Path) {
+    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let keep = |p: Option<&std::path::PathBuf>| {
+        p.is_none_or(|p| p.starts_with(dir) || p.starts_with(&canonical))
+    };
+    inv.projects.retain(|p| keep(Some(p)));
+    inv.mcp.retain(|m| keep(m.project.as_ref()));
+    for skill in &mut inv.skills {
+        skill.installs.retain(|i| keep(i.project.as_ref()));
+    }
+    inv.skills
+        .retain(|s| !s.installs.is_empty() || s.canonical.is_some());
+    inv.rules.retain(|r| keep(r.project.as_ref()));
+    inv.drift.retain(|d| keep(d.project.as_ref()));
+    inv.hooks.retain(|h| keep(h.project.as_ref()));
+    inv.permissions.retain(|p| keep(p.project.as_ref()));
+    inv.findings.retain(|f| keep(f.project.as_ref()));
+}
+
+fn path_str(p: &std::path::Path) -> String {
+    p.display().to_string()
+}
+
+fn opt_path(p: Option<&std::path::PathBuf>) -> Option<String> {
+    p.map(|p| path_str(p))
+}
+
+/// Transport without arguments or query strings, which can carry credentials.
+fn transport_label(t: &yardmaster_agents::config::Transport) -> String {
+    use yardmaster_agents::config::Transport;
+    let bare = |url: &str| {
+        let no_query = url.split(['?', '#']).next().unwrap_or(url);
+        match no_query.split_once("://") {
+            Some((scheme, rest)) => {
+                let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+                format!("{scheme}://{host}")
+            }
+            None => no_query.to_owned(),
+        }
+    };
+    match t {
+        Transport::Stdio { command, .. } => format!("stdio {command}"),
+        Transport::Http { url } => format!("http {}", bare(url)),
+        Transport::Sse { url } => format!("sse {}", bare(url)),
+        Transport::Unknown => "unknown".into(),
+    }
+}
+
+fn mcp_out(inv: &yardmaster_agents::Inventory) -> Vec<ConfigMcp> {
+    inv.mcp_groups()
+        .iter()
+        .map(|g| {
+            let members: Vec<&yardmaster_agents::config::McpServer> =
+                g.members.iter().filter_map(|&i| inv.mcp.get(i)).collect();
+            ConfigMcp {
+                name: g.name.clone(),
+                agents: g.agents.iter().map(yardmaster_core::Agent::label).collect(),
+                transport: members
+                    .first()
+                    .map(|m| transport_label(&m.transport))
+                    .unwrap_or_default(),
+                enabled: members.iter().any(|m| m.enabled),
+                has_secrets: members.iter().any(|m| m.has_secrets),
+                entries: members
+                    .iter()
+                    .map(|m| ConfigMcpEntry {
+                        agent: m.agent.label(),
+                        scope: m.scope.label().into(),
+                        project: opt_path(m.project.as_ref()),
+                        source: path_str(&m.source),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn skills_out(inv: &yardmaster_agents::Inventory) -> Vec<ConfigSkill> {
+    use yardmaster_agents::config::SkillLink;
+    inv.skills
+        .iter()
+        .map(|s| ConfigSkill {
+            name: s.name.clone(),
+            description: s.description.clone(),
+            canonical: opt_path(s.canonical.as_ref()),
+            stale: s.installs.iter().any(|i| i.in_sync == Some(false)),
+            installs: s
+                .installs
+                .iter()
+                .map(|i| ConfigSkillInstall {
+                    agent: i.agent.label(),
+                    scope: i.scope.label().into(),
+                    project: opt_path(i.project.as_ref()),
+                    path: path_str(&i.path),
+                    link: match i.link {
+                        SkillLink::Link => "link",
+                        SkillLink::Copy => "copy",
+                        SkillLink::Native => "native",
+                    }
+                    .into(),
+                    in_sync: i.in_sync,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn config_output(inv: &yardmaster_agents::Inventory, want: Sections) -> ConfigOutput {
+    use yardmaster_agents::config::{DriftState, Severity};
+    let mut out = ConfigOutput {
+        notes: inv.notes.clone(),
+        ..ConfigOutput::default()
+    };
+    if want.mcp {
+        out.mcp = mcp_out(inv);
+    }
+    if want.skills {
+        out.skills = skills_out(inv);
+    }
+    if want.rules {
+        out.rules = inv
+            .rules
+            .iter()
+            .map(|r| ConfigRule {
+                kind: r.kind.label().into(),
+                readers: r
+                    .readers
+                    .iter()
+                    .map(yardmaster_core::Agent::label)
+                    .collect(),
+                scope: r.scope.label().into(),
+                project: opt_path(r.project.as_ref()),
+                path: path_str(&r.path),
+                lines: r.lines,
+            })
+            .collect();
+        out.drift = inv
+            .drift
+            .iter()
+            .map(|d| ConfigDrift {
+                project: opt_path(d.project.as_ref()),
+                left: path_str(&d.left),
+                right: path_str(&d.right),
+                state: match d.state {
+                    DriftState::Same => "same",
+                    DriftState::Linked => "linked",
+                    DriftState::Imported => "imported",
+                    DriftState::Different => "different",
+                }
+                .into(),
+            })
+            .collect();
+    }
+    if want.hooks {
+        out.hooks = inv
+            .hooks
+            .iter()
+            .map(|h| ConfigHook {
+                agent: h.agent.label(),
+                scope: h.scope.label().into(),
+                project: opt_path(h.project.as_ref()),
+                event: h.event.clone(),
+                matcher: h.matcher.clone(),
+                kind: h.kind.clone(),
+                command: h.command.clone(),
+                source: path_str(&h.source),
+            })
+            .collect();
+    }
+    if want.permissions {
+        out.permissions = inv
+            .permissions
+            .iter()
+            .map(|p| ConfigPermission {
+                agent: p.agent.label(),
+                scope: p.scope.label().into(),
+                project: opt_path(p.project.as_ref()),
+                setting: p.setting.clone(),
+                values: p.values.clone(),
+                source: path_str(&p.source),
+            })
+            .collect();
+    }
+    if want.findings {
+        out.findings = inv
+            .findings
+            .iter()
+            .map(|f| ConfigFinding {
+                severity: match f.severity {
+                    Severity::Warn => "warn",
+                    Severity::Info => "info",
+                }
+                .into(),
+                code: f.code.label().into(),
+                agent: f.agent.as_ref().map(yardmaster_core::Agent::label),
+                project: opt_path(f.project.as_ref()),
+                source: path_str(&f.source),
+                message: f.message.clone(),
+            })
+            .collect();
+    }
+    out
 }
 
 fn probe_output(probe: PortProbe) -> ProbeOutput {
@@ -964,5 +1743,147 @@ mod tests {
         assert_eq!(limits.windows[0].window, "5-hour");
         assert!(limits.windows[0].reset_since);
         assert!(!limits.windows[1].reset_since);
+    }
+
+    fn path(p: &str) -> PathBuf {
+        PathBuf::from(p)
+    }
+
+    #[test]
+    fn sections_parse_and_reject_unknown() {
+        let all = Sections::parse(None).unwrap();
+        assert!(all.mcp && all.findings && all.hooks);
+        assert_eq!(Sections::parse(Some("all")).unwrap(), all);
+        let one = Sections::parse(Some("findings")).unwrap();
+        assert!(one.findings && !one.mcp && !one.skills);
+        assert!(Sections::parse(Some("nope")).is_err());
+    }
+
+    fn inventory() -> yardmaster_agents::Inventory {
+        use yardmaster_agents::config::{
+            Finding, FindingCode, McpServer, Scope, Severity, Transport,
+        };
+        let server = |agent: Agent, scope: Scope, project: Option<PathBuf>| McpServer {
+            agent,
+            name: "figma".into(),
+            scope,
+            project,
+            source: PathBuf::from("/h/.claude.json"),
+            transport: Transport::Http {
+                url: "https://user:pw@mcp.example.com/sse?token=abc".into(),
+            },
+            enabled: true,
+            env_keys: vec!["TOKEN".into()],
+            has_secrets: true,
+            identity: "https://mcp.example.com/sse".into(),
+        };
+        let finding = |project: Option<PathBuf>| Finding {
+            severity: Severity::Warn,
+            code: FindingCode::BlanketAllow,
+            agent: Some(Agent::ClaudeCode),
+            scope: Scope::Project,
+            project,
+            source: PathBuf::from("/w/web/.claude/settings.json"),
+            message: "allows every shell command".into(),
+        };
+        yardmaster_agents::Inventory {
+            mcp: vec![
+                server(Agent::ClaudeCode, Scope::User, None),
+                server(Agent::Codex, Scope::User, None),
+                server(Agent::ClaudeCode, Scope::Local, Some(path("/w/web"))),
+                server(Agent::ClaudeCode, Scope::Local, Some(path("/w/api"))),
+            ],
+            findings: vec![
+                finding(Some(path("/w/web/admin"))),
+                finding(Some(path("/w/api"))),
+                finding(None),
+            ],
+            ..yardmaster_agents::Inventory::default()
+        }
+    }
+
+    #[test]
+    fn config_filters_by_project_and_section() {
+        let mut inv = inventory();
+        filter_project(&mut inv, std::path::Path::new("/w/web"));
+        assert_eq!(inv.mcp.len(), 3, "user-level plus the web project");
+        assert_eq!(
+            inv.findings.len(),
+            2,
+            "web/admin starts with web, api dropped"
+        );
+
+        let out = config_output(&inv, Sections::parse(Some("findings")).unwrap());
+        assert!(out.mcp.is_empty() && out.skills.is_empty() && out.rules.is_empty());
+        assert_eq!(out.findings.len(), 2);
+        assert_eq!(out.findings[0].severity, "warn");
+        assert_eq!(out.findings[0].code, "blanket_allow");
+
+        let out = config_output(&inv, Sections::parse(Some("mcp")).unwrap());
+        assert!(out.findings.is_empty());
+        assert_eq!(out.mcp.len(), 1, "same identity groups across agents");
+        assert_eq!(out.mcp[0].agents.len(), 2);
+        assert_eq!(out.mcp[0].entries.len(), 3);
+        assert!(out.mcp[0].has_secrets);
+        let json = serde_json::to_string(&out).unwrap();
+        assert!(
+            !json.contains("token=abc") && !json.contains("pw@"),
+            "{json}"
+        );
+        assert_eq!(out.mcp[0].transport, "http https://mcp.example.com/sse");
+    }
+
+    #[test]
+    fn audit_filters_risky_and_caps_actions() {
+        use yardmaster_agents::hygiene::{Action, ActionKind, Audit, Counted, Counts, Risk};
+        let action = |index: usize, risks: Vec<Risk>| Action {
+            index,
+            at: Some("2026-10-01T00:00:00Z".into()),
+            kind: ActionKind::Command,
+            tool: "Bash".into(),
+            detail: Some("rm -rf build".into()),
+            risks,
+        };
+        let meta = || SessionMeta {
+            agent: "Codex".into(),
+            id: "s1".into(),
+            cwd: Some("/w".into()),
+        };
+        let audit = Audit {
+            actions: vec![action(0, vec![]), action(1, vec![Risk::Destructive])],
+            commands: vec![Counted {
+                text: "rm -rf build".into(),
+                count: 2,
+            }],
+            files_written: vec!["/w/a.rs".into()],
+            counts: Counts {
+                commands: 2,
+                risky: 1,
+                ..Counts::default()
+            },
+            ..Audit::default()
+        };
+        let all = audit_output(meta(), &audit, false);
+        assert!(all.found && !all.truncated);
+        assert_eq!(all.actions.len(), 2);
+        let risky = audit_output(meta(), &audit, true);
+        assert_eq!(risky.actions.len(), 1);
+        assert_eq!(risky.actions[0].index, 1);
+        assert_eq!(risky.actions[0].kind, "command");
+        assert_eq!(risky.actions[0].risks, vec!["deletes recursively"]);
+        assert_eq!(risky.counts.as_ref().unwrap().risky, 1);
+
+        let many = Audit {
+            actions: (0..AUDIT_MAX_ACTIONS + 5)
+                .map(|i| action(i, vec![]))
+                .collect(),
+            ..Audit::default()
+        };
+        let capped = audit_output(meta(), &many, false);
+        assert_eq!(capped.actions.len(), AUDIT_MAX_ACTIONS);
+        assert!(capped.truncated);
+
+        let none = not_found(NO_OWN_SESSION);
+        assert!(!none.found && none.hint.contains("session_id"));
     }
 }

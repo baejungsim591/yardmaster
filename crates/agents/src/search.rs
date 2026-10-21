@@ -157,37 +157,59 @@ fn search_session(
     needle: &Needle,
     max_snippets: usize,
 ) -> Option<(u64, Option<(u32, Vec<Snippet>)>)> {
-    let path = session.transcript()?;
-    let mut bytes = 0u64;
     let mut matches = 0u32;
     let mut snippets = Vec::new();
-    let mut lowered = Vec::new();
-    let mut entries = Vec::new();
-    for_each_line(path, |line| {
-        bytes = bytes.saturating_add(line.len() as u64 + 1);
-        if matches >= MAX_MATCHES || !needle.may_match(line, &mut lowered) {
-            return true;
-        }
-        entries.clear();
-        parse_line(&session.agent, line, &mut entries);
-        for entry in &entries {
-            let Entry::Message { speaker, text, at } = entry else {
-                continue;
-            };
-            for (start, end) in needle.find_all(text) {
-                matches = matches.saturating_add(1);
-                if snippets.len() < max_snippets {
-                    snippets.push(snippet(*speaker, at.clone(), text, start, end));
-                }
+    let bytes = if session.store.is_some() {
+        // A session kept in a database (OpenCode): no lines to pre-filter.
+        let entries = crate::transcript::read(session).ok()?;
+        match_entries(&entries, needle, max_snippets, &mut matches, &mut snippets);
+        session.bytes
+    } else {
+        let path = session.transcript()?;
+        let mut bytes = 0u64;
+        let mut lowered = Vec::new();
+        let mut entries = Vec::new();
+        for_each_line(path, |line| {
+            bytes = bytes.saturating_add(line.len() as u64 + 1);
+            if matches >= MAX_MATCHES || !needle.may_match(line, &mut lowered) {
+                return true;
             }
-        }
-        true
-    })
-    .ok()?;
+            entries.clear();
+            parse_line(&session.agent, line, &mut entries);
+            match_entries(&entries, needle, max_snippets, &mut matches, &mut snippets);
+            true
+        })
+        .ok()?;
+        bytes
+    };
     Some((
         bytes,
         (matches > 0).then_some((matches.min(MAX_MATCHES), snippets)),
     ))
+}
+
+/// Count `needle` in the messages of `entries`, keeping up to `max_snippets` snippets.
+fn match_entries(
+    entries: &[Entry],
+    needle: &Needle,
+    max_snippets: usize,
+    matches: &mut u32,
+    snippets: &mut Vec<Snippet>,
+) {
+    for entry in entries {
+        if *matches >= MAX_MATCHES {
+            return;
+        }
+        let Entry::Message { speaker, text, at } = entry else {
+            continue;
+        };
+        for (start, end) in needle.find_all(text) {
+            *matches = matches.saturating_add(1);
+            if snippets.len() < max_snippets {
+                snippets.push(snippet(*speaker, at.clone(), text, start, end));
+            }
+        }
+    }
 }
 
 /// A prepared query.

@@ -5,6 +5,7 @@ mod history;
 mod hygiene;
 mod reclaim;
 mod usage;
+mod write;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -14,8 +15,8 @@ use anyhow::{bail, Context};
 use clap::{Parser, Subcommand, ValueEnum};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
 use yardmaster_core::{
-    free_port, kill_safely, BindScope, Confidence, Config, KillOptions, KillOutcome, OrphanReason,
-    PortEntry, Protocol, Snapshot,
+    free_port, kill_safely, BindScope, Confidence, Config, Discovery, KillOptions, KillOutcome,
+    OrphanReason, PortEntry, Protocol, Snapshot, Verdict, VerdictContext,
 };
 
 #[derive(Parser)]
@@ -44,7 +45,8 @@ enum Command {
         #[arg(long)]
         udp: bool,
     },
-    /// Show everything known about the process on a port
+    /// Show everything known about the process on a port, and what to do about it
+    /// (a verdict: bind, reuse, stop then retry, or use another port)
     Whois {
         /// TCP port number
         port: u16,
@@ -74,6 +76,13 @@ enum Command {
         /// End of the search range
         #[arg(long, default_value_t = free_port::DEFAULT_RANGE.1)]
         to: u16,
+        /// Print the folder's own port instead: the same one every run while it is free
+        /// (or already held by a server running from that folder)
+        #[arg(long)]
+        stable: bool,
+        /// With --stable: the folder to derive the port from (default: the current folder)
+        #[arg(long, requires = "stable", value_name = "PATH")]
+        dir: Option<PathBuf>,
     },
     /// Print Yardmaster's own config file path and contents (labels, pins, protected names)
     Settings,
@@ -119,6 +128,16 @@ enum Command {
         /// Only the summary and the risky actions
         #[arg(long)]
         risky: bool,
+    },
+    /// Copy an MCP server from one agent to the others (dry run unless --yes)
+    Mcp {
+        #[command(subcommand)]
+        action: write::McpAction,
+    },
+    /// Share skills from ~/.agents/skills with the agents as symbolic links
+    Skills {
+        #[command(subcommand)]
+        action: write::SkillsAction,
     },
     /// List orphaned dev servers (agent session ended, working directory deleted) and
     /// optionally stop them
@@ -237,6 +256,9 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Show Codex's newest plan limits (5-hour and weekly windows) from its latest
+    /// rollout, cheaply and without a session scan
+    Limits,
     /// Print one stored session as Markdown (secrets masked unless --no-redact)
     Export {
         /// The session id or its first characters (as shown by `yardmaster sessions`)
@@ -254,6 +276,7 @@ enum Command {
 enum AgentFilter {
     Claude,
     Codex,
+    Opencode,
 }
 
 impl AgentFilter {
@@ -261,6 +284,7 @@ impl AgentFilter {
         match self {
             Self::Claude => yardmaster_core::Agent::ClaudeCode,
             Self::Codex => yardmaster_core::Agent::Codex,
+            Self::Opencode => yardmaster_core::Agent::OpenCode,
         }
     }
 
@@ -269,6 +293,7 @@ impl AgentFilter {
             (self, agent),
             (Self::Claude, yardmaster_core::Agent::ClaudeCode)
                 | (Self::Codex, yardmaster_core::Agent::Codex)
+                | (Self::Opencode, yardmaster_core::Agent::OpenCode)
         )
     }
 }
@@ -299,19 +324,12 @@ fn main() -> anyhow::Result<()> {
             };
             kill(json, port, &options)
         }
-        Command::FreePort { from, to } => {
-            if from > to {
-                bail!("--from must not exceed --to");
-            }
-            let snapshot = take_snapshot()?;
-            let port = free_port::find(&snapshot, from, to)?;
-            if json {
-                println!("{}", serde_json::json!({ "port": port }));
-            } else {
-                println!("{port}");
-            }
-            Ok(())
-        }
+        Command::FreePort {
+            from,
+            to,
+            stable,
+            dir,
+        } => free_port_command(json, from, to, stable, dir),
         Command::Clean { yes, force, grace } => clean(json, yes, force, grace),
         Command::Now => now(json),
         Command::Sweep { yes, force, grace } => sweep(json, yes, force, grace),
@@ -359,6 +377,7 @@ fn main() -> anyhow::Result<()> {
             project,
             limit,
         } => usage::run(json, days, by, agent, project, limit),
+        Command::Limits => usage::limits(json),
         Command::Config {
             what,
             project,
@@ -379,8 +398,50 @@ fn main() -> anyhow::Result<()> {
             all,
         ),
         Command::Audit { session, risky } => hygiene::audit(json, &session, risky),
+        Command::Mcp { action } => write::run_mcp(json, action),
+        Command::Skills { action } => write::run_skills(json, action),
         Command::Settings => settings(json),
     }
+}
+
+fn free_port_command(
+    json: bool,
+    from: u16,
+    to: u16,
+    stable: bool,
+    dir: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    if from > to {
+        bail!("--from must not exceed --to");
+    }
+    let snapshot = take_snapshot()?;
+    if !stable {
+        let port = free_port::find(&snapshot, from, to)?;
+        if json {
+            println!("{}", serde_json::json!({ "port": port }));
+        } else {
+            println!("{port}");
+        }
+        return Ok(());
+    }
+    let dir = match dir {
+        Some(dir) => dir,
+        None => std::env::current_dir().context("could not read the current folder")?,
+    };
+    let found = free_port::stable(&snapshot, &dir, from, to)?;
+    if json {
+        println!("{}", serde_json::to_string(&found)?);
+    } else {
+        println!("{}", found.port);
+        if found.running_here {
+            eprintln!(
+                "note: a server running from {} already holds tcp/{}",
+                dir.display(),
+                found.port
+            );
+        }
+    }
+    Ok(())
 }
 
 fn settings(json: bool) -> anyhow::Result<()> {
@@ -954,7 +1015,23 @@ fn clean(json: bool, yes: bool, force: bool, grace: u64) -> anyhow::Result<()> {
 }
 
 fn whois(json: bool, port: u16) -> anyhow::Result<()> {
-    let snapshot = take_snapshot()?;
+    let mut discovery = Discovery::new();
+    let snapshot = discovery
+        .snapshot()
+        .context("could not read listening sockets")?;
+    // The caller: the agent session this command runs in (if any) and its folder.
+    let me = discovery.self_owner();
+    let cwd = std::env::current_dir().ok();
+    let config = Config::load()?;
+    let verdict = yardmaster_core::verdict::verdict(
+        &snapshot,
+        port,
+        &VerdictContext {
+            me: me.as_ref(),
+            cwd: cwd.as_deref(),
+            extra_protected: &config.protected,
+        },
+    );
     let Some(entry) = snapshot.tcp(port) else {
         // Nothing visible: probe the port so "free" and "owned by someone you cannot
         // see" (other user, Windows reserved range) are told apart.
@@ -966,6 +1043,7 @@ fn whois(json: bool, port: u16) -> anyhow::Result<()> {
                     "port": port,
                     "listening": false,
                     "probe": probe,
+                    "verdict": verdict,
                 }))?
             );
             return Ok(());
@@ -973,19 +1051,39 @@ fn whois(json: bool, port: u16) -> anyhow::Result<()> {
         match probe {
             yardmaster_core::PortProbe::Free => {
                 println!("nothing is listening on tcp/{port}; the port is free");
+                print!("{}", describe_verdict(&verdict));
                 return Ok(());
             }
             yardmaster_core::PortProbe::Bound { error, hint } => {
+                print!("{}", describe_verdict(&verdict));
                 bail!("no visible listener on tcp/{port}, but binding it failed ({error}): {hint}");
             }
         }
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(entry)?);
+        let mut value = serde_json::to_value(entry)?;
+        if let Some(map) = value.as_object_mut() {
+            map.insert("verdict".into(), serde_json::to_value(&verdict)?);
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        print!("{}", describe(entry));
+        print!("{}{}", describe(entry), describe_verdict(&verdict));
     }
     Ok(())
+}
+
+/// The "Verdict:" block `whois` prints: who holds the port, what to do, and why.
+fn describe_verdict(verdict: &Verdict) -> String {
+    let mut out = format!(
+        "\nVerdict:\n  kind         {}\n  action       {}\n  message      {}\n",
+        verdict.kind.as_str(),
+        verdict.action.as_str(),
+        verdict.message
+    );
+    if let Some(alternative) = verdict.alternative {
+        let _ = writeln!(out, "  alternative  {alternative}");
+    }
+    out
 }
 
 fn kill(json: bool, port: u16, options: &KillOptions) -> anyhow::Result<()> {

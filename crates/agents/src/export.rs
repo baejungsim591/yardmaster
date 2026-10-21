@@ -145,9 +145,9 @@ pub fn markdown(session: &Session, entries: &[Entry], options: ExportOptions) ->
     out
 }
 
-/// `claude --resume <id>` / `codex resume <id>`, prefixed with `cd <folder> &&` when
-/// the folder is known (Claude Code looks sessions up by folder). `None` for
-/// subagents and other agents.
+/// `claude --resume <id>` / `codex resume <id>` / `opencode --session <id>`, prefixed
+/// with `cd <folder> &&` when the folder is known (Claude Code and OpenCode look
+/// sessions up by folder). `None` for subagents and other agents.
 #[must_use]
 pub fn resume_command(session: &Session) -> Option<String> {
     if session.subagent || session.id.is_empty() {
@@ -156,6 +156,7 @@ pub fn resume_command(session: &Session) -> Option<String> {
     let command = match session.agent {
         Agent::ClaudeCode => format!("claude --resume {}", session.id),
         Agent::Codex => format!("codex resume {}", session.id),
+        Agent::OpenCode => format!("opencode --session {}", session.id),
         _ => return None,
     };
     Some(match &session.cwd {

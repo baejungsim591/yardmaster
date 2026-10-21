@@ -303,6 +303,12 @@ pub fn scan_secrets(sessions: &[Session], options: &SecretOptions) -> SecretRepo
 fn targets(sessions: &[Session], options: &SecretOptions, notes: &mut Vec<String>) -> Vec<Target> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
+    let stored = sessions.iter().filter(|s| s.store.is_some()).count();
+    if stored > 0 {
+        notes.push(format!(
+            "{stored} session(s) kept in a database (OpenCode) are not scanned yet"
+        ));
+    }
     for (index, session) in sessions.iter().enumerate() {
         for (n, path) in session.paths.iter().enumerate() {
             let Ok(meta) = fs::symlink_metadata(path) else {

@@ -19,6 +19,7 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, Rect, WebviewWindow,
 };
 use tauri_plugin_autostart::ManagerExt;
+use yardmaster_agents::{LiveStatus, RateLimits};
 use yardmaster_core::{AppSettings, TrayCount, TrayIcon};
 
 use crate::agents_view::AgentsPayload;
@@ -58,11 +59,21 @@ const MARGIN: f64 = 8.0;
 
 /// What the glyph currently shows, so ticks without a change touch nothing, plus the
 /// pulse guard. Kept in managed state.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct TrayState {
     drawn: Mutex<Option<(TrayIcon, bool)>>,
+    /// Keys of the sessions listed under "Waiting for you"; `None` before the first build.
+    waiting: Mutex<Vec<String>>,
+    /// The "Launch at Login" item of the current menu (rebuilt with the menu).
+    autostart: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     last_count: Mutex<Option<usize>>,
     pulsing: AtomicBool,
+}
+
+impl std::fmt::Debug for TrayState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrayState").finish_non_exhaustive()
+    }
 }
 
 impl TrayState {
@@ -71,12 +82,28 @@ impl TrayState {
     }
 }
 
-/// Create the tray icon. Call once from `setup`.
-///
-/// # Errors
-///
-/// Returns the Tauri error when the icon or its menu cannot be created.
-pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
+/// Longest label of a "waiting" menu item, in characters.
+const WAITING_LABEL_CHARS: usize = 40;
+/// Prefix of menu ids that focus a waiting session.
+const MENU_FOCUS_PREFIX: &str = "focus:";
+
+/// `name — waiting`, with the name cut so the whole label fits in `max` characters.
+fn waiting_label(name: &str, max: usize) -> String {
+    const SUFFIX: &str = " — waiting";
+    let room = max.saturating_sub(SUFFIX.chars().count()).max(1);
+    if name.chars().count() <= room {
+        format!("{name}{SUFFIX}")
+    } else {
+        let cut: String = name.chars().take(room.saturating_sub(1)).collect();
+        format!("{}…{SUFFIX}", cut.trim_end())
+    }
+}
+
+/// The tray menu: fixed items, then the sessions waiting for the user (`key`, label).
+fn build_menu(
+    app: &AppHandle,
+    waiting: &[(String, String)],
+) -> tauri::Result<(Menu<tauri::Wry>, CheckMenuItem<tauri::Wry>)> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open Yardmaster", true, None::<&str>)?;
     let window = MenuItem::with_id(app, MENU_WINDOW, "Open Window…", true, None::<&str>)?;
     let rescan = MenuItem::with_id(app, MENU_RESCAN, "Rescan Now", true, Some("CmdOrCtrl+R"))?;
@@ -89,25 +116,92 @@ pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
         autostart_on,
         None::<&str>,
     )?;
-    app.manage(autostart.clone());
     let settings_item =
         MenuItem::with_id(app, MENU_SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Yardmaster", true, Some("CmdOrCtrl+Q"))?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open,
-            &window,
-            &rescan,
-            &PredefinedMenuItem::separator(app)?,
-            &autostart,
-            &settings_item,
-            &PredefinedMenuItem::separator(app)?,
-            &quit,
-        ],
-    )?;
+    let mut items: Vec<MenuItem<tauri::Wry>> = Vec::new();
+    for (key, label) in waiting {
+        items.push(MenuItem::with_id(
+            app,
+            format!("{MENU_FOCUS_PREFIX}{key}"),
+            label,
+            true,
+            None::<&str>,
+        )?);
+    }
+    if items.is_empty() {
+        items.push(MenuItem::with_id(
+            app,
+            "nothing-waiting",
+            "Nothing waiting for you",
+            false,
+            None::<&str>,
+        )?);
+    }
+    let sep_top = PredefinedMenuItem::separator(app)?;
+    let sep_waiting = PredefinedMenuItem::separator(app)?;
+    let sep_bottom = PredefinedMenuItem::separator(app)?;
+    let mut all: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+        vec![&open, &window, &rescan, &sep_top];
+    for item in &items {
+        all.push(item);
+    }
+    all.push(&sep_waiting);
+    all.push(&autostart);
+    all.push(&settings_item);
+    all.push(&sep_bottom);
+    all.push(&quit);
+    let menu = Menu::with_items(app, &all)?;
+    Ok((menu, autostart))
+}
 
+/// Rebuild the menu when the set of waiting sessions changed.
+fn sync_waiting_menu(app: &AppHandle, state: &TrayState, agents: &AgentsPayload) {
+    let waiting: Vec<(String, String)> = agents
+        .rows
+        .iter()
+        .filter(|r| r.display.status == LiveStatus::Waiting && r.display.can_focus)
+        .map(|r| {
+            let name = r.display.project.as_deref().unwrap_or(&r.display.title);
+            (r.key.clone(), waiting_label(name, WAITING_LABEL_CHARS))
+        })
+        .collect();
+    let keys: Vec<String> = waiting.iter().map(|(k, _)| k.clone()).collect();
+    {
+        let mut last = state.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if *last == keys {
+            return;
+        }
+        last.clone_from(&keys);
+    }
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    match build_menu(app, &waiting) {
+        Ok((menu, autostart)) => {
+            if tray.set_menu(Some(menu)).is_ok() {
+                *state
+                    .autostart
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(autostart);
+            }
+        }
+        Err(e) => eprintln!("yardmaster: tray menu: {e}"),
+    }
+}
+
+/// Create the tray icon. Call once from `setup`.
+///
+/// # Errors
+///
+/// Returns the Tauri error when the icon or its menu cannot be created.
+pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
     let state = TrayState::default();
+    let (menu, autostart) = build_menu(app, &[])?;
+    *state
+        .autostart
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(autostart);
     *state.drawn.lock().unwrap_or_else(PoisonError::into_inner) = Some((settings.tray_icon, false));
     app.manage(state);
 
@@ -172,15 +266,42 @@ fn on_menu(app: &AppHandle, event: &MenuEvent) {
             let _ = app.emit(EVENT_NAVIGATE, serde_json::json!({ "view": "settings" }));
         }
         MENU_QUIT => app.exit(0),
-        _ => {}
+        id => {
+            if let Some(key) = id.strip_prefix(MENU_FOCUS_PREFIX) {
+                focus_waiting(app, key.to_owned());
+            }
+        }
     }
 }
 
-/// The "Launch at Login" check item, kept in managed state because Tauri's tray icon
-/// does not expose its menu for lookup.
+/// Focus a waiting session's terminal off the main thread (it may run a script).
+fn focus_waiting(app: &AppHandle, key: String) {
+    let app = app.clone();
+    let spawned = thread::Builder::new()
+        .name("yardmaster-tray-focus".into())
+        .spawn(move || {
+            let Some(shared) = app.try_state::<std::sync::Arc<Shared>>() else {
+                return;
+            };
+            if let Err(e) = crate::commands::focus_by_key(&shared, &key) {
+                eprintln!("yardmaster: focus: {e}");
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("yardmaster: focus: {e}");
+    }
+}
+
+/// The "Launch at Login" check item of the current menu, kept in managed state because
+/// Tauri's tray icon does not expose its menu for lookup.
 fn autostart_item(app: &AppHandle) -> Option<CheckMenuItem<tauri::Wry>> {
-    app.try_state::<CheckMenuItem<tauri::Wry>>()
-        .map(|item| item.inner().clone())
+    app.try_state::<TrayState>().and_then(|state| {
+        state
+            .autostart
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    })
 }
 
 /// `Yardmaster — 5 ports listening · 2 agents · 1 waiting`.
@@ -193,9 +314,28 @@ fn tooltip(listening: usize, noun: &str, agents: &[&str]) -> String {
     out
 }
 
+/// `Codex 5-hour 83 %` for the shortest window of a reading.
+fn quota_summary(limits: &RateLimits) -> Option<String> {
+    let w = limits
+        .windows
+        .iter()
+        .min_by_key(|w| w.window_minutes.unwrap_or(u64::MAX))?;
+    Some(format!(
+        "Codex {} {:.0} %",
+        yardmaster_agents::usage::window_label(w.window_minutes),
+        w.used_percent
+    ))
+}
+
 /// Update glyph, count, and tooltip from the latest rows. Safe to call from any thread;
 /// the icon and title changes are marshalled to the main thread by Tauri.
-pub fn refresh(app: &AppHandle, rows: &[PortRow], agents: &AgentsPayload, settings: &AppSettings) {
+pub fn refresh(
+    app: &AppHandle,
+    rows: &[PortRow],
+    agents: &AgentsPayload,
+    settings: &AppSettings,
+    quota_hot: bool,
+) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
@@ -208,19 +348,28 @@ pub fn refresh(app: &AppHandle, rows: &[PortRow], agents: &AgentsPayload, settin
     let title = count.filter(|c| *c > 0).map(|c| c.to_string());
     let noun = if listening == 1 { "port" } else { "ports" };
     let _ = tray.set_title(title);
+    let quota_text = app
+        .try_state::<std::sync::Arc<Shared>>()
+        .and_then(|shared| shared.quota())
+        .and_then(|q| quota_summary(&q))
+        .unwrap_or_default();
     let _ = tray.set_tooltip(Some(tooltip(
         listening,
         noun,
-        &[&agents.summary, &agents.leftover_summary],
+        &[&agents.summary, &agents.leftover_summary, &quota_text],
     )));
 
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
+    sync_waiting_menu(app, &state, agents);
     let want = (
         settings.tray_icon,
         settings.tray_attention
-            && (view::needs_attention(rows) || agents.waiting > 0 || agents.sweepable > 0),
+            && (view::needs_attention(rows)
+                || agents.waiting > 0
+                || agents.sweepable > 0
+                || quota_hot),
     );
     let redraw = {
         let mut drawn = state.drawn.lock().unwrap_or_else(PoisonError::into_inner);
@@ -474,6 +623,15 @@ mod tests {
         w: 1440.0,
         h: 875.0,
     };
+
+    #[test]
+    fn waiting_labels_are_cut_to_fit() {
+        assert_eq!(waiting_label("web", 40), "web — waiting");
+        let long = "a-very-long-project-name-that-keeps-going-and-going";
+        let label = waiting_label(long, 40);
+        assert!(label.chars().count() <= 40, "{label}");
+        assert!(label.ends_with("… — waiting"));
+    }
 
     #[test]
     fn hangs_below_a_menu_bar_icon_centred() {

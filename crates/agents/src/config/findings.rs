@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use yardmaster_core::Agent;
 
-use super::{DriftState, Inventory, Scope, SkillLink};
+use super::{DriftState, Inventory, Scope, Skill, SkillLink, SkillProblem, SkillProblemCode};
 
 /// How much a finding matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -27,7 +27,9 @@ pub enum Severity {
 pub enum FindingCode {
     /// Claude Code's `permissions.defaultMode` is `bypassPermissions`.
     BypassPermissions,
-    /// Claude Code allows every shell command (`Bash` or `Bash(*)` in `allow`).
+    /// An agent may run every shell command without asking: Claude Code's `Bash` or
+    /// `Bash(*)` in `allow`, or an OpenCode `bash` / `shell` rule (or the whole
+    /// `permission`) whose `*` pattern is `allow`.
     BlanketAllow,
     /// Codex's `sandbox_mode` is `danger-full-access`.
     FullAccess,
@@ -49,6 +51,12 @@ pub enum FindingCode {
     SkillOutOfSync,
     /// A tool sees fewer skills than the canonical folder has.
     SkillsMissing,
+    /// A skill's `SKILL.md` departs from the Agent Skills specification: no front
+    /// matter, a missing or invalid `name`, a `name` that is not the folder's, a
+    /// missing or over-long `description`.
+    SkillInvalid,
+    /// A skill's `SKILL.md` is longer than the 500 lines the specification suggests.
+    SkillTooLong,
     /// A user-level MCP server is configured in some tools only.
     McpOnlyIn,
     /// A configuration file could not be read or parsed.
@@ -72,6 +80,8 @@ impl FindingCode {
             Self::RulesDrift => "rules_drift",
             Self::SkillOutOfSync => "skill_out_of_sync",
             Self::SkillsMissing => "skills_missing",
+            Self::SkillInvalid => "skill_invalid",
+            Self::SkillTooLong => "skill_too_long",
             Self::McpOnlyIn => "mcp_only_in",
             Self::Unreadable => "unreadable",
         }
@@ -171,6 +181,17 @@ fn permissions(inv: &Inventory, out: &mut Vec<Finding>) {
                     format!("Gemini CLI runs every tool of the MCP server {name} without confirmation (trust is true)"),
                 );
             }
+            (Agent::OpenCode, setting) if allows_every_shell_command(setting, &values) => {
+                let message = if matches!(setting, "bash" | "shell") {
+                    format!(
+                        "OpenCode may run any shell command without asking ({setting} allows *)"
+                    )
+                } else {
+                    "OpenCode may use every tool, shell commands included, without asking (permission allows *)"
+                        .to_owned()
+                };
+                push(Severity::Warn, FindingCode::BlanketAllow, message);
+            }
             (Agent::Codex, "approval_policy") if values.iter().any(|v| v == "never") => {
                 push(
                     Severity::Warn,
@@ -194,6 +215,25 @@ fn trusted_mcp_name(setting: &str) -> Option<&str> {
 fn is_blanket_shell(rule: &str) -> bool {
     let rule = rule.trim();
     rule == "Bash" || rule == "Bash(*)" || rule == "Bash(*:*)" || rule == "Bash(:*)"
+}
+
+/// An OpenCode permission row whose `*` rule is `allow` for the shell tool (`bash`, or
+/// `shell` in the newer files) or for every tool (the whole `permission`, or `*`).
+/// `values` are `allow` for a plain setting and `pattern: action` per rule; the last
+/// `*` rule wins, as it does in OpenCode.
+fn allows_every_shell_command(setting: &str, values: &[String]) -> bool {
+    if !matches!(setting, "bash" | "shell" | "permission" | "*") {
+        return false;
+    }
+    let mut verdict = None;
+    for value in values {
+        match value.split_once(": ") {
+            Some((pattern, action)) if pattern.trim() == "*" => verdict = Some(action.trim()),
+            Some(_) => {}
+            None => verdict = Some(value.as_str()),
+        }
+    }
+    verdict == Some("allow")
 }
 
 fn hooks(inv: &Inventory, out: &mut Vec<Finding>) {
@@ -350,6 +390,7 @@ fn rules(inv: &Inventory, out: &mut Vec<Finding>) {
 fn skills(inv: &Inventory, out: &mut Vec<Finding>) {
     let canonical = inv.skills.iter().filter(|s| s.canonical.is_some()).count();
     for skill in &inv.skills {
+        skill_problems(skill, out);
         for install in &skill.installs {
             if install.link == SkillLink::Copy && install.in_sync == Some(false) {
                 out.push(Finding {
@@ -399,6 +440,81 @@ fn skills(inv: &Inventory, out: &mut Vec<Finding>) {
     }
 }
 
+/// One `SkillInvalid` finding per skill with a problem other than length, and one
+/// `SkillTooLong` per skill with a long `SKILL.md`. Each points at the first file
+/// concerned and names the agent whose folder it is in (none for the canonical copy).
+fn skill_problems(skill: &Skill, out: &mut Vec<Finding>) {
+    let invalid: Vec<&SkillProblem> = skill
+        .problems
+        .iter()
+        .filter(|p| p.code != SkillProblemCode::LongBody)
+        .collect();
+    if let Some(first) = invalid.first() {
+        let mut details: Vec<&str> = Vec::new();
+        for problem in &invalid {
+            if !details.contains(&problem.detail.as_str()) {
+                details.push(&problem.detail);
+            }
+        }
+        let more = details.len().saturating_sub(1);
+        let rest = if more > 0 {
+            format!(" (and {more} more)")
+        } else {
+            String::new()
+        };
+        let message = format!(
+            "The skill {} does not follow the Agent Skills format: {}{rest}",
+            skill.name, first.detail
+        );
+        out.push(skill_finding(
+            skill,
+            first,
+            Severity::Warn,
+            FindingCode::SkillInvalid,
+            message,
+        ));
+    }
+    if let Some(long) = skill
+        .problems
+        .iter()
+        .find(|p| p.code == SkillProblemCode::LongBody)
+    {
+        let message = format!("The skill {} is long: {}", skill.name, long.detail);
+        out.push(skill_finding(
+            skill,
+            long,
+            Severity::Info,
+            FindingCode::SkillTooLong,
+            message,
+        ));
+    }
+}
+
+/// A finding about `problem`'s file. A link install is the canonical file again, so
+/// only a copy or native install can own the file.
+fn skill_finding(
+    skill: &Skill,
+    problem: &SkillProblem,
+    severity: Severity,
+    code: FindingCode,
+    message: String,
+) -> Finding {
+    let owner = skill
+        .installs
+        .iter()
+        .filter(|i| i.link != SkillLink::Link)
+        .find(|i| problem.path.starts_with(&i.path));
+    Finding {
+        severity,
+        code,
+        agent: owner.map(|i| i.agent.clone()),
+        scope: owner.map_or(Scope::User, |i| i.scope),
+        project: owner.and_then(|i| i.project.clone()),
+        source: problem.path.clone(),
+        message,
+    }
+}
+
 fn sources(inv: &Inventory, out: &mut Vec<Finding>) {
     for s in &inv.sources {
         if let Some(problem) = &s.problem {
@@ -424,6 +540,7 @@ fn file_name(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::SkillInstall;
 
     #[test]
     fn blanket_shell_rules() {
@@ -432,6 +549,126 @@ mod tests {
         assert!(is_blanket_shell(" Bash(*:*) "));
         assert!(!is_blanket_shell("Bash(git *)"));
         assert!(!is_blanket_shell("Read"));
+    }
+
+    #[test]
+    fn opencode_blanket_shell_rules() {
+        let v = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(allows_every_shell_command("bash", &v(&["allow"])));
+        assert!(allows_every_shell_command(
+            "bash",
+            &v(&["*: allow", "rm *: deny"])
+        ));
+        assert!(allows_every_shell_command(
+            "shell",
+            &v(&["*: ask", "*: allow"])
+        ));
+        assert!(allows_every_shell_command("permission", &v(&["allow"])));
+        assert!(allows_every_shell_command("*", &v(&["*: allow"])));
+        assert!(!allows_every_shell_command("bash", &v(&["ask"])));
+        assert!(!allows_every_shell_command("bash", &v(&["git *: allow"])));
+        assert!(!allows_every_shell_command(
+            "bash",
+            &v(&["*: allow", "*: deny"])
+        ));
+        assert!(!allows_every_shell_command("bash", &v(&[])));
+        assert!(!allows_every_shell_command("edit", &v(&["allow"])));
+        assert!(!allows_every_shell_command("webfetch", &v(&["*: allow"])));
+    }
+
+    fn skill_with(problems: Vec<SkillProblem>, installs: Vec<SkillInstall>) -> Skill {
+        Skill {
+            name: "s".into(),
+            description: None,
+            canonical: Some(PathBuf::from("/canon/s")),
+            installs,
+            problems,
+        }
+    }
+
+    fn problem(path: &str, code: SkillProblemCode, detail: &str) -> SkillProblem {
+        SkillProblem {
+            path: PathBuf::from(path),
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    fn install(path: &str, link: SkillLink) -> SkillInstall {
+        SkillInstall {
+            agent: Agent::ClaudeCode,
+            scope: Scope::Project,
+            project: Some(PathBuf::from("/p")),
+            path: PathBuf::from(path),
+            link,
+            in_sync: None,
+        }
+    }
+
+    #[test]
+    fn skill_problems_become_one_finding_each() {
+        let skill = skill_with(
+            vec![
+                problem("/canon/s/SKILL.md", SkillProblemCode::NoName, "no name"),
+                problem(
+                    "/canon/s/SKILL.md",
+                    SkillProblemCode::NoDescription,
+                    "no description",
+                ),
+                problem("/canon/s/SKILL.md", SkillProblemCode::LongBody, "600 lines"),
+                problem(
+                    "/p/.claude/skills/s/SKILL.md",
+                    SkillProblemCode::NoName,
+                    "no name",
+                ),
+            ],
+            vec![install("/p/.claude/skills/s", SkillLink::Copy)],
+        );
+        let mut out = Vec::new();
+        skill_problems(&skill, &mut out);
+        assert_eq!(out.len(), 2);
+        let invalid = &out[0];
+        assert_eq!(invalid.code, FindingCode::SkillInvalid);
+        assert_eq!(invalid.severity, Severity::Warn);
+        assert_eq!(
+            invalid.message,
+            "The skill s does not follow the Agent Skills format: no name (and 1 more)"
+        );
+        assert_eq!(invalid.source, PathBuf::from("/canon/s/SKILL.md"));
+        assert_eq!(
+            invalid.agent, None,
+            "the canonical copy belongs to no agent"
+        );
+        assert_eq!(invalid.scope, Scope::User);
+        let long = &out[1];
+        assert_eq!(long.code, FindingCode::SkillTooLong);
+        assert_eq!(long.severity, Severity::Info);
+        assert_eq!(long.message, "The skill s is long: 600 lines");
+    }
+
+    #[test]
+    fn a_skill_finding_names_the_agent_that_owns_the_file() {
+        let skill = skill_with(
+            vec![problem(
+                "/p/.claude/skills/s/SKILL.md",
+                SkillProblemCode::BadName,
+                "bad",
+            )],
+            vec![
+                install("/canon/s", SkillLink::Link),
+                install("/p/.claude/skills/s", SkillLink::Native),
+            ],
+        );
+        let mut out = Vec::new();
+        skill_problems(&skill, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].agent, Some(Agent::ClaudeCode));
+        assert_eq!(out[0].scope, Scope::Project);
+        assert_eq!(out[0].project.as_deref(), Some(std::path::Path::new("/p")));
+
+        let mut none = Vec::new();
+        skill_problems(&skill_with(Vec::new(), Vec::new()), &mut none);
+        assert!(none.is_empty());
     }
 
     #[test]

@@ -48,9 +48,12 @@ yardmaster whois 3000           # everything known about one port (or why it is 
 yardmaster kill 3000            # SIGTERM, wait, verify; --force to escalate
 yardmaster clean                # dry-run list of orphaned dev servers; --yes stops them
 yardmaster focus <pid>          # bring a running agent session's terminal to the front (exact tab where possible)
+yardmaster limits               # Codex's newest plan limits (5-hour, weekly), no scan
 yardmaster free-port            # first free port in 3000-3999
 yardmaster --json list          # machine-readable, secrets redacted
 yardmaster config               # MCP servers, skills, rules, hooks, permissions agents load; --what, --project
+yardmaster mcp copy figma       # add a server to the other agents via their own `mcp add`; dry run unless --yes
+yardmaster skills link --all    # share ~/.agents/skills with each agent as symlinks; dry run unless --yes
 yardmaster hygiene              # credentials agents left in transcripts and config files; exits 2 on a high-confidence one
 yardmaster audit <session-id>   # what one session did: commands, files, URLs, risky actions; --risky
 yardmaster settings             # where labels, pins, and extra protected names live
@@ -64,7 +67,11 @@ claude mcp add yardmaster -- yardmaster-mcp                 # Claude Code
 # other clients: { "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
 ```
 
-Tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`.
+Tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`,
+`my_footprint`, `get_usage`, and two read-only ones: `get_config` (what the agents load:
+MCP servers, skills, rule files and drift, hooks, permissions, findings; `what`, `project`)
+and `audit_session` (every tool call of a session with risk flags, commands, files
+written; your own session by default; `session_id`, `risky_only`).
 `kill_port` is graceful unless the agent passes `force`, and it refuses protected
 processes and any server that a *different, still-running* agent session started, so
 two agents on one machine cannot kill each other's work.

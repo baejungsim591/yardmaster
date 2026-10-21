@@ -9,7 +9,7 @@ import { ViewHeader } from "./ViewHeader";
 import { Footnotes } from "./ReclaimView";
 
 type Period = "1" | "7" | "30" | "0";
-type AgentChoice = "all" | "claude-code" | "codex";
+type AgentChoice = "all" | "claude-code" | "codex" | "open-code";
 
 const PERIODS: { value: Period; label: string; title: string }[] = [
   { value: "1", label: "Today", title: "Since midnight" },
@@ -22,6 +22,7 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
   { value: "all", label: "All agents" },
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
+  { value: "open-code", label: "OpenCode" },
 ];
 
 /**

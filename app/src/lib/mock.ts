@@ -3,6 +3,7 @@
 // `ipc.ts` only imports it when `import.meta.env.DEV` and Tauri internals are absent.
 
 import type {
+  Agent,
   AgentConfigPayload,
   AgentConfigRequest,
   AuditPayload,
@@ -18,6 +19,7 @@ import type {
   ExportResult,
   KillReport,
   LeftoverRow,
+  McpCopyRequest,
   PortRow,
   PrunePreview,
   PruneRequest,
@@ -34,10 +36,14 @@ import type {
   StorageGroup,
   SecretsPayload,
   SecretsRequest,
+  SkillLinkRequest,
   UsageBar,
   UsagePayload,
   UsageRequest,
   UsageShare,
+  WritePreview,
+  WriteResult,
+  WriteStepRow,
 } from "../types";
 
 function row(partial: {
@@ -209,6 +215,7 @@ const config: Config = {
     notify_new_ports: true,
     notify_orphans: true,
     notify_agents: true,
+    notify_quota: true,
     show_hidden: false,
     theme: "system",
     accent: "amber",
@@ -880,82 +887,130 @@ function auditPayload(key: string): AuditPayload {
 
 /* --- agent config ----------------------------------------------------------------------- */
 
+const AGENT_LABELS: Record<string, string> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  cursor: "Cursor",
+  "gemini-cli": "Gemini CLI",
+  "open-code": "OpenCode",
+};
+
+/** The id the Rust side would send back for an agent's label. */
+function agentId(label: string): Agent {
+  return Object.entries(AGENT_LABELS).find(([, l]) => l === label)?.[0] ?? label;
+}
+
+function agentLabel(agent: Agent): string {
+  return typeof agent === "string" ? (AGENT_LABELS[agent] ?? agent) : agent.other;
+}
+
+/** Where each mock agent keeps its user-level MCP servers and skills. */
+const AGENT_MCP_FILE: Record<string, string> = {
+  "Claude Code": "~/.claude.json",
+  Codex: "~/.codex/config.toml",
+  Cursor: "~/.cursor/mcp.json",
+  "Gemini CLI": "~/.gemini/settings.json",
+  OpenCode: "~/.config/opencode/opencode.json",
+};
+const AGENT_SKILLS_DIR: Record<string, string> = {
+  "Claude Code": "/Users/me/.claude/skills",
+  Codex: "/Users/me/.codex/skills",
+  Cursor: "/Users/me/.cursor/skills",
+  "Gemini CLI": "/Users/me/.gemini/skills",
+};
+
+type SkillState = "link" | "copy" | "stale" | "own" | "none";
+const MOCK_HOSTS = ["Claude Code", "Codex", "Cursor"];
+
+/** The fixture machine's skills; applying a link or unlink changes them. */
+const mockSkills: { name: string; description: string | null; canonical: boolean; states: SkillState[]; projects: string[] }[] = [
+  { name: "avoid-ai-writing", description: "Audit and rewrite content to remove AI writing patterns", canonical: true, states: ["link", "link", "link"], projects: [] },
+  { name: "frontend-design", description: "Guidance for distinctive, intentional visual design", canonical: true, states: ["link", "copy", "none"], projects: [] },
+  { name: "tdd", description: "Test-driven development with red-green-refactor", canonical: true, states: ["link", "stale", "none"], projects: [] },
+  { name: "release-prep", description: "Release preparation checklist", canonical: false, states: ["own", "none", "none"], projects: [] },
+  { name: "research", description: null, canonical: true, states: ["link", "link", "none"], projects: ["Codex in ~/code/yardmaster"] },
+  { name: "grilling", description: "Stress-test a plan or decision", canonical: true, states: ["link", "none", "link"], projects: [] },
+];
+
+/** The fixture machine's MCP servers; applying a copy changes them. */
+const mockMcp: {
+  name: string;
+  how: string;
+  kind: "stdio" | "http" | "sse" | "unknown";
+  agents: { agent: string; file: string; enabled?: boolean; secret?: boolean }[];
+  missing: string[];
+}[] = [
+  {
+    name: "figma",
+    how: "https://mcp.figma.com/mcp",
+    kind: "http",
+    agents: [
+      { agent: "Claude Code", file: "~/.claude.json" },
+      { agent: "Gemini CLI", file: "~/.gemini/settings.json" },
+    ],
+    missing: ["Codex", "Cursor"],
+  },
+  {
+    name: "github",
+    how: "npx -y @modelcontextprotocol/server-github",
+    kind: "stdio",
+    agents: [
+      { agent: "Claude Code", file: "~/.claude.json", secret: true },
+      { agent: "Codex", file: "~/.codex/config.toml", enabled: false },
+      { agent: "Cursor", file: "~/.cursor/mcp.json" },
+    ],
+    missing: [],
+  },
+  {
+    name: "atlassian",
+    how: "https://mcp.atlassian.com/v1/sse",
+    kind: "sse",
+    agents: [
+      { agent: "Claude Code", file: "~/.claude.json" },
+      { agent: "Codex", file: "~/.codex/config.toml" },
+    ],
+    missing: [],
+  },
+];
+
 function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
-  const labels: Record<string, string> = {
-    "claude-code": "Claude Code",
-    codex: "Codex",
-    cursor: "Cursor",
-    "gemini-cli": "Gemini CLI",
-  };
-  const only = request.agent ? labels[request.agent] : null;
+  const only = request.agent ? AGENT_LABELS[request.agent] : null;
   const keep = (agent: string | null) => !only || agent === null || agent === only;
-  const member = (agent: string, file: string, extra: { enabled?: boolean; secret?: boolean } = {}) => ({
-    agent,
-    scope: "user" as const,
-    enabled: extra.enabled ?? true,
-    secret: extra.secret ?? false,
-    file,
-    path: file.replace("~", "/Users/me"),
-  });
-  const mcp = [
-    {
-      key: "m0",
-      name: "figma",
-      how: "https://mcp.figma.com/mcp",
-      kind: "http" as const,
-      agents: [member("Claude Code", "~/.claude.json"), member("Cursor", "~/.cursor/mcp.json")],
-      missing: ["Codex"],
-    },
-    {
-      key: "m1",
-      name: "github",
-      how: "npx -y @modelcontextprotocol/server-github",
-      kind: "stdio" as const,
-      agents: [
-        member("Claude Code", "~/.claude.json", { secret: true }),
-        member("Codex", "~/.codex/config.toml", { enabled: false }),
-        member("Cursor", "~/.cursor/mcp.json"),
-      ],
-      missing: [],
-    },
-    {
-      key: "m2",
-      name: "atlassian",
-      how: "https://mcp.atlassian.com/v1/sse",
-      kind: "sse" as const,
-      agents: [member("Claude Code", "~/.claude.json"), member("Codex", "~/.codex/config.toml")],
-      missing: [],
-    },
-  ]
-    .map((m) => ({ ...m, agents: m.agents.filter((a) => keep(a.agent)), missing: m.missing.filter((a) => keep(a)) }))
+  const mcp = mockMcp
+    .map((m, i) => ({
+      key: `m${i}`,
+      name: m.name,
+      how: m.how,
+      kind: m.kind,
+      agents: m.agents
+        .map((a) => ({
+          agent: a.agent,
+          agent_id: agentId(a.agent),
+          scope: "user" as const,
+          enabled: a.enabled ?? true,
+          secret: a.secret ?? false,
+          file: a.file,
+          path: a.file.replace("~", "/Users/me"),
+        }))
+        .filter((a) => keep(a.agent)),
+      missing: m.missing.filter((a) => keep(a)),
+    }))
     .filter((m) => m.agents.length > 0);
-  const hosts = ["Claude Code", "Codex", "Cursor"];
-  const skill = (
-    key: string,
-    name: string,
-    description: string | null,
-    states: Array<"link" | "copy" | "stale" | "own" | "none">,
-    projects: string[] = [],
-  ) => ({
-    key,
-    name,
-    description,
-    canonical: states.some((s) => s === "link" || s === "copy" || s === "stale"),
-    cells: states.map((state, i) => ({
-      agent: hosts[i] ?? "",
+  const hosts = MOCK_HOSTS;
+  const skills = mockSkills.map((s, i) => ({
+    key: `s${i}`,
+    name: s.name,
+    description: s.description,
+    canonical: s.canonical,
+    cells: s.states.map((state, c) => ({
+      agent: hosts[c] ?? "",
+      agent_id: agentId(hosts[c] ?? ""),
       state,
-      path: state === "none" ? null : `/Users/me/.agents/skills/${name}`,
+      path: state === "none" ? null : `/Users/me/.agents/skills/${s.name}`,
     })),
-    projects,
-  });
-  const skills = [
-    skill("s0", "avoid-ai-writing", "Audit and rewrite content to remove AI writing patterns", ["link", "link", "link"]),
-    skill("s1", "frontend-design", "Guidance for distinctive, intentional visual design", ["link", "copy", "none"]),
-    skill("s2", "tdd", "Test-driven development with red-green-refactor", ["link", "stale", "none"]),
-    skill("s3", "release-prep", "Release preparation checklist", ["own", "none", "none"]),
-    skill("s4", "research", null, ["link", "link", "none"], ["Codex in ~/code/yardmaster"]),
-    skill("s5", "grilling", "Stress-test a plan or decision", ["link", "none", "link"]),
-  ];
+    projects: s.projects,
+    problems: [],
+  }));
   const rules = [
     { key: "r0", file: "~/.claude/CLAUDE.md", kind: "CLAUDE.md", readers: ["Claude Code"], lines: 48, size: "2.1 KB", scope: "user" as const, project: null, modified: "Changed 2 Oct 2026", imports: [], link_to: null },
     { key: "r1", file: "~/code/yardmaster/CLAUDE.md", kind: "CLAUDE.md", readers: ["Claude Code"], lines: 142, size: "9.8 KB", scope: "project" as const, project: "~/code/yardmaster", modified: "Changed 10 Oct 2026", imports: ["docs/architecture.md"], link_to: null },
@@ -982,7 +1037,7 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
   const findings = [
     { key: "f0", severity: "warn" as const, code: "blanket_allow", agent: "Claude Code", message: "Claude Code may run any shell command without asking (allow rule Bash(*))", file: "~/code/yardmaster/.claude/settings.local.json", scope: "local" as const, project: "~/code/yardmaster" },
     { key: "f1", severity: "warn" as const, code: "never_ask", agent: "Codex", message: "Codex never asks before running commands (approval_policy is never)", file: "~/.codex/config.toml", scope: "user" as const, project: null },
-    { key: "f2", severity: "info" as const, code: "mcp_only_in", agent: null, message: "figma is configured in Claude Code and Cursor, not in Codex", file: "~/.claude.json", scope: "user" as const, project: null },
+    { key: "f2", severity: "info" as const, code: "mcp_only_in", agent: null, message: "figma is configured in Claude Code and Gemini CLI, not in Codex or Cursor", file: "~/.claude.json", scope: "user" as const, project: null },
   ]
     .map((f) => ({ ...f, path: f.file.replace("~", "/Users/me") }))
     .filter((f) => keep(f.agent));
@@ -1003,6 +1058,137 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
     files: [],
     projects: 3,
   };
+}
+
+/* --- writing config: plan, then apply ----------------------------------------------------- */
+
+interface MockStep extends Omit<WriteStepRow, "key"> {
+  /** Changes the fixture machine when this step is applied. */
+  run?: () => string;
+}
+
+let pendingWrite: { id: number; steps: MockStep[] } | null = null;
+let nextWriteId = 1;
+const KIND_RANK = { write: 0, refuse: 1, skip: 2 } as const;
+const OUTCOME_RANK = { done: 0, failed: 1, refused: 2, skipped: 3 } as const;
+
+/** What `yardmaster_agents::write` would print for this agent's command. */
+function mcpCommand(agent: string, server: (typeof mockMcp)[number]): string {
+  const { name, how, kind } = server;
+  const remote = kind === "http" || kind === "sse";
+  switch (agent) {
+    case "Claude Code":
+      return remote ? `claude mcp add --scope user --transport ${kind} ${name} ${how}` : `claude mcp add --scope user ${name} -- ${how}`;
+    case "Codex":
+      return remote ? `codex mcp add ${name} --url ${how}` : `codex mcp add ${name} -- ${how}`;
+    default:
+      return remote ? `opencode mcp add --global ${name} --url ${how}` : `opencode mcp add --global ${name} -- ${how}`;
+  }
+}
+
+function keepPlan(title: string, steps: MockStep[]): WritePreview {
+  const id = nextWriteId++;
+  const ordered = steps.map((s, i) => ({ ...s, key: `${i}:${s.agent}:${s.item}` })).sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind]);
+  pendingWrite = { id, steps: ordered };
+  return {
+    plan_id: id,
+    title,
+    writes: ordered.filter((s) => s.kind === "write").length,
+    steps: ordered.map(({ run: _run, ...step }) => step),
+  };
+}
+
+function mcpCopyPreview(request: McpCopyRequest): WritePreview {
+  const server = mockMcp.find((m) => m.name === request.name);
+  if (!server) throw new Error(`no agent has an MCP server named ${request.name}`);
+  const source = server.agents.find((a) => request.from !== null && a.agent === agentLabel(request.from)) ?? server.agents[0];
+  const targets = request.to.length > 0 ? request.to.map(agentLabel) : ["Codex", "Cursor", "Gemini CLI"].filter((a) => a !== source?.agent);
+  const steps: MockStep[] = targets.map((agent) => {
+    const step = { agent, item: server.name };
+    if (server.agents.some((a) => a.agent === agent)) return { ...step, kind: "skip", detail: "already there" };
+    if (agent === "Cursor") return { ...step, kind: "refuse", detail: "Cursor has no `mcp add` command; add it in Cursor Settings, MCP" };
+    if (agent === "Gemini CLI") return { ...step, kind: "refuse", detail: "Yardmaster does not run `gemini mcp add` yet; add it in Gemini CLI" };
+    return {
+      ...step,
+      kind: "write",
+      detail: mcpCommand(agent, server),
+      run: () => {
+        const file = AGENT_MCP_FILE[agent] ?? "~/.config/agent.json";
+        server.agents.push({ agent, file });
+        server.missing = server.missing.filter((a) => a !== agent);
+        return `added to ${file}`;
+      },
+    };
+  });
+  return keepPlan(`Copy ${server.name} to other agents`, steps);
+}
+
+function skillLinksPreview(request: SkillLinkRequest): WritePreview {
+  const { unlink } = request;
+  const names = request.names.length > 0 ? request.names : mockSkills.filter((s) => s.canonical).map((s) => s.name);
+  const agents = request.agents.length > 0 ? request.agents.map(agentLabel) : MOCK_HOSTS;
+  const steps: MockStep[] = [];
+  for (const name of names) {
+    const skill = mockSkills.find((s) => s.name === name && (unlink || s.canonical));
+    if (!skill) throw new Error(`no skill named ${name} in ~/.agents/skills`);
+    for (const agent of agents) {
+      const at = MOCK_HOSTS.indexOf(agent);
+      const dir = AGENT_SKILLS_DIR[agent];
+      const step = { agent, item: name };
+      if (at < 0 || !dir) {
+        steps.push({ ...step, kind: "refuse", detail: `${agent} has no skills folder Yardmaster knows` });
+        continue;
+      }
+      const link = `${dir}/${name}`;
+      const target = `/Users/me/.agents/skills/${name}`;
+      const state = skill.states[at];
+      if (unlink) {
+        if (state === "link") {
+          steps.push({
+            ...step,
+            kind: "write",
+            detail: `remove the link ${link}`,
+            run: () => {
+              skill.states[at] = "none";
+              return `removed the link ${link}; the skill stays in /Users/me/.agents/skills`;
+            },
+          });
+        } else if (state === "none") steps.push({ ...step, kind: "skip", detail: "not linked" });
+        else steps.push({ ...step, kind: "refuse", detail: `${link} is not a link; Yardmaster removes only links` });
+      } else if (state === "none") {
+        steps.push({
+          ...step,
+          kind: "write",
+          detail: `link ${link} → ${target}`,
+          run: () => {
+            skill.states[at] = "link";
+            return `linked ${link} → ${target}`;
+          },
+        });
+      } else if (state === "link") steps.push({ ...step, kind: "skip", detail: "already linked" });
+      else steps.push({ ...step, kind: "refuse", detail: `${link} is a separate folder; Yardmaster does not replace folders` });
+    }
+  }
+  const verb = unlink ? "Unlink" : "Link";
+  const title = names.length === 1 ? `${verb} ${names[0]}` : `${verb} ${names.length} skills`;
+  return keepPlan(title, steps);
+}
+
+function applyPending(planId: number): WriteResult {
+  if (!pendingWrite || pendingWrite.id !== planId) throw new Error("that preview is out of date; review again");
+  const { steps } = pendingWrite;
+  pendingWrite = null;
+  const rows = steps
+    .map((step, i) => {
+      const key = `${i}:${step.agent}:${step.item}`;
+      const base = { key, agent: step.agent, item: step.item };
+      if (step.kind === "write") return { ...base, outcome: "done" as const, detail: step.run?.() ?? step.detail };
+      if (step.kind === "skip") return { ...base, outcome: "skipped" as const, detail: step.detail };
+      return { ...base, outcome: "refused" as const, detail: step.detail };
+    })
+    .sort((a, b) => OUTCOME_RANK[a.outcome] - OUTCOME_RANK[b.outcome]);
+  const done = rows.filter((r) => r.outcome === "done").length;
+  return { done, failed: 0, summary: done > 0 ? `${done} done` : "Nothing changed", rows };
 }
 
 export const mockBackend = {
@@ -1333,6 +1519,27 @@ export const mockBackend = {
   },
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload> {
     return later(agentConfigPayload(request), 250);
+  },
+  planMcpCopy(request: McpCopyRequest): Promise<WritePreview> {
+    try {
+      return later(mcpCopyPreview(request), 300);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
+  planSkillLinks(request: SkillLinkRequest): Promise<WritePreview> {
+    try {
+      return later(skillLinksPreview(request), 300);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
+  applyWrite(planId: number): Promise<WriteResult> {
+    try {
+      return later(applyPending(planId), 1400);
+    } catch (err) {
+      return Promise.reject(err);
+    }
   },
   scanSecrets(request: SecretsRequest): Promise<SecretsPayload> {
     return later(secretsPayload(request), 900);

@@ -206,6 +206,7 @@ export interface AppSettings {
   notify_new_ports: boolean;
   notify_orphans: boolean;
   notify_agents: boolean;
+  notify_quota: boolean;
   show_hidden: boolean;
   theme: Theme;
   accent: Accent;
@@ -296,6 +297,8 @@ export interface Session {
   archived: boolean;
   paths: string[];
   bytes: number;
+  /** The database holding the session when it has no files of its own (OpenCode). */
+  store?: string;
   skipped_lines: number;
 }
 
@@ -616,7 +619,7 @@ export interface ArchivePayload {
 export interface UsageRequest {
   /** Local days, today included; 0 is everything on disk. */
   days: number;
-  agent?: "claude-code" | "codex";
+  agent?: "claude-code" | "codex" | "open-code";
 }
 
 /** Mirrors `usage_view::UsagePayload`. Tokens only; no prices. */
@@ -683,7 +686,7 @@ export type ConfigScope = "user" | "project" | "local";
 
 /** Mirrors `config_view::ConfigRequest` (command `get_agent_config`). */
 export interface AgentConfigRequest {
-  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli";
+  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "open-code";
 }
 
 /** Mirrors `config_view::ConfigPayload`. */
@@ -725,6 +728,8 @@ export interface ConfigMcp {
 
 export interface ConfigMcpMember {
   agent: string;
+  /** The agent itself, to pass back to the write commands. */
+  agent_id: Agent;
   scope: ConfigScope;
   enabled: boolean;
   secret: boolean;
@@ -739,10 +744,27 @@ export interface ConfigSkill {
   canonical: boolean;
   cells: ConfigSkillCell[];
   projects: string[];
+  /**
+   * What is wrong with its SKILL.md against the Agent Skills spec, for the files in view.
+   * Rust always sends it (empty when valid); optional only so the browser mock need not.
+   */
+  problems: ConfigSkillProblem[];
+}
+
+/** Mirrors `config_view::SkillProblemRow`. */
+export interface ConfigSkillProblem {
+  /** `no_front_matter`, `no_name`, `bad_name`, `name_mismatch`, `no_description`, `long_description`, `long_body`. */
+  code: string;
+  detail: string;
+  /** Tilde path of the SKILL.md. */
+  file: string;
+  path: string;
 }
 
 export interface ConfigSkillCell {
   agent: string;
+  /** The agent itself, to pass back to the write commands. */
+  agent_id: Agent;
   state: "link" | "copy" | "stale" | "own" | "none";
   path: string | null;
 }
@@ -805,6 +827,67 @@ export interface ConfigFile {
   project: string | null;
   size: string;
   problem: string | null;
+}
+
+/* --- writing config (yardmaster-agents::write, app `write_view.rs`) -------------------------- */
+
+/** Mirrors `write_view::McpCopyRequest` (command `plan_mcp_copy`). */
+export interface McpCopyRequest {
+  name: string;
+  /** The agent whose entry is copied; any agent when null. */
+  from: Agent | null;
+  /** The agents to copy to; every installed agent that lacks it when empty. */
+  to: Agent[];
+}
+
+/** Mirrors `write_view::SkillLinkRequest` (command `plan_skill_links`). */
+export interface SkillLinkRequest {
+  /** Skill folder names; every skill in `~/.agents/skills` when empty. */
+  names: string[];
+  /** The agents to link into (or unlink from); every agent with a user-level skills folder when empty. */
+  agents: Agent[];
+  /** Remove links instead of making them. */
+  unlink: boolean;
+}
+
+/** Mirrors `write_view::WritePreview`; `plan_id` applies exactly this plan. */
+export interface WritePreview {
+  plan_id: number;
+  /** `Copy figma to other agents`, `Link 3 skills`, `Unlink avoid-ai-writing`. */
+  title: string;
+  /** Steps that change something. */
+  writes: number;
+  /** What will change first, then what is refused, then what is already in place. */
+  steps: WriteStepRow[];
+}
+
+/** Mirrors `write_view::WriteStepRow`. */
+export interface WriteStepRow {
+  key: string;
+  agent: string;
+  item: string;
+  kind: "write" | "skip" | "refuse";
+  /** For a write: the exact command or link. Otherwise why not. */
+  detail: string;
+}
+
+/** Mirrors `write_view::WriteResult`. */
+export interface WriteResult {
+  done: number;
+  failed: number;
+  /** `2 done, 1 failed`, or `Nothing changed`. */
+  summary: string;
+  rows: WriteResultRow[];
+}
+
+/** Mirrors `write_view::WriteResultRow`. */
+export interface WriteResultRow {
+  key: string;
+  agent: string;
+  item: string;
+  outcome: "done" | "skipped" | "refused" | "failed";
+  /** What was written, or why not. */
+  detail: string;
 }
 
 /* --- hygiene (yardmaster-agents::hygiene, app `hygiene_view.rs`) ----------------------- */

@@ -729,8 +729,11 @@ fn build_plan(
         planned_at_ms: guard.now_ms,
         roots: roots.clone(),
     };
+    // A session kept inside a database (OpenCode) shares that file with every other
+    // session: there is nothing of its own to move, so it is not a candidate at all.
     let picked: Vec<Candidate> = sessions
         .iter()
+        .filter(|s| s.store.is_none())
         .map(|s| Candidate::session(s, roots.of(&s.agent)))
         .filter(|c| selection.picks(c, guard.now_ms))
         .collect();

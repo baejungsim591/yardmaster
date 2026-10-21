@@ -22,6 +22,7 @@ import type {
   ErrorPayload,
   ExportResult,
   KillReport,
+  McpCopyRequest,
   NavigatePayload,
   Opener,
   PrunePreview,
@@ -35,8 +36,11 @@ import type {
   StopSummary,
   SecretsPayload,
   SecretsRequest,
+  SkillLinkRequest,
   UsagePayload,
   UsageRequest,
+  WritePreview,
+  WriteResult,
 } from "../types";
 
 export const EVENTS = {
@@ -129,6 +133,12 @@ interface Backend {
   restoreArchive(id: string): Promise<ReclaimResult>;
   /** Delete batches for good: the given ones, or all when `ids` is null. */
   emptyArchive(ids: string[] | null): Promise<ReclaimResult>;
+  /** Dry run of copying an MCP server to other agents; nothing changes until `applyWrite`. */
+  planMcpCopy(request: McpCopyRequest): Promise<WritePreview>;
+  /** Dry run of linking skills into agents, or removing those links. */
+  planSkillLinks(request: SkillLinkRequest): Promise<WritePreview>;
+  /** Apply the previewed change; runs each agent's own command, which can take a while. */
+  applyWrite(planId: number): Promise<WriteResult>;
 }
 
 const tauriBackend: Backend = {
@@ -187,6 +197,9 @@ const tauriBackend: Backend = {
   getArchive: () => invoke<ArchivePayload>("get_archive"),
   restoreArchive: (id) => invoke<ReclaimResult>("restore_archive", { id }),
   emptyArchive: (ids) => invoke<ReclaimResult>("empty_archive", { ids }),
+  planMcpCopy: (request) => invoke<WritePreview>("plan_mcp_copy", { request }),
+  planSkillLinks: (request) => invoke<WritePreview>("plan_skill_links", { request }),
+  applyWrite: (planId) => invoke<WriteResult>("apply_write", { planId }),
 };
 
 const hasTauri = "__TAURI_INTERNALS__" in window;
@@ -237,4 +250,7 @@ export const {
   getArchive,
   restoreArchive,
   emptyArchive,
+  planMcpCopy,
+  planSkillLinks,
+  applyWrite,
 } = backend;

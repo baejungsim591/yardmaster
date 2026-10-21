@@ -388,13 +388,22 @@ fn rules_and_drift_from_fixture() {
     let kinds: Vec<RuleKind> = user.iter().map(|r| r.kind).collect();
     assert_eq!(
         kinds,
-        vec![RuleKind::ClaudeMd, RuleKind::ClaudeRule, RuleKind::AgentsMd],
+        vec![
+            RuleKind::ClaudeMd,
+            RuleKind::ClaudeRule,
+            RuleKind::AgentsMd,
+            RuleKind::AgentsMd
+        ],
         "user rules sort by path within the scope"
     );
     let global = &user[0];
     assert_eq!(global.lines, 4);
     assert_eq!(global.readers, vec![Agent::ClaudeCode]);
     assert!(global.imports.is_empty());
+    assert_eq!(user[2].readers, vec![Agent::Codex], "~/.codex/AGENTS.md");
+    assert!(user[3].path.ends_with(".config/opencode/AGENTS.md"));
+    assert_eq!(user[3].readers, vec![Agent::OpenCode]);
+    assert_eq!(user[3].lines, 3);
 
     let in_project: Vec<_> = inv
         .rules
@@ -418,6 +427,13 @@ fn rules_and_drift_from_fixture() {
         .unwrap();
     assert_eq!(claude_md.imports, vec!["docs/style.md"]);
     assert_eq!(claude_md.scope, Scope::Project);
+    assert!(!claude_md.readers.contains(&Agent::OpenCode));
+    let agents_md = in_project
+        .iter()
+        .find(|r| r.kind == RuleKind::AgentsMd)
+        .unwrap();
+    assert!(agents_md.readers.contains(&Agent::OpenCode));
+    assert!(agents_md.readers.contains(&Agent::Codex));
     let cursor = in_project
         .iter()
         .find(|r| r.kind == RuleKind::CursorRule)
@@ -451,37 +467,72 @@ fn skills_from_fixture() {
     let hosts: Vec<Agent> = inv.skill_hosts.iter().map(|h| h.agent.clone()).collect();
     assert_eq!(
         hosts,
-        vec![Agent::ClaudeCode, Agent::Codex],
+        vec![Agent::ClaudeCode, Agent::Codex, Agent::OpenCode],
         "cursor and gemini have no skills folder"
     );
 
     let names: Vec<&str> = inv.skills.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, vec!["alpha", "beta", "gamma", "own-skill"]);
+    assert_eq!(
+        names,
+        vec![
+            "alpha",
+            "bad-skill",
+            "beta",
+            "gamma",
+            "opencode-helper",
+            "own-skill"
+        ]
+    );
+    let skill = |name: &str| inv.skills.iter().find(|s| s.name == name).unwrap();
 
-    let alpha = &inv.skills[0];
+    let alpha = skill("alpha");
     assert_eq!(alpha.description.as_deref(), Some("Alpha skill"));
     assert!(alpha.canonical.is_some());
-    assert_eq!(alpha.installs.len(), 2);
-    assert!(alpha
+    assert_eq!(alpha.installs.len(), 3);
+    let copies: Vec<_> = alpha
         .installs
         .iter()
+        .filter(|i| i.agent != Agent::OpenCode)
+        .collect();
+    assert_eq!(copies.len(), 2);
+    assert!(copies
+        .iter()
         .all(|i| i.link == SkillLink::Copy && i.in_sync == Some(true) && i.scope == Scope::User));
+    let opencode_link = alpha
+        .installs
+        .iter()
+        .find(|i| i.agent == Agent::OpenCode)
+        .unwrap();
+    assert_eq!(
+        opencode_link.link,
+        SkillLink::Link,
+        "it reads ~/.agents/skills"
+    );
+    assert_eq!(Some(&opencode_link.path), alpha.canonical.as_ref());
 
-    let beta = &inv.skills[1];
+    let beta = skill("beta");
     assert_eq!(
         beta.description.as_deref(),
         Some("Beta skill, version 2"),
         "canonical wins"
     );
-    assert_eq!(beta.installs.len(), 1);
+    assert_eq!(beta.installs.len(), 2);
     assert_eq!(beta.installs[0].agent, Agent::ClaudeCode);
     assert_eq!(beta.installs[0].in_sync, Some(false));
 
-    let gamma = &inv.skills[2];
+    let gamma = skill("gamma");
     assert!(gamma.canonical.is_some());
-    assert!(gamma.installs.is_empty(), "canonical only");
+    assert_eq!(gamma.installs.len(), 1, "canonical, read by OpenCode only");
+    assert_eq!(gamma.installs[0].agent, Agent::OpenCode);
 
-    let own = &inv.skills[3];
+    let helper = skill("opencode-helper");
+    assert!(helper.canonical.is_none());
+    assert_eq!(helper.installs.len(), 1);
+    assert_eq!(helper.installs[0].agent, Agent::OpenCode);
+    assert_eq!(helper.installs[0].link, SkillLink::Native);
+    assert_eq!(helper.installs[0].scope, Scope::User);
+
+    let own = skill("own-skill");
     assert!(own.canonical.is_none());
     assert_eq!(own.installs.len(), 1);
     assert_eq!(own.installs[0].link, SkillLink::Native);
@@ -493,13 +544,159 @@ fn skills_from_fixture() {
     assert_eq!(stale.len(), 1);
     assert!(stale[0].message.contains("beta"));
     let missing = finding(&inv, FindingCode::SkillsMissing);
-    assert_eq!(missing.len(), 2);
+    assert_eq!(
+        missing.len(),
+        2,
+        "OpenCode reads the canonical folder itself"
+    );
     assert!(missing
         .iter()
         .any(|f| f.message == "Claude Code sees 2 of the 3 skills in ~/.agents/skills"));
     assert!(missing
         .iter()
         .any(|f| f.message == "Codex sees 1 of the 3 skills in ~/.agents/skills"));
+}
+
+#[test]
+fn skill_problems_from_fixture() {
+    use yardmaster_agents::config::SkillProblemCode as C;
+    let inv = load();
+    let project = fixture("config/project");
+
+    for skill in &inv.skills {
+        if skill.name == "bad-skill" {
+            continue;
+        }
+        assert!(skill.problems.is_empty(), "{} is valid", skill.name);
+    }
+    let bad = inv.skills.iter().find(|s| s.name == "bad-skill").unwrap();
+    let codes: Vec<C> = bad.problems.iter().map(|p| p.code).collect();
+    assert_eq!(codes, vec![C::BadName, C::NameMismatch, C::NoDescription]);
+    assert!(bad
+        .problems
+        .iter()
+        .all(|p| p.path.ends_with("bad-skill/SKILL.md") && p.path.starts_with(&project)));
+    assert_eq!(
+        bad.problems[1].detail,
+        "the name \"bad_skill\" is not the folder name \"bad-skill\""
+    );
+
+    let invalid = finding(&inv, FindingCode::SkillInvalid);
+    assert_eq!(invalid.len(), 1);
+    assert_eq!(invalid[0].agent, Some(Agent::ClaudeCode));
+    assert_eq!(invalid[0].scope, Scope::Project);
+    assert_eq!(invalid[0].project.as_deref(), Some(project.as_path()));
+    assert!(invalid[0].message.contains("bad-skill"));
+    assert!(invalid[0].message.ends_with("(and 2 more)"));
+    assert!(finding(&inv, FindingCode::SkillTooLong).is_empty());
+}
+
+#[test]
+fn opencode_config_from_fixture() {
+    let inv = load();
+    let a = Agent::OpenCode;
+    let project = fixture("config/project");
+
+    // opencode.jsonc has comments and trailing commas.
+    let figma = server(&inv, &a, "figma");
+    assert_eq!(
+        figma.transport,
+        Transport::Stdio {
+            command: "npx".into(),
+            args: vec!["-y".into(), "figma-developer-mcp".into()]
+        }
+    );
+    assert_eq!(figma.env_keys, vec!["FIGMA_API_KEY"]);
+    assert!(figma.has_secrets);
+    assert!(figma.enabled, "enabled defaults to true");
+    assert_eq!(figma.scope, Scope::User);
+
+    let atlassian = server(&inv, &a, "atlassian");
+    assert_eq!(
+        atlassian.transport,
+        Transport::Http {
+            url: "https://mcp.atlassian.com/v1/mcp".into()
+        }
+    );
+    assert_eq!(atlassian.env_keys, vec!["Authorization"]);
+    assert!(atlassian.has_secrets);
+    assert!(!atlassian.enabled);
+
+    // opencode.json at the project root.
+    let local = server(&inv, &a, "opencode-local");
+    assert_eq!(local.scope, Scope::Project);
+    assert_eq!(local.project.as_deref(), Some(project.as_path()));
+    assert!(!local.has_secrets);
+
+    // The same server written in four agents' files is one group.
+    let groups = inv.mcp_groups();
+    let group = groups
+        .iter()
+        .find(|g| g.key == "https://mcp.atlassian.com/v1/mcp")
+        .unwrap();
+    assert!(group.agents.contains(&Agent::OpenCode));
+
+    let perm = |setting: &str, scope: Scope| {
+        inv.permissions
+            .iter()
+            .find(|p| p.agent == a && p.setting == setting && p.scope == scope)
+            .unwrap_or_else(|| panic!("no {setting} in {scope:?}"))
+    };
+    assert_eq!(perm("bash", Scope::User).values, vec!["allow"]);
+    assert_eq!(perm("edit", Scope::User).values, vec!["ask"]);
+    assert_eq!(
+        perm("webfetch", Scope::User).values,
+        vec!["*: ask", "https://docs.example.invalid/*: allow"]
+    );
+    let project_bash = perm("bash", Scope::Project);
+    assert_eq!(project_bash.values, vec!["*: ask", "git *: allow"]);
+    assert_eq!(project_bash.project.as_deref(), Some(project.as_path()));
+    assert!(project_bash.source.ends_with(".opencode/opencode.jsonc"));
+
+    // `bash: allow` at user level is a blanket allow; the project's `*: ask` is not.
+    let blanket: Vec<_> = inv
+        .findings
+        .iter()
+        .filter(|f| f.agent.as_ref() == Some(&a) && f.code == FindingCode::BlanketAllow)
+        .collect();
+    assert_eq!(blanket.len(), 1);
+    assert_eq!(blanket[0].scope, Scope::User);
+    assert!(blanket[0]
+        .source
+        .ends_with(".config/opencode/opencode.jsonc"));
+    let secrets = inv
+        .findings
+        .iter()
+        .filter(|f| f.agent.as_ref() == Some(&a) && f.code == FindingCode::PlainSecret)
+        .count();
+    assert_eq!(secrets, 2, "figma's variable and atlassian's header");
+
+    // Every file read is a source, and none failed to parse.
+    let mut files: Vec<String> = inv
+        .sources
+        .iter()
+        .filter(|s| s.agent == a)
+        .inspect(|s| assert!(s.problem.is_none(), "{:?}", s.problem))
+        .map(|s| s.path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 3);
+    assert!(files
+        .iter()
+        .any(|f| f.ends_with("home/.config/opencode/opencode.jsonc")));
+    assert!(files.iter().any(|f| f.ends_with("project/opencode.json")));
+    assert!(files
+        .iter()
+        .any(|f| f.ends_with("project/.opencode/opencode.jsonc")));
+
+    // Key names are reported, values never are.
+    let text = serde_json::to_string(&inv).unwrap();
+    assert!(text.contains("FIGMA_API_KEY") && text.contains("Authorization"));
+    assert!(
+        !text.contains("fake-value"),
+        "env and header values stay in the file"
+    );
+    assert!(!text.contains("Bearer"));
 }
 
 #[test]
@@ -528,5 +725,9 @@ fn findings_sort_warnings_first_and_json_round_trips() {
     assert!(
         !text.contains("ghp_test"),
         "env values never leave the file"
+    );
+    assert!(
+        !text.contains("fake-value"),
+        "OpenCode env and header values never leave the file"
     );
 }

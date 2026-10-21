@@ -28,7 +28,7 @@ const MONTHS: [&str; 12] = [
 pub struct UsageRequest {
     /// Local days, today included; 0 is everything on disk.
     pub days: u32,
-    /// `claude-code` or `codex`; all agents when absent.
+    /// `claude-code`, `codex`, or `open-code`; all agents when absent.
     pub agent: Option<Agent>,
 }
 

@@ -21,7 +21,7 @@ use serde::Serialize;
 use sysinfo::Networks;
 use tauri::{AppHandle, Emitter, Rect};
 use tauri_plugin_notification::NotificationExt;
-use yardmaster_agents::LiveScanner;
+use yardmaster_agents::{LiveScanner, RateLimits};
 use yardmaster_core::{Config, Discovery, PortEntry};
 
 use crate::agents_view::{self, AgentsPayload};
@@ -50,6 +50,10 @@ const SLICE: Duration = Duration::from_millis(100);
 /// Never fire more than this many notifications per tick (a burst of ports from one
 /// `docker compose up` becomes a single summary).
 const MAX_NOTIFICATIONS_PER_TICK: usize = 3;
+/// How often the Codex rate-limit reading is refreshed.
+const QUOTA_INTERVAL: Duration = Duration::from_secs(60);
+/// A window at or past this share of its limit turns the tray glyph to attention.
+const QUOTA_HOT_PERCENT: f64 = 95.0;
 
 /// Config plus where it lives and whether loading it failed.
 #[derive(Debug, Clone, Serialize)]
@@ -76,6 +80,7 @@ pub struct Shared {
     config: Mutex<Config>,
     config_error: Mutex<Option<String>>,
     last_anchor: Mutex<Option<Rect>>,
+    quota: Mutex<Option<RateLimits>>,
 }
 
 impl Default for Shared {
@@ -105,6 +110,7 @@ impl Shared {
             config: Mutex::new(config),
             config_error: Mutex::new(config_error),
             last_anchor: Mutex::new(None),
+            quota: Mutex::new(None),
         }
     }
 
@@ -122,6 +128,18 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Latest Codex rate-limit reading, if any session has recorded one.
+    pub fn quota(&self) -> Option<RateLimits> {
+        self.quota
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_quota(&self, limits: RateLimits) {
+        *self.quota.lock().unwrap_or_else(PoisonError::into_inner) = Some(limits);
     }
 
     fn set_agents(&self, agents: AgentsPayload) {
@@ -319,6 +337,8 @@ fn run(app: &AppHandle, shared: &Shared) {
     let mut live = LiveScanner::new();
     let home = yardmaster_agents::paths::home();
     let mut agents_signature: Option<u64> = None;
+    let mut last_quota: Option<RateLimits> = None;
+    let mut last_quota_check: Option<Instant> = None;
 
     loop {
         match discovery.snapshot() {
@@ -358,6 +378,13 @@ fn run(app: &AppHandle, shared: &Shared) {
                     unchanged = 0;
                 }
 
+                let quota_notices = poll_quota(
+                    shared,
+                    &mut last_quota,
+                    &mut last_quota_check,
+                    config.app.notify_quota,
+                );
+
                 if !first {
                     let visible = shared.is_visible();
                     let port_notices = notifications(&prev, &diff, &config.app, visible);
@@ -373,16 +400,24 @@ fn run(app: &AppHandle, shared: &Shared) {
                         &config.app,
                         visible,
                     );
-                    for n in port_notices
+                    for n in quota_notices
                         .iter()
+                        .chain(&port_notices)
                         .chain(&agent_notices)
                         .chain(&leftover_notices)
+                        .take(MAX_NOTIFICATIONS_PER_TICK)
                     {
                         notify(app, n);
                     }
                 }
                 first = false;
-                tray::refresh(app, &shared.rows(), &agents, &config.app);
+                tray::refresh(
+                    app,
+                    &shared.rows(),
+                    &agents,
+                    &config.app,
+                    quota_hot(last_quota.as_ref()),
+                );
             }
             Err(e) => {
                 emit(
@@ -398,6 +433,51 @@ fn run(app: &AppHandle, shared: &Shared) {
 
         sleep_until_due(shared, unchanged);
     }
+}
+
+/// Read the Codex limits at most once per [`QUOTA_INTERVAL`], store the newest reading,
+/// and return the notices for thresholds crossed since the previous one. A missing
+/// reading keeps the previous one; the first reading after launch is never announced
+/// (a window that was already past 80 % is old news, like the first port scan).
+fn poll_quota(
+    shared: &Shared,
+    last: &mut Option<RateLimits>,
+    last_check: &mut Option<Instant>,
+    notify_enabled: bool,
+) -> Vec<Notice> {
+    if last_check.is_some_and(|t| t.elapsed() < QUOTA_INTERVAL) {
+        return Vec::new();
+    }
+    *last_check = Some(Instant::now());
+    let Some(now) = yardmaster_agents::paths::codex_root()
+        .and_then(|root| yardmaster_agents::codex_limits(&root))
+    else {
+        return Vec::new();
+    };
+    let notices = if notify_enabled && last.is_some() {
+        yardmaster_agents::quota_alerts(last.as_ref(), &now)
+            .into_iter()
+            .map(|a| Notice {
+                title: a.title,
+                body: a.body,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    shared.set_quota(now.clone());
+    *last = Some(now);
+    notices
+}
+
+/// Whether any window of the reading is at or past 95 % of its limit.
+#[must_use]
+pub fn quota_hot(limits: Option<&RateLimits>) -> bool {
+    limits.is_some_and(|l| {
+        l.windows
+            .iter()
+            .any(|w| w.used_percent >= QUOTA_HOT_PERCENT)
+    })
 }
 
 /// A desktop notification to show.
@@ -575,6 +655,30 @@ mod tests {
 
     fn row(e: &PortEntry) -> PortRow {
         view::row(e, &Config::default())
+    }
+
+    #[test]
+    fn quota_hot_needs_a_window_at_95_percent() {
+        use yardmaster_agents::RateWindow;
+        let at = |p: f64| RateLimits {
+            at_ms: 0,
+            plan: None,
+            windows: vec![
+                RateWindow {
+                    used_percent: 10.0,
+                    window_minutes: Some(10080),
+                    resets_at_ms: None,
+                },
+                RateWindow {
+                    used_percent: p,
+                    window_minutes: Some(300),
+                    resets_at_ms: None,
+                },
+            ],
+        };
+        assert!(!quota_hot(None));
+        assert!(!quota_hot(Some(&at(94.9))));
+        assert!(quota_hot(Some(&at(95.0))));
     }
 
     #[test]

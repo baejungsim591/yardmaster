@@ -1,0 +1,5 @@
+{
+  "mcp": {
+    "opencode-local": { "type": "local", "command": ["node", "server.js"] }
+  }
+}

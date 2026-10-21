@@ -88,8 +88,12 @@ impl Entry {
 ///
 /// # Errors
 ///
-/// [`Error::Io`] when the transcript cannot be opened or read.
+/// [`Error::Io`] when the transcript cannot be opened or read, [`Error::Database`] when
+/// the session lives in a database (OpenCode) that cannot be queried.
 pub fn read(session: &Session) -> Result<Vec<Entry>> {
+    if let Some(db) = &session.store {
+        return crate::opencode::entries(db, &session.id);
+    }
     let Some(path) = session.transcript() else {
         return Ok(Vec::new());
     };
@@ -252,11 +256,12 @@ fn detail(value: Option<&Value>) -> Option<String> {
 }
 
 /// The most telling argument of a tool call.
-fn tool_detail(input: &Value) -> Option<String> {
-    const KEYS: [&str; 9] = [
+pub(crate) fn tool_detail(input: &Value) -> Option<String> {
+    const KEYS: [&str; 10] = [
         "command",
         "cmd",
         "file_path",
+        "filePath",
         "path",
         "notebook_path",
         "pattern",

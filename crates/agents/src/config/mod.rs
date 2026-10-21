@@ -14,6 +14,7 @@
 //! | Codex | `config.toml` (user and project `.codex/`), `hooks.json`, `skills/`, `AGENTS.md` |
 //! | Cursor | `mcp.json`, `hooks.json` (user and project `.cursor/`), `skills/`, `rules/*.mdc`, `.cursorrules` |
 //! | Gemini CLI | `settings.json` (user and project `.gemini/`), `skills/`, `GEMINI.md` |
+//! | OpenCode | `opencode.json` / `opencode.jsonc` (user `~/.config/opencode`, project root and `.opencode/`), `skills/`, `AGENTS.md` |
 //!
 //! Secrets: environment values, headers, and tokens in these files are never copied
 //! into the inventory, only their key names and whether a value looks like a
@@ -35,8 +36,9 @@ mod common;
 pub mod cursor;
 mod findings;
 pub mod gemini;
+pub mod opencode;
 mod rules;
-mod skills;
+pub(crate) mod skills;
 
 pub use findings::{Finding, FindingCode, Severity};
 
@@ -57,12 +59,16 @@ pub struct ConfigRoots {
     pub cursor: Option<PathBuf>,
     /// Gemini CLI's folder (`~/.gemini`).
     pub gemini: Option<PathBuf>,
+    /// OpenCode's user configuration folder (`$XDG_CONFIG_HOME/opencode`, else
+    /// `~/.config/opencode`, on every OS).
+    pub opencode: Option<PathBuf>,
     /// The canonical skills folder shared by every agent (`~/.agents/skills`).
     pub skills: Option<PathBuf>,
 }
 
 impl ConfigRoots {
-    /// The roots on this machine, honouring `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+    /// The roots on this machine, honouring `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and
+    /// `XDG_CONFIG_HOME` (OpenCode).
     /// `None` when no home directory is known.
     #[must_use]
     pub fn detect() -> Option<Self> {
@@ -79,6 +85,7 @@ impl ConfigRoots {
             codex: paths::codex_root(),
             cursor: Some(home.join(".cursor")),
             gemini: Some(home.join(".gemini")),
+            opencode: paths::opencode_config_dir(),
             skills: Some(home.join(".agents").join("skills")),
             home,
         })
@@ -95,6 +102,7 @@ impl ConfigRoots {
             codex: Some(home.join(".codex")),
             cursor: Some(home.join(".cursor")),
             gemini: Some(home.join(".gemini")),
+            opencode: Some(home.join(".config").join("opencode")),
             skills: Some(home.join(".agents").join("skills")),
             home,
         }
@@ -174,7 +182,8 @@ pub struct McpServer {
     /// False when the file disables it (`disabled`, `enabled = false`, or Claude
     /// Code's `disabledMcpjsonServers`).
     pub enabled: bool,
-    /// Environment variable names passed to the server (values are never read out).
+    /// Environment variable names passed to the server, plus the header names of an
+    /// OpenCode remote server (values are never read out).
     pub env_keys: Vec<String>,
     /// An environment value or header in the file looks like a credential, or a
     /// header has a non-empty value. The value itself stays in the file.
@@ -261,6 +270,60 @@ pub struct Skill {
     pub canonical: Option<PathBuf>,
     /// Every tool folder that has it, user level first.
     pub installs: Vec<SkillInstall>,
+    /// What is wrong with its `SKILL.md` against the Agent Skills specification: one
+    /// check per distinct file (the canonical copy and every copy or native install; a
+    /// link points at the canonical file, so it is not checked twice). Empty when the
+    /// skill is valid.
+    pub problems: Vec<SkillProblem>,
+}
+
+/// One way a `SKILL.md` departs from the Agent Skills specification
+/// (<https://agentskills.io/specification>).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillProblem {
+    /// The `SKILL.md` that was checked.
+    pub path: PathBuf,
+    /// What kind of problem.
+    pub code: SkillProblemCode,
+    /// One sentence that names the offending value or count.
+    pub detail: String,
+}
+
+/// What kind of problem a `SKILL.md` has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillProblemCode {
+    /// The file does not start with a YAML front matter block (`---` … `---`).
+    NoFrontMatter,
+    /// The front matter has no `name`.
+    NoName,
+    /// `name` is not 1 to 64 lowercase letters, digits, and single hyphens, or it starts
+    /// or ends with a hyphen.
+    BadName,
+    /// `name` is not the name of the skill's folder.
+    NameMismatch,
+    /// The front matter has no `description`, or an empty one.
+    NoDescription,
+    /// `description` is longer than 1024 characters.
+    LongDescription,
+    /// The file is longer than 500 lines (a recommendation, not a rule).
+    LongBody,
+}
+
+impl SkillProblemCode {
+    /// A short machine-friendly label.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NoFrontMatter => "no_front_matter",
+            Self::NoName => "no_name",
+            Self::BadName => "bad_name",
+            Self::NameMismatch => "name_mismatch",
+            Self::NoDescription => "no_description",
+            Self::LongDescription => "long_description",
+            Self::LongBody => "long_body",
+        }
+    }
 }
 
 /// One tool folder that loads a skill.
@@ -353,7 +416,12 @@ impl RuleKind {
     pub fn readers(self) -> Vec<Agent> {
         match self {
             Self::ClaudeMd | Self::ClaudeLocalMd | Self::ClaudeRule => vec![Agent::ClaudeCode],
-            Self::AgentsMd => vec![Agent::Codex, Agent::Cursor, Agent::CopilotCli],
+            Self::AgentsMd => vec![
+                Agent::Codex,
+                Agent::Cursor,
+                Agent::CopilotCli,
+                Agent::OpenCode,
+            ],
             Self::GeminiMd => vec![Agent::GeminiCli],
             Self::CursorRule | Self::Cursorrules => vec![Agent::Cursor],
         }
@@ -480,6 +548,7 @@ pub fn inventory(roots: &ConfigRoots, project_hints: &[PathBuf]) -> Inventory {
     codex::read(roots, &projects, &mut inv);
     cursor::read(roots, &projects, &mut inv);
     gemini::read(roots, &projects, &mut inv);
+    opencode::read(roots, &projects, &mut inv);
     skills::read(roots, &projects, &mut inv);
     rules::read(roots, &projects, &mut inv);
     findings::derive(&mut inv);
@@ -510,6 +579,7 @@ fn is_project_folder(roots: &ConfigRoots, path: &Path) -> bool {
         roots.codex.as_deref(),
         roots.cursor.as_deref(),
         roots.gemini.as_deref(),
+        roots.opencode.as_deref(),
         roots.skills.as_deref(),
     ];
     !own.into_iter()
@@ -712,5 +782,33 @@ mod tests {
             roots.skills.as_deref(),
             Some(Path::new("/home/u/.agents/skills"))
         );
+        assert_eq!(
+            roots.opencode.as_deref(),
+            Some(Path::new("/home/u/.config/opencode"))
+        );
+    }
+
+    #[test]
+    fn opencode_reads_agents_md() {
+        assert!(RuleKind::AgentsMd.readers().contains(&Agent::OpenCode));
+        assert!(!RuleKind::ClaudeMd.readers().contains(&Agent::OpenCode));
+    }
+
+    #[test]
+    fn skill_problem_codes_serialise_as_snake_case_labels() {
+        for code in [
+            SkillProblemCode::NoFrontMatter,
+            SkillProblemCode::NoName,
+            SkillProblemCode::BadName,
+            SkillProblemCode::NameMismatch,
+            SkillProblemCode::NoDescription,
+            SkillProblemCode::LongDescription,
+            SkillProblemCode::LongBody,
+        ] {
+            assert_eq!(
+                serde_json::to_value(code).unwrap(),
+                serde_json::json!(code.label())
+            );
+        }
     }
 }

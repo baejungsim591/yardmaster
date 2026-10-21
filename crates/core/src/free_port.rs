@@ -1,6 +1,8 @@
-//! Find a port nobody is listening on, and probe a single port by binding it.
+//! Find a port nobody is listening on, probe a single port by binding it, and derive a
+//! stable port per folder.
 
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -33,12 +35,15 @@ pub fn probe(port: u16) -> PortProbe {
         Ok(_) => PortProbe::Free,
         Err(e) => PortProbe::Bound {
             error: e.to_string(),
-            hint: bound_hint(e.kind()).to_string(),
+            hint: bound_hint(port, e.kind()).to_string(),
         },
     }
 }
 
-fn bound_hint(kind: std::io::ErrorKind) -> &'static str {
+fn bound_hint(port: u16, kind: std::io::ErrorKind) -> &'static str {
+    if !cfg!(windows) && port < 1024 && kind == std::io::ErrorKind::PermissionDenied {
+        return "ports below 1024 need elevated rights on this system; use a port above 1023";
+    }
     if cfg!(windows) && kind == std::io::ErrorKind::PermissionDenied {
         return "on Windows a PermissionDenied bind with no listener usually means the port \
                 is inside a reserved range (Hyper-V / WSL); see `netsh int ipv4 show \
@@ -72,9 +77,114 @@ pub fn find(snapshot: &Snapshot, from: u16, to: u16) -> Result<u16> {
     Err(Error::NoFreePort(from, to))
 }
 
+/// A port derived from a folder, so the same worktree gets the same port every run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StablePort {
+    /// The port to use.
+    pub port: u16,
+    /// The folder's own port from the hash. Equal to `port` unless another folder's
+    /// server, or something that is not ours, holds it.
+    pub preferred: u16,
+    /// `true` when `port` is already held by a listener whose working directory is
+    /// inside the folder (the folder's server is up; reuse it instead of starting one).
+    pub running_here: bool,
+}
+
+/// The port for `dir` inside `from..=to`: the same one every run while it is free or
+/// held by a server running from `dir`.
+///
+/// Starts at [`preferred_port`] and walks upward, wrapping inside the range, visiting
+/// each port at most once. The first port that either has a TCP listener whose working
+/// directory is inside `dir` (`running_here`), or is absent from `snapshot` and can be
+/// bound right now, wins. Nothing is stored: the answer is a function of the folder and
+/// of what is listening.
+///
+/// # Errors
+///
+/// Returns [`Error::NoFreePort`] when `from > to` or every port in the range is taken
+/// by something else.
+pub fn stable(snapshot: &Snapshot, dir: &Path, from: u16, to: u16) -> Result<StablePort> {
+    if from > to {
+        return Err(Error::NoFreePort(from, to));
+    }
+    let preferred = preferred_port(dir, from, to);
+    let resolved = resolve(dir);
+    for port in (preferred..=to).chain(from..preferred) {
+        if let Some(entry) = snapshot.tcp(port) {
+            let inside = entry
+                .cwd
+                .as_deref()
+                .is_some_and(|cwd| cwd.starts_with(&resolved) || cwd.starts_with(dir));
+            if inside {
+                return Ok(StablePort {
+                    port,
+                    preferred,
+                    running_here: true,
+                });
+            }
+        } else if probe(port) == PortProbe::Free {
+            return Ok(StablePort {
+                port,
+                preferred,
+                running_here: false,
+            });
+        }
+    }
+    Err(Error::NoFreePort(from, to))
+}
+
+/// The port a folder hashes to inside `from..=to`: `from + fnv1a64(folder) % (to - from + 1)`.
+///
+/// The folder is resolved with `canonicalize` when it exists (otherwise used as given),
+/// stripped of trailing separators, and lowercased on Windows, so `~/app` and `~/app/`
+/// agree. Pure apart from that one filesystem lookup. When `from >= to` the range holds
+/// one port and `from` is returned.
+#[must_use]
+pub fn preferred_port(dir: &Path, from: u16, to: u16) -> u16 {
+    if from >= to {
+        return from;
+    }
+    let span = u64::from(to - from) + 1;
+    let offset = fnv1a64(normalise(dir).as_bytes()) % span;
+    // `offset < span <= 65_536`, so it fits; the fallback is unreachable.
+    from + u16::try_from(offset).unwrap_or(0)
+}
+
+/// The folder as the filesystem names it, or as given when it cannot be resolved.
+fn resolve(dir: &Path) -> PathBuf {
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// The text that gets hashed: resolved, no trailing separator, lowercase on Windows
+/// (paths there are case-insensitive).
+fn normalise(dir: &Path) -> String {
+    let resolved = resolve(dir);
+    let text = resolved.to_string_lossy();
+    let trimmed = text.trim_end_matches(std::path::is_separator);
+    // A root such as `/` trims to nothing; keep the original then.
+    let base = if trimmed.is_empty() { &*text } else { trimmed };
+    if cfg!(windows) {
+        base.to_lowercase()
+    } else {
+        base.to_owned()
+    }
+}
+
+/// 64-bit FNV-1a (public domain; <http://www.isthe.com/chongo/tech/comp/fnv/>), written
+/// out to avoid a dependency for four lines.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    bytes.iter().fold(OFFSET_BASIS, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(PRIME)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::classify::{Category, Classification};
+    use crate::model::{BindScope, PortEntry};
 
     #[test]
     fn skips_ports_held_by_this_test() {
@@ -96,5 +206,210 @@ mod tests {
         assert!(matches!(probe(port), PortProbe::Bound { .. }));
         drop(held);
         assert_eq!(probe(port), PortProbe::Free);
+    }
+
+    // -- stable ports -----------------------------------------------------------
+
+    fn empty_snapshot() -> Snapshot {
+        Snapshot {
+            taken_at_ms: 0,
+            entries: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    fn listener(port: u16, cwd: &Path) -> PortEntry {
+        PortEntry {
+            port,
+            protocol: Protocol::Tcp,
+            bind_addrs: vec![],
+            scope: BindScope::Loopback,
+            pid: 4242,
+            parent_pid: None,
+            process_name: "node".into(),
+            exe: None,
+            cmdline: vec![],
+            cwd: Some(cwd.to_path_buf()),
+            cwd_exists: true,
+            started_at: None,
+            cpu_percent: 0.0,
+            memory_bytes: 0,
+            user: None,
+            same_user: true,
+            project: None,
+            agent: None,
+            orphan: None,
+            classification: Classification {
+                category: Category::Dev,
+                hidden_by_default: false,
+                helper_port: false,
+                protected_by_default: false,
+            },
+        }
+    }
+
+    fn snapshot_with(entries: Vec<PortEntry>) -> Snapshot {
+        Snapshot {
+            entries,
+            ..empty_snapshot()
+        }
+    }
+
+    use super::test_support::free_block;
+
+    #[test]
+    fn fnv1a64_matches_the_published_vectors() {
+        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a64(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn preferred_port_is_deterministic_and_in_range() {
+        for i in 0..200 {
+            let dir = PathBuf::from(format!("/work/project-{i}/app"));
+            let first = preferred_port(&dir, 3000, 3999);
+            assert_eq!(first, preferred_port(&dir, 3000, 3999));
+            assert!((3000..=3999).contains(&first), "{first}");
+        }
+        // The ends of the range are reachable and a one-port range is that port.
+        assert_eq!(preferred_port(Path::new("/x"), 4000, 4000), 4000);
+        assert_eq!(preferred_port(Path::new("/x"), 65_535, 65_535), 65_535);
+        let wide = preferred_port(Path::new("/x"), 0, u16::MAX);
+        assert_eq!(wide, preferred_port(Path::new("/x"), 0, u16::MAX));
+    }
+
+    #[test]
+    fn different_folders_usually_get_different_ports() {
+        let ports: std::collections::HashSet<u16> = (0..50)
+            .map(|i| preferred_port(Path::new(&format!("/work/tree-{i}")), 3000, 3999))
+            .collect();
+        // Expected collisions among 50 draws from 1000 are about one; allow a few.
+        assert!(ports.len() >= 45, "only {} distinct ports", ports.len());
+    }
+
+    #[test]
+    fn a_trailing_separator_does_not_change_the_port() {
+        let with = format!("/work/project{}", std::path::MAIN_SEPARATOR);
+        assert_eq!(
+            preferred_port(Path::new(&with), 3000, 3999),
+            preferred_port(Path::new("/work/project"), 3000, 3999)
+        );
+    }
+
+    #[test]
+    fn stable_returns_the_preferred_port_when_it_is_free() {
+        let start = free_block(1);
+        let dir = tempfile::tempdir().expect("tempdir");
+        // A one-port range: the only candidate is the preferred port itself.
+        let got = stable(&empty_snapshot(), dir.path(), start, start).expect("stable");
+        assert_eq!(
+            got,
+            StablePort {
+                port: start,
+                preferred: start,
+                running_here: false
+            }
+        );
+        // Asking again gives the same answer.
+        assert_eq!(
+            stable(&empty_snapshot(), dir.path(), start, start).expect("stable"),
+            got
+        );
+    }
+
+    #[test]
+    fn stable_skips_a_port_held_by_another_folder() {
+        let from = free_block(4);
+        let to = from + 3;
+        let mine = tempfile::tempdir().expect("tempdir");
+        let theirs = tempfile::tempdir().expect("tempdir");
+        let preferred = preferred_port(mine.path(), from, to);
+        let theirs_cwd = theirs.path().canonicalize().expect("canonical");
+        let snapshot = snapshot_with(vec![listener(preferred, &theirs_cwd)]);
+
+        let got = stable(&snapshot, mine.path(), from, to).expect("stable");
+        assert_eq!(got.preferred, preferred);
+        assert_ne!(got.port, preferred);
+        assert!((from..=to).contains(&got.port));
+        assert!(!got.running_here);
+    }
+
+    #[test]
+    fn stable_reports_a_listener_running_inside_the_folder() {
+        let from = free_block(4);
+        let to = from + 3;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let preferred = preferred_port(dir.path(), from, to);
+        let inside = dir.path().canonicalize().expect("canonical").join("web");
+        let snapshot = snapshot_with(vec![listener(preferred, &inside)]);
+
+        let got = stable(&snapshot, dir.path(), from, to).expect("stable");
+        assert_eq!(
+            got,
+            StablePort {
+                port: preferred,
+                preferred,
+                running_here: true
+            }
+        );
+    }
+
+    #[test]
+    fn stable_wraps_inside_the_range() {
+        let from = free_block(4);
+        let to = from + 3;
+        // A folder whose preferred port is not the first of the range, so there is room
+        // below it to wrap into.
+        let dir = (0..1000)
+            .map(|i| PathBuf::from(format!("/work/wrap-{i}")))
+            .find(|d| preferred_port(d, from, to) != from)
+            .expect("a folder that does not hash to the first port");
+        let preferred = preferred_port(&dir, from, to);
+        // Everything from the preferred port to the end of the range is held by others.
+        let elsewhere = Path::new("/somewhere/else");
+        let held: Vec<PortEntry> = (preferred..=to).map(|p| listener(p, elsewhere)).collect();
+
+        let got = stable(&snapshot_with(held), &dir, from, to).expect("wraps to the start");
+        assert!((from..preferred).contains(&got.port), "{got:?}");
+        assert_eq!(got.preferred, preferred);
+        assert!(!got.running_here);
+    }
+
+    #[test]
+    fn stable_errors_when_the_whole_range_is_taken_or_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let start = free_block(1);
+        let elsewhere = Path::new("/somewhere/else");
+        let snapshot = snapshot_with(vec![listener(start, elsewhere)]);
+        assert!(matches!(
+            stable(&snapshot, dir.path(), start, start),
+            Err(Error::NoFreePort(a, b)) if (a, b) == (start, start)
+        ));
+        assert!(matches!(
+            stable(&empty_snapshot(), dir.path(), 4000, 3000),
+            Err(Error::NoFreePort(4000, 3000))
+        ));
+    }
+}
+
+/// Ports for tests that need a range nobody else in this test binary touches: tests run
+/// in parallel and `probe` / `find` briefly bind every port they look at.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::{probe, PortProbe};
+    use std::sync::atomic::{AtomicU16, Ordering};
+
+    /// Each call owns a block of 128 ports, below every OS's ephemeral range, whose first
+    /// `len` ports could be bound when it was handed out.
+    pub(crate) fn free_block(len: u16) -> u16 {
+        static NEXT: AtomicU16 = AtomicU16::new(20_000);
+        for _ in 0..40 {
+            let start = NEXT.fetch_add(128, Ordering::SeqCst);
+            if (0..len).all(|i| probe(start + i) == PortProbe::Free) {
+                return start;
+            }
+        }
+        panic!("no free block of ports below 25000");
     }
 }

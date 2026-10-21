@@ -195,7 +195,7 @@ fn right_align(table: &mut Table) {
 }
 
 /// `Codex limits (Plus, as of Sat 3 Oct 14:05): 5-hour 12% used, resets 16:00 · …`
-fn limits_line(limits: &RateLimits, now_ms: u64) -> String {
+pub(crate) fn limits_line(limits: &RateLimits, now_ms: u64) -> String {
     let plan = limits
         .plan
         .as_deref()
@@ -227,8 +227,24 @@ fn limits_line(limits: &RateLimits, now_ms: u64) -> String {
     )
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// `yardmaster limits`: Codex's newest plan limits from the tail of its latest
+/// rollout, without a session scan.
+pub fn limits(json: bool) -> anyhow::Result<()> {
+    let root = yardmaster_agents::ConfigRoots::detect().and_then(|r| r.codex);
+    let limits = root.as_deref().and_then(yardmaster_agents::codex_limits);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&limits)?);
+        return Ok(());
+    }
+    match limits {
+        Some(l) => println!("{}", limits_line(&l, now_ms())),
+        None => println!("No Codex limits found (no recent rollout under ~/.codex/sessions)."),
+    }
+    Ok(())
 }

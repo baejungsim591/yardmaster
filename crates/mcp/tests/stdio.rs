@@ -122,6 +122,8 @@ fn handshake_list_tools_and_call() {
         "kill_port",
         "wait_for_port",
         "my_footprint",
+        "get_config",
+        "audit_session",
     ] {
         assert!(
             tools.contains(&expected),
@@ -140,6 +142,10 @@ fn handshake_list_tools_and_call() {
     assert_eq!(whois["listening"], json!(true));
     assert_eq!(whois["listener"]["pid"], json!(std::process::id()));
     assert_eq!(whois["listener"]["port"], json!(port));
+    // Who the caller is depends on where the test runs (inside an agent session or not),
+    // so only the shape is fixed.
+    assert!(KINDS.contains(&whois["verdict"]["kind"].as_str().expect("verdict kind")));
+    assert_eq!(whois["verdict"]["pid"], json!(std::process::id()));
 
     let list = &by_id(4)["result"]["structuredContent"];
     assert!(list["ports"].is_array());
@@ -148,4 +154,101 @@ fn handshake_list_tools_and_call() {
     let free = &by_id(5)["result"]["structuredContent"];
     let got = free["port"].as_u64().expect("port");
     assert_ne!(got, u64::from(port), "must skip the port this test holds");
+    assert!(
+        free.get("preferred").is_none(),
+        "no stable_for, no preferred"
+    );
+    assert!(free.get("running_here").is_none());
 }
+
+/// A port nobody holds, away from the ephemeral range the other test draws from.
+fn unused_port() -> u16 {
+    let start = 20_000 + u16::try_from(std::process::id() % 5_000).expect("fits");
+    (start..start + 1_000)
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("an unused port")
+}
+
+#[test]
+fn whois_gives_a_verdict_and_get_free_port_a_stable_port() {
+    let held = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = held.local_addr().expect("addr").port();
+    let idle_port = unused_port();
+    let stable = json!({
+        "from": port, "to": port.saturating_add(50), "stable_for": env!("CARGO_MANIFEST_DIR")
+    });
+
+    let messages = [
+        rpc(
+            1,
+            "initialize",
+            &json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "yardmaster-test", "version": "0" }
+            }),
+        ),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string(),
+        rpc(
+            2,
+            "tools/call",
+            &json!({ "name": "whois", "arguments": { "port": port } }),
+        ),
+        rpc(
+            3,
+            "tools/call",
+            &json!({ "name": "whois", "arguments": { "port": idle_port } }),
+        ),
+        rpc(
+            4,
+            "tools/call",
+            &json!({ "name": "get_free_port", "arguments": stable }),
+        ),
+        rpc(
+            5,
+            "tools/call",
+            &json!({ "name": "get_free_port", "arguments": stable }),
+        ),
+    ];
+    let responses = run_session(&messages);
+    let result = |id: u64| &by_id(&responses, id)["result"]["structuredContent"];
+
+    // Held by this test: a full verdict. Who the caller is depends on where the test runs
+    // (inside an agent session or not), so kind and action are only checked to be known.
+    let verdict = &result(2)["verdict"];
+    assert!(KINDS.contains(&verdict["kind"].as_str().expect("kind")));
+    assert!(ACTIONS.contains(&verdict["action"].as_str().expect("action")));
+    assert_eq!(verdict["port"], json!(port));
+    assert_eq!(verdict["pid"], json!(std::process::id()));
+    assert!(verdict["message"]
+        .as_str()
+        .is_some_and(|m| m.contains(&port.to_string())));
+    assert!(verdict["same_project"].is_boolean());
+
+    // Nothing there: free, bind it, no alternative needed.
+    let idle = result(3);
+    assert_eq!(idle["listening"], json!(false));
+    assert_eq!(idle["verdict"]["kind"], json!("free"));
+    assert_eq!(idle["verdict"]["action"], json!("bind"));
+    assert!(idle["verdict"]["alternative"].is_null());
+
+    // `stable_for` is deterministic: two calls give the same port, inside the range.
+    let (first, second) = (result(4), result(5));
+    assert_eq!(first, second);
+    let range = u64::from(port)..=u64::from(port.saturating_add(50));
+    assert!(range.contains(&first["port"].as_u64().expect("stable port")));
+    assert!(range.contains(&first["preferred"].as_u64().expect("preferred")));
+    assert!(first["running_here"].is_boolean());
+}
+
+const KINDS: [&str; 8] = [
+    "free",
+    "unbindable",
+    "own_session",
+    "other_live_session",
+    "ended_session",
+    "protected",
+    "other_user",
+    "human",
+];
+const ACTIONS: [&str; 4] = ["bind", "reuse", "stop_then_retry", "use_another_port"];

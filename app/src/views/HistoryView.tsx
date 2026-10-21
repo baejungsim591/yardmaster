@@ -207,7 +207,7 @@ export function HistoryView({
             title={rows.length === 0 ? "No agent sessions found" : "No matches"}
             hint={
               rows.length === 0
-                ? "Claude Code keeps sessions in ~/.claude and Codex in ~/.codex. Nothing is there yet."
+                ? "Claude Code keeps sessions in ~/.claude, Codex in ~/.codex, and OpenCode in ~/.local/share/opencode. Nothing is there yet."
                 : query.trim().length < SEARCH_MIN
                   ? "Try a project name, a model, or part of a session id."
                   : content.status === "searching"
@@ -349,7 +349,9 @@ function SessionItem({
           )}
           <Term>on disk</Term>
           <span className="text-ink-2">
-            {d.size} in {s.paths.length} {s.paths.length === 1 ? "path" : "paths"}
+            {s.store
+              ? `${d.size} in ${s.store.split(/[\\/]/).pop() ?? s.store}`
+              : `${d.size} in ${s.paths.length} ${s.paths.length === 1 ? "path" : "paths"}`}
             {s.skipped_lines > 0 ? ` · ${s.skipped_lines} unreadable line${s.skipped_lines === 1 ? "" : "s"}` : ""}
           </span>
           {!s.subagent && (

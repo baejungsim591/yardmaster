@@ -7,7 +7,7 @@ use anyhow::bail;
 use clap::ValueEnum;
 use comfy_table::{presets::UTF8_FULL_CONDENSED, ContentArrangement, Table};
 use yardmaster_agents::config::{
-    DriftState, Finding, Inventory, Scope, Severity, SkillLink, Transport,
+    DriftState, Finding, Inventory, Scope, Severity, Skill, SkillLink, Transport,
 };
 use yardmaster_core::Agent;
 
@@ -105,6 +105,7 @@ fn filter_project(inv: &mut Inventory, dir: &Path) {
     inv.mcp.retain(|m| keep(m.project.as_ref()));
     for skill in &mut inv.skills {
         skill.installs.retain(|i| keep(i.project.as_ref()));
+        retain_problems(skill);
     }
     inv.skills
         .retain(|s| !s.installs.is_empty() || s.canonical.is_some());
@@ -120,6 +121,7 @@ fn filter_agent(inv: &mut Inventory, filter: AgentFilter) {
     inv.mcp.retain(|m| filter.matches(&m.agent));
     for skill in &mut inv.skills {
         skill.installs.retain(|i| filter.matches(&i.agent));
+        retain_problems(skill);
     }
     inv.skills
         .retain(|s| !s.installs.is_empty() || s.canonical.is_some());
@@ -130,6 +132,17 @@ fn filter_agent(inv: &mut Inventory, filter: AgentFilter) {
     inv.findings
         .retain(|f| f.agent.as_ref().is_none_or(|a| filter.matches(a)));
     inv.skill_hosts.retain(|h| filter.matches(&h.agent));
+}
+
+/// Keep the problems of the files still in view: the canonical copy's and those of the
+/// installs that survived a filter.
+fn retain_problems(skill: &mut Skill) {
+    let canonical = skill.canonical.clone();
+    let installs: Vec<PathBuf> = skill.installs.iter().map(|i| i.path.clone()).collect();
+    skill.problems.retain(|p| {
+        canonical.as_ref().is_some_and(|c| p.path.starts_with(c))
+            || installs.iter().any(|i| p.path.starts_with(i))
+    });
 }
 
 pub(crate) fn tilde(path: &Path, home: Option<&Path>) -> String {
@@ -247,6 +260,7 @@ fn skills(inv: &Inventory, limit: usize) {
     let mut header = vec!["NAME".to_owned(), "DESCRIPTION".to_owned()];
     header.extend(inv.skill_hosts.iter().map(|h| h.agent.label()));
     header.push("CANONICAL".to_owned());
+    header.push("PROBLEMS".to_owned());
     let mut t = Table::new();
     t.load_preset(UTF8_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Dynamic);
@@ -270,9 +284,27 @@ fn skills(inv: &Inventory, limit: usize) {
             row.push(cell.to_owned());
         }
         row.push(if s.canonical.is_some() { "yes" } else { "no" }.to_owned());
+        row.push(problem_cell(s));
         t.add_row(row);
     }
     finish(&t, inv.skills.len(), shown);
+}
+
+/// What is wrong with a skill's `SKILL.md`: each kind once, in the order found (the
+/// sentences are in FINDINGS), or a dash.
+fn problem_cell(skill: &Skill) -> String {
+    let mut labels: Vec<&str> = Vec::new();
+    for problem in &skill.problems {
+        let label = problem.code.label();
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    if labels.is_empty() {
+        "—".to_owned()
+    } else {
+        labels.join(", ")
+    }
 }
 
 fn rules(inv: &Inventory, home: Option<&Path>, limit: usize) {
@@ -372,4 +404,62 @@ fn files(inv: &Inventory, home: Option<&Path>, limit: usize) {
         ]);
     }
     finish(&t, inv.sources.len(), shown);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yardmaster_agents::config::{SkillInstall, SkillProblem, SkillProblemCode};
+
+    fn problem(path: &str, code: SkillProblemCode) -> SkillProblem {
+        SkillProblem {
+            path: PathBuf::from(path),
+            code,
+            detail: String::new(),
+        }
+    }
+
+    fn skill() -> Skill {
+        Skill {
+            name: "s".into(),
+            description: None,
+            canonical: Some(PathBuf::from("/canon/s")),
+            installs: vec![SkillInstall {
+                agent: Agent::ClaudeCode,
+                scope: Scope::User,
+                project: None,
+                path: PathBuf::from("/claude/s"),
+                link: SkillLink::Copy,
+                in_sync: Some(true),
+            }],
+            problems: vec![
+                problem("/canon/s/SKILL.md", SkillProblemCode::NoName),
+                problem("/canon/s/SKILL.md", SkillProblemCode::LongBody),
+                problem("/claude/s/SKILL.md", SkillProblemCode::NoName),
+            ],
+        }
+    }
+
+    #[test]
+    fn problem_cell_lists_each_kind_once() {
+        assert_eq!(problem_cell(&skill()), "no_name, long_body");
+        let mut clean = skill();
+        clean.problems.clear();
+        assert_eq!(problem_cell(&clean), "—");
+    }
+
+    #[test]
+    fn a_filter_keeps_the_problems_of_files_still_shown() {
+        let mut s = skill();
+        s.installs.clear();
+        retain_problems(&mut s);
+        let paths: Vec<_> = s.problems.iter().map(|p| p.path.clone()).collect();
+        assert_eq!(paths, vec![Path::new("/canon/s/SKILL.md"); 2]);
+
+        let mut s = skill();
+        s.canonical = None;
+        retain_problems(&mut s);
+        assert_eq!(s.problems.len(), 1);
+        assert!(s.problems[0].path.starts_with("/claude"));
+    }
 }

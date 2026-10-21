@@ -13,6 +13,14 @@ pub enum Error {
         /// The underlying OS error.
         source: std::io::Error,
     },
+    /// A vendor database (OpenCode's `opencode.db`) could not be opened or queried.
+    #[error("cannot read database {path}: {message}")]
+    Database {
+        /// The database file.
+        path: PathBuf,
+        /// What SQLite reported.
+        message: String,
+    },
     /// No archive batch has this id (or the id is not a batch id at all).
     #[error("no archived batch named {0:?}")]
     UnknownBatch(String),
@@ -24,6 +32,25 @@ pub enum Error {
         /// What went wrong.
         message: String,
     },
+    /// No agent has an MCP server by this name (or not the agent asked for).
+    #[error("no MCP server named {name:?}{}", .agent.as_ref().map(|a| format!(" in {a}")).unwrap_or_default())]
+    NoServer {
+        /// The name asked for.
+        name: String,
+        /// The agent asked for, when one was.
+        agent: Option<String>,
+    },
+    /// Several agents use the name for different servers, and none was picked.
+    #[error("{name:?} names different servers: {}; pick the agent to copy from", .choices.join(", "))]
+    AmbiguousServer {
+        /// The name asked for.
+        name: String,
+        /// Each entry, as `Agent (scope in project)`.
+        choices: Vec<String>,
+    },
+    /// The canonical skills folder has no skill by this name.
+    #[error("no skill named {0:?} in ~/.agents/skills")]
+    UnknownSkill(String),
 }
 
 /// Convenience alias used throughout the crate.

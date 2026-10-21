@@ -157,7 +157,7 @@ fn read_titles(path: &Path) -> HashMap<String, String> {
 
 /// Fold subagents whose parent was found into that parent's top-most ancestor; keep
 /// the others as standalone sessions marked `subagent`.
-fn fold_subagents(read: Vec<(Session, Option<String>)>) -> Vec<Session> {
+pub(crate) fn fold_subagents(read: Vec<(Session, Option<String>)>) -> Vec<Session> {
     let index: HashMap<String, usize> = read
         .iter()
         .enumerate()
@@ -407,32 +407,12 @@ impl Accumulator {
     }
 
     fn rate_limits(&mut self, raw: &RawValue, at_ms: u64) {
-        let Ok(limits) = serde_json::from_str::<CodexRateLimits>(raw.get()) else {
-            return;
-        };
         if self.rate_limits.as_ref().is_some_and(|r| r.at_ms > at_ms) {
             return;
         }
-        let mut windows: Vec<RateWindow> = [limits.primary, limits.secondary]
-            .into_iter()
-            .flatten()
-            .filter_map(|w| {
-                Some(RateWindow {
-                    used_percent: w.used_percent?.clamp(0.0, 100.0),
-                    window_minutes: w.window_minutes,
-                    resets_at_ms: w.resets_at.map(|s| s.saturating_mul(1000)),
-                })
-            })
-            .collect();
-        if windows.is_empty() {
-            return;
+        if let Some(limits) = parse_rate_limits(raw.get(), at_ms) {
+            self.rate_limits = Some(limits);
         }
-        windows.sort_by_key(|w| w.window_minutes.unwrap_or(u64::MAX));
-        self.rate_limits = Some(RateLimits {
-            at_ms,
-            plan: limits.plan_type.filter(|p| !p.is_empty()),
-            windows,
-        });
     }
 
     fn finish(mut self, session: &mut Session) -> Option<String> {
@@ -508,6 +488,32 @@ struct Event<'a> {
     info: Option<&'a RawValue>,
     #[serde(borrow)]
     rate_limits: Option<&'a RawValue>,
+}
+
+/// The `rate_limits` object of a `token_count` event as [`RateLimits`], windows
+/// shortest first; `None` when it has no window with a `used_percent`.
+pub(crate) fn parse_rate_limits(raw: &str, at_ms: u64) -> Option<RateLimits> {
+    let limits = serde_json::from_str::<CodexRateLimits>(raw).ok()?;
+    let mut windows: Vec<RateWindow> = [limits.primary, limits.secondary]
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            Some(RateWindow {
+                used_percent: w.used_percent?.clamp(0.0, 100.0),
+                window_minutes: w.window_minutes,
+                resets_at_ms: w.resets_at.map(|s| s.saturating_mul(1000)),
+            })
+        })
+        .collect();
+    if windows.is_empty() {
+        return None;
+    }
+    windows.sort_by_key(|w| w.window_minutes.unwrap_or(u64::MAX));
+    Some(RateLimits {
+        at_ms,
+        plan: limits.plan_type.filter(|p| !p.is_empty()),
+        windows,
+    })
 }
 
 #[derive(Deserialize)]

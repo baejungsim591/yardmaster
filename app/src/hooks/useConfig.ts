@@ -7,6 +7,7 @@ export const defaultSettings: AppSettings = {
   notify_new_ports: true,
   notify_orphans: true,
   notify_agents: true,
+  notify_quota: true,
   show_hidden: false,
   theme: "system",
   accent: "amber",

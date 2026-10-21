@@ -25,6 +25,7 @@ pub mod model;
 pub mod process;
 pub mod project;
 pub mod redact;
+pub mod verdict;
 
 pub use agent::{Agent, AgentOwner, Confidence, Evidence, OrphanReason};
 pub use classify::{Category, Classification};
@@ -34,7 +35,7 @@ pub use config::{
 };
 pub use discovery::{snapshot, Discovery};
 pub use error::{Error, Result};
-pub use free_port::PortProbe;
+pub use free_port::{PortProbe, StablePort};
 pub use kill::{
     kill_safely, stop_process_safely, ChildOutcome, KillOptions, KillOutcome, KillReport,
     ProcessTarget, RefuseReason, StopReport,
@@ -44,3 +45,4 @@ pub use process::{ProcessFacts, ProcessScanner, ProcessTable};
 pub use project::framework::{Framework, FrameworkTag};
 pub use project::git::{GitInfo, Head, WorktreeInfo};
 pub use project::{ProjectInfo, ProjectKind};
+pub use verdict::{Verdict, VerdictAction, VerdictContext, VerdictKind};

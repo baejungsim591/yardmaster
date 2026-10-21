@@ -174,8 +174,13 @@ pub struct Session {
     pub archived: bool,
     /// Every file or directory on disk that belongs to this session, transcript first.
     pub paths: Vec<PathBuf>,
-    /// Total size of [`Session::paths`] in bytes.
+    /// Total size of [`Session::paths`] in bytes; for a session kept in a database
+    /// ([`Session::store`]), the size of its rows.
     pub bytes: u64,
+    /// The database that holds the session when it has no files of its own (OpenCode's
+    /// `opencode.db`). [`Session::paths`] is then empty, and Reclaim leaves it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<PathBuf>,
     /// Lines that could not be parsed (usually a line still being written).
     pub skipped_lines: u32,
     /// Tokens per 15-minute slot and model, in time order; they add up to
@@ -210,10 +215,21 @@ impl Session {
             archived: false,
             paths: vec![transcript],
             bytes: 0,
+            store: None,
             skipped_lines: 0,
             usage: Vec::new(),
             rate_limits: None,
         }
+    }
+
+    /// An empty session for `agent` kept in the database `store` rather than in files
+    /// of its own: no [`Session::paths`], so no transcript file.
+    #[must_use]
+    pub fn in_store(agent: Agent, id: String, store: PathBuf) -> Self {
+        let mut session = Self::new(agent, id, PathBuf::new());
+        session.paths.clear();
+        session.store = Some(store);
+        session
     }
 
     /// The transcript file (always the first entry of [`Session::paths`]).
