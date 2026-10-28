@@ -44,6 +44,7 @@ use yardmaster_core::Agent;
 
 use crate::claude::note_skipped;
 use crate::codex::fold_subagents;
+use crate::hygiene::Where;
 use crate::model::{Scan, Session, SlotSink, TokenTotals};
 use crate::transcript::{clean_prompt, one_line, tool_detail, Entry, Speaker, FIRST_PROMPT_CHARS};
 use crate::usage::ms_rfc3339;
@@ -116,7 +117,7 @@ pub(crate) fn entries(db: &Path, id: &str) -> Result<Vec<Entry>> {
 }
 
 /// Open `db` read-only.
-fn open(db: &Path) -> Result<Connection> {
+pub(crate) fn open(db: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(db, flags).map_err(|e| db_error(db, &e))?;
     conn.busy_timeout(BUSY_TIMEOUT)
@@ -125,14 +126,14 @@ fn open(db: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn db_error(db: &Path, err: &rusqlite::Error) -> Error {
+pub(crate) fn db_error(db: &Path, err: &rusqlite::Error) -> Error {
     Error::Database {
         path: db.to_path_buf(),
         message: err.to_string(),
     }
 }
 
-fn table_names(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+pub(crate) fn table_names(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
     let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
     let names = stmt
         .query_map([], |row| row.get::<_, String>(0))?
@@ -198,11 +199,11 @@ struct Header {
 
 /// A column by name, `None` when it is missing (another OpenCode version), NULL, or of
 /// another type.
-fn col<T: FromSql>(row: &Row<'_>, name: &str) -> Option<T> {
+pub(crate) fn col<T: FromSql>(row: &Row<'_>, name: &str) -> Option<T> {
     row.get::<_, Option<T>>(name).ok().flatten()
 }
 
-fn col_ms(row: &Row<'_>, name: &str) -> Option<u64> {
+pub(crate) fn col_ms(row: &Row<'_>, name: &str) -> Option<u64> {
     col::<i64>(row, name).and_then(|v| u64::try_from(v).ok())
 }
 
@@ -232,7 +233,7 @@ fn headers(conn: &Connection, schema: Schema) -> rusqlite::Result<Vec<Header>> {
 }
 
 /// False for the placeholder titles OpenCode uses until it has generated one.
-fn is_real_title(title: &str) -> bool {
+pub(crate) fn is_real_title(title: &str) -> bool {
     let title = title.trim();
     !(title.is_empty()
         || title.starts_with("New session - ")
@@ -583,6 +584,259 @@ fn push_reply(out: &mut Vec<Entry>, text: Option<&str>, at: Option<&String>) {
         text: text.to_owned(),
         at: at.cloned(),
     });
+}
+
+/* --- rows for the credential scan --------------------------------------------------- */
+
+/// One stored piece of a session, as the credential scan sees it.
+pub(crate) struct ScanRow<'a> {
+    /// The top-level session it belongs to (children resolve to their root).
+    pub root: &'a str,
+    /// 1-based position of its message in its own session (0 for a v1 part whose
+    /// message is missing).
+    pub message: u32,
+    /// What kind of text it is.
+    pub place: Where,
+    /// The JSON text, one line (JSON escapes newlines).
+    pub text: &'a [u8],
+}
+
+/// Visit every message of every session in `db` for the credential scan: v2
+/// `session_message` rows (an answer split into its content blocks), and for sessions
+/// only in v1, `message` and `part` rows. Only the session and message tables are
+/// read; credential tables never are. `visit` returns `false` to stop.
+///
+/// # Errors
+///
+/// [`Error::Database`] when the database cannot be opened or queried.
+pub(crate) fn for_each_scan_row(db: &Path, visit: impl FnMut(ScanRow<'_>) -> bool) -> Result<()> {
+    let conn = open(db)?;
+    scan_rows(&conn, visit).map_err(|e| db_error(db, &e))
+}
+
+fn scan_rows(
+    conn: &Connection,
+    mut visit: impl FnMut(ScanRow<'_>) -> bool,
+) -> rusqlite::Result<()> {
+    let tables = table_names(conn)?;
+    let has_v2 = tables.contains("session_v2") && tables.contains("session_message");
+    let has_v1 = tables.contains("session") && tables.contains("message");
+    let mut parents: HashMap<String, Option<String>> = HashMap::new();
+    let mut in_v2: HashSet<String> = HashSet::new();
+    for (schema, present) in [(Schema::V2, has_v2), (Schema::V1, has_v1)] {
+        if !present {
+            continue;
+        }
+        for h in headers(conn, schema)? {
+            if schema == Schema::V2 {
+                in_v2.insert(h.id.clone());
+            }
+            parents.entry(h.id).or_insert(h.parent);
+        }
+    }
+    let roots = roots_of(&parents);
+    let mut positions = Positions::default();
+    if has_v2 && !scan_v2(conn, &roots, &mut positions, &mut visit)? {
+        return Ok(());
+    }
+    if has_v1 {
+        let parts = tables.contains("part");
+        scan_v1(conn, &roots, &in_v2, parts, &mut positions, &mut visit)?;
+    }
+    Ok(())
+}
+
+/// 1-based message positions, counted per session.
+#[derive(Default)]
+struct Positions(HashMap<String, u32>);
+
+impl Positions {
+    fn next(&mut self, session: &str) -> u32 {
+        let n = self.0.entry(session.to_owned()).or_insert(0);
+        *n = n.saturating_add(1);
+        *n
+    }
+}
+
+/// The v2 `session_message` rows; `false` when `visit` asked to stop.
+fn scan_v2(
+    conn: &Connection,
+    roots: &HashMap<String, String>,
+    positions: &mut Positions,
+    visit: &mut impl FnMut(ScanRow<'_>) -> bool,
+) -> rusqlite::Result<bool> {
+    let mut stmt = conn
+        .prepare("SELECT session_id, type, data FROM session_message ORDER BY session_id, seq")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let Some(session) = row.get::<_, Option<String>>(0)? else {
+            continue;
+        };
+        let kind = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let (Some(root), Some(text)) = (roots.get(&session), data(row, 2)) else {
+            continue;
+        };
+        let message = positions.next(&session);
+        for (place, piece) in v2_pieces(&kind, text) {
+            let go = visit(ScanRow {
+                root,
+                message,
+                place,
+                text: &piece,
+            });
+            if !go {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The v1 `message` rows, then (when the table exists) the `part` rows, numbered by
+/// their message, for sessions not in `in_v2`. Message rows come first because they
+/// hold errors and metadata of their own. Roles are read here, not with
+/// `json_extract`, which fails the whole query on one malformed row.
+fn scan_v1(
+    conn: &Connection,
+    roots: &HashMap<String, String>,
+    in_v2: &HashSet<String>,
+    parts: bool,
+    positions: &mut Positions,
+    visit: &mut impl FnMut(ScanRow<'_>) -> bool,
+) -> rusqlite::Result<()> {
+    let mut numbered: HashMap<String, (u32, Option<String>)> = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT session_id, id, data FROM message ORDER BY session_id, time_created, id",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let Some(session) = row.get::<_, Option<String>>(0)? else {
+            continue;
+        };
+        if in_v2.contains(&session) {
+            continue; // OpenCode 2 copied it; read once, from v2
+        }
+        let (Some(root), Some(text)) = (roots.get(&session), data(row, 2)) else {
+            continue;
+        };
+        let message = positions.next(&session);
+        if let Some(id) = row.get::<_, Option<String>>(1)? {
+            let role = serde_json::from_slice::<V1Message>(text)
+                .ok()
+                .and_then(|m| m.role);
+            numbered.insert(id, (message, role));
+        }
+        if !visit(ScanRow {
+            root,
+            message,
+            place: Where::Other,
+            text,
+        }) {
+            return Ok(());
+        }
+    }
+    if !parts {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT session_id, message_id, data FROM part ORDER BY session_id, message_id, id",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let Some(session) = row.get::<_, Option<String>>(0)? else {
+            continue;
+        };
+        if in_v2.contains(&session) {
+            continue;
+        }
+        let message_id = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let (Some(root), Some(text)) = (roots.get(&session), data(row, 2)) else {
+            continue;
+        };
+        let (message, role) = numbered
+            .get(&message_id)
+            .map_or((0, None), |(n, r)| (*n, r.as_deref()));
+        if !visit(ScanRow {
+            root,
+            message,
+            place: v1_place(text, role),
+            text,
+        }) {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// Each session's top-most ancestor (itself when it has none); a cycle or a missing
+/// parent stops the walk where it is.
+fn roots_of(parents: &HashMap<String, Option<String>>) -> HashMap<String, String> {
+    const MAX_HOPS: usize = 32;
+    parents
+        .keys()
+        .map(|id| {
+            let mut root = id;
+            for _ in 0..MAX_HOPS {
+                match parents.get(root).and_then(Option::as_ref) {
+                    Some(p) if parents.contains_key(p) && p != id => root = p,
+                    _ => break,
+                }
+            }
+            (id.clone(), root.clone())
+        })
+        .collect()
+}
+
+/// A v2 row as scan pieces: a prompt whole, an answer one piece per content block
+/// (tool blocks as tool output, text and reasoning as the reply), anything else whole.
+fn v2_pieces(kind: &str, data: &[u8]) -> Vec<(Where, Vec<u8>)> {
+    match kind {
+        "user" => vec![(Where::Prompt, data.to_vec())],
+        "assistant" => {
+            let Ok(Value::Object(mut map)) = serde_json::from_slice::<Value>(data) else {
+                return vec![(Where::Reply, data.to_vec())];
+            };
+            let content = match map.remove("content") {
+                Some(Value::Array(blocks)) => blocks,
+                Some(other) => vec![other],
+                None => Vec::new(),
+            };
+            let mut out = vec![(Where::Other, json_bytes(&Value::Object(map)))];
+            for block in content {
+                let place = if block.get("type").and_then(Value::as_str) == Some("tool") {
+                    Where::ToolOutput
+                } else {
+                    Where::Reply
+                };
+                out.push((place, json_bytes(&block)));
+            }
+            out
+        }
+        _ => vec![(Where::Other, data.to_vec())],
+    }
+}
+
+fn json_bytes(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap_or_default()
+}
+
+/// A v1 part: tool calls and their output as tool output, text as the prompt or the
+/// reply by its message's role, anything else (steps, patches) as other.
+fn v1_place(data: &[u8], role: Option<&str>) -> Where {
+    #[derive(Deserialize)]
+    struct Kind {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+    }
+    let kind = serde_json::from_slice::<Kind>(data)
+        .ok()
+        .and_then(|k| k.kind);
+    match (kind.as_deref(), role) {
+        (Some("tool"), _) => Where::ToolOutput,
+        (Some("text"), Some("user")) => Where::Prompt,
+        (Some("text" | "reasoning"), _) => Where::Reply,
+        _ => Where::Other,
+    }
 }
 
 /* --- `data` shapes ------------------------------------------------------------------ */
@@ -954,6 +1208,112 @@ mod tests {
             Entry::Tool { name, detail: Some(d), .. } if name == "bash" && d == "cargo test"
         ));
         assert_eq!(entries[2].text(), Some("Added /health."));
+    }
+
+    /// (root, message, place, text) of every scan row.
+    fn scan_rows_of(db: &Path) -> Vec<(String, u32, Where, String)> {
+        let mut out = Vec::new();
+        for_each_scan_row(db, |row| {
+            out.push((
+                row.root.to_owned(),
+                row.message,
+                row.place,
+                String::from_utf8_lossy(row.text).into_owned(),
+            ));
+            true
+        })
+        .unwrap();
+        out
+    }
+
+    #[test]
+    fn scan_rows_v1_children_resolve_to_their_root() {
+        let fx = Fixture::new("scan1", &v1_session());
+        let rows = scan_rows_of(&fx.db());
+        assert!(rows
+            .iter()
+            .all(|(root, ..)| root == "ses_a" || root == "ses_new"));
+        assert!(
+            rows.iter().all(|(.., text)| !text.contains("fake-value")),
+            "credential table read"
+        );
+        let place_of = |needle: &str| {
+            rows.iter()
+                .find(|(.., t)| t.contains(needle))
+                .map(|(_, m, p, _)| (*m, *p))
+                .unwrap()
+        };
+        assert_eq!(place_of("Why does"), (1, Where::Prompt));
+        assert_eq!(place_of("big output"), (2, Where::ToolOutput));
+        assert_eq!(place_of("thinking"), (2, Where::Reply));
+        assert_eq!(place_of("Fixed the redirect"), (2, Where::Reply));
+        assert_eq!(place_of("deepseek-chat"), (2, Where::Other));
+        // The child's own message is its first, counted in its own session.
+        assert_eq!(place_of("deepseek-reasoner"), (1, Where::Other));
+        let child = rows
+            .iter()
+            .find(|(.., t)| t.contains("deepseek-reasoner"))
+            .unwrap();
+        assert_eq!(child.0, "ses_a");
+    }
+
+    #[test]
+    fn scan_rows_v2_split_answers_and_skip_copied_v1() {
+        let fx = Fixture::new("scan2", &v2_session());
+        let rows = scan_rows_of(&fx.db());
+        assert!(
+            !rows.iter().any(|(.., t)| t.contains("\"role\":\"user\"")),
+            "v1 copy read"
+        );
+        let ses: Vec<(u32, Where)> = rows
+            .iter()
+            .filter(|(r, ..)| r == "ses_v2")
+            .map(|(_, m, p, _)| (*m, *p))
+            .collect();
+        assert_eq!(
+            ses,
+            vec![
+                (1, Where::Other),
+                (2, Where::Prompt),
+                (3, Where::Other),
+                (3, Where::Reply),
+                (3, Where::ToolOutput),
+                (3, Where::Reply),
+                (4, Where::Other),
+            ]
+        );
+        let tool = rows
+            .iter()
+            .find(|(_, _, p, _)| *p == Where::ToolOutput)
+            .unwrap();
+        assert!(tool.3.contains("cargo test") && !tool.3.contains("Added /health"));
+        let old: Vec<&String> = rows
+            .iter()
+            .filter(|(r, ..)| r == "ses_old")
+            .map(|r| &r.3)
+            .collect();
+        assert_eq!(old.len(), 1);
+        assert!(old[0].contains("Old prompt"));
+    }
+
+    #[test]
+    fn roots_stop_at_cycles_and_missing_parents() {
+        let parents: HashMap<String, Option<String>> = [
+            ("a", None),
+            ("b", Some("a")),
+            ("c", Some("b")),
+            ("x", Some("y")),
+            ("y", Some("x")),
+            ("orphan", Some("gone")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.map(str::to_owned)))
+        .collect();
+        let roots = roots_of(&parents);
+        assert_eq!(roots["c"], "a");
+        assert_eq!(roots["b"], "a");
+        assert_eq!(roots["orphan"], "orphan");
+        assert!(roots["x"] == "x" || roots["x"] == "y");
     }
 
     #[test]

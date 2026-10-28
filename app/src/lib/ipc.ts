@@ -21,6 +21,8 @@ import type {
   Diff,
   ErrorPayload,
   ExportResult,
+  HealthPayload,
+  HealthRequest,
   KillReport,
   McpCopyRequest,
   NavigatePayload,
@@ -28,6 +30,9 @@ import type {
   PrunePreview,
   PruneRequest,
   ReclaimResult,
+  RuleDocument,
+  RuleEditRequest,
+  RulePathRequest,
   RowKey,
   SearchPayload,
   SessionsPayload,
@@ -36,6 +41,7 @@ import type {
   StopSummary,
   SecretsPayload,
   SecretsRequest,
+  SkillInstallRequest,
   SkillLinkRequest,
   UsagePayload,
   UsageRequest,
@@ -137,6 +143,16 @@ interface Backend {
   planMcpCopy(request: McpCopyRequest): Promise<WritePreview>;
   /** Dry run of linking skills into agents, or removing those links. */
   planSkillLinks(request: SkillLinkRequest): Promise<WritePreview>;
+  /** Start each MCP server group once, ask for its tools, stop it (up to 10 s each). */
+  checkMcpServers(request: HealthRequest): Promise<HealthPayload>;
+  /** Dry run of installing a skill from GitHub (clones into a scratch folder; nothing runs). */
+  planSkillInstall(request: SkillInstallRequest): Promise<WritePreview>;
+  /** The text of an editable rule file, for the editor to start from. */
+  readRuleFile(request: RulePathRequest): Promise<RuleDocument>;
+  /** Dry run of replacing a rule file's text: a line diff. */
+  planRuleEdit(request: RuleEditRequest): Promise<WritePreview>;
+  /** Dry run of making a drifted CLAUDE.md or GEMINI.md import the AGENTS.md next to it. */
+  planDriftFix(request: RulePathRequest): Promise<WritePreview>;
   /** Apply the previewed change; runs each agent's own command, which can take a while. */
   applyWrite(planId: number): Promise<WriteResult>;
 }
@@ -199,6 +215,11 @@ const tauriBackend: Backend = {
   emptyArchive: (ids) => invoke<ReclaimResult>("empty_archive", { ids }),
   planMcpCopy: (request) => invoke<WritePreview>("plan_mcp_copy", { request }),
   planSkillLinks: (request) => invoke<WritePreview>("plan_skill_links", { request }),
+  checkMcpServers: (request) => invoke<HealthPayload>("check_mcp_servers", { request }),
+  planSkillInstall: (request) => invoke<WritePreview>("plan_skill_install", { request }),
+  readRuleFile: (request) => invoke<RuleDocument>("read_rule_file", { request }),
+  planRuleEdit: (request) => invoke<WritePreview>("plan_rule_edit", { request }),
+  planDriftFix: (request) => invoke<WritePreview>("plan_drift_fix", { request }),
   applyWrite: (planId) => invoke<WriteResult>("apply_write", { planId }),
 };
 
@@ -252,5 +273,10 @@ export const {
   emptyArchive,
   planMcpCopy,
   planSkillLinks,
+  checkMcpServers,
+  planSkillInstall,
+  readRuleFile,
+  planRuleEdit,
+  planDriftFix,
   applyWrite,
 } = backend;

@@ -129,7 +129,7 @@ impl Invocation {
 
 /// Read a pipe to the end on its own thread, so a chatty child never blocks on a full
 /// pipe while we wait for it.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+pub(crate) fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
@@ -195,7 +195,7 @@ fn is_program(path: &Path) -> bool {
 }
 
 /// The child's `PATH`: the binary's own folder, then ours, then the usual folders.
-fn child_path(program: &Path) -> OsString {
+pub(crate) fn child_path(program: &Path) -> OsString {
     let mut dirs: Vec<PathBuf> = program
         .parent()
         .map(Path::to_path_buf)

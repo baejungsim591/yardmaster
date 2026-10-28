@@ -51,6 +51,12 @@ pub enum Error {
     /// The canonical skills folder has no skill by this name.
     #[error("no skill named {0:?} in ~/.agents/skills")]
     UnknownSkill(String),
+    /// A skill source could not be read, fetched, or narrowed to one skill.
+    #[error("{0}")]
+    SkillSource(String),
+    /// A rule file cannot be changed (not one Yardmaster edits, a link, not text).
+    #[error("{0}")]
+    RuleFile(String),
 }
 
 /// Convenience alias used throughout the crate.

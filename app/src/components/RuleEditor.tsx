@@ -1,0 +1,64 @@
+import { Icon } from "./icons";
+import { Frame } from "./WritePreview";
+import { Button } from "./ui";
+import type { RuleDocument } from "../types";
+
+/**
+ * A rule file being edited. Plain text in a textarea: nothing is written from here.
+ * "Preview changes" asks Rust for a line diff (`planRuleEdit`); saving is the same
+ * preview and apply flow as every other change to what agents load.
+ */
+export type EditorState =
+  | { phase: "loading"; file: string }
+  | { phase: "editing"; doc: RuleDocument; text: string };
+
+export function RuleEditor({
+  editor,
+  busy,
+  onText,
+  onPreview,
+  onClose,
+}: {
+  editor: EditorState;
+  busy: boolean;
+  onText: (text: string) => void;
+  onPreview: () => void;
+  onClose: () => void;
+}) {
+  if (editor.phase === "loading") {
+    return (
+      <Frame label={`Opening ${editor.file}`}>
+        <p className="shimmer px-0.5 text-ink-2" role="status">
+          Opening {editor.file}…
+        </p>
+      </Frame>
+    );
+  }
+  const { doc, text } = editor;
+  const changed = text !== doc.text;
+  return (
+    <Frame label={`Edit ${doc.file}`}>
+      <p className="px-0.5 text-ui font-medium text-ink">Edit {doc.kind}</p>
+      <p className="truncate px-0.5 text-meta text-ink-3" title={doc.path}>
+        <span className="font-mono text-ink-2">{doc.file}</span> · {doc.readers}
+      </p>
+      <textarea
+        aria-label={`Text of ${doc.file}`}
+        value={text}
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
+        autoFocus
+        onChange={(e) => onText(e.target.value)}
+        className="scroll mt-1.5 h-[36vh] w-full resize-y rounded-row bg-field p-2 font-mono text-fine leading-relaxed whitespace-pre text-ink outline-none transition-[background-color,box-shadow] duration-150 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+      />
+      <div className="mt-2 flex items-center justify-end gap-1.5">
+        <span className="mr-auto truncate px-0.5 text-fine text-ink-3">Nothing is written until you review the changes and save.</span>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="accent" icon={<Icon.Check />} disabled={!changed || busy} onClick={onPreview}>
+          Preview changes
+        </Button>
+      </div>
+    </Frame>
+  );
+}

@@ -7,7 +7,7 @@ interface Item {
 
 interface Group {
   status: string;
-  tone: "done" | "next" | "later";
+  tone: "done" | "later";
   items: Item[];
 }
 
@@ -19,24 +19,26 @@ const GROUPS: Group[] = [
       { title: "Now", body: "Live sessions, their footprint, and what ended sessions left behind." },
       { title: "Reclaim", body: "Disk by agent and project. Dry run, archive, restore, purge." },
       { title: "History", body: "Cross-agent session browser, full-text search, Markdown export, resume." },
-      { title: "Usage", body: "Tokens per day, agent, project, model, session. Codex plan limits." },
-    ],
-  },
-  {
-    status: "Next",
-    tone: "next",
-    items: [
-      {
-        title: "Prices and alerts",
-        body: "Cost per project from an offline price table, and a warning before you hit a plan limit.",
-      },
+      { title: "Usage", body: "Tokens per day, agent, project, model, session. Codex plan limits and alerts." },
       {
         title: "Config",
-        body: "Skills, MCP servers, rules files, hooks, and permissions across every tool, with drift between CLAUDE.md and AGENTS.md.",
+        body: "Skills, MCP servers, rules files, hooks, and permissions across every tool. Copy a server or share a skill through each agent's own command.",
       },
       {
         title: "Hygiene",
-        body: "Secret scan of transcripts and configs. Per-session audit of commands run and files written.",
+        body: "Credentials left in transcripts and configs, masked. Per-session audit of commands run and files written.",
+      },
+      {
+        title: "MCP health check",
+        body: "Start a server once on your click and see whether it answers, which tools it offers, or why it fails.",
+      },
+      {
+        title: "Install skills",
+        body: "Add a skill from GitHub by its owner/repo name, after a preview of SKILL.md and every file. Nothing runs.",
+      },
+      {
+        title: "Edit rules",
+        body: "Edit CLAUDE.md, AGENTS.md, and GEMINI.md in one place and fix drift in a click, with a diff and a backup first.",
       },
     ],
   },
@@ -62,7 +64,6 @@ const GROUPS: Group[] = [
 
 const TONES = {
   done: "text-ink",
-  next: "text-ink",
   later: "text-accent-ink",
 };
 

@@ -1,9 +1,12 @@
 //! `yardmaster` command line interface.
 
+mod check;
 mod config;
 mod history;
 mod hygiene;
+mod install;
 mod reclaim;
+mod rules;
 mod usage;
 mod write;
 
@@ -129,15 +132,23 @@ enum Command {
         #[arg(long)]
         risky: bool,
     },
-    /// Copy an MCP server from one agent to the others (dry run unless --yes)
+    /// Copy an MCP server from one agent to the others (dry run unless --yes), or check
+    /// that the configured MCP servers start and answer
     Mcp {
         #[command(subcommand)]
         action: write::McpAction,
     },
-    /// Share skills from ~/.agents/skills with the agents as symbolic links
+    /// Install a skill from GitHub into ~/.agents/skills, and share skills with the
+    /// agents as symbolic links
     Skills {
         #[command(subcommand)]
         action: write::SkillsAction,
+    },
+    /// Show, edit, or fix the instruction files agents load (CLAUDE.md, AGENTS.md,
+    /// GEMINI.md); every change is a dry run first and backs the file up
+    Rules {
+        #[command(subcommand)]
+        action: rules::RulesAction,
     },
     /// List orphaned dev servers (agent session ended, working directory deleted) and
     /// optionally stop them
@@ -400,6 +411,7 @@ fn main() -> anyhow::Result<()> {
         Command::Audit { session, risky } => hygiene::audit(json, &session, risky),
         Command::Mcp { action } => write::run_mcp(json, action),
         Command::Skills { action } => write::run_skills(json, action),
+        Command::Rules { action } => rules::run(json, action),
         Command::Settings => settings(json),
     }
 }

@@ -18,6 +18,7 @@ pub mod config_view;
 pub mod dashboard;
 pub mod explain;
 pub mod glyph;
+pub mod health_view;
 pub mod history;
 pub mod hygiene_view;
 pub mod openers;
@@ -89,6 +90,11 @@ pub fn run() {
             commands::empty_archive,
             commands::plan_mcp_copy,
             commands::plan_skill_links,
+            commands::check_mcp_servers,
+            commands::plan_skill_install,
+            commands::read_rule_file,
+            commands::plan_rule_edit,
+            commands::plan_drift_fix,
             commands::apply_write,
         ])
         .setup(move |app| {

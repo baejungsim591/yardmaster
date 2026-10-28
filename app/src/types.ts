@@ -720,6 +720,8 @@ export interface ConfigFinding {
 export interface ConfigMcp {
   key: string;
   name: string;
+  /** What `checkMcpServers` is given to pick this group. */
+  identity: string;
   how: string;
   kind: "stdio" | "http" | "sse" | "unknown";
   agents: ConfigMcpMember[];
@@ -782,15 +784,21 @@ export interface ConfigRule {
   modified: string;
   imports: string[];
   link_to: string | null;
+  /** Yardmaster can edit it: a plain CLAUDE.md, AGENTS.md, or GEMINI.md of at most 1 MiB. */
+  editable: boolean;
 }
 
 export interface ConfigDrift {
   key: string;
   project: string | null;
+  /** Absolute path of the first file, to pass to `planDriftFix`. */
+  path: string;
   left: string;
   right: string;
   state: "same" | "linked" | "imported" | "different";
   label: string;
+  /** The first file can become an import of the second (identical or different). */
+  fixable: boolean;
 }
 
 export interface ConfigHook {
@@ -859,6 +867,133 @@ export interface WritePreview {
   writes: number;
   /** What will change first, then what is refused, then what is already in place. */
   steps: WriteStepRow[];
+  /** What a skill install or a rule change shows beyond its one step; null for the others. */
+  extra: PreviewExtra | null;
+}
+
+/** Mirrors `write_view::PreviewExtra` (serde tag `type`). */
+export type PreviewExtra = ({ type: "skill_install" } & SkillInstallView) | ({ type: "rule_edit" } & RuleEditView);
+
+/** Mirrors `write_view::SkillInstallView`. */
+export interface SkillInstallView {
+  /** The apply button: `Install pdf`. */
+  apply: string;
+  /** `anthropics/skills/pdf`. */
+  source: string;
+  /** First 7 characters of the commit that was read. */
+  commit: string;
+  name: string;
+  description: string | null;
+  /** Tilde path of the folder that would be created. */
+  target: string;
+  /** `6 files · 14.2 KB`. */
+  size: string;
+  files: SkillFileView[];
+  /** What is wrong with its SKILL.md against the Agent Skills specification. */
+  problems: string[];
+  /** Other skills the repository has. */
+  others: string[];
+  skill_md: string;
+  skill_md_truncated: boolean;
+}
+
+/** Mirrors `write_view::SkillFileView`. */
+export interface SkillFileView {
+  path: string;
+  /** `1.2 KB`. */
+  size: string;
+  executable: boolean;
+}
+
+/** Mirrors `write_view::RuleEditView`. */
+export interface RuleEditView {
+  /** The apply button: `Save CLAUDE.md`, `Replace with @AGENTS.md`. */
+  apply: string;
+  file: string;
+  project: string | null;
+  /** `Loaded by Claude Code.` */
+  readers: string;
+  change: "edit" | "drift_fix";
+  /** `CLAUDE.md becomes @AGENTS.md`, `3 added, 1 removed`, `No changes`. */
+  headline: string;
+  /** A drift fix that stops some lines loading. */
+  warning: string | null;
+  /** Where the current file is copied first. */
+  backup: string;
+  added: number;
+  removed: number;
+  diff: DiffRowView[];
+}
+
+/** Mirrors `write_view::DiffRowView`. */
+export interface DiffRowView {
+  tag: "context" | "add" | "remove" | "gap";
+  old: number | null;
+  new: number | null;
+  text: string;
+}
+
+/** Mirrors `write_view::SkillInstallRequest` (command `plan_skill_install`). */
+export interface SkillInstallRequest {
+  /** `owner/repo`, `owner/repo/skill`, either with `@ref`, or a github.com address. */
+  spec: string;
+}
+
+/** Mirrors `write_view::RulePathRequest` (commands `read_rule_file`, `plan_drift_fix`). */
+export interface RulePathRequest {
+  path: string;
+}
+
+/** Mirrors `write_view::RuleEditRequest` (command `plan_rule_edit`). */
+export interface RuleEditRequest {
+  path: string;
+  /** The whole new text. */
+  text: string;
+}
+
+/** Mirrors `write_view::RuleDocument`. */
+export interface RuleDocument {
+  path: string;
+  file: string;
+  kind: string;
+  /** `Loaded by Claude Code.` */
+  readers: string;
+  text: string;
+}
+
+/** Mirrors `health_view::HealthRequest` (command `check_mcp_servers`). */
+export interface HealthRequest {
+  /** `ConfigMcp.identity` of each group to check. */
+  identities: string[];
+}
+
+/** Mirrors `health_view::HealthPayload`. */
+export interface HealthPayload {
+  rows: HealthRow[];
+}
+
+export type HealthOutcome = "ok" | "needs_sign_in" | "failed" | "timed_out" | "not_checked";
+
+/** Mirrors `health_view::HealthRow`. */
+export interface HealthRow {
+  identity: string;
+  outcome: HealthOutcome;
+  /** `ok`, `needs sign-in`, `failed`, `timed out`, `not checked`. */
+  label: string;
+  /** `ok · 12 tools · 340 ms · figma 1.2.0`, `needs sign-in`, `failed: …`. */
+  summary: string;
+  /** The agent whose entry was checked. */
+  agent: string;
+  file: string;
+  transport: string;
+  /** The command line or URL, redacted. */
+  target: string;
+  server: string | null;
+  protocol: string | null;
+  tools: string[];
+  more_tools: boolean;
+  elapsed: string;
+  detail: string;
 }
 
 /** Mirrors `write_view::WriteStepRow`. */
@@ -894,7 +1029,7 @@ export interface WriteResultRow {
 
 /** Mirrors `hygiene_view::SecretsRequest` (command `scan_secrets`). */
 export interface SecretsRequest {
-  agent?: "claude-code" | "codex";
+  agent?: "claude-code" | "codex" | "open-code";
 }
 
 /** Mirrors `hygiene_view::SecretsPayload`. */

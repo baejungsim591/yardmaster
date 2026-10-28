@@ -1,6 +1,6 @@
 //! Usage: tokens per local day, agent, project, model, and session, from the
 //! [`UsageSlot`](crate::model::UsageSlot)s the adapters record while scanning, plus the
-//! newest Codex rate-limit snapshot. Tokens only; there is no price table yet.
+//! newest Codex rate-limit snapshot. Tokens only; Yardmaster shows no prices.
 //!
 //! Slots are 15 minutes of UTC, so each falls inside one local day in every time zone
 //! and days are exact without re-reading transcripts. Nothing here reads files or calls

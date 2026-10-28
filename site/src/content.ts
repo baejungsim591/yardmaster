@@ -33,7 +33,7 @@ export const PILLARS: Pillar[] = [
   {
     id: "usage",
     name: "Usage",
-    question: "What did this week cost?",
+    question: "How many tokens this week?",
     body: "Tokens per day, agent, project, model, and session, read from the files agents keep on disk. Codex plan limits with their age. No vendor endpoint is ever called.",
     alt: "The Usage view: tokens per day as bars, split by agent and project, with Codex plan limits.",
   },

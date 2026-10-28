@@ -8,6 +8,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **MCP health check.** `yardmaster mcp check <name>` (or `--all`) and a Check button in
+  the Config tab start a configured server once, the way its agent would (its command,
+  folder, and environment values, given to that process only), ask for its tools, and
+  stop it within 10 seconds. Remote servers get the same requests with no credentials;
+  a 401 or 403 reads as "needs sign-in". Results show the server's name, version, and
+  tools; `mcp check` exits 2 when a server failed or timed out.
+- **Install skills from GitHub.** `yardmaster skills add owner/repo[/path][@ref]` and Add
+  skill in the Config tab fetch one skill (`git clone --depth 1`, with git's user and
+  system configuration off), show the commit, `SKILL.md`, every file, and what the
+  Agent Skills checks find, and only then write it to `~/.agents/skills/<name>`. An
+  existing skill is never replaced and nothing from the skill runs; `skills link`
+  shares it with the agents.
+- **Edit rules and fix drift.** `yardmaster rules edit <file> --from <file|->`,
+  `yardmaster rules fix <file>`, and the Rules section of the Config tab change a
+  `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` after a diff preview. Fixing drift makes
+  `CLAUDE.md` (or `GEMINI.md`) import the `AGENTS.md` next to it (`@AGENTS.md`) and
+  says how many lines would stop loading. The old file is backed up to Yardmaster's
+  data folder first, the new one is written atomically and read back.
 - **Copy MCP servers and share skills.** `yardmaster mcp copy <name>` adds a server
   one agent has to the others by running each agent's own command (`claude mcp add`,
   `codex mcp add`, `opencode mcp add`); Yardmaster never edits their config files.
@@ -19,8 +37,10 @@ All notable changes to this project are documented here. The format follows
 - **OpenCode sessions.** Sessions OpenCode keeps in `opencode.db` (1.x and 2.x schemas)
   appear in `sessions`, History, search, Markdown export, `audit`, and Usage, with
   tokens per model and child sessions folded into their parent. The database is opened
-  read-only; Reclaim leaves these sessions alone (they share one file), and the
-  credential scan does not read them yet.
+  read-only; Reclaim leaves these sessions alone (they share one file). A running
+  `opencode` shows its session, title, and working / idle state in Now, and the
+  credential scan (`hygiene`, the Hygiene tab) reads OpenCode's stored messages,
+  reporting each place as `opencode.db:<message>`.
 - **Bind verdict and stable ports.** `whois` (CLI and MCP) answers "what holds this
   port and what should I do": free, your own session, another live session, a leftover
   of an ended session, protected, another user, or a person's server, with the action
@@ -62,7 +82,7 @@ All notable changes to this project are documented here. The format follows
   app (⌘4) show the tokens Claude Code and Codex used per local day, agent, project,
   model, and session, read from their local files. Codex's last reported plan limits
   are shown with their age, and a window that has reset since is marked as out of date.
-  Token counts only, no prices yet. Codex session totals now use the largest value of
+  Token counts only; Yardmaster shows no prices. Codex session totals now use the largest value of
   each counter so they equal the per-day sums (a difference of a few tokens per
   session).
 - **Reclaim leftovers and worktrees.** `yardmaster prune --what caches,worktrees` (and
@@ -84,6 +104,19 @@ All notable changes to this project are documented here. The format follows
   `YARDMASTER_DATA_DIR`, `YARDMASTER_OWNER`, `YARDMASTER_SESSION`. The config folder
   is now `…/yardmaster/`; an existing `…/portkit/config.json` is carried over on first
   load.
+
+### Fixed
+
+- **Config sees both Claude Code state files.** When Claude Code keeps a second
+  `.claude.json` (started with `CLAUDE_CONFIG_DIR`, for example from a shell alias),
+  `yardmaster config` and the Config tab read it too and label its servers with the
+  file. `mcp copy` still writes only `~/.claude.json`, the desktop app's file.
+- **Main window keeps each tab's work.** Switching tabs no longer drops an apply, a
+  clean-up, or a credential scan in progress, or its result; each view keeps its
+  filters too. The Hygiene tab can now filter by OpenCode.
+- **Credential scan: tokens joined to their key.** `TOKEN=ghp_…` or `session:eyJ…`
+  written as one word is now reported as the token it is (high confidence, with its
+  key) instead of a medium-confidence key and value.
 
 ## [0.1.0] - 2026-09-26
 

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon } from "./icons";
+import { ExtraBody } from "./WriteExtras";
 import { Button } from "./ui";
 import type { WritePreview, WriteResult, WriteResultRow, WriteStepRow } from "../types";
 
@@ -9,11 +10,18 @@ import type { WritePreview, WriteResult, WriteResultRow, WriteStepRow } from "..
  */
 export type WriteFlow =
   | { phase: "idle" }
-  | { phase: "planning" }
+  | { phase: "planning"; label?: string }
   | { phase: "preview"; preview: WritePreview; note: string }
   | { phase: "applying"; preview: WritePreview; note: string }
-  | { phase: "done"; title: string; result: WriteResult }
+  | { phase: "done"; title: string; result: WriteResult; next?: FollowUp }
   | { phase: "failed"; message: string };
+
+/** What to offer once a change is done, such as sharing a skill that was just installed. */
+export interface FollowUp {
+  label: string;
+  title: string;
+  run: () => void;
+}
 
 const STEP_WORD: Record<WriteStepRow["kind"], string> = {
   write: "will change",
@@ -54,14 +62,16 @@ export function WritePanel({
   switch (flow.phase) {
     case "idle":
       return null;
-    case "planning":
+    case "planning": {
+      const label = flow.label ?? "Checking what would change…";
       return (
-        <Frame label="Checking what would change">
+        <Frame label={label}>
           <p className="shimmer px-0.5 text-ink-2" role="status">
-            Checking what would change…
+            {label}
           </p>
         </Frame>
       );
+    }
     case "preview":
     case "applying": {
       const { preview, note } = flow;
@@ -70,17 +80,21 @@ export function WritePanel({
       return (
         <Frame label={preview.title}>
           <p className="px-0.5 text-ui font-medium text-ink">{preview.title}</p>
-          <Rows
-            rows={preview.steps.map((s) => ({
-              key: s.key,
-              agent: s.agent,
-              item: s.item,
-              word: STEP_WORD[s.kind],
-              tone: STEP_TONE[s.kind],
-              detail: s.detail,
-              literal: s.kind === "write",
-            }))}
-          />
+          {preview.extra ? (
+            <ExtraBody extra={preview.extra} step={preview.steps[0]} />
+          ) : (
+            <Rows
+              rows={preview.steps.map((s) => ({
+                key: s.key,
+                agent: s.agent,
+                item: s.item,
+                word: STEP_WORD[s.kind],
+                tone: STEP_TONE[s.kind],
+                detail: s.detail,
+                literal: s.kind === "write",
+              }))}
+            />
+          )}
           <div className="mt-2 flex items-center justify-end gap-1.5">
             <span className="mr-auto truncate px-0.5 text-fine text-ink-3" title={note}>
               {note}
@@ -99,7 +113,9 @@ export function WritePanel({
                   onClick={() => onApply(preview, note)}
                   autoFocus={!nothing}
                 >
-                  {nothing ? "Nothing to do" : `Apply ${preview.writes} ${preview.writes === 1 ? "change" : "changes"}`}
+                  {nothing
+                    ? "Nothing to do"
+                    : (preview.extra?.apply ?? `Apply ${preview.writes} ${preview.writes === 1 ? "change" : "changes"}`)}
                 </Button>
               </>
             )}
@@ -127,7 +143,12 @@ export function WritePanel({
               literal: r.outcome === "done",
             }))}
           />
-          <div className="mt-2 flex justify-end">
+          <div className="mt-2 flex items-center justify-end gap-1.5">
+            {flow.next && result.failed === 0 && result.done > 0 && (
+              <Button variant="tint" title={flow.next.title} onClick={flow.next.run}>
+                {flow.next.label}
+              </Button>
+            )}
             <Button onClick={onClose} autoFocus>
               OK
             </Button>
@@ -151,9 +172,10 @@ export function WritePanel({
   }
 }
 
-function Frame({ label, children }: { label: string; children: ReactNode }) {
+/** The wash card every flow panel (and the rule editor) sits in; scrolls when a preview is tall. */
+export function Frame({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <section aria-label={label} className="rise mx-4 mb-2 rounded-control bg-wash px-2 py-2 text-meta">
+    <section aria-label={label} className="rise scroll mx-4 mb-2 max-h-[70vh] overflow-y-auto rounded-control bg-wash px-2 py-2 text-meta">
       {children}
     </section>
   );

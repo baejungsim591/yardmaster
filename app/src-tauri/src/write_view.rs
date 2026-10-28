@@ -1,18 +1,23 @@
 //! The write path of the Config view: copy an MCP server to other agents, link or
-//! unlink skills. Every change is planned and applied in `yardmaster_agents::write`;
+//! unlink skills, install a skill from GitHub, edit a rule file or fix drift between
+//! two. Every change is planned and applied in `yardmaster_agents::write`;
 //! this module keeps the last plan so "Apply" runs exactly what the user reviewed (like
 //! `reclaim::PendingPlan` does for Reclaim) and makes every label the view shows. It
 //! never writes anything itself.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::write::{
-    apply_mcp_copy, apply_skill_links, Applied, McpCopyPlan, Outcome, PlanKind, Planned,
+    apply_mcp_copy, apply_rule_edit, apply_skill_install, apply_skill_links, Applied, DiffLine,
+    DiffTag, McpCopyPlan, Outcome, PlanKind, Planned, RuleChange, RuleEditPlan, SkillInstallPlan,
     SkillLinkPlan, WriteReport,
 };
 use yardmaster_core::Agent;
+
+use crate::sessions::{size_label, tilde};
 
 /// What `apply_write` says when the plan it was given is not the pending one.
 const STALE: &str = "that preview is out of date; review again";
@@ -32,6 +37,16 @@ pub enum WritePlan {
     Mcp(Box<McpCopyPlan>),
     /// Link or unlink skills.
     Skills(SkillLinkPlan),
+    /// Install a skill from GitHub into `~/.agents/skills`.
+    SkillInstall(Box<SkillInstallPlan>),
+    /// Replace a rule file (an edit, or a drift fix); the backup folder was resolved
+    /// when it was planned.
+    Rule {
+        /// The reviewed change.
+        plan: Box<RuleEditPlan>,
+        /// Where the current bytes are copied before the file is replaced.
+        backups: PathBuf,
+    },
 }
 
 impl WritePlan {
@@ -42,6 +57,8 @@ impl WritePlan {
         match self {
             Self::Mcp(plan) => apply_mcp_copy(plan),
             Self::Skills(plan) => apply_skill_links(plan),
+            Self::SkillInstall(plan) => apply_skill_install(plan),
+            Self::Rule { plan, backups } => apply_rule_edit(plan, backups),
         }
     }
 }
@@ -106,6 +123,44 @@ pub struct SkillLinkRequest {
     pub unlink: bool,
 }
 
+/// Install a skill from GitHub.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SkillInstallRequest {
+    /// `owner/repo`, `owner/repo/skill`, either with `@ref`, or a github.com address.
+    pub spec: String,
+}
+
+/// Name one rule file (to read it, or to fix its drift).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RulePathRequest {
+    /// Absolute path, as the Config payload gave it.
+    pub path: PathBuf,
+}
+
+/// Replace the text of one rule file.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RuleEditRequest {
+    /// Absolute path, as the Config payload gave it.
+    pub path: PathBuf,
+    /// The whole new text.
+    pub text: String,
+}
+
+/// A rule file's text, for the editor to start from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleDocument {
+    /// Absolute path, to pass back with the edited text.
+    pub path: String,
+    /// Tilde path.
+    pub file: String,
+    /// `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`.
+    pub kind: String,
+    /// `Loaded by Claude Code.`, `Loaded by Codex, Cursor, Copilot CLI and OpenCode.`
+    pub readers: String,
+    /// The file as it is on disk now.
+    pub text: String,
+}
+
 /// The dry run as the view shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WritePreview {
@@ -117,6 +172,98 @@ pub struct WritePreview {
     pub writes: usize,
     /// What will change first, then what is refused, then what is already in place.
     pub steps: Vec<WriteStepRow>,
+    /// What a skill install or a rule change has to show beyond its one step.
+    pub extra: Option<PreviewExtra>,
+}
+
+/// The parts of a preview that a list of steps cannot show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PreviewExtra {
+    /// A skill fetched from GitHub, read into memory, not yet written.
+    SkillInstall(SkillInstallView),
+    /// A rule file edit or a drift fix, as a line diff.
+    RuleEdit(RuleEditView),
+}
+
+/// A skill install as the view shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillInstallView {
+    /// The apply button: `Install pdf`.
+    pub apply: String,
+    /// The source as parsed: `anthropics/skills/pdf`.
+    pub source: String,
+    /// The first 7 characters of the commit that was read.
+    pub commit: String,
+    /// The skill's folder name, and what `~/.agents/skills/<name>` will be called.
+    pub name: String,
+    /// Its front-matter description.
+    pub description: Option<String>,
+    /// Tilde path of the folder that would be created.
+    pub target: String,
+    /// `6 files · 14.2 KB`.
+    pub size: String,
+    /// Every file, as it will be written.
+    pub files: Vec<SkillFileView>,
+    /// What is wrong with its `SKILL.md` against the Agent Skills specification.
+    pub problems: Vec<String>,
+    /// Other skills the repository has (when the source named the whole repository).
+    pub others: Vec<String>,
+    /// The text of `SKILL.md` (up to 64 KiB).
+    pub skill_md: String,
+    /// `skill_md` stops short of the file.
+    pub skill_md_truncated: bool,
+}
+
+/// One file of a skill about to be installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillFileView {
+    /// Relative path inside the skill.
+    pub path: String,
+    /// `1.2 KB`.
+    pub size: String,
+    /// It will be written with the executable bit.
+    pub executable: bool,
+}
+
+/// A rule change as the view shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleEditView {
+    /// The apply button: `Save CLAUDE.md`, `Replace with @AGENTS.md`.
+    pub apply: String,
+    /// Tilde path of the file.
+    pub file: String,
+    /// The project, tilde-shortened.
+    pub project: Option<String>,
+    /// `Loaded by Claude Code.`
+    pub readers: String,
+    /// `edit` or `drift_fix`.
+    pub change: &'static str,
+    /// `CLAUDE.md becomes @AGENTS.md`, `3 added, 1 removed`, or `No changes`.
+    pub headline: String,
+    /// A drift fix that stops some lines loading.
+    pub warning: Option<String>,
+    /// Where the current file is copied first: `~/Library/Application Support/…`.
+    pub backup: String,
+    /// Lines added.
+    pub added: usize,
+    /// Lines removed.
+    pub removed: usize,
+    /// Changed lines with three lines of context, gaps between hunks.
+    pub diff: Vec<DiffRowView>,
+}
+
+/// One line of a diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiffRowView {
+    /// `context`, `add`, `remove`, or `gap`.
+    pub tag: &'static str,
+    /// Line number in the file as it is now.
+    pub old: Option<u32>,
+    /// Line number in the new text.
+    pub new: Option<u32>,
+    /// The line, without its ending.
+    pub text: String,
 }
 
 /// One planned step.
@@ -187,6 +334,170 @@ pub fn preview(plan_id: u64, title: &str, steps: &[Planned]) -> WritePreview {
         title: title.to_owned(),
         writes: steps.iter().filter(|s| s.kind == PlanKind::Write).count(),
         steps: rows.into_iter().map(|(_, row)| row).collect(),
+        extra: None,
+    }
+}
+
+/// The preview of a skill install: its one step, and the plan's contents.
+#[must_use]
+pub fn skill_install_preview(
+    plan_id: u64,
+    plan: &SkillInstallPlan,
+    home: Option<&Path>,
+) -> WritePreview {
+    let mut shown = preview(
+        plan_id,
+        &skill_install_title(&plan.name),
+        std::slice::from_ref(&plan.step),
+    );
+    shown.extra = Some(PreviewExtra::SkillInstall(SkillInstallView {
+        apply: skill_install_title(&plan.name),
+        source: plan.source.clone(),
+        commit: short_commit(&plan.commit),
+        name: plan.name.clone(),
+        description: plan.description.clone(),
+        target: tilde(&plan.target, home),
+        size: skill_size(plan.files.len(), plan.total_bytes),
+        files: plan
+            .files
+            .iter()
+            .map(|f| SkillFileView {
+                path: f.path.clone(),
+                size: size_label(f.bytes),
+                executable: f.executable,
+            })
+            .collect(),
+        problems: plan.problems.clone(),
+        others: plan.others.clone(),
+        skill_md: plan.skill_md.clone(),
+        skill_md_truncated: plan.skill_md_truncated,
+    }));
+    shown
+}
+
+/// The preview of a rule edit or drift fix: its one step, and the diff.
+#[must_use]
+pub fn rule_preview(
+    plan_id: u64,
+    plan: &RuleEditPlan,
+    backups: &Path,
+    home: Option<&Path>,
+) -> WritePreview {
+    let name = plan.kind.label();
+    let (title, apply, headline, warning, change) = match &plan.change {
+        RuleChange::Edit => (
+            format!("Edit {name}"),
+            format!("Save {name}"),
+            edit_headline(plan.added, plan.removed),
+            None,
+            "edit",
+        ),
+        RuleChange::DriftFix {
+            import,
+            lines_only_here,
+            ..
+        } => (
+            format!("Fix drift: {name} imports AGENTS.md"),
+            format!("Replace with {import}"),
+            format!("{name} becomes {import}"),
+            lost_lines_warning(*lines_only_here),
+            "drift_fix",
+        ),
+    };
+    let mut shown = preview(plan_id, &title, std::slice::from_ref(&plan.step));
+    shown.extra = Some(PreviewExtra::RuleEdit(RuleEditView {
+        apply,
+        file: tilde(&plan.path, home),
+        project: plan.project.as_deref().map(|p| tilde(p, home)),
+        readers: readers_label(&plan.readers),
+        change,
+        headline,
+        warning,
+        backup: tilde(backups, home),
+        added: plan.added,
+        removed: plan.removed,
+        diff: plan.diff.iter().map(diff_row).collect(),
+    }));
+    shown
+}
+
+/// A rule file's text and who loads it.
+#[must_use]
+pub fn rule_document(
+    path: &Path,
+    kind: &str,
+    readers: &[Agent],
+    text: String,
+    home: Option<&Path>,
+) -> RuleDocument {
+    RuleDocument {
+        path: path.display().to_string(),
+        file: tilde(path, home),
+        kind: kind.to_owned(),
+        readers: readers_label(readers),
+        text,
+    }
+}
+
+/// `Install pdf`.
+#[must_use]
+pub fn skill_install_title(name: &str) -> String {
+    format!("Install {name}")
+}
+
+/// `a1b2c3d` from a 40-character commit.
+fn short_commit(commit: &str) -> String {
+    commit.chars().take(7).collect()
+}
+
+/// `1 file · 120 B`, `6 files · 14.2 KB`.
+fn skill_size(files: usize, bytes: u64) -> String {
+    let noun = if files == 1 { "file" } else { "files" };
+    format!("{files} {noun} · {}", size_label(bytes))
+}
+
+/// `No changes`, `2 added`, `1 removed`, `3 added, 1 removed`.
+fn edit_headline(added: usize, removed: usize) -> String {
+    match (added, removed) {
+        (0, 0) => "No changes".to_owned(),
+        (a, 0) => format!("{a} added"),
+        (0, r) => format!("{r} removed"),
+        (a, r) => format!("{a} added, {r} removed"),
+    }
+}
+
+/// What a drift fix makes the agent stop loading, or nothing to say.
+fn lost_lines_warning(lines: usize) -> Option<String> {
+    match lines {
+        0 => None,
+        1 => Some("1 line only in this file will stop loading (kept in the backup)".to_owned()),
+        n => Some(format!(
+            "{n} lines only in this file will stop loading (kept in the backup)"
+        )),
+    }
+}
+
+/// `Loaded by Claude Code.`, `Loaded by Codex and Cursor.`, `Loaded by A, B and C.`
+fn readers_label(readers: &[Agent]) -> String {
+    let names: Vec<String> = readers.iter().map(Agent::label).collect();
+    match names.as_slice() {
+        [] => "No agent loads it.".to_owned(),
+        [one] => format!("Loaded by {one}."),
+        [init @ .., last] => format!("Loaded by {} and {last}.", init.join(", ")),
+    }
+}
+
+fn diff_row(line: &DiffLine) -> DiffRowView {
+    DiffRowView {
+        tag: match line.tag {
+            DiffTag::Context => "context",
+            DiffTag::Add => "add",
+            DiffTag::Remove => "remove",
+            DiffTag::Gap => "gap",
+        },
+        old: line.old,
+        new: line.new,
+        text: line.text.clone(),
     }
 }
 
@@ -301,6 +612,9 @@ fn outcome_rank(applied: &Applied) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use yardmaster_agents::config::{Drift, DriftState, Inventory, RuleFile, RuleKind, Scope};
+    use yardmaster_agents::write::{plan_drift_fix, plan_rule_edit};
+
     use super::*;
 
     fn planned(agent: Agent, item: &str, kind: PlanKind, detail: &str) -> Planned {
@@ -521,5 +835,196 @@ mod tests {
         let a = next_plan_id();
         let b = next_plan_id();
         assert!(b > a);
+    }
+
+    /// A scratch folder with a rule file in it, and an inventory that knows the file.
+    fn rule_fixture(name: &str, kind: RuleKind, text: &str) -> (PathBuf, Inventory) {
+        let dir = std::env::temp_dir().join(format!(
+            "yardmaster-write-view-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(kind.label());
+        std::fs::write(&path, text).unwrap();
+        let inv = Inventory {
+            rules: vec![RuleFile {
+                kind,
+                readers: kind.readers(),
+                scope: Scope::Project,
+                project: Some(dir.clone()),
+                path: path.clone(),
+                bytes: text.len() as u64,
+                lines: 1,
+                modified_ms: None,
+                imports: Vec::new(),
+                link_to: None,
+            }],
+            ..Inventory::default()
+        };
+        (path, inv)
+    }
+
+    #[test]
+    fn an_edit_preview_has_a_diff_and_one_step() {
+        let (path, inv) = rule_fixture("edit", RuleKind::ClaudeMd, "# Rules\nold\n");
+        let plan = plan_rule_edit(&inv, &path, "# Rules\nnew\nmore\n").unwrap();
+        let backups = PathBuf::from("/Users/me/Library/rule-backups");
+        let shown = rule_preview(9, &plan, &backups, Some(Path::new("/Users/me")));
+        assert_eq!(shown.title, "Edit CLAUDE.md");
+        assert_eq!(shown.writes, 1);
+        assert_eq!(shown.steps.len(), 1);
+        let Some(PreviewExtra::RuleEdit(view)) = shown.extra else {
+            panic!("a rule edit has its own preview");
+        };
+        assert_eq!(view.apply, "Save CLAUDE.md");
+        assert_eq!(view.change, "edit");
+        assert_eq!(view.headline, "2 added, 1 removed");
+        assert_eq!(view.warning, None);
+        assert_eq!(view.backup, "~/Library/rule-backups");
+        assert_eq!(view.readers, "Loaded by Claude Code.");
+        assert!(view
+            .diff
+            .iter()
+            .any(|r| r.tag == "remove" && r.text == "old"));
+        assert!(view.diff.iter().any(|r| r.tag == "add" && r.text == "new"));
+
+        let same = plan_rule_edit(&inv, &path, "# Rules\nold\n").unwrap();
+        let shown = rule_preview(10, &same, &backups, None);
+        assert_eq!(shown.writes, 0, "nothing to save");
+        let Some(PreviewExtra::RuleEdit(view)) = shown.extra else {
+            panic!("a rule edit has its own preview");
+        };
+        assert_eq!(view.headline, "No changes");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_drift_fix_preview_names_the_import_and_the_lines_that_stop_loading() {
+        let (claude, mut inv) = rule_fixture(
+            "drift",
+            RuleKind::ClaudeMd,
+            "# Rules\nonly here one\nonly here two\n",
+        );
+        let agents = claude.with_file_name("AGENTS.md");
+        std::fs::write(&agents, "# Rules\nshared\n").unwrap();
+        inv.rules.push(RuleFile {
+            kind: RuleKind::AgentsMd,
+            readers: RuleKind::AgentsMd.readers(),
+            scope: Scope::Project,
+            project: inv.rules[0].project.clone(),
+            path: agents.clone(),
+            bytes: 16,
+            lines: 2,
+            modified_ms: None,
+            imports: Vec::new(),
+            link_to: None,
+        });
+        inv.drift.push(Drift {
+            project: inv.rules[0].project.clone(),
+            left: claude.clone(),
+            right: agents,
+            state: DriftState::Different,
+        });
+        let plan = plan_drift_fix(&inv, &claude).unwrap();
+        let shown = rule_preview(11, &plan, Path::new("/b"), None);
+        assert_eq!(shown.title, "Fix drift: CLAUDE.md imports AGENTS.md");
+        let Some(PreviewExtra::RuleEdit(view)) = shown.extra else {
+            panic!("a drift fix has its own preview");
+        };
+        assert_eq!(view.change, "drift_fix");
+        assert_eq!(view.headline, "CLAUDE.md becomes @AGENTS.md");
+        assert_eq!(view.apply, "Replace with @AGENTS.md");
+        assert_eq!(
+            view.warning.as_deref(),
+            Some("2 lines only in this file will stop loading (kept in the backup)")
+        );
+        std::fs::remove_dir_all(claude.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn counts_and_names_read_as_sentences() {
+        assert_eq!(skill_size(1, 120), "1 file · 120 B");
+        assert_eq!(short_commit("0123456789abcdef"), "0123456");
+        assert_eq!(short_commit("abc"), "abc");
+        assert_eq!(edit_headline(0, 0), "No changes");
+        assert_eq!(edit_headline(2, 0), "2 added");
+        assert_eq!(edit_headline(0, 1), "1 removed");
+        assert_eq!(edit_headline(3, 1), "3 added, 1 removed");
+        assert_eq!(lost_lines_warning(0), None);
+        assert_eq!(
+            lost_lines_warning(1).as_deref(),
+            Some("1 line only in this file will stop loading (kept in the backup)")
+        );
+        assert_eq!(
+            lost_lines_warning(12).as_deref(),
+            Some("12 lines only in this file will stop loading (kept in the backup)")
+        );
+        assert_eq!(readers_label(&[]), "No agent loads it.");
+        assert_eq!(
+            readers_label(&[Agent::ClaudeCode]),
+            "Loaded by Claude Code."
+        );
+        assert_eq!(
+            readers_label(&[Agent::Codex, Agent::Cursor, Agent::OpenCode]),
+            "Loaded by Codex, Cursor and OpenCode."
+        );
+    }
+
+    #[test]
+    fn diff_lines_keep_their_numbers() {
+        let line = |tag, old, new, text: &str| DiffLine {
+            tag,
+            old,
+            new,
+            text: text.to_owned(),
+        };
+        let rows: Vec<DiffRowView> = [
+            line(DiffTag::Context, Some(1), Some(1), "# Rules"),
+            line(DiffTag::Remove, Some(2), None, "old"),
+            line(DiffTag::Add, None, Some(2), "new"),
+            line(DiffTag::Gap, None, None, ""),
+        ]
+        .iter()
+        .map(diff_row)
+        .collect();
+        let tags: Vec<&str> = rows.iter().map(|r| r.tag).collect();
+        assert_eq!(tags, ["context", "remove", "add", "gap"]);
+        assert_eq!((rows[1].old, rows[1].new), (Some(2), None));
+        assert_eq!((rows[2].old, rows[2].new), (None, Some(2)));
+    }
+
+    #[test]
+    fn the_new_requests_deserialize() {
+        let install: SkillInstallRequest =
+            serde_json::from_str(r#"{"spec":"anthropics/skills/pdf"}"#).unwrap();
+        assert_eq!(install.spec, "anthropics/skills/pdf");
+        let edit: RuleEditRequest =
+            serde_json::from_str(r##"{"path":"/h/CLAUDE.md","text":"# hi\n"}"##).unwrap();
+        assert_eq!(edit.path, PathBuf::from("/h/CLAUDE.md"));
+        assert_eq!(edit.text, "# hi\n");
+        let path: RulePathRequest = serde_json::from_str(r#"{"path":"/h/CLAUDE.md"}"#).unwrap();
+        assert_eq!(path.path, PathBuf::from("/h/CLAUDE.md"));
+    }
+
+    #[test]
+    fn a_preview_serialises_its_extra_with_a_type_tag() {
+        let mut shown = preview(1, "t", &[]);
+        assert!(serde_json::to_value(&shown).unwrap()["extra"].is_null());
+        shown.extra = Some(PreviewExtra::RuleEdit(RuleEditView {
+            apply: "Save CLAUDE.md".into(),
+            file: "~/CLAUDE.md".into(),
+            project: None,
+            readers: "Loaded by Claude Code.".into(),
+            change: "edit",
+            headline: "No changes".into(),
+            warning: None,
+            backup: "~/b".into(),
+            added: 0,
+            removed: 0,
+            diff: Vec::new(),
+        }));
+        let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(json["extra"]["type"], "rule_edit");
+        assert_eq!(json["extra"]["apply"], "Save CLAUDE.md");
     }
 }

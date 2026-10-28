@@ -15,38 +15,48 @@ use super::common::{self, display_value, str_list, Place};
 use super::{ConfigRoots, Inventory, Permission, Scope};
 
 /// Project folders Claude Code has been started in (the keys of `projects` in
-/// `~/.claude.json`).
+/// `~/.claude.json`, and in the second state file when there is one).
 #[must_use]
 pub fn known_projects(roots: &ConfigRoots) -> Vec<PathBuf> {
-    let Some(path) = roots.claude_json.as_deref() else {
-        return Vec::new();
-    };
-    let Ok(Some(value)) = common::read_json(path) else {
-        return Vec::new();
-    };
-    value
-        .get("projects")
-        .and_then(Value::as_object)
-        .map(|projects| projects.keys().map(PathBuf::from).collect())
-        .unwrap_or_default()
+    [
+        roots.claude_json.as_deref(),
+        roots.claude_json_extra.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|path| common::read_json(path).ok().flatten())
+    .flat_map(|value| {
+        value
+            .get("projects")
+            .and_then(Value::as_object)
+            .map(|projects| projects.keys().map(PathBuf::from).collect::<Vec<_>>())
+            .unwrap_or_default()
+    })
+    .collect()
 }
 
-/// Read Claude Code's files into the inventory.
+/// Read Claude Code's files into the inventory. Both state files are read the same
+/// way, each entry keeping its own file as `source`.
 pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventory) {
     let state = roots
         .claude_json
         .as_deref()
         .and_then(|path| read_state(path, inv));
+    let extra = roots.claude_json_extra.as_deref().and_then(|path| {
+        inv.claude_json_extra = Some(path.to_path_buf());
+        read_state(path, inv)
+    });
     if let Some(root) = roots.claude.as_deref() {
         for name in ["settings.json", "settings.local.json"] {
             read_settings(&root.join(name), Scope::User, None, inv);
         }
     }
     for project in projects {
-        let entry = state
-            .as_ref()
-            .and_then(|s| s.get("projects"))
-            .and_then(|p| p.get(project.to_string_lossy().as_ref()));
+        // The project's switches from the first file that knows the project.
+        let entry = [state.as_ref(), extra.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|s| s.get("projects")?.get(project.to_string_lossy().as_ref()));
         let disabled = entry
             .map(|e| str_list(e.get("disabledMcpjsonServers")))
             .unwrap_or_default();
@@ -198,6 +208,51 @@ fn permission(place: &Place, setting: &str, values: Vec<String>) -> Permission {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_second_state_file_is_read_with_its_own_source() {
+        let dir =
+            std::env::temp_dir().join(format!("yardmaster-claude-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let project = dir.join("proj");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(dir.join(".claude")).unwrap();
+        fs::write(
+            dir.join(".claude.json"),
+            r#"{ "mcpServers": { "figma": { "type": "http", "url": "https://mcp.figma.com/mcp" } } }"#,
+        )
+        .unwrap();
+        let extra = dir.join(".claude").join(".claude.json");
+        let state = format!(
+            r#"{{ "mcpServers": {{ "term": {{ "command": "term-mcp" }} }},
+                 "projects": {{ {:?}: {{ "disabledMcpjsonServers": ["noisy"] }} }} }}"#,
+            project.to_string_lossy()
+        );
+        fs::write(&extra, state).unwrap();
+        fs::write(
+            project.join(".mcp.json"),
+            r#"{ "mcpServers": { "noisy": { "command": "x" } } }"#,
+        )
+        .unwrap();
+        let mut roots = ConfigRoots::under(&dir);
+        roots.claude_json_extra = Some(extra.clone());
+
+        assert_eq!(known_projects(&roots), vec![project.clone()]);
+        let mut inv = Inventory::default();
+        read(&roots, std::slice::from_ref(&project), &mut inv);
+        let by_name = |n: &str| inv.mcp.iter().find(|s| s.name == n).unwrap();
+        assert_eq!(by_name("figma").source, dir.join(".claude.json"));
+        assert!(inv.in_written_file(by_name("figma")));
+        assert_eq!(by_name("term").source, extra);
+        assert_eq!(by_name("term").scope, Scope::User);
+        assert!(!inv.in_written_file(by_name("term")));
+        assert!(
+            !by_name("noisy").enabled,
+            "a project known only to the second file keeps its switches"
+        );
+        assert_eq!(inv.claude_json_extra.as_ref(), Some(&extra));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn project_mcp_json_honours_the_disabled_list() {

@@ -71,7 +71,7 @@ pub(crate) fn run(
         findings(&inv, home, limit);
     }
     if wants(What::Mcp) {
-        mcp(&inv, &groups, limit);
+        mcp(&inv, &groups, home, limit);
     }
     if wants(What::Skills) {
         skills(&inv, limit);
@@ -216,7 +216,12 @@ fn finding_line(f: &Finding, home: Option<&Path>) -> String {
     format!("{level}  {}  {}", f.message, tilde(&f.source, home))
 }
 
-fn mcp(inv: &Inventory, groups: &[yardmaster_agents::config::McpGroup], limit: usize) {
+fn mcp(
+    inv: &Inventory,
+    groups: &[yardmaster_agents::config::McpGroup],
+    home: Option<&Path>,
+    limit: usize,
+) {
     section("MCP SERVERS");
     let shown = cap(limit, groups.len());
     let mut t = table(&["NAME", "HOW", "AGENTS"]);
@@ -234,6 +239,10 @@ fn mcp(inv: &Inventory, groups: &[yardmaster_agents::config::McpGroup], limit: u
             .filter_map(|i| inv.mcp.get(*i))
             .map(|m| {
                 let mut s = m.agent.label();
+                if !inv.in_written_file(m) {
+                    // The second Claude Code state file; `mcp copy` writes the first.
+                    s = format!("{s} ({})", tilde(&m.source, home));
+                }
                 match m.scope {
                     Scope::User => {}
                     Scope::Project => s.push_str(" (project)"),

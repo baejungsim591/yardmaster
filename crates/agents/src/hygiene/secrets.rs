@@ -3,7 +3,9 @@
 //!
 //! Every regular file of every session ([`Session::paths`]: the transcript, subagent
 //! transcripts, tool result files, edit snapshots) and the configuration files the
-//! caller passes in are read line by line. Each line is cut into words on ASCII
+//! caller passes in are read line by line. Sessions kept in a database
+//! ([`Session::store`], OpenCode) are read message by message, read-only, from the
+//! session and message tables only (child sessions count for their parent). Each line is cut into words on ASCII
 //! separators and every word is checked against a few shapes:
 //!
 //! | Kind | Shape | Confidence |
@@ -20,7 +22,7 @@
 //! value masked and the rest redacted. Scanning is parallel over files and, on the
 //! maintainer's Mac, takes a few seconds for 650 MB.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,6 +35,7 @@ use yardmaster_core::redact::{is_credential_shape, redact_text, strip_control};
 use super::{Confidence, Location};
 use crate::jsonl::for_each_line;
 use crate::model::Session;
+use crate::opencode::{for_each_scan_row, ScanRow};
 
 /// Files larger than this are skipped with a note.
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -220,7 +223,7 @@ struct Target {
     kind: TargetKind,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum TargetKind {
     /// A Claude Code or Codex transcript: `Where` is decided per line.
     Transcript,
@@ -228,6 +231,8 @@ enum TargetKind {
     File,
     /// A configuration file.
     Config,
+    /// A session database (OpenCode): the scanned sessions it holds, by id.
+    Database(HashMap<String, usize>),
 }
 
 /// A hit before grouping.
@@ -303,11 +308,23 @@ pub fn scan_secrets(sessions: &[Session], options: &SecretOptions) -> SecretRepo
 fn targets(sessions: &[Session], options: &SecretOptions, notes: &mut Vec<String>) -> Vec<Target> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    let stored = sessions.iter().filter(|s| s.store.is_some()).count();
-    if stored > 0 {
-        notes.push(format!(
-            "{stored} session(s) kept in a database (OpenCode) are not scanned yet"
-        ));
+    let mut stores: BTreeMap<PathBuf, HashMap<String, usize>> = BTreeMap::new();
+    for (index, session) in sessions.iter().enumerate() {
+        if let Some(db) = &session.store {
+            stores
+                .entry(db.clone())
+                .or_default()
+                .insert(session.id.clone(), index);
+        }
+    }
+    for (db, owners) in stores {
+        let Ok(meta) = fs::metadata(&db) else {
+            continue;
+        };
+        if meta.is_file() {
+            let kind = TargetKind::Database(owners);
+            push_target(&mut out, &mut seen, db, None, kind, meta.len(), notes);
+        }
     }
     for (index, session) in sessions.iter().enumerate() {
         for (n, path) in session.paths.iter().enumerate() {
@@ -423,6 +440,9 @@ fn walk(dir: &Path, depth: usize, visit: &mut impl FnMut(PathBuf, u64)) {
 
 /// `None` when the file cannot be read; otherwise the bytes read and the hits.
 fn scan_file(target: &Target, notes: &mut Vec<String>) -> Option<(u64, Vec<RawHit>)> {
+    if let TargetKind::Database(owners) = &target.kind {
+        return scan_database(&target.path, owners, notes);
+    }
     if target.kind != TargetKind::Transcript && is_binary(&target.path) {
         return Some((0, Vec::new()));
     }
@@ -440,7 +460,7 @@ fn scan_file(target: &Target, notes: &mut Vec<String>) -> Option<(u64, Vec<RawHi
         let text = String::from_utf8_lossy(line);
         let place = match target.kind {
             TargetKind::Transcript => classify_line(&text),
-            TargetKind::File => Where::File,
+            TargetKind::File | TargetKind::Database(_) => Where::File,
             TargetKind::Config => Where::Config,
         };
         let location = Location {
@@ -457,6 +477,48 @@ fn scan_file(target: &Target, notes: &mut Vec<String>) -> Option<(u64, Vec<RawHi
         notes.push(format!(
             "{}: only the first {MAX_HITS_PER_FILE} hits were kept",
             target.path.display()
+        ));
+    }
+    Some((bytes, hits))
+}
+
+/// The messages of the scanned sessions in a session database; `None` when it cannot
+/// be read (with a note saying why).
+fn scan_database(
+    db: &Path,
+    owners: &HashMap<String, usize>,
+    notes: &mut Vec<String>,
+) -> Option<(u64, Vec<RawHit>)> {
+    let mut hits = Vec::new();
+    let mut bytes = 0u64;
+    let mut capped = false;
+    let read = for_each_scan_row(db, |row: ScanRow<'_>| {
+        let Some(&session) = owners.get(row.root) else {
+            return true;
+        };
+        if hits.len() >= MAX_HITS_PER_FILE {
+            capped = true;
+            return false;
+        }
+        bytes = bytes.saturating_add(row.text.len() as u64);
+        let text = String::from_utf8_lossy(row.text);
+        let location = Location {
+            file: db.to_path_buf(),
+            line: row.message,
+            session: Some(session),
+            r#where: row.place,
+        };
+        scan_line(&text, &location, &mut hits);
+        true
+    });
+    if let Err(e) = read {
+        notes.push(e.to_string());
+        return None;
+    }
+    if capped {
+        notes.push(format!(
+            "{}: only the first {MAX_HITS_PER_FILE} hits were kept",
+            db.display()
         ));
     }
     Some((bytes, hits))
@@ -685,6 +747,25 @@ fn fresh_word(
     if word.eq_ignore_ascii_case("bearer") {
         return Step::Pending("Bearer".into());
     }
+    if let Some((key, value)) = joined_token(word) {
+        // `GITHUB_TOKEN=ghp_…` (one word, as in a `.env` dump): the shape says more
+        // than the key, whatever the key is.
+        let (kind, label, confidence) = match known_token(value) {
+            Some((label, confidence)) => (SecretKind::KnownToken, label, confidence),
+            None => (SecretKind::Jwt, "JSON Web Token", Confidence::High),
+        };
+        let span = value_span(word, word_start, value);
+        let key = Some(key.to_owned()).filter(|k| !k.is_empty());
+        return Step::Hit(raw(
+            kind,
+            confidence,
+            label.into(),
+            key,
+            value,
+            span,
+            location,
+        ));
+    }
     if let Some((key, value)) = key_value(word) {
         if call {
             return Step::Nothing;
@@ -874,6 +955,13 @@ fn key_value(word: &str) -> Option<(&str, &str)> {
     }
     let key = clean_key(key);
     sensitive_key(key).then_some((key, value))
+}
+
+/// `KEY=value` or `key:value` in one word whose value is a known token or a JWT.
+fn joined_token(word: &str) -> Option<(&str, &str)> {
+    let sep = word.find(['=', ':'])?;
+    let value = &word[sep + 1..];
+    (known_token(value).is_some() || is_jwt(value)).then(|| (clean_key(&word[..sep]), value))
 }
 
 /// `key:`, `key=`, `--key`, `-key` with a sensitive key: the value is the next word.
@@ -1336,6 +1424,39 @@ mod tests {
     }
 
     #[test]
+    fn a_token_joined_to_its_key_keeps_its_shape() {
+        let loc = Location {
+            file: PathBuf::from("/x"),
+            line: 1,
+            session: None,
+            r#where: Where::ToolOutput,
+        };
+        let line = format!("export GITHUB_TOKEN={GH} FOO={GH} session:{JWT} API_KEY=abcdef123456");
+        let mut hits = Vec::new();
+        scan_line(&line, &loc, &mut hits);
+        let got: Vec<(SecretKind, Confidence, Option<&str>)> = hits
+            .iter()
+            .map(|h| (h.kind, h.confidence, h.key.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    SecretKind::KnownToken,
+                    Confidence::High,
+                    Some("GITHUB_TOKEN")
+                ),
+                (SecretKind::KnownToken, Confidence::High, Some("FOO")),
+                (SecretKind::Jwt, Confidence::High, Some("session")),
+                (SecretKind::KeyValue, Confidence::Medium, Some("API_KEY")),
+            ]
+        );
+        for h in &hits {
+            assert!(!h.hit.preview.contains(GH) && !h.hit.preview.contains(JWT));
+        }
+    }
+
+    #[test]
     fn line_scan_masks_values_in_previews() {
         let loc = Location {
             file: PathBuf::from("/x"),
@@ -1529,5 +1650,55 @@ mod tests {
         assert!(!json.contains("abcdef123456"));
         assert!(!json.contains("b3BlbnNzaC1rZXktdjEAAAAABG5vbmU"));
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn opencode_database_messages_are_scanned_by_session() {
+        use crate::opencode::OpenCode;
+        use crate::Vendor;
+        use rusqlite::Connection;
+
+        let dir = std::env::temp_dir().join(format!("ym-secrets-oc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("opencode.db");
+        let _ = std::fs::remove_file(&db);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT,
+                 title TEXT, version TEXT, time_created INTEGER, time_updated INTEGER,
+                 time_archived INTEGER);
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+                 seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+             CREATE TABLE credential (id TEXT PRIMARY KEY, data TEXT);
+             INSERT INTO credential VALUES ('c', '{{\"token\":\"{JWT}\"}}');
+             INSERT INTO session_v2 VALUES ('ses_root', NULL, '/w', 'T', '2.0', 1, 2, NULL);
+             INSERT INTO session_v2 VALUES ('ses_kid', 'ses_root', '/w', 'K', '2.0', 1, 2, NULL);
+             INSERT INTO session_v2 VALUES ('ses_other', NULL, '/w', 'O', '2.0', 1, 2, NULL);
+             INSERT INTO session_message VALUES ('m1', 'ses_root', 'user', 0, 1, 1,
+                 '{{\"text\":\"hi\"}}');
+             INSERT INTO session_message VALUES ('m2', 'ses_kid', 'assistant', 0, 1, 1,
+                 '{{\"content\":[{{\"type\":\"tool\",\"state\":{{\"output\":\"GITHUB_TOKEN={GH}\"}}}}]}}');
+             INSERT INTO session_message VALUES ('m3', 'ses_other', 'user', 0, 1, 1,
+                 '{{\"text\":\"use {GH} please\"}}');"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let all = OpenCode::at(&dir).sessions().unwrap().sessions;
+        let root: Vec<Session> = all.into_iter().filter(|s| s.id == "ses_root").collect();
+        let report = scan_secrets(&root, &SecretOptions::default());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(report.notes.is_empty(), "{:?}", report.notes);
+        assert_eq!(report.files_scanned, 1);
+        assert_eq!(report.groups.len(), 1, "the credential table is never read");
+        let g = &report.groups[0];
+        assert_eq!(g.kind, SecretKind::KnownToken);
+        assert_eq!(g.hits.len(), 1, "ses_other was not asked for");
+        let hit = &g.hits[0];
+        assert_eq!(hit.location.file, db);
+        assert_eq!(hit.location.line, 1);
+        assert_eq!(hit.location.session, Some(0));
+        assert_eq!(hit.location.r#where, Where::ToolOutput);
+        assert!(!hit.preview.contains(GH));
     }
 }

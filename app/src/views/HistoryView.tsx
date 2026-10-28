@@ -58,10 +58,13 @@ function useContentSearch(query: string, scannedAt: number | undefined): SearchS
 /** Every agent session on this machine, newest first, with a filter and detail rows. */
 export function HistoryView({
   sessions,
+  active = true,
   focusKey = null,
   onFocused,
 }: {
   sessions: SessionsState;
+  /** False while the view is kept but hidden: its keyboard shortcuts are off. */
+  active?: boolean;
   /** Select and scroll to this session (`agent:id`) once the list is loaded. */
   focusKey?: string | null;
   onFocused?: () => void;
@@ -97,6 +100,7 @@ export function HistoryView({
           : `${counted}, newest first.`;
 
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
@@ -108,7 +112,7 @@ export function HistoryView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, query]);
+  }, [active, open, query]);
 
   useEffect(() => {
     if (!focusKey || !data) return;

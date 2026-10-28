@@ -18,6 +18,14 @@ import { UsageView } from "./views/UsageView";
 const PILLARS: DashboardTab[] = ["now", "reclaim", "history", "usage", "config", "hygiene"];
 
 /**
+ * Views that stay mounted once opened, so a running apply, prune, or scan and its
+ * result survive a switch to another tab. Now and Settings follow the live port
+ * snapshot and keep no work of their own, so they mount only while shown.
+ */
+type KeptTab = "reclaim" | "history" | "usage" | "config" | "hygiene";
+const KEPT: ReadonlySet<DashboardTab> = new Set<KeptTab>(["reclaim", "history", "usage", "config", "hygiene"]);
+
+/**
  * The main window: a sidebar of pillars and the active view. Owns the single port
  * subscription and the single session scan for the window; views only render.
  */
@@ -31,6 +39,13 @@ export function Dashboard() {
   /** Session key (`agent:id`) History should select when it opens; cleared once done. */
   const [historyFocus, setHistoryFocus] = useState<string | null>(null);
   const [configWarnings, setConfigWarnings] = useState(0);
+  /** Kept views opened so far; the shown one counts from its first render. */
+  const [opened, setOpened] = useState<ReadonlySet<DashboardTab>>(() => new Set());
+  const mounted = (t: KeptTab) => t === tab || opened.has(t);
+
+  useEffect(() => {
+    if (KEPT.has(tab)) setOpened((prev) => (prev.has(tab) ? prev : new Set(prev).add(tab)));
+  }, [tab]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -146,14 +161,42 @@ export function Dashboard() {
 
       <section className="flex min-w-0 flex-1 flex-col">
         {tab === "now" && <PortsView ports={ports} config={config} mode="window" onOpenSettings={openSettings} />}
-        {tab === "reclaim" && <ReclaimView sessions={sessions} />}
-        {tab === "history" && <HistoryView sessions={sessions} focusKey={historyFocus} onFocused={() => setHistoryFocus(null)} />}
-        {tab === "usage" && <UsageView sessions={sessions} />}
-        {tab === "config" && <ConfigView sessions={sessions} />}
-        {tab === "hygiene" && <HygieneView sessions={sessions} onOpenHistory={(key) => {
-              setHistoryFocus(key);
-              setTab("history");
-            }} />}
+        {mounted("reclaim") && (
+          <Kept shown={tab === "reclaim"}>
+            <ReclaimView sessions={sessions} />
+          </Kept>
+        )}
+        {mounted("history") && (
+          <Kept shown={tab === "history"}>
+            <HistoryView
+              sessions={sessions}
+              active={tab === "history"}
+              focusKey={historyFocus}
+              onFocused={() => setHistoryFocus(null)}
+            />
+          </Kept>
+        )}
+        {mounted("usage") && (
+          <Kept shown={tab === "usage"}>
+            <UsageView sessions={sessions} />
+          </Kept>
+        )}
+        {mounted("config") && (
+          <Kept shown={tab === "config"}>
+            <ConfigView sessions={sessions} />
+          </Kept>
+        )}
+        {mounted("hygiene") && (
+          <Kept shown={tab === "hygiene"}>
+            <HygieneView
+              sessions={sessions}
+              onOpenHistory={(key) => {
+                setHistoryFocus(key);
+                setTab("history");
+              }}
+            />
+          </Kept>
+        )}
         {tab === "settings" && (
           <div className="mx-auto flex h-full w-full max-w-[560px] flex-col pt-3">
             <Settings payload={config} onClose={() => setTab("now")} />
@@ -162,6 +205,11 @@ export function Dashboard() {
       </section>
     </div>
   );
+}
+
+/** A kept view: laid out while shown, `display: none` otherwise (state and DOM stay). */
+function Kept({ shown, children }: { shown: boolean; children: ReactNode }) {
+  return <div className={shown ? "h-full min-h-0" : "hidden"}>{children}</div>;
 }
 
 function NavItem({

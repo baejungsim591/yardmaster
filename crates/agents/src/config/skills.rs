@@ -314,7 +314,7 @@ fn problems(skill: &Skill) -> Vec<SkillProblem> {
 
 /// The problems in one `SKILL.md`, given the name of the folder it sits in. A file
 /// without front matter reports only that (its missing fields would just repeat it).
-fn check_text(folder: &str, text: &str) -> Vec<(SkillProblemCode, String)> {
+pub(crate) fn check_text(folder: &str, text: &str) -> Vec<(SkillProblemCode, String)> {
     let mut out = Vec::new();
     match front_matter(text) {
         Err(reason) => out.push((SkillProblemCode::NoFrontMatter, reason.to_owned())),
@@ -377,7 +377,7 @@ fn check_text(folder: &str, text: &str) -> Vec<(SkillProblemCode, String)> {
 
 /// 1 to 64 characters of `a-z`, `0-9`, and `-`, with no hyphen at either end and no
 /// two in a row.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= MAX_NAME_CHARS
         && !name.starts_with('-')
@@ -396,6 +396,12 @@ fn shown(value: &str) -> String {
         head.push('…');
     }
     format!("{head:?}")
+}
+
+/// `name` and `description` from the front matter of a `SKILL.md` text (both `None`
+/// without front matter).
+pub(crate) fn name_and_description(text: &str) -> (Option<String>, Option<String>) {
+    front_matter(text).map_or((None, None), |f| (f.name, f.description))
 }
 
 /// The two front matter fields the specification requires.

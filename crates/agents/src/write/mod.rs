@@ -24,11 +24,21 @@ use std::path::Path;
 use serde::Serialize;
 use yardmaster_core::Agent;
 
-mod cli;
+pub(crate) mod cli;
+pub mod install;
 pub mod mcp;
+pub mod rules;
 pub mod skills;
 
+pub use install::{
+    apply_skill_install, parse_skill_source, plan_skill_install, SkillFile, SkillInstallPlan,
+    SkillSource,
+};
 pub use mcp::{apply_mcp_copy, plan_mcp_copy, McpCopyPlan, McpPick};
+pub use rules::{
+    apply_rule_edit, plan_drift_fix, plan_rule_edit, read_rule, rule_backup_dir, DiffLine, DiffTag,
+    RuleChange, RuleEditPlan,
+};
 pub use skills::{apply_skill_links, plan_skill_links, plan_skill_unlinks, SkillLinkPlan};
 
 /// What a dry run will do for one agent and one item (a server or a skill).

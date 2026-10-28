@@ -77,16 +77,19 @@ Once the project is renamed, update the class/cask names in `packaging/homebrew/
 
 ## 5. Recording the README GIF
 
-Screen recording is a human step (the tool cannot capture the screen for you):
+`docs/demo.gif` is recorded from the real UI with fixture data, so it needs no screen
+recording and shows no one's machine:
 
-1. `pnpm tauri build` and run `target/release/bundle/macos/Yardmaster.app`.
-2. Start a dev server or two so the list is not empty, plus something Claude Code
-   started so the agent badge shows.
-3. Record with QuickTime (File → New Screen Recording, select just the popover), or
-   `cmd+shift+5`, keep it under 10 s: click the tray icon, expand a row, press Stop.
-4. Convert: `ffmpeg -i rec.mov -vf "fps=15,scale=800:-1" -loop 0 docs/demo.gif` or use
-   `gifski --fps 15 --width 800 -o docs/demo.gif rec.mov`.
-5. Reference it from the README as `![Yardmaster demo](docs/demo.gif)`.
+1. `pnpm --dir app dev` (the UI in a browser on :1420 with the mock backend).
+2. In another terminal: `pnpm --dir site demo-gif`. It drives headless Chrome through
+   ⌘1…⌘6 (Now, Reclaim, History, Usage, Config with its MCP list, Hygiene after a
+   scan), 1120×720, dark, and writes `docs/demo.gif` (about 250 KB). `SCHEME=light`
+   records the light theme; `CHROME=…` points at another Chrome binary.
+3. Look at the frames before committing; re-record after a visible UI change.
+
+The README embeds it as `![Yardmaster demo](docs/demo.gif)`. A screen recording of the
+tray popover (QuickTime or `cmd+shift+5`, then `gifski --fps 15 --width 800`) is still
+the way to show the popover itself.
 
 ## 6. Checklist before the first public release
 

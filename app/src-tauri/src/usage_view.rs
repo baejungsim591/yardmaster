@@ -2,7 +2,7 @@
 //!
 //! The numbers come from `yardmaster_agents::usage` over the sessions of the last scan
 //! (the same ones History and Reclaim show); every label is made here. Token counts
-//! only: there is no price table yet. Codex's plan limits are its last on-disk snapshot,
+//! only: Yardmaster shows no prices. Codex's plan limits are its last on-disk snapshot,
 //! which can be old; the labels say how old and whether a window has reset since.
 
 use std::collections::BTreeMap;

@@ -42,7 +42,7 @@ impl WriteAgent {
     }
 }
 
-fn agents(list: &[WriteAgent]) -> Vec<Agent> {
+pub(crate) fn agents(list: &[WriteAgent]) -> Vec<Agent> {
     list.iter().copied().map(WriteAgent::agent).collect()
 }
 
@@ -65,10 +65,42 @@ pub(crate) enum McpAction {
         #[arg(long)]
         yes: bool,
     },
+    /// Start the configured MCP servers and see whether they answer, and with which tools
+    ///
+    /// Starts each stdio server the way its agent would (remote servers get one request)
+    /// and asks for its tools. Only the agents' configuration is read; nothing is
+    /// written. Every check ends within 10 seconds. Exits 2 when a server failed or
+    /// timed out; a server that needs a sign-in is not a failure.
+    Check {
+        /// The server's name, as `yardmaster config --what mcp` shows it (every entry
+        /// with that name is checked, even a disabled one)
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        name: Option<String>,
+        /// Check every enabled server
+        #[arg(long)]
+        all: bool,
+        /// Only this agent's entries
+        #[arg(long, value_enum)]
+        agent: Option<WriteAgent>,
+    },
 }
 
 #[derive(Subcommand)]
 pub(crate) enum SkillsAction {
+    /// Install a skill from GitHub into ~/.agents/skills (dry run unless --yes)
+    ///
+    /// The source is `owner/repo`, `owner/repo/path`, either with `@ref`, or a
+    /// github.com URL. The dry run shows the commit, every file, and the SKILL.md text.
+    /// Nothing from the skill is run, and an existing skill is never replaced. Share the
+    /// installed skill with the agents using `skills link`.
+    Add {
+        /// Where the skill is: owner/repo, owner/repo/path/to/skill, owner/repo@ref, or
+        /// a https://github.com/… address
+        spec: String,
+        /// Actually install it; without this flag only a dry run is printed
+        #[arg(long)]
+        yes: bool,
+    },
     /// Share skills from ~/.agents/skills with the agents as symbolic links (dry run
     /// unless --yes). A folder that is already there is never replaced
     Link {
@@ -107,10 +139,13 @@ pub(crate) enum SkillsAction {
 
 /// What a write step is called in the ACTION column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Verb {
+pub(crate) enum Verb {
     Run,
     Link,
     Unlink,
+    Add,
+    Edit,
+    Fix,
 }
 
 impl Verb {
@@ -119,6 +154,9 @@ impl Verb {
             Self::Run => "run",
             Self::Link => "link",
             Self::Unlink => "unlink",
+            Self::Add => "add",
+            Self::Edit => "edit",
+            Self::Fix => "fix",
         }
     }
 }
@@ -169,11 +207,15 @@ pub(crate) fn run_mcp(json: bool, action: McpAction) -> anyhow::Result<()> {
             to,
             yes,
         } => mcp_copy(json, &name, from, &to, yes),
+        McpAction::Check { name, all, agent } => {
+            super::check::run(json, name.as_deref(), all, agent)
+        }
     }
 }
 
 pub(crate) fn run_skills(json: bool, action: SkillsAction) -> anyhow::Result<()> {
     match action {
+        SkillsAction::Add { spec, yes } => super::install::run(json, &spec, yes),
         SkillsAction::Link {
             names,
             all,
@@ -189,7 +231,7 @@ pub(crate) fn run_skills(json: bool, action: SkillsAction) -> anyhow::Result<()>
     }
 }
 
-fn roots() -> anyhow::Result<ConfigRoots> {
+pub(crate) fn roots() -> anyhow::Result<ConfigRoots> {
     let Some(roots) = ConfigRoots::detect() else {
         bail!("no home directory known");
     };
@@ -282,7 +324,7 @@ fn pick_names(all: bool, names: Vec<String>) -> Vec<String> {
 
 /// Project folders whose files the plan should read: where sessions ran, then the
 /// current folder; each once.
-fn hints(
+pub(crate) fn hints(
     session_dirs: impl IntoIterator<Item = PathBuf>,
     current: Option<PathBuf>,
 ) -> Vec<PathBuf> {
@@ -337,7 +379,9 @@ fn skills_header(verb: Verb, steps: &[Planned]) -> String {
     let skills = plural(seen.len(), "skill", "skills");
     match verb {
         Verb::Unlink => format!("Unlink {skills} (links into ~/.agents/skills)"),
-        Verb::Run | Verb::Link => format!("Link {skills} from ~/.agents/skills"),
+        Verb::Run | Verb::Link | Verb::Add | Verb::Edit | Verb::Fix => {
+            format!("Link {skills} from ~/.agents/skills")
+        }
     }
 }
 
@@ -358,7 +402,7 @@ fn outcome_word(outcome: Outcome) -> &'static str {
     }
 }
 
-fn grid(header: [&str; 4]) -> Table {
+pub(crate) fn grid<const N: usize>(header: [&str; N]) -> Table {
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL_CONDENSED)
@@ -369,7 +413,7 @@ fn grid(header: [&str; 4]) -> Table {
 
 /// One row per planned step. The detail (the exact command or link, or the reason) is
 /// never shortened.
-fn plan_table(steps: &[Planned], verb: Verb) -> Table {
+pub(crate) fn plan_table(steps: &[Planned], verb: Verb) -> Table {
     let mut table = grid(["AGENT", "ITEM", "ACTION", "DETAIL"]);
     for step in steps {
         table.add_row([
@@ -383,7 +427,7 @@ fn plan_table(steps: &[Planned], verb: Verb) -> Table {
 }
 
 /// One row per applied step.
-fn report_table(results: &[Applied]) -> Table {
+pub(crate) fn report_table(results: &[Applied]) -> Table {
     let mut table = grid(["AGENT", "ITEM", "RESULT", "DETAIL"]);
     for result in results {
         table.add_row([
@@ -396,7 +440,7 @@ fn report_table(results: &[Applied]) -> Table {
     table
 }
 
-fn plan_footer(writes: usize) -> String {
+pub(crate) fn plan_footer(writes: usize) -> String {
     if writes == 0 {
         "Nothing to do.".to_owned()
     } else {
@@ -407,7 +451,16 @@ fn plan_footer(writes: usize) -> String {
     }
 }
 
-fn report_summary(report: &WriteReport) -> String {
+/// A one-step apply that did not end in `done`: refused by the re-check or failed.
+/// (`skipped` is fine: it was already the way it should be.)
+pub(crate) fn not_applied(report: &WriteReport) -> bool {
+    report
+        .results
+        .iter()
+        .any(|r| matches!(r.outcome, Outcome::Failed | Outcome::Refused))
+}
+
+pub(crate) fn report_summary(report: &WriteReport) -> String {
     format!("{} done, {} failed.", report.done(), report.failed())
 }
 
@@ -497,7 +550,10 @@ mod tests {
             from,
             to,
             yes,
-        } = parsed.action;
+        } = parsed.action
+        else {
+            panic!("expected copy");
+        };
         assert_eq!(name, "figma");
         assert_eq!(from, Some(WriteAgent::Claude));
         assert_eq!(
@@ -724,6 +780,18 @@ mod tests {
             plan_footer(3),
             "3 changes to make. Run again with --yes to apply."
         );
+    }
+
+    #[test]
+    fn only_refused_and_failed_steps_count_as_not_applied() {
+        let report = |outcome| WriteReport {
+            results: vec![applied(Agent::Codex, "a", outcome, "")],
+        };
+        assert!(!not_applied(&report(Outcome::Done)));
+        assert!(!not_applied(&report(Outcome::Skipped)));
+        assert!(not_applied(&report(Outcome::Refused)));
+        assert!(not_applied(&report(Outcome::Failed)));
+        assert!(!not_applied(&WriteReport::default()));
     }
 
     #[test]

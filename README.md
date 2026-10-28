@@ -1,123 +1,140 @@
-# yardmaster (placeholder name)
+# Yardmaster
 
-> See, name, and safely stop everything running on your local ports — and let your AI
-> coding agents do the same without fighting over port 3000.
+> Mission control for the AI coding agents on your machine: what is running, what it
+> holds, what it left behind, and what each agent loads, from the files the agents
+> already keep on disk.
 
 [![CI](https://github.com/baristanriverdi/yardmaster/actions/workflows/ci.yml/badge.svg)](https://github.com/baristanriverdi/yardmaster/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Status: 0.1.0 pre-release.** Everything below works today on macOS, Windows, and
-Linux. Signed builds, a Homebrew tap, and the final name are coming.
+**Status: pre-release.** Everything below works today on macOS, Windows, and Linux with
+Claude Code, Codex, and OpenCode sessions (Cursor and Gemini CLI for configuration).
+Signed builds are coming.
 
-<!-- ![Yardmaster demo](docs/demo.gif) — recorded per docs/release.md §5 -->
+![Yardmaster demo: the Now, Reclaim, History, Usage, Config, and Hygiene tabs](docs/demo.gif)
 
+## What it shows
+
+| Tab | Question it answers |
+|---|---|
+| **Now** | Which agent sessions are running, working or waiting for you, in which project and worktree, and which ports, dev servers, and child processes each one holds. One click brings a session's terminal to the front; ended sessions' leftovers can be stopped safely. |
+| **Reclaim** | How much disk agent data takes (transcripts, debug logs, shell snapshots, caches, worktrees), and what can go. Clean-up is a dry run first and moves everything to an archive you can restore from. |
+| **History** | Every session across vendors, full-text search, a readable transcript, Markdown export, and the command to resume it. |
+| **Usage** | Tokens per day, agent, project, model, and session, and Codex's plan limits with alerts at 80 % and 95 %. Token counts only: Yardmaster shows no prices. |
+| **Config** | What each agent loads: MCP servers, skills, rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) and whether they drifted apart, hooks, permissions, and what deserves a look. Check that an MCP server starts and answers, copy a server to the other agents, install a skill from GitHub and share it, edit a rule file or fix drift, each with a preview first. |
+| **Hygiene** | Credentials agents left in transcripts, tool output, and config files (shown masked, never the value), and a per-session audit of commands run, files written, and risky actions. |
+
+Ports are a view inside Now: every listening port with its project, framework, branch,
+and the agent session that started it, and a safe stop (SIGTERM, wait, verify, then
+SIGKILL only if you ask).
+
+## Install
+
+```bash
+# Homebrew (macOS and Linux)
+brew tap baristanriverdi/tap
+brew install yardmaster                # CLI + MCP server
+brew install --cask yardmaster-app     # tray app (macOS)
 ```
-┌──────┬───────┬────────────────────────────┬──────────────────────┬────────────┬────────┬───────────────────────────────────────┬─────────┬───────┐
-│ PORT ┆ PID   ┆ PROCESS                    ┆ PROJECT              ┆ FRAMEWORK  ┆ BRANCH ┆ AGENT                                 ┆ MEM     ┆ SCOPE │
-╞══════╪═══════╪════════════════════════════╪══════════════════════╪════════════╪════════╪═══════════════════════════════════════╪═════════╪═══════╡
-│ 3000 ┆ 33746 ┆ node ⚠ agent session ended ┆ istanbul-travel-blog ┆ Next.js 14 ┆ main   ┆ Claude Code #062ad61d (session ended) ┆ 76.7 MB ┆ LAN   │
-└──────┴───────┴────────────────────────────┴──────────────────────┴────────────┴────────┴───────────────────────────────────────┴─────────┴───────┘
+
+Pre-built binaries are on the
+[Releases](https://github.com/baristanriverdi/yardmaster/releases) page: CLI and MCP
+archives for macOS (Apple Silicon, Intel), Linux (x86_64, arm64), and Windows, and the
+tray app as a macOS DMG, a Windows installer, and Linux deb and AppImage. Until builds
+are signed, macOS warns about an unidentified developer the first time; right-click →
+Open once.
+
+```bash
+# From source (Rust stable)
+cargo install --git https://github.com/baristanriverdi/yardmaster yardmaster-cli yardmaster-mcp
 ```
-
-## Why
-
-- `lsof -i :3000` again? You should not need to remember it, and nothing should poll it
-  every two seconds either. Yardmaster reads the OS socket tables directly.
-- Port 3000 is taken, but by *which* project, on *which* branch, and is it safe to kill?
-  Yardmaster reads the manifest, the git head, and the process tree, not just the name.
-- Claude Code, Cursor, and Codex start dev servers, forget them, and fight over ports.
-  Yardmaster says which agent session started what, whether that session is still alive,
-  and refuses to let one agent kill another's server.
-- "Kill" should mean SIGTERM, wait, verify the port is free, and only then, if you say
-  so, SIGKILL. Databases, Docker, editors, and OS services are refused by default.
 
 ## Three ways to use it
 
-**Tray app** (macOS, Windows, Linux). A menu-bar icon with the number of listening
-ports. Click it or press `Alt+Shift+P`: live list with project, framework, branch,
-agent badge, and orphan warnings; open in browser, copy port, reveal folder, stop.
-Pin, label, or hide ports; get notified when a dev server appears or is left behind;
-launch at login. About 33 MB of memory and under half a percent CPU while hidden.
+**Tray app.** A menu-bar icon with a popover for what is running now, and a main window
+with the six tabs above (⌘1 to ⌘6). It lists sessions waiting for you in the tray menu,
+notifies when a dev server is left behind or a Codex limit is close, and launches at
+login if you want. `Alt+Shift+P` opens it from anywhere.
 
-**CLI** (`yardmaster`).
+**CLI** (`yardmaster`). Every command takes `--json`.
 
 ```bash
-yardmaster list                 # dev ports with project, framework, branch, agent
-yardmaster list --all           # include system daemons and editors
-yardmaster whois 3000           # everything known about one port (or why it is bound)
-yardmaster kill 3000            # SIGTERM, wait, verify; --force to escalate
-yardmaster clean                # dry-run list of orphaned dev servers; --yes stops them
-yardmaster focus <pid>          # bring a running agent session's terminal to the front (exact tab where possible)
-yardmaster limits               # Codex's newest plan limits (5-hour, weekly), no scan
-yardmaster free-port            # first free port in 3000-3999
-yardmaster --json list          # machine-readable, secrets redacted
-yardmaster config               # MCP servers, skills, rules, hooks, permissions agents load; --what, --project
-yardmaster mcp copy figma       # add a server to the other agents via their own `mcp add`; dry run unless --yes
-yardmaster skills link --all    # share ~/.agents/skills with each agent as symlinks; dry run unless --yes
-yardmaster hygiene              # credentials agents left in transcripts and config files; exits 2 on a high-confidence one
-yardmaster audit <session-id>   # what one session did: commands, files, URLs, risky actions; --risky
-yardmaster settings             # where labels, pins, and extra protected names live
+# Now
+yardmaster now                       # live agent sessions, what they hold, their terminal and worktree
+yardmaster focus <pid|session-id>    # bring a session's terminal to the front (exact tab where possible)
+yardmaster end <session-id>          # stop a session gracefully; --force to escalate
+yardmaster sweep                     # leftovers of ended sessions; dry run unless --yes
+yardmaster list                      # listening ports with project, framework, branch, agent
+yardmaster whois 3000                # what holds a port and what to do about it
+yardmaster kill 3000                 # SIGTERM, wait, verify; --force to escalate
+yardmaster free-port --stable        # the same free port for this folder every time
+
+# Reclaim
+yardmaster prune                     # dry run of what can go; --what caches,worktrees; --yes moves it to the archive
+yardmaster archive                   # list, restore, or empty what was archived
+
+# History and usage
+yardmaster sessions                  # every session, newest first
+yardmaster search "migration"        # full-text search across transcripts
+yardmaster export <session-id>       # one session as Markdown
+yardmaster usage --by model          # tokens per day, agent, project, model, or session
+yardmaster limits                    # Codex's newest plan limits, no scan
+
+# Config
+yardmaster config                    # MCP servers, skills, rules and drift, hooks, permissions, findings
+yardmaster mcp check figma           # start the server once, list its tools, stop it; --all
+yardmaster mcp copy figma            # add a server to the other agents via their own `mcp add`
+yardmaster skills add anthropics/skills/pdf   # preview a skill from GitHub; --yes installs it
+yardmaster skills link --all         # share ~/.agents/skills with each agent as symlinks
+yardmaster rules fix ./CLAUDE.md     # make CLAUDE.md import AGENTS.md, with a backup
+yardmaster rules edit ./AGENTS.md --from new.md   # replace a rule file, with a diff and a backup
+
+# Hygiene
+yardmaster hygiene                   # credentials left on disk (masked); exits 2 on a high-confidence one
+yardmaster audit <session-id>        # what one session did; --risky
 ```
 
-**MCP server** (`yardmaster-mcp`) for Claude Code, Cursor, Codex, and anything else that
-speaks MCP.
+Every command that changes something prints a dry run and needs `--yes`.
+
+**MCP server** (`yardmaster-mcp`), so your agents can ask the same questions.
 
 ```bash
-claude mcp add yardmaster -- yardmaster-mcp                 # Claude Code
+claude mcp add yardmaster -- yardmaster-mcp
+codex mcp add yardmaster -- yardmaster-mcp
 # other clients: { "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
 ```
 
 Tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`,
-`my_footprint`, `get_usage`, and two read-only ones: `get_config` (what the agents load:
-MCP servers, skills, rule files and drift, hooks, permissions, findings; `what`, `project`)
-and `audit_session` (every tool call of a session with risk flags, commands, files
-written; your own session by default; `session_id`, `risky_only`).
-`kill_port` is graceful unless the agent passes `force`, and it refuses protected
-processes and any server that a *different, still-running* agent session started, so
-two agents on one machine cannot kill each other's work.
+`my_footprint`, `get_usage`, `get_config`, and `audit_session`. `kill_port` is graceful
+unless the agent passes `force`, and it refuses protected processes and any server that
+a different, still-running agent session started, so two agents on one machine cannot
+stop each other's work. The MCP server has no tools that change configuration, install
+skills, edit rules, or scan for credentials.
 
-## Install
+## What it will and will not touch
 
-Pre-built binaries for every release are on the
-[Releases](https://github.com/baristanriverdi/yardmaster/releases) page: CLI + MCP
-archives for macOS (Apple Silicon, Intel), Linux (x86_64, arm64), and Windows, plus the
-tray app as a macOS DMG, Windows installer, and Linux deb/AppImage.
-
-```bash
-# Homebrew (tap goes live with the first tagged release)
-brew tap baristanriverdi/tap
-brew install yardmaster                # CLI + MCP server
-brew install --cask yardmaster-app     # tray app
-
-# From source
-cargo install --git https://github.com/baristanriverdi/yardmaster yardmaster-cli yardmaster-mcp
-```
-
-Until builds are signed, macOS will warn about an unidentified developer for the tray
-app; right-click → Open once.
-
-## How it compares
-
-From public READMEs as of September 2026; corrections welcome.
-
-| | Yardmaster | Port Kill | PortNanny | Ports / Seeports (Mac App Store) | Raycast Port Manager |
-|---|---|---|---|---|---|
-| Platforms | macOS, Windows, Linux | macOS, Windows, Linux | macOS | macOS | macOS |
-| License | MIT | FSL-1.1 (non-compete) | MIT | proprietary, paid | MIT (extension) |
-| AI-agent attribution | yes, with session liveness and cross-agent refusal | yes | yes | no | no |
-| Safe kill (graceful → verify, protected list) | yes, force is always a second step | – | yes | – | kill only |
-| CLI + MCP server | yes, one shared core | yes | yes | no | no |
-| Discovery without spawning `lsof` | yes (OS socket tables) | no | yes (libproc) | – | – |
-
-"–" means the README does not say.
-
-## What it does not do (yet)
-
-Docker container names for `com.docker.backend` ports, port reservation, named
-`*.localhost` domains with HTTPS (use [portless](https://github.com/vercel-labs/portless)
-or localias), tunnels, process logs. See the roadmap in
-[docs/architecture.md](docs/architecture.md). No telemetry, no accounts, no network
-calls, ever.
+- **Agent configuration** changes only through each vendor's own command (`claude mcp
+  add`, `codex mcp add`, `opencode mcp add`). Yardmaster never edits `~/.claude.json`,
+  `config.toml`, or `opencode.json` itself, and never copies a server that carries
+  environment values, headers, or credentials.
+- **Skills** are installed from GitHub only (`owner/repo`, `owner/repo/path`, `@ref`,
+  or a github.com URL) into `~/.agents/skills/<name>`, after a preview of the commit,
+  `SKILL.md`, and every file. An existing skill is never replaced, and nothing from the
+  skill runs. Agents get it as a symbolic link.
+- **Rule files** (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) are changed only after a diff
+  preview; the old file is backed up first, the new one is written atomically and read
+  back.
+- **Agent data** is never deleted directly: clean-up moves it into Yardmaster's own
+  archive, refuses live sessions, and never touches memory, config, or credentials.
+  Purging the archive is the only hard delete.
+- **Processes** stop through one engine: a protected list (databases, Docker, editors,
+  OS services), an identity re-check, SIGTERM, wait, verify, and SIGKILL only on a
+  second, explicit step. The health check ends only the server it started itself.
+- **Secrets** found by the scanner are reported as a kind, a key name, a fingerprint, and
+  a masked preview, never the value.
+- **Network:** none by default. No telemetry, no accounts, no vendor usage or OAuth
+  endpoints. The only requests are the ones you start: checking a remote MCP server (no
+  credentials sent) and fetching a skill from GitHub.
 
 ## Build from source
 
@@ -130,6 +147,9 @@ cargo build --workspace
 cargo test --workspace
 cd app && pnpm tauri dev                 # tray app with hot reload
 ```
+
+`pnpm --dir app dev` runs the UI alone in a browser with fixture data;
+`pnpm --dir site demo-gif` re-records `docs/demo.gif` from it.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions,
 [docs/architecture.md](docs/architecture.md) for the design and invariants, and

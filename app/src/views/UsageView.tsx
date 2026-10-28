@@ -28,7 +28,7 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
 /**
  * Tokens agents used, per day, agent, project, model, and session, plus Codex's last
  * reported plan limits. Computed in Rust (`usage_view.rs`) from the sessions of the
- * window's one scan, so a rescan refreshes it. Token counts only: no prices yet.
+ * window's one scan, so a rescan refreshes it. Token counts only: no prices.
  */
 export function UsageView({ sessions }: { sessions: SessionsState }) {
   const { data, loading, error, refresh } = sessions;

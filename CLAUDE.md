@@ -12,7 +12,7 @@ and a Tauri 2 tray app. MIT licensed, no telemetry, no accounts.
 **Pivot in progress (2026-10-02):** the product is becoming "mission control for the
 AI coding agents on your machine": live agent sessions and what they hold (Now), disk
 used by agent data and safe cleanup (Reclaim), a cross-vendor session browser
-(History), then usage/cost, config, and hygiene. Ports become a sub-view of Now. Order
+(History), then usage (tokens only, no prices), config, and hygiene. Ports become a sub-view of Now. Order
 and scope: `notes/pivot-roadmap.md` (the "Decision 2026-10-02" paragraph wins).
 
 The name is **Yardmaster** (chosen 2026-10-03, replacing the placeholder `portkit`).
@@ -47,7 +47,11 @@ crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Code
                               per-session action audit with risk flags, read-only;
                               `write`: the only path that changes what agents load
                               (copy an MCP server via each vendor's CLI, link skills
-                              from ~/.agents/skills; dry run, apply, verify).
+                              from ~/.agents/skills, install a skill from GitHub,
+                              edit CLAUDE.md / AGENTS.md / GEMINI.md and fix drift;
+                              dry run, apply, verify);
+                              `health`: start a configured MCP server once on request
+                              and list its tools.
 crates/cli    yardmaster-cli   — `yardmaster` binary (clap). Thin wrapper over core.
 crates/mcp    yardmaster-mcp   — `yardmaster-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          yardmaster-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
@@ -98,7 +102,9 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   `yardmaster-core::kill` (protected-process list, identity re-check, SIGTERM → wait →
   verify → optional SIGKILL), reached only via `kill_safely` (a port's owner) or
   `stop_process_safely` (an agent session or its leftovers, via `yardmaster-agents::stop`).
-  The CLI, MCP server, and app must not bypass it.
+  The CLI, MCP server, and app must not bypass it. The one exception is a child
+  Yardmaster spawned itself and owns (the MCP server `health` starts, a vendor CLI or
+  `git` that times out): it is ended with `Child::kill`, never by pid.
   Every client is graceful-only unless the caller explicitly asks to force (CLI
   `--force`, app second click, MCP `force: true`); the MCP server additionally refuses protected processes (no override) and
   servers owned by another live agent session (`crates/mcp/src/policy.rs`).
@@ -124,7 +130,14 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   never replacing a real folder, and unlinking removes only a link that points into
   that folder. Transcripts are never edited. Nothing with environment values, headers,
   or a credential-shaped argument or URL is copied, so no secret reaches a command
-  line. The MCP server has no write tools. Never run a write-capable vendor CLI
+  line. Skills are installed only from GitHub (`owner/repo[/path][@ref]`), cloned with
+  `git clone --depth 1` with the user's and system git configuration, hooks, and
+  credential helpers off, previewed (commit, `SKILL.md`, every file), and written to
+  `~/.agents/skills/<name>` only when nothing is there; nothing from a skill is ever
+  run. Rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` the inventory found, plain
+  files only) change only after a diff preview, with a backup in
+  `data_dir()/rule-backups`, an atomic rename, and a read-back. The MCP server has no
+  write tools and no health check. Never run a write-capable vendor CLI
   against the real configuration while developing or testing (a shell alias can
   redirect `CLAUDE_CONFIG_DIR`): tests use fake binaries and temporary homes. Never
   call vendor usage/OAuth endpoints. Transcripts contain secrets: test fixtures are
@@ -135,7 +148,10 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   transcript on disk is not implemented and needs its own policy first (transcripts
   are vendor files).
 - **No telemetry, no network calls** except features the user explicitly triggers
-  (update check, tunnels) and those must be opt-in and documented.
+  (an MCP health check of a remote server, fetching a skill from GitHub; later an
+  update check), each documented. A health check starts only on a click or command,
+  hands a server's environment values to that child alone (never to a log, a report,
+  or a command line), sends no credentials to a remote server, and stops within 10 s.
 - Keep the core crate free of Tauri, tokio-heavy, or UI dependencies.
 - **One config file.** Labels, pins, hidden ports, extra protected names, and app
   settings live in `yardmaster_core::Config` (OS config dir, `YARDMASTER_CONFIG_DIR` overrides

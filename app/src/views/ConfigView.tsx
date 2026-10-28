@@ -2,9 +2,20 @@ import { useEffect, useState, type ReactNode } from "react";
 import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/icons";
 import { Button, IconButton, SectionLabel, Segmented, SkeletonRows } from "../components/ui";
+import { RuleEditor, type EditorState } from "../components/RuleEditor";
 import { WritePanel, type WriteFlow } from "../components/WritePreview";
 import type { SessionsState } from "../hooks/useSessions";
-import { applyWrite, getAgentConfig, planMcpCopy, planSkillLinks } from "../lib/ipc";
+import {
+  applyWrite,
+  checkMcpServers,
+  getAgentConfig,
+  planDriftFix,
+  planMcpCopy,
+  planRuleEdit,
+  planSkillInstall,
+  planSkillLinks,
+  readRuleFile,
+} from "../lib/ipc";
 import type {
   AgentConfigPayload,
   AgentConfigRequest,
@@ -17,6 +28,8 @@ import type {
   ConfigRule,
   ConfigSkill,
   ConfigSkillProblem,
+  HealthOutcome,
+  HealthRow,
   McpCopyRequest,
   SkillLinkRequest,
   WritePreview,
@@ -47,6 +60,9 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
 
 const MCP_NOTE = "Yardmaster runs each agent's own command";
 const SKILL_NOTE = "Skills are shared as links into ~/.agents/skills; nothing is copied";
+const INSTALL_NOTE = "Nothing from the skill runs; its files are written as they are, then read back";
+const RULE_NOTE = "Replaces the file only if it has not changed since this preview";
+const CHECK_NOTE = "Starts the server once with its configured command, asks for its tools, then stops it.";
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -54,10 +70,14 @@ function messageOf(err: unknown): string {
 
 /**
  * What each agent loads from disk: MCP servers, skills, rule files, hooks, permissions.
- * Shown read-only; the only changes are copying an MCP server to other agents and
- * linking or unlinking skills, each a dry run first (`planMcpCopy`, `planSkillLinks`),
- * then exactly that plan (`applyWrite`). Every label and every check is made in Rust
- * (`config_view.rs`, `write_view.rs`, `yardmaster_agents::write`).
+ * Shown read-only; the only changes are copying an MCP server to other agents, linking
+ * or unlinking skills, installing a skill from GitHub, and saving a rule file or fixing
+ * drift between two, each a dry run first (`planMcpCopy`, `planSkillLinks`,
+ * `planSkillInstall`, `planRuleEdit`, `planDriftFix`), then exactly that plan
+ * (`applyWrite`). A health check starts one server on request (`checkMcpServers`).
+ * Every label and every check is made in Rust (`config_view.rs`, `health_view.rs`,
+ * `write_view.rs`, `yardmaster_agents`). The view stays mounted across tab switches, so
+ * a running check, an open editor, and their results survive them.
  */
 export function ConfigView({ sessions }: { sessions: SessionsState }) {
   const { data, loading, error, refresh } = sessions;
@@ -70,21 +90,58 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
   const [flow, setFlow] = useState<WriteFlow>({ phase: "idle" });
   /** Bumped after a change so the config is read from disk again. */
   const [reload, setReload] = useState(0);
-  const busy = flow.phase === "planning" || flow.phase === "applying";
+  /** The rule file open in the editor; hidden while a preview of its change is shown. */
+  const [editor, setEditor] = useState<EditorState | null>(null);
+  /** The source typed in "Add a skill"; kept so a cancelled preview does not lose it. */
+  const [skillSpec, setSkillSpec] = useState("");
+  /** The latest health check of each MCP server group, by identity. */
+  const [health, setHealth] = useState<Readonly<Record<string, HealthRow>>>({});
+  /** Groups being checked right now (a check takes up to 10 s). */
+  const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const busy = flow.phase === "planning" || flow.phase === "applying" || editor?.phase === "loading";
 
-  const plan = (note: string, ask: () => Promise<WritePreview>) => {
-    setFlow({ phase: "planning" });
+  const plan = (note: string, ask: () => Promise<WritePreview>, label?: string) => {
+    setFlow(label ? { phase: "planning", label } : { phase: "planning" });
     ask()
       .then((preview) => setFlow({ phase: "preview", preview, note }))
       .catch((err: unknown) => setFlow({ phase: "failed", message: messageOf(err) }));
   };
   const copyMcp = (request: McpCopyRequest) => plan(MCP_NOTE, () => planMcpCopy(request));
   const linkSkills = (request: SkillLinkRequest) => plan(SKILL_NOTE, () => planSkillLinks(request));
+  const installSkill = (spec: string) =>
+    plan(INSTALL_NOTE, () => planSkillInstall({ spec }), "Fetching the skill from GitHub…");
+  const fixDrift = (path: string) => plan(RULE_NOTE, () => planDriftFix({ path }));
+  const openEditor = (path: string, file: string) => {
+    setEditor({ phase: "loading", file });
+    readRuleFile({ path })
+      .then((doc) => setEditor({ phase: "editing", doc, text: doc.text }))
+      .catch((err: unknown) => {
+        setEditor(null);
+        setFlow({ phase: "failed", message: messageOf(err) });
+      });
+  };
+  const previewEdit = () => {
+    if (editor?.phase !== "editing") return;
+    const { doc, text } = editor;
+    plan(RULE_NOTE, () => planRuleEdit({ path: doc.path, text }));
+  };
   const apply = (preview: WritePreview, note: string) => {
     setFlow({ phase: "applying", preview, note });
     applyWrite(preview.plan_id)
       .then((result) => {
-        setFlow({ phase: "done", title: preview.title, result });
+        const worked = result.failed === 0 && result.done > 0;
+        const { extra } = preview;
+        if (worked && extra?.type === "rule_edit") setEditor(null);
+        const next =
+          extra?.type === "skill_install"
+            ? {
+                label: "Share with agents…",
+                title: `Preview linking ${extra.name} into the agents that lack it`,
+                run: () => linkSkills({ names: [extra.name], agents: skillAgents, unlink: false }),
+              }
+            : undefined;
+        setFlow(next ? { phase: "done", title: preview.title, result, next } : { phase: "done", title: preview.title, result });
         setReload((n) => n + 1);
       })
       .catch((err: unknown) => setFlow({ phase: "failed", message: messageOf(err) }));
@@ -92,6 +149,30 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
   const close = () => setFlow({ phase: "idle" });
   /** Link requests follow the agent control: one agent when one is chosen. */
   const skillAgents: SkillLinkRequest["agents"] = agent === "all" ? [] : [agent];
+
+  /** Start the given groups once each; results land on their rows and stay when the tab changes. */
+  const check = (identities: string[]) => {
+    const fresh = identities.filter((id) => !checking.has(id));
+    if (fresh.length === 0) return;
+    setHealthError(null);
+    setChecking((prev) => new Set([...prev, ...fresh]));
+    checkMcpServers({ identities: fresh })
+      .then(({ rows }) =>
+        setHealth((prev) => {
+          const next = { ...prev };
+          for (const r of rows) next[r.identity] = r;
+          return next;
+        }),
+      )
+      .catch((err: unknown) => setHealthError(messageOf(err)))
+      .finally(() =>
+        setChecking((prev) => {
+          const next = new Set(prev);
+          for (const id of fresh) next.delete(id);
+          return next;
+        }),
+      );
+  };
 
   useEffect(() => {
     if (!data) return;
@@ -131,24 +212,53 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
       </div>
 
       <WritePanel flow={flow} onApply={apply} onClose={close} />
+      {editor && flow.phase === "idle" && (
+        <RuleEditor
+          editor={editor}
+          busy={busy}
+          onText={(text) => setEditor((e) => (e?.phase === "editing" ? { ...e, text } : e))}
+          onPreview={previewEdit}
+          onClose={() => setEditor(null)}
+        />
+      )}
 
       <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
-        {(error ?? configError) && (
-          <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{error ?? configError}</p>
+        {(error ?? configError ?? healthError) && (
+          <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{error ?? configError ?? healthError}</p>
         )}
         {!data || !config ? (
           <SkeletonRows count={5} />
         ) : (
           <div className={`transition-opacity duration-150 ${shownFor === agent ? "" : "opacity-60"}`}>
             {section === "overview" && <Overview config={config} />}
-            {section === "mcp" && <McpList rows={config.mcp} busy={busy} onCopy={copyMcp} />}
-            {section === "skills" && <Skills config={config} agents={skillAgents} busy={busy} onLink={linkSkills} />}
-            {section === "rules" && <Rules rules={config.rules} drift={config.drift} />}
+            {section === "mcp" && (
+              <McpList rows={config.mcp} busy={busy} health={health} checking={checking} onCheck={check} onCopy={copyMcp} />
+            )}
+            {section === "skills" && (
+              <Skills
+                config={config}
+                agents={skillAgents}
+                busy={busy}
+                spec={skillSpec}
+                onSpec={setSkillSpec}
+                onInstall={installSkill}
+                onLink={linkSkills}
+              />
+            )}
+            {section === "rules" && (
+              <Rules
+                rules={config.rules}
+                drift={config.drift}
+                busy={busy || editor !== null}
+                onEdit={openEditor}
+                onFixDrift={fixDrift}
+              />
+            )}
             {section === "hooks" && <Hooks rows={config.hooks} />}
             {section === "permissions" && <Permissions rows={config.permissions} />}
             <Footnotes
               durationMs={data.duration_ms}
-              lead="Config files are read here, and changed only through an agent's own command or a link; secret values are never copied out."
+              lead="Config files are read here, and changed only through an agent's own command, a link, a skill you install, or a rule file you save after a diff; secret values are never copied out."
               notes={data.notes}
             />
           </div>
@@ -240,44 +350,153 @@ function copySource(members: ConfigMcpMember[]): ConfigMcpMember | undefined {
   );
 }
 
-function McpList({ rows, busy, onCopy }: { rows: ConfigMcp[]; busy: boolean; onCopy: (request: McpCopyRequest) => void }) {
+const HEALTH_TONE: Record<HealthOutcome, string> = {
+  ok: "text-live",
+  needs_sign_in: "text-accent-ink",
+  failed: "text-danger",
+  timed_out: "text-danger",
+  not_checked: "text-ink-3",
+};
+
+/** The groups with an entry that is switched on: the only ones a check starts. */
+const checkable = (m: ConfigMcp) => m.agents.some((a) => a.enabled);
+
+function McpList({
+  rows,
+  busy,
+  health,
+  checking,
+  onCheck,
+  onCopy,
+}: {
+  rows: ConfigMcp[];
+  busy: boolean;
+  health: Readonly<Record<string, HealthRow>>;
+  checking: ReadonlySet<string>;
+  onCheck: (identities: string[]) => void;
+  onCopy: (request: McpCopyRequest) => void;
+}) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   if (rows.length === 0) return <Empty title="No MCP servers" hint="None of the agents list an MCP server in the files read." />;
+  const toggle = (identity: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(identity)) next.add(identity);
+      return next;
+    });
+  const pending = rows.filter((m) => checkable(m) && !checking.has(m.identity)).map((m) => m.identity);
+  const running = rows.some((m) => checking.has(m.identity));
   return (
-    <ul className="flex flex-col gap-px pt-2">
-      {rows.map((m) => (
-        <Row key={m.key}>
-          <div className="flex items-baseline gap-2">
-            <span className="text-title font-title text-ink">{m.name}</span>
-            <span className="min-w-0 truncate font-mono text-meta text-ink-3" title={m.how}>
-              {m.how}
-            </span>
-            {m.missing.length > 0 && (
-              <RowActions>
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  title={`Preview copying ${m.name} to ${m.missing.join(", ")}`}
-                  onClick={() => onCopy({ name: m.name, from: copySource(m.agents)?.agent_id ?? null, to: [] })}
-                >
-                  Copy to other agents…
-                </Button>
-              </RowActions>
-            )}
-          </div>
-          <div className="flex flex-wrap items-baseline gap-x-2 text-meta text-ink-2">
-            {m.agents.map((a, i) => (
-              <span key={`${a.agent}${a.file}`} title={`${a.scope} · ${a.file}`}>
-                {i > 0 && <span className="text-ink-3">· </span>}
-                {a.agent}
-                {!a.enabled && <span className="text-ink-3"> (off)</span>}
-                {a.secret && <span className="text-ink-3"> · secret in file</span>}
-              </span>
-            ))}
-            {m.missing.length > 0 && <span className="text-ink-3">not in {m.missing.join(", ")}</span>}
-          </div>
-        </Row>
-      ))}
-    </ul>
+    <div className="pt-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
+        <span className="small-caps text-ui font-semibold text-ink-3">{rows.length} servers</span>
+        <Button
+          size="sm"
+          disabled={pending.length === 0}
+          title="Check every server that is switched on, a few at a time"
+          onClick={() => onCheck(pending)}
+        >
+          {running && pending.length === 0 ? "Checking…" : "Check all"}
+        </Button>
+        <span className="text-fine text-ink-3">{CHECK_NOTE}</span>
+      </div>
+      <ul className="flex flex-col gap-px">
+        {rows.map((m) => {
+          const result = health[m.identity];
+          const isChecking = checking.has(m.identity);
+          const expanded = open.has(m.identity);
+          return (
+            <Row key={m.key}>
+              <div className="flex items-baseline gap-2">
+                <span className="text-title font-title text-ink">{m.name}</span>
+                <span className="min-w-0 truncate font-mono text-meta text-ink-3" title={m.how}>
+                  {m.how}
+                </span>
+                {(checkable(m) || m.missing.length > 0) && (
+                  <RowActions>
+                    {checkable(m) && (
+                      <Button size="sm" disabled={isChecking} title={`Check ${m.name}. ${CHECK_NOTE}`} onClick={() => onCheck([m.identity])}>
+                        Check
+                      </Button>
+                    )}
+                    {m.missing.length > 0 && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        title={`Preview copying ${m.name} to ${m.missing.join(", ")}`}
+                        onClick={() => onCopy({ name: m.name, from: copySource(m.agents)?.agent_id ?? null, to: [] })}
+                      >
+                        Copy to other agents…
+                      </Button>
+                    )}
+                  </RowActions>
+                )}
+              </div>
+              <div className="flex flex-wrap items-baseline gap-x-2 text-meta text-ink-2">
+                {m.agents.map((a, i) => (
+                  <span key={`${a.agent}${a.file}`} title={`${a.scope} · ${a.file}`}>
+                    {i > 0 && <span className="text-ink-3">· </span>}
+                    {a.agent}
+                    {!a.enabled && <span className="text-ink-3"> (off)</span>}
+                    {a.secret && <span className="text-ink-3"> · secret in file</span>}
+                  </span>
+                ))}
+                {m.missing.length > 0 && <span className="text-ink-3">not in {m.missing.join(", ")}</span>}
+              </div>
+              {isChecking ? (
+                <div className="shimmer text-meta text-ink-2" role="status">
+                  Checking… this can take up to 10 s
+                </div>
+              ) : (
+                result && (
+                  <>
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      title={expanded ? "Hide the details" : "Show the tools and details"}
+                      onClick={() => toggle(m.identity)}
+                      className="flex min-w-0 items-baseline gap-1.5 self-start text-left text-meta"
+                    >
+                      <span className={`h-1.5 w-1.5 shrink-0 self-center rounded-full bg-current ${HEALTH_TONE[result.outcome]}`} aria-hidden />
+                      <span className={`min-w-0 truncate ${HEALTH_TONE[result.outcome]}`} title={result.summary}>
+                        {result.summary}
+                      </span>
+                      <span className="shrink-0 text-ink-3">{expanded ? "Hide" : "Details"}</span>
+                    </button>
+                    {expanded && <HealthDetails row={result} />}
+                  </>
+                )
+              )}
+            </Row>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** What a check found beyond its summary line: the entry it used, the tools, the server's own words. */
+function HealthDetails({ row }: { row: HealthRow }) {
+  return (
+    <div className="rise flex flex-col gap-0.5 pt-0.5 pb-1 pl-3 text-meta text-ink-3">
+      <div>
+        Checked the {row.agent} entry in <span className="font-mono text-ink-2">{row.file}</span>
+        {row.transport ? ` · ${row.transport}` : ""}
+        {row.protocol ? ` · protocol ${row.protocol}` : ""}
+        {` · ${row.elapsed}`}
+      </div>
+      {row.detail && <div className="text-ink-2 [text-wrap:pretty]">{row.detail}</div>}
+      {row.tools.length > 0 ? (
+        <ul className="scroll flex max-h-24 flex-wrap gap-x-2.5 gap-y-0.5 overflow-y-auto font-mono text-fine text-ink-2" aria-label="Tools">
+          {row.tools.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+          {row.more_tools && <li className="font-sans text-ink-3">and more</li>}
+        </ul>
+      ) : (
+        row.outcome === "ok" && <div>It answered but lists no tools.</div>
+      )}
+    </div>
   );
 }
 
@@ -299,23 +518,77 @@ const STATE_TITLE: Record<ConfigSkill["cells"][number]["state"], string> = {
   none: "Not installed for this agent",
 };
 
+/** "Add a skill": a GitHub source and a Preview; Rust fetches it, nothing from it runs. */
+function AddSkill({
+  spec,
+  busy,
+  onSpec,
+  onInstall,
+}: {
+  spec: string;
+  busy: boolean;
+  onSpec: (spec: string) => void;
+  onInstall: (spec: string) => void;
+}) {
+  const ready = spec.trim() !== "" && !busy;
+  return (
+    <>
+      <SectionLabel>Add a skill</SectionLabel>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 pb-1">
+        <input
+          type="text"
+          aria-label="Skill source on GitHub"
+          placeholder="owner/repo or owner/repo/skill"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          value={spec}
+          onChange={(e) => onSpec(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && ready) onInstall(spec.trim());
+          }}
+          className="h-7 w-72 max-w-full rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+        />
+        <Button variant="tint" disabled={!ready} title="Fetch it from GitHub and show every file before anything is written" onClick={() => onInstall(spec.trim())}>
+          Preview
+        </Button>
+        <span className="text-fine text-ink-3">Fetched with git from github.com, shown in full first. Nothing from the skill runs.</span>
+      </div>
+    </>
+  );
+}
+
 function Skills({
   config,
   agents,
   busy,
+  spec,
+  onSpec,
+  onInstall,
   onLink,
 }: {
   config: AgentConfigPayload;
   agents: SkillLinkRequest["agents"];
   busy: boolean;
+  spec: string;
+  onSpec: (spec: string) => void;
+  onInstall: (spec: string) => void;
   onLink: (request: SkillLinkRequest) => void;
 }) {
-  if (config.skills.length === 0) return <Empty title="No skills" hint="No agent has a skills folder with skills in it." />;
+  const add = <AddSkill spec={spec} busy={busy} onSpec={onSpec} onInstall={onInstall} />;
+  if (config.skills.length === 0)
+    return (
+      <>
+        {add}
+        <Empty title="No skills" hint="No agent has a skills folder with skills in it." />
+      </>
+    );
   const grid = { gridTemplateColumns: `minmax(0,1fr) repeat(${config.skill_hosts.length}, 76px)` };
   const linkable = (s: ConfigSkill) => s.canonical && s.cells.some((c) => c.state === "none");
   return (
-    <div className="pt-2">
-      <div className="grid items-end gap-3 px-2.5 pb-1" style={grid}>
+    <div>
+      {add}
+      <div className="grid items-end gap-3 px-2.5 pt-2 pb-1" style={grid}>
         <span className="flex items-center gap-2">
           <span className="small-caps text-ui font-semibold text-ink-3">{config.skills.length} skills</span>
           {config.skills.some(linkable) && (
@@ -411,7 +684,19 @@ function SkillProblems({ problems }: { problems: ConfigSkillProblem[] }) {
 
 /* --- rules --------------------------------------------------------------------------- */
 
-function Rules({ rules, drift }: { rules: ConfigRule[]; drift: ConfigDrift[] }) {
+function Rules({
+  rules,
+  drift,
+  busy,
+  onEdit,
+  onFixDrift,
+}: {
+  rules: ConfigRule[];
+  drift: ConfigDrift[];
+  busy: boolean;
+  onEdit: (path: string, file: string) => void;
+  onFixDrift: (path: string) => void;
+}) {
   if (rules.length === 0 && drift.length === 0)
     return <Empty title="No rule files" hint="No CLAUDE.md, AGENTS.md, GEMINI.md, or Cursor rules were found." />;
   return (
@@ -422,7 +707,25 @@ function Rules({ rules, drift }: { rules: ConfigRule[]; drift: ConfigDrift[] }) 
           <ul className="flex flex-col gap-px">
             {drift.map((d) => (
               <Row key={d.key}>
-                <div className={`text-title font-title ${d.state === "different" ? "text-accent-ink" : "text-ink"}`}>{d.label}</div>
+                <div className="flex items-baseline gap-2">
+                  <span className={`min-w-0 truncate text-title font-title ${d.state === "different" ? "text-accent-ink" : "text-ink"}`}>{d.label}</span>
+                  {d.fixable && (
+                    <RowActions>
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        title={
+                          d.state === "different"
+                            ? `Preview making ${d.left} import ${d.right}, so one file is loaded by both`
+                            : `Preview making ${d.left} import ${d.right}, so they cannot drift apart`
+                        }
+                        onClick={() => onFixDrift(d.path)}
+                      >
+                        Fix drift…
+                      </Button>
+                    </RowActions>
+                  )}
+                </div>
                 <div className="truncate text-meta text-ink-3">{d.project ?? "user level"}</div>
               </Row>
             ))}
@@ -438,6 +741,13 @@ function Rules({ rules, drift }: { rules: ConfigRule[]; drift: ConfigDrift[] }) 
                 {r.file}
               </span>
               <span className="shrink-0 text-meta text-ink-3">{r.readers.join(", ")}</span>
+              {r.editable && (
+                <RowActions>
+                  <Button size="sm" disabled={busy} title={`Edit ${r.file}; you review a diff before anything is saved`} onClick={() => onEdit(r.path, r.file)}>
+                    Edit…
+                  </Button>
+                </RowActions>
+              )}
             </div>
             <div className="tnum truncate text-meta text-ink-3">
               {[`${r.lines} lines`, r.size, where(r.scope, r.project), r.modified, r.link_to ? `link to ${r.link_to}` : ""]

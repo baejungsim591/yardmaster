@@ -18,6 +18,7 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
   { value: "all", label: "All" },
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
+  { value: "open-code", label: "OpenCode" },
 ];
 
 /** Rows shown in the audit session picker. */

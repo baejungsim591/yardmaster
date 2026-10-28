@@ -106,7 +106,7 @@ fn plan_with(
     let inv = inventory(roots, hints);
     let source = pick_source(&inv, pick)?.clone();
     let targets = if to.is_empty() {
-        default_targets(roots, &source)
+        default_targets(roots, &inv, &source)
     } else {
         let mut seen: Vec<Agent> = Vec::new();
         for agent in to {
@@ -231,14 +231,15 @@ fn pick_source<'a>(inv: &'a Inventory, pick: &McpPick) -> Result<&'a McpServer> 
     }
     Ok(candidates
         .iter()
-        .min_by_key(|s| (s.scope != Scope::User, !s.enabled))
+        .min_by_key(|s| (s.scope != Scope::User, !s.enabled, !inv.in_written_file(s)))
         .copied()
         .unwrap_or(first))
 }
 
 /// Every agent installed here that can hold a server, minus the one whose user-level
-/// entry is the source.
-fn default_targets(roots: &ConfigRoots, source: &McpServer) -> Vec<Agent> {
+/// entry is the source (an entry in the second Claude Code state file does not count:
+/// Claude Code is then still a target, written to `~/.claude.json`).
+fn default_targets(roots: &ConfigRoots, inv: &Inventory, source: &McpServer) -> Vec<Agent> {
     [
         Agent::ClaudeCode,
         Agent::Codex,
@@ -248,7 +249,7 @@ fn default_targets(roots: &ConfigRoots, source: &McpServer) -> Vec<Agent> {
     ]
     .into_iter()
     .filter(|a| installed(a, roots))
-    .filter(|a| !(source.scope == Scope::User && &source.agent == a))
+    .filter(|a| !(source.scope == Scope::User && &source.agent == a && inv.in_written_file(source)))
     .collect()
 }
 
@@ -266,10 +267,12 @@ fn installed(agent: &Agent, roots: &ConfigRoots) -> bool {
     }
 }
 
+/// `agent`'s user-level servers in the file its command writes; what a second Claude
+/// Code state file holds neither blocks a copy nor confirms one.
 fn user_level<'a>(inv: &'a Inventory, agent: &'a Agent) -> impl Iterator<Item = &'a McpServer> {
     inv.mcp
         .iter()
-        .filter(move |s| &s.agent == agent && s.scope == Scope::User)
+        .filter(move |s| &s.agent == agent && s.scope == Scope::User && inv.in_written_file(s))
 }
 
 fn plan_step(
@@ -789,6 +792,44 @@ mod tests {
             plan_with(&roots, &[], &pick("absent"), &[], &fake),
             Err(Error::NoServer { .. })
         ));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_second_claude_file_is_read_but_never_written() {
+        let (home, mut roots) = home_with_servers("extra");
+        fs::write(
+            home.join(".claude.json"),
+            r#"{ "mcpServers": { "figma": { "type": "http", "url": "https://mcp.figma.com/mcp" } } }"#,
+        )
+        .unwrap();
+        let extra = home.join(".claude").join(".claude.json");
+        fs::write(
+            &extra,
+            r#"{ "mcpServers": {
+                "figma": { "type": "http", "url": "https://mcp.figma.com/mcp" },
+                "term": { "type": "http", "url": "https://term.example.org/mcp" }
+            } }"#,
+        )
+        .unwrap();
+        roots.claude_json_extra = Some(extra);
+        let fake = |name: &str| Some(PathBuf::from(format!("/fake/{name}")));
+
+        // Only in the second file: Claude Code is still a target, written to
+        // ~/.claude.json (no CLAUDE_CONFIG_DIR for the child).
+        let plan = plan_with(&roots, &[], &pick("term"), &[], &fake).unwrap();
+        let claude = plan
+            .steps()
+            .iter()
+            .position(|s| s.agent == Agent::ClaudeCode)
+            .expect("Claude Code is a target");
+        assert_eq!(plan.steps()[claude].kind, PlanKind::Write);
+        let run = plan.runs[claude].as_ref().unwrap();
+        assert!(run.env.contains(&("CLAUDE_CONFIG_DIR".to_owned(), None)));
+
+        // In ~/.claude.json already: nothing to do for Claude Code.
+        let plan = plan_with(&roots, &[], &pick("figma"), &[Agent::ClaudeCode], &fake).unwrap();
+        assert_eq!(plan.steps()[0].kind, PlanKind::Skip);
         let _ = fs::remove_dir_all(&home);
     }
 

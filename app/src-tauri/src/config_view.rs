@@ -9,9 +9,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::config::{
-    DriftState, Inventory, McpServer, Scope, Severity, Skill, SkillLink, Transport,
+    DriftState, Inventory, McpServer, RuleKind, Scope, Severity, Skill, SkillLink, Transport,
 };
 use yardmaster_agents::usage::local_format;
+use yardmaster_agents::write::rules::MAX_RULE_BYTES;
 use yardmaster_core::Agent;
 
 use crate::sessions::{count_label, project_label, size_label, tilde};
@@ -82,6 +83,9 @@ pub struct McpRow {
     pub key: String,
     /// The server's name.
     pub name: String,
+    /// What the check command is given to pick this group: the identity (command line
+    /// or URL, normalised), or agent and name when the transport is unknown.
+    pub identity: String,
     /// The command line or URL, or `no command or URL`.
     pub how: String,
     /// `stdio`, `http`, `sse`, `unknown`.
@@ -184,6 +188,9 @@ pub struct RuleRow {
     pub imports: Vec<String>,
     /// Link target when the file is a symbolic link.
     pub link_to: Option<String>,
+    /// Yardmaster can edit it: a plain `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` of at
+    /// most 1 MiB (not a link, not a Cursor rule).
+    pub editable: bool,
 }
 
 /// Two rule files that may have drifted.
@@ -193,6 +200,8 @@ pub struct DriftRow {
     pub key: String,
     /// The project, tilde-shortened.
     pub project: Option<String>,
+    /// Absolute path of the first file, to pass back to the drift-fix command.
+    pub path: String,
     /// First file name.
     pub left: String,
     /// Second file name.
@@ -201,6 +210,9 @@ pub struct DriftRow {
     pub state: String,
     /// `CLAUDE.md and AGENTS.md differ`.
     pub label: String,
+    /// The first file can become an import of the second (they are identical or
+    /// differ; a link or an import already loads it).
+    pub fixable: bool,
 }
 
 /// One hook.
@@ -351,13 +363,20 @@ fn mcp_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Vec
             Some(McpRow {
                 key: format!("m{i}"),
                 name: g.name.clone(),
+                identity: g.key.clone(),
                 how: transport_how(&first.transport),
                 kind: transport_kind(&first.transport).to_owned(),
                 agents: members
                     .iter()
                     .filter(|m| keep(&m.agent))
                     .map(|m| McpMember {
-                        agent: m.agent.label(),
+                        agent: if inv.in_written_file(m) {
+                            m.agent.label()
+                        } else {
+                            // The second Claude Code state file: named, so it is not
+                            // mistaken for the one copies go to.
+                            format!("{} ({})", m.agent.label(), file(&m.source))
+                        },
                         agent_id: m.agent.clone(),
                         scope: m.scope.label().to_owned(),
                         enabled: m.enabled,
@@ -464,12 +483,14 @@ fn rule_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Ve
                 .map_or_else(String::new, |d| format!("Changed {d}")),
             imports: r.imports.clone(),
             link_to: r.link_to.as_deref().map(file),
+            editable: rule_editable(r.kind, r.bytes, r.link_to.is_some()),
         })
         .collect()
 }
 
 fn drift_rows(inv: &Inventory, home: Option<&Path>) -> Vec<DriftRow> {
     let proj = |p: &Option<std::path::PathBuf>| p.as_deref().map(|p| tilde(p, home));
+    let path = |p: &Path| p.display().to_string();
     inv.drift
         .iter()
         .enumerate()
@@ -480,6 +501,8 @@ fn drift_rows(inv: &Inventory, home: Option<&Path>) -> Vec<DriftRow> {
                 key: format!("d{i}"),
                 project: proj(&d.project),
                 label: drift_label(&left, &right, d.state),
+                path: path(&d.left),
+                fixable: matches!(d.state, DriftState::Same | DriftState::Different),
                 left,
                 right,
                 state: drift_state(d.state).to_owned(),
@@ -599,11 +622,13 @@ fn transport_kind(t: &Transport) -> &'static str {
     }
 }
 
-/// Agents that have a user-level MCP server but none of this group's.
+/// Agents that have a user-level MCP server but none of this group's in the file a
+/// copy writes (an entry only in the second Claude Code state file leaves Claude Code
+/// missing, since a copy goes to `~/.claude.json`).
 fn missing_agents(inv: &Inventory, members: &[&McpServer]) -> Vec<Agent> {
     let has: BTreeSet<String> = members
         .iter()
-        .filter(|m| m.scope == Scope::User)
+        .filter(|m| m.scope == Scope::User && inv.in_written_file(m))
         .map(|m| m.agent.label())
         .collect();
     let mut out: Vec<Agent> = Vec::new();
@@ -658,6 +683,16 @@ fn drift_label(left: &str, right: &str, state: DriftState) -> String {
     }
 }
 
+/// Whether the write path accepts this rule file (`write::rules`): only `CLAUDE.md`,
+/// `AGENTS.md`, and `GEMINI.md`, as plain files of at most 1 MiB.
+fn rule_editable(kind: RuleKind, bytes: u64, is_link: bool) -> bool {
+    matches!(
+        kind,
+        RuleKind::ClaudeMd | RuleKind::AgentsMd | RuleKind::GeminiMd
+    ) && !is_link
+        && usize::try_from(bytes).is_ok_and(|b| b <= MAX_RULE_BYTES)
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name().map_or_else(
         || project_label(Some(p)),
@@ -683,6 +718,38 @@ mod tests {
             summary(1, 1, 1, 1, 1),
             "1 MCP server · 1 skill · 1 rule file · 1 hook across 1 project"
         );
+    }
+
+    #[test]
+    fn an_entry_only_in_the_second_claude_file_leaves_claude_code_missing() {
+        let transport = Transport::Http {
+            url: "https://mcp.figma.com/mcp".into(),
+        };
+        let server = |agent: Agent, source: &str| McpServer {
+            agent,
+            name: "figma".into(),
+            scope: Scope::User,
+            project: None,
+            source: PathBuf::from(source),
+            identity: transport.identity(),
+            transport: transport.clone(),
+            enabled: true,
+            env_keys: Vec::new(),
+            has_secrets: false,
+        };
+        let inv = Inventory {
+            mcp: vec![
+                server(Agent::ClaudeCode, "/h/.claude/.claude.json"),
+                server(Agent::Codex, "/h/.codex/config.toml"),
+            ],
+            claude_json_extra: Some(PathBuf::from("/h/.claude/.claude.json")),
+            ..Inventory::default()
+        };
+        let p = payload(&inv, &ConfigRequest { agent: None }, Some(Path::new("/h")));
+        let row = &p.mcp[0];
+        assert_eq!(row.agents[0].agent, "Claude Code (~/.claude/.claude.json)");
+        assert_eq!(row.agents[1].agent, "Codex");
+        assert_eq!(row.missing, vec!["Claude Code"]);
     }
 
     #[test]
@@ -797,6 +864,17 @@ mod tests {
             home,
         );
         assert_eq!(codex.skills[0].problems.len(), 3);
+    }
+
+    #[test]
+    fn only_plain_claude_agents_and_gemini_files_are_editable() {
+        assert!(rule_editable(RuleKind::ClaudeMd, 2_000, false));
+        assert!(rule_editable(RuleKind::AgentsMd, 0, false));
+        assert!(rule_editable(RuleKind::GeminiMd, 1024 * 1024, false));
+        assert!(!rule_editable(RuleKind::GeminiMd, 1024 * 1024 + 1, false));
+        assert!(!rule_editable(RuleKind::ClaudeMd, 10, true), "a link");
+        assert!(!rule_editable(RuleKind::CursorRule, 10, false));
+        assert!(!rule_editable(RuleKind::ClaudeLocalMd, 10, false));
     }
 
     #[test]

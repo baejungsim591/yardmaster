@@ -10,8 +10,12 @@
 //! - **Codex** has no such file. A `codex` process is matched to its rollout by the
 //!   `CODEX_THREAD_ID` marker its tool processes carry, else by working directory and
 //!   modification time; the state comes from the last turn event in the rollout's tail.
-//! - **Everything else** (Gemini CLI, OpenCode, Copilot CLI, Aider, …) is found by
-//!   process signature only; the state is unknown.
+//! - **OpenCode** keeps no per-process file. Its newest top-level session in the
+//!   process's working directory is read from `opencode.db` (read-only), and the state
+//!   from that session's latest messages ([`crate::opencode_live`]); a pending
+//!   permission prompt lives in memory, so it never shows as waiting.
+//! - **Everything else** (Gemini CLI, Copilot CLI, Aider, …) is found by process
+//!   signature only; the state is unknown.
 //!
 //! Footprint = the root process plus its descendants, plus any tree the session
 //! started that has since been reparented ([`crate::leftovers`]): count, resident
@@ -33,6 +37,8 @@ use yardmaster_core::{
 use crate::checkout::{self, Worktree};
 use crate::fsutil::{files_with_ext, subdirs};
 use crate::leftovers::{self, Leftover};
+use crate::opencode::OpenCode;
+use crate::opencode_live;
 use crate::paths;
 use crate::terminal::{self, Terminal};
 
@@ -139,6 +145,7 @@ pub struct LiveScanner {
     processes: ProcessScanner,
     claude_root: Option<PathBuf>,
     codex_root: Option<PathBuf>,
+    opencode_root: Option<PathBuf>,
     /// Codex thread id → rollout path, rebuilt when an id is missing.
     rollouts: HashMap<String, PathBuf>,
     /// Extra protected names from user configuration.
@@ -156,6 +163,7 @@ impl LiveScanner {
     #[must_use]
     pub fn new() -> Self {
         Self::with_roots(paths::claude_root(), paths::codex_root())
+            .with_opencode_root(paths::opencode_root())
     }
 
     /// Scanner reading the given vendor directories (tests).
@@ -165,9 +173,17 @@ impl LiveScanner {
             processes: ProcessScanner::new(),
             claude_root,
             codex_root,
+            opencode_root: None,
             rollouts: HashMap::new(),
             protected: Vec::new(),
         }
+    }
+
+    /// Read OpenCode's session database from this data directory (`None`: do not).
+    #[must_use]
+    pub fn with_opencode_root(mut self, root: Option<PathBuf>) -> Self {
+        self.opencode_root = root;
+        self
     }
 
     /// Extra protected names (from `Config`); matching leftovers are never sweepable.
@@ -192,6 +208,8 @@ impl LiveScanner {
             let mut s = from_process(&table, pid, agent);
             if s.agent == Agent::Codex {
                 self.codex_details(&mut table, &mut s);
+            } else if s.agent == Agent::OpenCode {
+                self.opencode_details(&mut s);
             }
             sessions.push(s);
         }
@@ -276,6 +294,23 @@ impl LiveScanner {
         }
         if let Some(id) = &s.session_id {
             s.title = codex_title(&root, id);
+        }
+    }
+
+    /// Session id, title, and state from `opencode.db`; nothing when it is missing.
+    fn opencode_details(&self, s: &mut LiveSession) {
+        let (Some(root), Some(cwd)) = (&self.opencode_root, s.cwd.as_deref()) else {
+            return;
+        };
+        let db = OpenCode::at(root).database();
+        if !db.is_file() {
+            return;
+        }
+        if let Some(found) = opencode_live::newest_in(&db, cwd, s.started_at_ms) {
+            s.session_id = Some(found.id);
+            s.title = found.title;
+            s.status = found.status;
+            s.status_since_ms = found.since_ms;
         }
     }
 

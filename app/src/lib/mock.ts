@@ -17,6 +17,9 @@ import type {
   DashboardTab,
   Diff,
   ExportResult,
+  HealthPayload,
+  HealthRequest,
+  HealthRow,
   KillReport,
   LeftoverRow,
   McpCopyRequest,
@@ -25,6 +28,10 @@ import type {
   PruneRequest,
   ReclaimResult,
   RowKey,
+  RuleDocument,
+  RuleEditRequest,
+  RulePathRequest,
+  DiffRowView,
   SearchPayload,
   SearchRow,
   SessionRow,
@@ -36,6 +43,7 @@ import type {
   StorageGroup,
   SecretsPayload,
   SecretsRequest,
+  SkillInstallRequest,
   SkillLinkRequest,
   UsageBar,
   UsagePayload,
@@ -828,7 +836,8 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
       ],
     },
   ];
-  const groups = request.agent === "codex" ? all.filter((g) => g.hits.some((h) => h.file.includes("/.codex/"))) : all;
+  const folder = request.agent === "codex" ? "/.codex/" : request.agent === "open-code" ? "/opencode/" : null;
+  const groups = folder ? all.filter((g) => g.hits.some((h) => h.file.includes(folder))) : all;
   const places = groups.reduce((n, g) => n + g.places, 0);
   return {
     summary: `${groups.length} credentials in ${places} places`,
@@ -980,6 +989,7 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
     .map((m, i) => ({
       key: `m${i}`,
       name: m.name,
+      identity: m.how,
       how: m.how,
       kind: m.kind,
       agents: m.agents
@@ -1017,7 +1027,7 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
     { key: "r2", file: "~/code/yardmaster/AGENTS.md", kind: "AGENTS.md", readers: ["Codex", "Cursor", "Copilot CLI"], lines: 96, size: "6.4 KB", scope: "project" as const, project: "~/code/yardmaster", modified: "Changed 28 Sep 2026", imports: [], link_to: null },
     { key: "r3", file: "~/code/site/.cursor/rules/style.mdc", kind: ".cursor/rules", readers: ["Cursor"], lines: 22, size: "0.9 KB", scope: "project" as const, project: "~/code/site", modified: "Changed 1 Sep 2026", imports: [], link_to: null },
   ]
-    .map((r) => ({ ...r, path: r.file.replace("~", "/Users/me") }))
+    .map((r) => ({ ...r, path: r.file.replace("~", "/Users/me"), editable: r.kind === "CLAUDE.md" || r.kind === "AGENTS.md" }))
     .filter((r) => !only || r.readers.includes(only));
   const hooks = [
     { key: "h0", agent: "Claude Code", event: "PreToolUse", matcher: "Bash", kind: "command", command: "~/.claude/hooks/guard.sh --strict", timeout: "5 s", scope: "user" as const, project: null, file: "~/.claude/settings.json" },
@@ -1050,8 +1060,8 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
     skills,
     rules,
     drift: [
-      { key: "d0", project: "~/code/yardmaster", left: "CLAUDE.md", right: "AGENTS.md", state: "different", label: "CLAUDE.md and AGENTS.md differ" },
-      { key: "d1", project: "~/code/site", left: "CLAUDE.md", right: "AGENTS.md", state: "linked", label: "CLAUDE.md and AGENTS.md are linked" },
+      { key: "d0", project: "~/code/yardmaster", path: "/Users/me/code/yardmaster/CLAUDE.md", left: "CLAUDE.md", right: "AGENTS.md", state: "different", label: "CLAUDE.md and AGENTS.md differ", fixable: true },
+      { key: "d1", project: "~/code/site", path: "/Users/me/code/site/CLAUDE.md", left: "CLAUDE.md", right: "AGENTS.md", state: "linked", label: "CLAUDE.md and AGENTS.md are linked", fixable: false },
     ],
     hooks,
     permissions,
@@ -1095,6 +1105,7 @@ function keepPlan(title: string, steps: MockStep[]): WritePreview {
     title,
     writes: ordered.filter((s) => s.kind === "write").length,
     steps: ordered.map(({ run: _run, ...step }) => step),
+    extra: null,
   };
 }
 
@@ -1172,6 +1183,271 @@ function skillLinksPreview(request: SkillLinkRequest): WritePreview {
   const verb = unlink ? "Unlink" : "Link";
   const title = names.length === 1 ? `${verb} ${names[0]}` : `${verb} ${names.length} skills`;
   return keepPlan(title, steps);
+}
+
+/* --- health check, skill install, rule edit ------------------------------------------------ */
+
+/** What `yardmaster_agents::health` would find for each fixture server. */
+const HEALTH_FIXTURE: Record<string, Omit<HealthRow, "identity" | "agent" | "file" | "transport" | "target" | "elapsed">> = {
+  figma: {
+    outcome: "needs_sign_in",
+    label: "needs sign-in",
+    summary: "needs sign-in",
+    server: null,
+    protocol: null,
+    tools: [],
+    more_tools: false,
+    detail: "The server answered 401: sign in from the agent, Yardmaster does not.",
+  },
+  github: {
+    outcome: "ok",
+    label: "ok",
+    summary: "ok · 12 tools · 2.1 s · github-mcp-server 0.4.1",
+    server: "github-mcp-server 0.4.1",
+    protocol: "2025-06-18",
+    tools: ["create_issue", "create_pull_request", "get_file_contents", "get_issue", "get_pull_request", "list_branches", "list_commits", "list_issues", "list_pull_requests", "push_files", "search_code", "search_repositories"],
+    more_tools: false,
+    detail: "Started with npx, answered initialize and tools/list, then was ended.",
+  },
+  atlassian: {
+    outcome: "failed",
+    label: "failed",
+    summary: "failed: connection refused (mcp.atlassian.com:443)",
+    server: null,
+    protocol: null,
+    tools: [],
+    more_tools: false,
+    detail: "connection refused (mcp.atlassian.com:443)",
+  },
+};
+
+const HEALTH_MS: Record<string, string> = { figma: "340 ms", github: "2.1 s", atlassian: "1.2 s" };
+
+function healthPayload(request: HealthRequest): HealthPayload {
+  const rows: HealthRow[] = [];
+  for (const identity of request.identities) {
+    const server = mockMcp.find((m) => m.how === identity);
+    if (!server) continue;
+    const member = server.agents.find((a) => a.enabled !== false);
+    if (!member) {
+      rows.push({
+        identity,
+        outcome: "not_checked",
+        label: "not checked",
+        summary: "not checked: switched off in every file that names it",
+        agent: server.agents[0]?.agent ?? "",
+        file: server.agents[0]?.file ?? "",
+        transport: "",
+        target: "",
+        server: null,
+        protocol: null,
+        tools: [],
+        more_tools: false,
+        elapsed: "0 ms",
+        detail: "switched off in every file that names it",
+      });
+      continue;
+    }
+    const found = HEALTH_FIXTURE[server.name] ?? {
+      outcome: "ok" as const,
+      label: "ok",
+      summary: "ok · 3 tools · 410 ms",
+      server: null,
+      protocol: "2025-06-18",
+      tools: ["list", "get", "search"],
+      more_tools: false,
+      detail: "",
+    };
+    rows.push({ identity, agent: member.agent, file: member.file, transport: server.kind, target: server.how, elapsed: HEALTH_MS[server.name] ?? "410 ms", ...found });
+  }
+  return { rows };
+}
+
+const SKILLS_DIR = "/Users/me/.agents/skills";
+
+/** The `anthropics/skills/pdf` fixture: what a clone of that folder would read. */
+const PDF_SKILL_MD = `---
+name: pdf
+description: Read, fill, merge, and split PDF files. Use when the user mentions a .pdf file.
+---
+
+# PDF
+
+Use \`scripts/extract_text.py\` to read a PDF as text, \`scripts/fill_form.py\` to fill
+form fields, and \`reference.md\` for the field types it supports.
+
+## Reading
+
+1. Run the extractor on the file.
+2. Check page count first; very long files are better read in ranges.
+
+## Filling forms
+
+List the fields with \`scripts/fill_form.py --list\`, then pass values as JSON.
+`;
+
+function skillInstallPreview(request: SkillInstallRequest): WritePreview {
+  const spec = request.spec.trim();
+  if (!/^[\w.-]+\/[\w.-]+(\/[\w./-]+)?(@[\w./-]+)?$/.test(spec)) {
+    throw new Error(`"${spec}" is not a GitHub source; write owner/repo or owner/repo/skill`);
+  }
+  const [owner = "", repo = "", ...rest] = spec.replace(/@.*$/, "").split("/");
+  if (rest.length === 0 && repo !== "skills") throw new Error(`${owner}/${repo} has more than one skill (pdf, docx, xlsx); name one: ${owner}/${repo}/<skill>`);
+  const name = rest[rest.length - 1] ?? "pdf";
+  const exists = mockSkills.some((s) => s.name === name);
+  const target = `${SKILLS_DIR}/${name}`;
+  const step: MockStep = exists
+    ? { agent: "~/.agents/skills", item: name, kind: "refuse", detail: `~/.agents/skills/${name} already exists; Yardmaster never replaces a skill` }
+    : {
+        agent: "~/.agents/skills",
+        item: name,
+        kind: "write",
+        detail: `write ${name} (6 files) to ~/.agents/skills/${name} and read it back`,
+        run: () => {
+          mockSkills.push({ name, description: "Read, fill, merge, and split PDF files", canonical: true, states: ["none", "none", "none"], projects: [] });
+          return `installed ${target}`;
+        },
+      };
+  const shown = keepPlan(`Install ${name}`, [step]);
+  return {
+    ...shown,
+    extra: {
+      type: "skill_install",
+      apply: `Install ${name}`,
+      source: `${owner}/${repo}/${rest.join("/") || name}`,
+      commit: "9f2c1ab",
+      name,
+      description: "Read, fill, merge, and split PDF files. Use when the user mentions a .pdf file.",
+      target: `~/.agents/skills/${name}`,
+      size: "6 files · 14.2 KB",
+      files: [
+        { path: "SKILL.md", size: "1.1 KB", executable: false },
+        { path: "LICENSE.txt", size: "1.4 KB", executable: false },
+        { path: "reference.md", size: "5.8 KB", executable: false },
+        { path: "scripts/extract_text.py", size: "2.3 KB", executable: true },
+        { path: "scripts/fill_form.py", size: "3.2 KB", executable: true },
+        { path: "scripts/merge.py", size: "0.4 KB", executable: false },
+      ],
+      problems: name === "pdf" ? [] : ["its front matter has no description, so agents cannot tell when to use it"],
+      others: rest.length === 0 ? ["docx", "pptx", "xlsx"] : [],
+      skill_md: PDF_SKILL_MD,
+      skill_md_truncated: false,
+    },
+  };
+}
+
+/** The fixture machine's rule files; saving an edit or a drift fix changes them. */
+const mockRuleText: Record<string, string> = {
+  "/Users/me/.claude/CLAUDE.md": "# Global rules\n\n- Answer in the language of the question.\n- Prefer small diffs.\n- Never commit unless asked.\n",
+  "/Users/me/code/yardmaster/CLAUDE.md": "# Yardmaster\n\nGuidance for Claude Code in this repository.\n\n## Commands\n\n- cargo build --workspace\n- cargo test --workspace\n- cargo clippy -- -D warnings\n\n## Rules\n\n- Never commit, push, or tag.\n- Keep the core crate free of UI dependencies.\n- Only this file says: run pnpm build before cargo.\n- Only this file says: tests live at the bottom of the file.\n",
+  "/Users/me/code/yardmaster/AGENTS.md": "# Yardmaster\n\nGuidance for coding agents in this repository.\n\n## Commands\n\n- cargo build --workspace\n- cargo test --workspace\n- cargo clippy --workspace --all-targets -- -D warnings\n\n## Rules\n\n- Never commit, push, or tag.\n- Keep the core crate free of UI dependencies.\n",
+};
+
+function linesOf(text: string): string[] {
+  const lines = text.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+/** A line diff with three lines of context and gaps between hunks, like `write::rules`. */
+function lineDiff(before: string, after: string): { diff: DiffRowView[]; added: number; removed: number } {
+  const a = linesOf(before);
+  const b = linesOf(after);
+  const table: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      table[i]![j] = a[i] === b[j] ? (table[i + 1]![j + 1] ?? 0) + 1 : Math.max(table[i + 1]![j] ?? 0, table[i]![j + 1] ?? 0);
+    }
+  }
+  const all: DiffRowView[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      all.push({ tag: "context", old: i + 1, new: j + 1, text: a[i] ?? "" });
+      i += 1;
+      j += 1;
+    } else if (i < a.length && (j === b.length || (table[i + 1]![j] ?? 0) >= (table[i]![j + 1] ?? 0))) {
+      // Removals before additions, as `write::rules` orders them.
+      all.push({ tag: "remove", old: i + 1, new: null, text: a[i] ?? "" });
+      i += 1;
+    } else {
+      all.push({ tag: "add", old: null, new: j + 1, text: b[j] ?? "" });
+      j += 1;
+    }
+  }
+  const keep = all.map((r, at) => r.tag !== "context" || all.slice(Math.max(0, at - 3), at + 4).some((n) => n.tag !== "context"));
+  const diff: DiffRowView[] = [];
+  all.forEach((r, at) => {
+    if (keep[at]) diff.push(r);
+    else if (diff[diff.length - 1]?.tag !== "gap") diff.push({ tag: "gap", old: null, new: null, text: "" });
+  });
+  if (diff[diff.length - 1]?.tag === "gap") diff.pop();
+  if (diff[0]?.tag === "gap") diff.shift();
+  return { diff, added: all.filter((r) => r.tag === "add").length, removed: all.filter((r) => r.tag === "remove").length };
+}
+
+function ruleFile(path: string): { name: string; file: string } {
+  const text = mockRuleText[path];
+  if (text === undefined) throw new Error(`${path} is not a rule file Yardmaster found`);
+  return { name: path.split("/").pop() ?? path, file: path.replace("/Users/me", "~") };
+}
+
+function readRuleDocument(request: RulePathRequest): RuleDocument {
+  const { name, file } = ruleFile(request.path);
+  const readers = name === "AGENTS.md" ? "Loaded by Codex, Cursor and Copilot CLI." : "Loaded by Claude Code.";
+  return { path: request.path, file, kind: name, readers, text: mockRuleText[request.path] ?? "" };
+}
+
+const RULE_BACKUPS = "~/Library/Application Support/Yardmaster/rule-backups";
+
+function ruleEditView(request: { path: string; after: string; drift: boolean }): WritePreview {
+  const { name, file } = ruleFile(request.path);
+  const before = mockRuleText[request.path] ?? "";
+  const { diff, added, removed } = lineDiff(before, request.after);
+  const unchanged = before === request.after;
+  const step: MockStep = unchanged
+    ? { agent: "Claude Code", item: request.path, kind: "skip", detail: "no change" }
+    : {
+        agent: "Claude Code",
+        item: request.path,
+        kind: "write",
+        detail: request.drift
+          ? "replace the file with @AGENTS.md; the current file is backed up first"
+          : `write ${added} added and ${removed} removed line(s); the current file is backed up first`,
+        run: () => {
+          mockRuleText[request.path] = request.after;
+          return `wrote ${file}; the previous text is in ${RULE_BACKUPS}`;
+        },
+      };
+  const shown = keepPlan(request.drift ? `Fix drift: ${name} imports AGENTS.md` : `Edit ${name}`, [step]);
+  const only = request.drift ? linesOf(before).filter((l) => l.trim() !== "" && !linesOf(mockRuleText[request.path.replace("CLAUDE.md", "AGENTS.md")] ?? "").includes(l)).length : 0;
+  const headline = request.drift
+    ? `${name} becomes @AGENTS.md`
+    : unchanged
+      ? "No changes"
+      : added > 0 && removed > 0
+        ? `${added} added, ${removed} removed`
+        : added > 0
+          ? `${added} added`
+          : `${removed} removed`;
+  return {
+    ...shown,
+    extra: {
+      type: "rule_edit",
+      apply: request.drift ? "Replace with @AGENTS.md" : `Save ${name}`,
+      file,
+      project: file.startsWith("~/code/") ? file.split("/").slice(0, 3).join("/") : null,
+      readers: name === "AGENTS.md" ? "Loaded by Codex, Cursor and Copilot CLI." : "Loaded by Claude Code.",
+      change: request.drift ? "drift_fix" : "edit",
+      headline,
+      warning: only > 0 ? `${only} ${only === 1 ? "line" : "lines"} only in this file will stop loading (kept in the backup)` : null,
+      backup: RULE_BACKUPS,
+      added,
+      removed,
+      diff,
+    },
+  };
 }
 
 function applyPending(planId: number): WriteResult {
@@ -1530,6 +1806,38 @@ export const mockBackend = {
   planSkillLinks(request: SkillLinkRequest): Promise<WritePreview> {
     try {
       return later(skillLinksPreview(request), 300);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
+  checkMcpServers(request: HealthRequest): Promise<HealthPayload> {
+    // The slowest group sets the pace, as it does for the real parallel check.
+    return later(healthPayload(request), request.identities.length > 1 ? 2200 : 1300);
+  },
+  planSkillInstall(request: SkillInstallRequest): Promise<WritePreview> {
+    try {
+      return later(skillInstallPreview(request), 1100);
+    } catch (err) {
+      return later(null, 700).then(() => Promise.reject(err));
+    }
+  },
+  readRuleFile(request: RulePathRequest): Promise<RuleDocument> {
+    try {
+      return later(readRuleDocument(request), 200);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
+  planRuleEdit(request: RuleEditRequest): Promise<WritePreview> {
+    try {
+      return later(ruleEditView({ path: request.path, after: request.text, drift: false }), 250);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
+  planDriftFix(request: RulePathRequest): Promise<WritePreview> {
+    try {
+      return later(ruleEditView({ path: request.path, after: "@AGENTS.md\n", drift: true }), 250);
     } catch (err) {
       return Promise.reject(err);
     }

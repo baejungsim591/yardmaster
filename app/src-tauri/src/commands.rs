@@ -24,6 +24,7 @@ use crate::agents_view::{self, AgentsPayload, StopSummary};
 use crate::config_view::{
     self, ConfigPayload as AgentConfigPayload, ConfigRequest as AgentConfigRequest,
 };
+use crate::health_view::{self, HealthPayload, HealthRequest, Pick};
 use crate::history::{self, ExportResult, SearchPayload, SessionCache};
 use crate::hygiene_view::{self, AuditPayload, SecretsPayload, SecretsRequest};
 use crate::openers::{self, Opener};
@@ -35,7 +36,8 @@ use crate::sessions::{self, SessionsPayload};
 use crate::usage_view::{self, UsagePayload, UsageRequest};
 use crate::view::{self, RowKey, SnapshotPayload};
 use crate::write_view::{
-    self, McpCopyRequest, PendingWrite, SkillLinkRequest, WritePlan, WritePreview, WriteResult,
+    self, McpCopyRequest, PendingWrite, RuleDocument, RuleEditRequest, RulePathRequest,
+    SkillInstallRequest, SkillLinkRequest, WritePlan, WritePreview, WriteResult,
 };
 use crate::{dashboard, explain, shortcut, tray};
 
@@ -863,6 +865,214 @@ pub async fn plan_skill_links(
     let plan_id = write_view::next_plan_id();
     let shown = write_view::preview(plan_id, &title, plan.steps());
     pending.store(plan_id, WritePlan::Skills(plan))?;
+    Ok(shown)
+}
+
+/// The configuration roots and the inventory read from them, with the working folders
+/// of the known sessions as project hints. Blocking: reads the agents' files.
+fn config_inventory(
+    app: &AppHandle,
+) -> Result<
+    (
+        yardmaster_agents::ConfigRoots,
+        yardmaster_agents::config::Inventory,
+    ),
+    String,
+> {
+    let roots = write_roots()?;
+    let hints: Vec<std::path::PathBuf> = app
+        .state::<SessionCache>()
+        .get()
+        .iter()
+        .filter_map(|s| s.cwd.clone())
+        .collect();
+    let inv = yardmaster_agents::config::inventory(&roots, &hints);
+    Ok((roots, inv))
+}
+
+/// Start each requested MCP server once, ask it for its tools, and stop it
+/// (`yardmaster_agents::health`; at most 10 s each, a few at a time). Runs only when the
+/// user clicks Check. Nothing is written; no environment value is part of the result.
+///
+/// # Errors
+///
+/// Returns a message when no home directory is known or the task fails.
+#[tauri::command]
+pub async fn check_mcp_servers(
+    app: AppHandle,
+    request: HealthRequest,
+) -> Result<HealthPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (roots, inv) = config_inventory(&app)?;
+        let home = yardmaster_agents::paths::home();
+        let picks = health_view::select(&inv, &request.identities);
+        let to_check: Vec<&yardmaster_agents::config::McpServer> = picks
+            .iter()
+            .filter_map(|(_, pick)| match pick {
+                Pick::Check(server) => Some(*server),
+                Pick::Disabled(_) => None,
+            })
+            .collect();
+        let opts = yardmaster_agents::health::CheckOptions::new(roots.home.clone());
+        let mut checks = yardmaster_agents::health::check_servers(&to_check, &opts).into_iter();
+        let rows = picks
+            .iter()
+            .filter_map(|(identity, pick)| match pick {
+                Pick::Check(_) => checks
+                    .next()
+                    .map(|c| health_view::row(identity, &c, home.as_deref())),
+                Pick::Disabled(server) => {
+                    Some(health_view::disabled_row(identity, server, home.as_deref()))
+                }
+            })
+            .collect();
+        Ok(HealthPayload { rows })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The dry run of installing a skill from GitHub into `~/.agents/skills`: the source is
+/// cloned once (git, HTTPS, github.com only) into a scratch folder that is deleted again;
+/// nothing from the skill runs. Keeps the plan so `apply_write` writes exactly what was
+/// shown.
+///
+/// # Errors
+///
+/// Returns a message when the source cannot be parsed, git is missing or the clone
+/// fails, the repository has no single skill, no home directory is known, or the task
+/// fails.
+#[tauri::command]
+pub async fn plan_skill_install(
+    pending: State<'_, PendingWrite>,
+    request: SkillInstallRequest,
+) -> Result<WritePreview, String> {
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        let roots = write_roots()?;
+        yardmaster_agents::write::plan_skill_install(&roots, request.spec.trim())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let plan_id = write_view::next_plan_id();
+    let shown = write_view::skill_install_preview(
+        plan_id,
+        &plan,
+        yardmaster_agents::paths::home().as_deref(),
+    );
+    pending.store(plan_id, WritePlan::SkillInstall(Box::new(plan)))?;
+    Ok(shown)
+}
+
+/// The text of a rule file Yardmaster can edit (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`
+/// the inventory found), for the editor to start from.
+///
+/// # Errors
+///
+/// Returns a message when the path is not such a file, is a link, is over 1 MiB, or is
+/// not UTF-8 text, or when the task fails.
+#[tauri::command]
+pub async fn read_rule_file(
+    app: AppHandle,
+    request: RulePathRequest,
+) -> Result<RuleDocument, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, inv) = config_inventory(&app)?;
+        let text =
+            yardmaster_agents::write::read_rule(&inv, &request.path).map_err(|e| e.to_string())?;
+        let file = inv.rules.iter().find(|f| f.path == request.path);
+        let home = yardmaster_agents::paths::home();
+        Ok(write_view::rule_document(
+            &request.path,
+            file.map_or("", |f| f.kind.label()),
+            file.map_or(&[][..], |f| f.readers.as_slice()),
+            text,
+            home.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The dry run of replacing a rule file's text: a line diff. Writes nothing; keeps the
+/// plan so `apply_write` runs exactly what was shown (after copying the current file to
+/// the backup folder).
+///
+/// # Errors
+///
+/// Returns a message when the path is not an editable rule file, the new text is over
+/// 1 MiB or has a NUL character, no backup folder is known, or the task fails.
+#[tauri::command]
+pub async fn plan_rule_edit(
+    app: AppHandle,
+    pending: State<'_, PendingWrite>,
+    request: RuleEditRequest,
+) -> Result<WritePreview, String> {
+    let (plan, backups) = tauri::async_runtime::spawn_blocking(move || {
+        let backups = rule_backups()?;
+        let (_, inv) = config_inventory(&app)?;
+        let plan = yardmaster_agents::write::plan_rule_edit(&inv, &request.path, &request.text)
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>((plan, backups))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    keep_rule_plan(&pending, plan, backups)
+}
+
+/// The dry run of the drift fix: the file (`CLAUDE.md` or `GEMINI.md`) becomes one
+/// import of the `AGENTS.md` next to it. Writes nothing; keeps the plan so `apply_write`
+/// runs exactly what was shown.
+///
+/// # Errors
+///
+/// Returns a message when the path is not the first file of a drift pair that differs or
+/// is identical, Gemini CLI could not reach the `AGENTS.md`, no backup folder is known,
+/// or the task fails.
+#[tauri::command]
+pub async fn plan_drift_fix(
+    app: AppHandle,
+    pending: State<'_, PendingWrite>,
+    request: RulePathRequest,
+) -> Result<WritePreview, String> {
+    let (plan, backups) = tauri::async_runtime::spawn_blocking(move || {
+        let backups = rule_backups()?;
+        let (_, inv) = config_inventory(&app)?;
+        let plan = yardmaster_agents::write::plan_drift_fix(&inv, &request.path)
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>((plan, backups))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    keep_rule_plan(&pending, plan, backups)
+}
+
+/// Where rule backups go; a change is not planned without one.
+fn rule_backups() -> Result<std::path::PathBuf, String> {
+    yardmaster_agents::write::rule_backup_dir()
+        .ok_or_else(|| "no data folder known for the backup of the current file".to_owned())
+}
+
+/// Label a rule plan and keep it as the pending one.
+fn keep_rule_plan(
+    pending: &PendingWrite,
+    plan: yardmaster_agents::write::RuleEditPlan,
+    backups: std::path::PathBuf,
+) -> Result<WritePreview, String> {
+    let plan_id = write_view::next_plan_id();
+    let shown = write_view::rule_preview(
+        plan_id,
+        &plan,
+        &backups,
+        yardmaster_agents::paths::home().as_deref(),
+    );
+    pending.store(
+        plan_id,
+        WritePlan::Rule {
+            plan: Box::new(plan),
+            backups,
+        },
+    )?;
     Ok(shown)
 }
 

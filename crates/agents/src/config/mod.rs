@@ -36,6 +36,7 @@ mod common;
 pub mod cursor;
 mod findings;
 pub mod gemini;
+pub mod launch;
 pub mod opencode;
 mod rules;
 pub(crate) mod skills;
@@ -50,9 +51,14 @@ pub struct ConfigRoots {
     pub home: PathBuf,
     /// Claude Code's folder (`$CLAUDE_CONFIG_DIR` or `~/.claude`).
     pub claude: Option<PathBuf>,
-    /// Claude Code's app-owned state file (`~/.claude.json`, or inside
-    /// `$CLAUDE_CONFIG_DIR` when that is set).
+    /// Claude Code's app-owned state file, the one `write` adds servers to:
+    /// `~/.claude.json` (what the desktop app and a plain `claude` use), or the one in
+    /// Claude Code's folder when only that exists.
     pub claude_json: Option<PathBuf>,
+    /// A second Claude Code state file, read but never written: `.claude.json` inside
+    /// `$CLAUDE_CONFIG_DIR` or `~/.claude`, which Claude Code keeps when it is started
+    /// with `CLAUDE_CONFIG_DIR` set (a shell alias, say), present next to the first.
+    pub claude_json_extra: Option<PathBuf>,
     /// Codex's folder (`$CODEX_HOME` or `~/.codex`).
     pub codex: Option<PathBuf>,
     /// Cursor's folder (`~/.cursor`).
@@ -74,14 +80,11 @@ impl ConfigRoots {
     pub fn detect() -> Option<Self> {
         let home = paths::home()?;
         let claude = paths::claude_root();
-        let claude_json = if std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
-            claude.as_ref().map(|c| c.join(".claude.json"))
-        } else {
-            Some(home.join(".claude.json"))
-        };
+        let (claude_json, claude_json_extra) = claude_state_files(&home, claude.as_deref());
         Some(Self {
             claude,
             claude_json,
+            claude_json_extra,
             codex: paths::codex_root(),
             cursor: Some(home.join(".cursor")),
             gemini: Some(home.join(".gemini")),
@@ -99,6 +102,7 @@ impl ConfigRoots {
         Self {
             claude: Some(home.join(".claude")),
             claude_json: Some(home.join(".claude.json")),
+            claude_json_extra: None,
             codex: Some(home.join(".codex")),
             cursor: Some(home.join(".cursor")),
             gemini: Some(home.join(".gemini")),
@@ -106,6 +110,24 @@ impl ConfigRoots {
             skills: Some(home.join(".agents").join("skills")),
             home,
         }
+    }
+}
+
+/// Claude Code's state files: the one writes go to, and a second one to read. `~/.claude.json`
+/// is the first whenever it exists; the file in Claude Code's folder (`claude_dir`) is
+/// the second when it exists too, or the first when it is the only one.
+fn claude_state_files(
+    home: &Path,
+    claude_dir: Option<&Path>,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let main = home.join(".claude.json");
+    let in_dir = claude_dir
+        .map(|d| d.join(".claude.json"))
+        .filter(|p| *p != main && p.is_file());
+    match in_dir {
+        Some(other) if main.is_file() => (Some(main), Some(other)),
+        Some(other) => (Some(other), None),
+        None => (Some(main), None),
     }
 }
 
@@ -162,6 +184,9 @@ pub struct Inventory {
     pub sources: Vec<Source>,
     /// Problems that did not fit anywhere else.
     pub notes: Vec<String>,
+    /// The second Claude Code state file that was read ([`ConfigRoots::claude_json_extra`]);
+    /// its entries are shown but never count as what `write` would change.
+    pub claude_json_extra: Option<PathBuf>,
 }
 
 /// One configured MCP server as one agent sees it.
@@ -599,6 +624,14 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 impl Inventory {
+    /// True when `server` comes from the file its agent's own command writes, so a copy
+    /// to that agent would find it there: everything except the second Claude Code
+    /// state file.
+    #[must_use]
+    pub fn in_written_file(&self, server: &McpServer) -> bool {
+        self.claude_json_extra.as_ref() != Some(&server.source)
+    }
+
     /// Order every list the way clients show it: user scope first, then by project,
     /// then by name; findings most serious first.
     fn sort(&mut self) {
@@ -694,6 +727,42 @@ pub struct McpGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_claude_state_file_in_home_is_the_one_written() {
+        let home =
+            std::env::temp_dir().join(format!("yardmaster-claude-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dir = home.join(".claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = home.join(".claude.json");
+        let in_dir = dir.join(".claude.json");
+
+        // Neither exists yet: writes go to ~/.claude.json.
+        assert_eq!(
+            claude_state_files(&home, Some(&dir)),
+            (Some(main.clone()), None)
+        );
+        // Only the one in Claude Code's folder: that is the one in use.
+        std::fs::write(&in_dir, "{}").unwrap();
+        assert_eq!(
+            claude_state_files(&home, Some(&dir)),
+            (Some(in_dir.clone()), None)
+        );
+        // Both: ~/.claude.json is written, the other is read as well.
+        std::fs::write(&main, "{}").unwrap();
+        assert_eq!(
+            claude_state_files(&home, Some(&dir)),
+            (Some(main.clone()), Some(in_dir.clone()))
+        );
+        // `CLAUDE_CONFIG_DIR` pointing at home is one file, not two.
+        assert_eq!(
+            claude_state_files(&home, Some(&home)),
+            (Some(main.clone()), None)
+        );
+        assert_eq!(claude_state_files(&home, None), (Some(main), None));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn identity_normalises_command_lines() {
