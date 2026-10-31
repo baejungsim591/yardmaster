@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AgentsSection, agentsMatching } from "./components/AgentsSection";
+import { AgentsSection, agentsMatching, EndedSection, endedMatching } from "./components/AgentsSection";
 import { ContextMenu } from "./components/ContextMenu";
 import { EmptyState } from "./components/EmptyState";
 import { Header } from "./components/Header";
+import { LimitsPanel } from "./components/LimitsPanel";
 import { Icon } from "./components/icons";
 import { PortRowItem } from "./components/PortRow";
 import { Settings } from "./components/Settings";
-import { Button, SkeletonRows } from "./components/ui";
+import { Button, SkeletonRows, TabBar } from "./components/ui";
 import { useAppearance } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
@@ -55,6 +56,10 @@ export function isShown(row: PortRow): boolean {
 /** `kill 3000`, `open 5173`, `copy 8080`, `pin 3000`, `hide 5000` typed into the filter. */
 const COMMAND = /^(kill|stop|open|copy|pin|hide)\s+(\d{1,5})$/i;
 
+/** The popover's tabs, in ⌘1/⌘2/⌘3 order. */
+type PopoverTab = "limits" | "sessions" | "ports";
+const POPOVER_TABS: PopoverTab[] = ["limits", "sessions", "ports"];
+
 interface Menu {
   x: number;
   y: number;
@@ -83,7 +88,7 @@ interface PortsViewProps {
 
 /** Port list, filter, detail, and footer. Shared by the popover and the main window. */
 export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProps) {
-  const { rows, takenAtMs, error, ready, anchor, navigate, clearNavigate, agents } = ports;
+  const { rows, takenAtMs, error, ready, anchor, navigate, clearNavigate, agents, limits } = ports;
   const settings = config.config.app;
   const popover = mode === "popover";
   const [query, setQuery] = useState("");
@@ -92,6 +97,9 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
   const [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [view, setView] = useState<"list" | "settings">("list");
+  // Popover only; kept while the app runs, not saved.
+  const [tab, setTab] = useState<PopoverTab>("limits");
+  const onPorts = !popover || tab === "ports";
   const [flash, setFlash] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [openers, setOpeners] = useState<Opener[]>([]);
@@ -111,8 +119,11 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
   const hiddenCount = rows.length - rows.filter(isShown).length;
   const pinnedCount = visible.filter((r) => r.display.pinned).length;
   // Same filter as AgentsSection, so the "Listening" header appears exactly when the
-  // agent list above it does.
-  const agentsShown = !command && agentsMatching(agents, query) > 0;
+  // agent list above it does (main window only; the popover has a Sessions tab).
+  const agentsShown = !popover && !command && agentsMatching(agents, query) > 0;
+  const sessionsShown = agentsMatching(agents, query) + endedMatching(agents, query);
+  const live = agents?.rows.length ?? 0;
+  const waiting = agents?.waiting ?? 0;
   const stoppable = rows.filter((r) => isShown(r) && canStop(r));
 
   useEffect(() => {
@@ -237,10 +248,21 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
       }
       if (mod && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        (document.querySelector('input[type="search"]') as HTMLInputElement | null)?.focus();
+        if (popover && tab === "limits") setTab("ports");
+        requestAnimationFrame(() =>
+          (document.querySelector('input[type="search"]') as HTMLInputElement | null)?.focus(),
+        );
         return;
       }
-      if (view !== "list") return;
+      const tabIndex = popover && mod && !e.shiftKey ? ["1", "2", "3"].indexOf(e.key) : -1;
+      const nextTab = POPOVER_TABS[tabIndex];
+      if (nextTab) {
+        e.preventDefault();
+        setTab(nextTab);
+        setView("list");
+        return;
+      }
+      if (view !== "list" || !onPorts) return;
 
       if (mod && e.shiftKey && e.key.toLowerCase() === "k" && stoppable.length > 0) {
         e.preventDefault();
@@ -272,7 +294,7 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, stopAll, stoppable.length, popover, toggleSettings]);
+  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, stopAll, stoppable.length, popover, toggleSettings, tab, onPorts]);
 
   let pinnedHeaderShown = false;
   let restHeaderShown = false;
@@ -287,15 +309,32 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
         <Header
           name={popover ? APP_NAME : "Now"}
           brand={popover}
-          count={visible.length}
+          count={popover ? undefined : visible.length}
+          tabs={
+            popover && view === "list" ? (
+              <TabBar
+                label="Show"
+                value={tab}
+                onChange={setTab}
+                tabs={[
+                  { value: "limits", label: "Limits", title: "Plan limits per tool (⌘1)" },
+                  { value: "sessions", label: "Sessions", count: live, title: "Agent sessions (⌘2)" },
+                  { value: "ports", label: "Ports", count: rows.filter((r) => showAll || isShown(r)).length, title: "Listening ports (⌘3)" },
+                ]}
+              />
+            ) : undefined
+          }
+          search={!popover || tab !== "limits" || view === "settings"}
+          placeholder={popover && tab === "sessions" ? "Filter sessions, or type  kill 3000" : undefined}
           query={query}
           onQuery={(q) => {
             setQuery(q);
             setView("list");
+            if (popover && COMMAND.test(q)) setTab("ports");
           }}
           showAll={showAll}
           hiddenCount={hiddenCount}
-          onToggleShowAll={() => setShowAllOverride(!showAll)}
+          onToggleShowAll={onPorts ? () => setShowAllOverride(!showAll) : undefined}
           pinned={pinned}
           onTogglePin={popover ? togglePinWindow : undefined}
           onRescan={() => void rescan()}
@@ -310,7 +349,7 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
           <>
             {error && <Notice tone="danger">{error}</Notice>}
             {config.error && <Notice tone="warn">Config not saved: {config.error}</Notice>}
-            {command && (
+            {command && onPorts && (
               <Notice tone="accent">
                 <span className="tnum font-mono">↩</span> {command[1]?.toLowerCase()} port{" "}
                 <span className="tnum font-mono">{command[2]}</span>
@@ -318,61 +357,107 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
             )}
 
             <main className="scroll flex-1 overflow-y-auto px-1.5 pb-1.5">
-              {!command && <AgentsSection agents={agents} query={query} />}
-              {!ready ? (
-                <SkeletonRows />
-              ) : visible.length === 0 && agentsShown ? (
-                <p className="px-2.5 pt-3 text-meta text-ink-3">
-                  {query ? "No ports match." : "Nothing listening."}
-                </p>
-              ) : visible.length === 0 ? (
-                <EmptyState
-                  title={query ? "No matches" : "Nothing listening"}
-                  hint={
-                    query
-                      ? "Try a port number, project, branch, or agent name."
-                      : hiddenCount > 0
-                        ? `${hiddenCount} system or hidden port${hiddenCount === 1 ? " is" : "s are"} tucked away. Use the eye to show them.`
-                        : "Start a dev server and it shows up here within a couple of seconds."
-                  }
-                />
-              ) : (
-                <ul ref={listRef} className="flex flex-col gap-px pt-0.5">
-                  {visible.map((row) => {
-                    const id = rowId(row.key);
-                    let header: string | null = null;
-                    if (pinnedCount > 0 && row.display.pinned && !pinnedHeaderShown) {
-                      pinnedHeaderShown = true;
-                      header = "Pinned";
-                    } else if ((pinnedCount > 0 || agentsShown) && !row.display.pinned && !restHeaderShown) {
-                      restHeaderShown = true;
-                      header = "Listening";
+              {!onPorts ? (
+                tab === "limits" ? (
+                  <LimitsPanel limits={limits} />
+                ) : !agents ? (
+                  <SkeletonRows />
+                ) : sessionsShown === 0 ? (
+                  <EmptyState
+                    title={query ? "No matches" : "No agent sessions"}
+                    hint={
+                      query
+                        ? "Try a title, project, or agent name."
+                        : "Start Claude Code, Codex, Gemini CLI, or OpenCode and it shows up here."
                     }
-                    return (
-                      <PortRowItem
-                        key={id}
-                        row={row}
-                        header={header}
-                        selected={selected === id}
-                        expanded={expanded === id}
-                        openers={openers}
-                        settings={settings}
-                        onSelect={() => setSelected(id)}
-                        onToggle={() => {
-                          setSelected(id);
-                          setExpanded((x) => (x === id ? null : id));
-                        }}
-                        onContextMenu={(x, y) => setMenu({ x, y, row })}
-                        onFlash={setFlash}
-                      />
-                    );
-                  })}
-                </ul>
+                  />
+                ) : (
+                  <>
+                    <AgentsSection agents={agents} query={query} />
+                    <EndedSection agents={agents} query={query} />
+                  </>
+                )
+              ) : (
+                <>
+                {!command && !popover && <AgentsSection agents={agents} query={query} />}
+                {!ready ? (
+                  <SkeletonRows />
+                ) : visible.length === 0 && agentsShown ? (
+                  <p className="px-2.5 pt-3 text-meta text-ink-3">
+                    {query ? "No ports match." : "Nothing listening."}
+                  </p>
+                ) : visible.length === 0 ? (
+                  <EmptyState
+                    title={query ? "No matches" : "Nothing listening"}
+                    hint={
+                      query
+                        ? "Try a port number, project, branch, or agent name."
+                        : hiddenCount > 0
+                          ? `${hiddenCount} system or hidden port${hiddenCount === 1 ? " is" : "s are"} tucked away. Use the eye to show them.`
+                          : "Start a dev server and it shows up here within a couple of seconds."
+                    }
+                  />
+                ) : (
+                  <ul ref={listRef} className="flex flex-col gap-px pt-0.5">
+                    {visible.map((row) => {
+                      const id = rowId(row.key);
+                      let header: string | null = null;
+                      if (pinnedCount > 0 && row.display.pinned && !pinnedHeaderShown) {
+                        pinnedHeaderShown = true;
+                        header = "Pinned";
+                      } else if ((pinnedCount > 0 || agentsShown) && !row.display.pinned && !restHeaderShown) {
+                        restHeaderShown = true;
+                        header = "Listening";
+                      }
+                      return (
+                        <PortRowItem
+                          key={id}
+                          row={row}
+                          header={header}
+                          selected={selected === id}
+                          expanded={expanded === id}
+                          openers={openers}
+                          settings={settings}
+                          onSelect={() => setSelected(id)}
+                          onToggle={() => {
+                            setSelected(id);
+                            setExpanded((x) => (x === id ? null : id));
+                          }}
+                          onContextMenu={(x, y) => setMenu({ x, y, row })}
+                          onFlash={setFlash}
+                        />
+                      );
+                    })}
+                  </ul>
+                )}
+                </>
               )}
             </main>
 
             <footer className="flex h-8 items-center gap-2 border-t border-line px-3 text-fine text-ink-3">
-              {stopAll === "idle" ? (
+              {!onPorts ? (
+                <>
+                  <span className="tnum">
+                    {live} running{waiting > 0 ? ` · ${waiting} waiting` : ""}
+                    {(agents?.ended.length ?? 0) > 0 ? ` · ${agents?.ended.length ?? 0} finished` : ""}
+                  </span>
+                  {flash && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span className="rise text-accent-ink">{flash}</span>
+                    </>
+                  )}
+                  <div className="flex-1" />
+                  {tab === "limits" && (
+                    <Button variant="ghost" title="Read the limits again (⌘R)" onClick={() => void rescan()}>
+                      Refresh
+                    </Button>
+                  )}
+                  <Button onClick={() => void quitApp()} title="Quit (⌘Q)">
+                    Quit
+                  </Button>
+                </>
+              ) : stopAll === "idle" ? (
                 <>
                   <span className="tnum">
                     {rows.length} listening

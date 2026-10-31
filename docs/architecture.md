@@ -407,13 +407,13 @@ the workspace (CI does this).
 | Module | Role |
 |---|---|
 | `view` | `PortRow { key, display, entry }` sent to the WebView. `display` holds every label the UI shows (title, `Next.js 14`, branch, agent label, orphan text, URL, memory), all computed from core methods. Keyed diff `(pid, port, protocol)` gated by a stable signature (name, cwd, scope, bind addrs, memory in whole MB, project/branch/agent/orphan) so CPU jitter emits nothing. |
-| `poller` | One thread owns one `Discovery` for the app's lifetime. Cadence: 2 s visible, 10 s hidden, ×1.5 after 6 unchanged ticks, ×2 after 12, cap 30 s. Sleeps in 100 ms slices and wakes early on a rescan request or when the popover opens (which also forces a full `ports://snapshot`). Emits `ports://snapshot`, `ports://changed` (a `Diff`), `ports://error`, and `config://changed`. `Shared` also owns the `Config`: `update_config` mutates, saves, requests a full re-derive of rows, and emits; a save error is kept in the payload so the UI can show "config not saved". Notifications are decided here by the pure `notifications()`: new shown ports only while the popover is hidden (bursts above 3 collapse to one summary), orphan transitions once per row, both gated by `AppSettings`, first scan suppressed. |
+| `poller` | One thread owns one `Discovery` for the app's lifetime. Cadence: 2 s visible, 10 s hidden, ×1.5 after 6 unchanged ticks, ×2 after 12, cap 30 s. Sleeps in 100 ms slices and wakes early on a rescan request or when the popover opens (which also forces a full `ports://snapshot`). Emits `ports://snapshot`, `ports://changed` (a `Diff`), `ports://error`, `config://changed`, `agents://snapshot`, and `limits://snapshot`. `Shared` also owns the `Config`: `update_config` mutates, saves, requests a full re-derive of rows, and emits; a save error is kept in the payload so the UI can show "config not saved". Notifications are decided here by the pure `notifications()`: new shown ports only while the popover is hidden (bursts above 3 collapse to one summary), orphan transitions once per row, both gated by `AppSettings`, first scan suppressed. |
 | `tray` | Runtime-drawn item, tooltip, right-click menu. `refresh(rows, agents, settings, quota_hot)` runs after every scan: builds `menubar::Readings` (live sessions, waiting, listening and dev ports, tokens today, each tool's windows as used now) and a `menubar::Frame` (slots, readings, mark shape, attention, mark alpha), redraws only when the frame changed, and pulses (six mark-alpha frames on a helper thread, guarded so pulses never overlap) when the listening count changes. macOS gets the whole frame as one template image; Windows and Linux the square mark (`glyph`) with the slots as `menubar::text_line` in the title (the indicator label on Linux; Windows has none). `apply_size` resizes the popover and re-anchors it if visible. Left click toggles the popover positioned under the icon on the icon's monitor (or above it for bottom taskbars), clamped to the work area. Pure `popover_origin` is unit-tested. |
 | `menubar` | The menu-bar item as one image (macOS): the mark, then the user's slots (agents `3·1`, ports, dev servers, tokens today, Claude Code and Codex limits) in four styles (text, stacked label over value, two bars for the 5-hour over the weekly window, ring; bars and ring only for limits). 36 px high (18 pt at 2×), black ink with meaning in the alpha channel so macOS tints it; text is the bundled Geist Mono Medium (OFL-1.1, `assets/fonts/`) rasterised with `ab_glyph`. Every slot reserves the width of its widest value (`100%`, four-character token counts like `235M`), so the item does not shift as numbers change; slots past 300 px (150 pt) are left out. `preview` returns the same drawing as an alpha mask for Settings plus how many slots fit. Pure; unit-tested for stable widths, the cap, and the readings. |
 | `glyph` | Dependency-free supersampled rasteriser for the tray icon: power ring or dot, optional attention badge with a transparent moat, alpha multiplier. Black (template) on macOS, brand amber elsewhere. Exists because a template image is tinted by alpha alone; the earlier opaque PNG showed as a white square. |
 | `explain` | "What is this?": a prompt describing a row (port, bind scope, process, redacted command, folder, project, age and agent, memory, the safety sentence), a short search query, and the URLs that open them in the configured assistant (Claude, ChatGPT, Perplexity) or search engine (DuckDuckGo, Google, Kagi). Only the user's click opens a URL. |
 | `app_icon` | Real icons for openers: macOS `Info.plist` → `.icns` → the PNG member nearest 32 px, Linux hicolor/pixmaps; returned as `data:` URLs. Windows falls back to a glyph in the UI. |
-| `commands` | `get_snapshot`, `rescan`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`, `open_dashboard`, `take_dashboard_tab`, `menu_bar_preview` (the item for a slot list with the current numbers, slots normalised by `AppSettings::menu_bar`), `list_sessions` (runs the agent scan in `spawn_blocking` and keeps the sessions in `SessionCache`), `search_sessions`, `export_session` (History, below), `get_usage` (Usage, below), `preview_prune`, `run_prune`, `get_archive`, `restore_archive`, `empty_archive` (Reclaim, below). `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
+| `commands` | `get_snapshot`, `rescan` (a full scan: everything is sent again and the limits are re-read), `get_limits`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`, `open_dashboard`, `take_dashboard_tab`, `menu_bar_preview` (the item for a slot list with the current numbers, slots normalised by `AppSettings::menu_bar`), `list_sessions` (runs the agent scan in `spawn_blocking` and keeps the sessions in `SessionCache`), `search_sessions`, `export_session` (History, below), `get_usage` (Usage, below), `preview_prune`, `run_prune`, `get_archive`, `restore_archive`, `empty_archive` (Reclaim, below). `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
 | `shortcut` | Global hotkey (default `Alt+Shift+P`, chosen to avoid editor command palettes) registered from Rust via `tauri-plugin-global-shortcut`; bare keys without a modifier are rejected. Toggles the popover at the last tray-click position, or top-centre of the monitor under the cursor before any click. |
 | `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. Each opener carries its icon from `app_icon` when available. |
 | `dashboard` | The main window (label `dashboard`): created on demand with `WebviewWindowBuilder` (1040×700, min 760×480, decorated, resizable), destroyed on close. While it exists macOS switches to `ActivationPolicy::Regular` (Dock icon, ⌘-Tab) and back to `Accessory` on `Destroyed`. Opening hides the popover and tells the poller someone is watching. A tab requested before the WebView listens is parked in `PendingTab` and fetched once with `take_dashboard_tab`; an open window gets `dashboard://tab`. Only known tabs (`now`, `reclaim`, `history`, `settings`) pass. |
@@ -434,9 +434,21 @@ never announced; quota notices come first in the per-tick cap of 3). A second th
 `relay::from_args` before Tauri starts, so `<app binary> limits relay [--print]` is the
 statusLine relay for users without the CLI; command `limits_relay` gives Settings the
 line to copy (with the app's own path, shell-quoted) and the last reading. Command
-`get_agents`. The Now view (popover and window) shows an Agents section above the port
-list (`components/AgentsSection.tsx`), filtered by the same query, then "Left behind"
-(leftovers). The tooltip adds `2 left behind · 380 MB` and the attention badge also
+`get_agents`. The main window's Now shows an Agents section above the port list
+(`components/AgentsSection.tsx`), filtered by the same query, then "Left behind"
+(leftovers). The popover has three tabs instead (⌘1/⌘2/⌘3, kept in React state, not
+saved): **Limits** (`components/LimitsPanel.tsx`: one block per tool from
+`usage_view::live_limits`, a thin meter per window with the reset time, "Updated 2m ago"
+from `at_ms`, and the `missing` note for a tool without a reading, never 0 %),
+**Sessions** (Agents, Left behind, then "Finished today"), and **Ports** (the list
+alone). A typed command (`kill 3000`) jumps to Ports. "Finished today" is
+`AgentsPayload::ended`: `agents_view::ended_between` compares two scans by pid and
+`merge_ended` keeps today's (local date), newest first, at most 12; it lives in
+`Shared`, so it only knows sessions that ended while the app was running.
+`Shared::limits()` is `live_limits(quota, running agents)`: Claude Code and Codex always,
+then any other running tool with its "keeps no limit data" note; the poller emits it as
+`limits://snapshot` after a full scan, a quota read, or a change in the agents, and
+command `get_limits` returns it. The tooltip adds `2 left behind · 380 MB` and the attention badge also
 shows while something is sweepable. `leftover_notifications` sends one notice when an
 ended session leaves new sweepable trees ("Claude Code left 2 processes running").
 Commands `end_agent_session {key, force}` and `stop_leftovers {keys | null, force}` run
@@ -552,8 +564,8 @@ limits per tool, bars, by agent, projects, models, largest sessions), Config (�
 Hygiene (⌘6), Settings. Reclaim, History, Usage, Config, and Hygiene stay mounted
 (hidden with `display: none`) once opened, so a running apply, clean-up, or scan and
 its result survive a switch to another tab; History's keyboard shortcuts are off while
-it is hidden. Now and Settings mount only while shown. Tray menu: Open · Open Window… · Rescan Now ·
-Launch at Login · Settings… · Quit; the popover header has an open-window button.
+it is hidden. Now and Settings mount only while shown. The tray menu is described below; the popover
+header has an open-window button.
 
 Popover window: 400×520 logical by default (user-set 340–560 × 360–900, applied at startup and
 on change), undecorated, transparent (`macOSPrivateApi` for the rounded popover),
@@ -577,11 +589,13 @@ private IPv4 is known (read from the OS interface table via `sysinfo::Networks`;
 socket is opened). Commands added with the redesign: `quit_app`, `list_openers`,
 `open_in`, `stop_all_dev` (shown, unprotected, same-user rows; graceful unless forced).
 Events: `window://anchor` (arrow x under the tray icon) and `window://navigate` (tray
-menu → Settings). The tray menu is Open · Open Window… · Rescan Now · "Waiting for you"
+menu → Settings). The tray menu starts with one disabled line per tool from
+`Shared::limits()` (`tray::limit_line`: `Codex: 5-hour 44% (resets 16:00) · Weekly 12%`,
+or `Claude Code: no local data`), then Open · Open Window… · Rescan Now · "Waiting for you"
 (one item per waiting session that can be focused, id `focus:<key>`, label cut to 40
 characters, or a disabled "Nothing waiting for you") · Launch at Login (check item) ·
-Settings… · Quit. The menu is rebuilt with `tray.set_menu` only when the set of waiting
-keys changes; a fresh Launch at Login item is created each time (a native item cannot
+Settings… · Quit. The menu is rebuilt with `tray.set_menu` only when its content (limit
+lines and waiting sessions, `MenuContent`) changes; a fresh Launch at Login item is created each time (a native item cannot
 sit in two menus) and kept in `TrayState`. A `focus:` click runs
 `commands::focus_by_key` on a helper thread. Appearance settings (theme, accent, opacity, text size and weight)
 never reach Rust logic: `hooks/useAppearance.ts` writes them onto `<html>` and the

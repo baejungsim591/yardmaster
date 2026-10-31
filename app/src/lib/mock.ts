@@ -9,6 +9,8 @@ import type {
   AuditPayload,
   AgentRow,
   AgentsPayload,
+  EndedRow,
+  UsageLimits,
   AppSettings,
   ArchivePayload,
   BatchRow,
@@ -531,8 +533,14 @@ function agentsPayload(): AgentsPayload {
     leftovers: leftoverRows,
     sweepable: leftoverRows.filter((l) => l.display.sweepable).length,
     leftover_summary: leftoverRows.length ? `${leftoverRows.length} left behind · ${mb} MB` : "",
+    ended: endedRows,
   };
 }
+
+const endedRows: EndedRow[] = [
+  { key: "4410:e1", agent: "claude-code", agent_label: "Claude Code", title: "Write the release notes", project: "yardmaster", ended_at_ms: Date.now() - 25 * 60_000, ended: "Ended 13:58" },
+  { key: "3921:e2", agent: "codex", agent_label: "Codex", title: "Bump the checkout SDK", project: "storefront", ended_at_ms: Date.now() - 3 * 3_600_000, ended: "Ended 11:20" },
+];
 
 function stopped(processes: number): Promise<StopSummary> {
   return new Promise((resolve) =>
@@ -737,7 +745,7 @@ function usagePayload(request: UsageRequest): UsagePayload {
   const part = (f: number) => Math.round(total * f);
   const [claude = 0, codex = 0, gemini = 0] = perAgent;
   const first = days[0]?.date ?? today;
-  const shows = (agent: string) => request.agent === undefined || request.agent === agent;
+  const shows = (agent: Agent) => request.agent === undefined || request.agent === agent;
   return {
     total: tokenLabel(total),
     summary: total === 0 ? "tokens · today" : `tokens in ${plural(sessions, "session", "sessions")} · ${request.days === 1 ? "today" : `${short(first)} – ${short(today)}`}`,
@@ -788,39 +796,47 @@ function usagePayload(request: UsageRequest): UsagePayload {
       ],
       total,
     ),
-    limits: [
-      {
-        agent: "claude-code",
-        title: "Claude Code",
-        as_of: "As of 14:23",
-        stale: null,
-        windows: [
-          { label: "5-hour", used: "13% used", percent: 13, reset: "Resets 16:00", reset_since: false, level: "ok" as const, level_label: null },
-          { label: "Weekly", used: "82% used", percent: 82, reset: "Resets Thu 5 Nov", reset_since: false, level: "near" as const, level_label: "Near limit" },
-        ],
-        missing: null,
-      },
-      {
-        agent: "codex",
-        title: "Codex · Plus plan",
-        as_of: "As of Tue 22 Sep 17:53",
-        stale: "Codex records this only while you use it.",
-        windows: [
-          { label: "5-hour", used: "0% used", percent: 0, reset: "Reset at 22:53", reset_since: true, level: "ok" as const, level_label: null },
-          { label: "Weekly", used: "43% used", percent: 43, reset: "Resets Thu 8 Oct", reset_since: false, level: "ok" as const, level_label: null },
-        ],
-        missing: null,
-      },
-      {
-        agent: "gemini-cli",
-        title: "Gemini CLI",
-        as_of: "",
-        stale: null,
-        windows: [],
-        missing: "Keeps no limit data on disk.",
-      },
-    ].filter((l) => shows(l.agent)),
+    limits: limitsFixture().filter((l) => shows(l.agent)),
   };
+}
+
+/** Every tool's last reading, as `usage_view` labels it; Gemini CLI keeps none. */
+function limitsFixture(): UsageLimits[] {
+  return [
+    {
+      agent: "claude-code",
+      title: "Claude Code",
+      as_of: "As of 14:23",
+      at_ms: Date.now() - 2 * 60_000,
+      stale: null,
+      windows: [
+        { label: "5-hour", used: "13% used", percent: 13, reset: "Resets 16:00", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "Weekly", used: "82% used", percent: 82, reset: "Resets Thu 5 Nov", reset_since: false, level: "near" as const, level_label: "Near limit" },
+      ],
+      missing: null,
+    },
+    {
+      agent: "codex",
+      title: "Codex · Plus plan",
+      as_of: "As of Tue 22 Sep 17:53",
+      at_ms: Date.now() - 39 * 86_400_000,
+      stale: "Codex records this only while you use it.",
+      windows: [
+        { label: "5-hour", used: "0% used", percent: 0, reset: "Reset at 22:53", reset_since: true, level: "ok" as const, level_label: null },
+        { label: "Weekly", used: "43% used", percent: 43, reset: "Resets Thu 8 Oct", reset_since: false, level: "ok" as const, level_label: null },
+      ],
+      missing: null,
+    },
+    {
+      agent: "gemini-cli",
+      title: "Gemini CLI",
+      as_of: "",
+      at_ms: null,
+      stale: null,
+      windows: [],
+      missing: "Keeps no limit data on disk.",
+    },
+  ];
 }
 
 const query = new URLSearchParams(window.location.search);
@@ -1683,6 +1699,9 @@ export const mockBackend = {
   getAgents(): Promise<AgentsPayload> {
     return Promise.resolve(agentsPayload());
   },
+  getLimits(): Promise<UsageLimits[]> {
+    return Promise.resolve(limitsFixture());
+  },
   endAgentSession(key: string, force: boolean): Promise<StopSummary> {
     const target = agentRows.find((r) => r.key === key);
     if (!target) return Promise.reject(new Error("that session is no longer running"));
@@ -1851,6 +1870,7 @@ export const mockBackend = {
     onAnchor: (a: { arrow_x: number | null }) => void;
     onNavigate: (n: { view: "list" | "settings" }) => void;
     onAgents: (a: AgentsPayload) => void;
+    onLimits: (l: UsageLimits[]) => void;
   }): Promise<() => void> {
     onChanged = handlers.onChanged;
     onConfig = handlers.onConfig;

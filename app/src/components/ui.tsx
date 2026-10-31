@@ -217,6 +217,72 @@ export function Segmented<T extends string>({
   );
 }
 
+export interface TabOption<T extends string> {
+  value: T;
+  label: string;
+  /** Shown after the label in muted figures; omitted when undefined. */
+  count?: number | undefined;
+  title?: string;
+}
+
+/**
+ * Text tabs with a 2 px accent rule under the active one (no pills). Arrow keys move
+ * between tabs; the parent owns any shortcuts (⌘1…).
+ */
+export function TabBar<T extends string>({
+  value,
+  tabs,
+  onChange,
+  label,
+}: {
+  value: T;
+  tabs: TabOption<T>[];
+  onChange: (next: T) => void;
+  label: string;
+}) {
+  const step = (from: number, delta: number) => {
+    const next = tabs[(from + delta + tabs.length) % tabs.length];
+    if (next) onChange(next.value);
+  };
+  return (
+    <div role="tablist" aria-label={label} className="flex items-stretch gap-4 border-b border-line">
+      {tabs.map((t, i) => {
+        const active = t.value === value;
+        return (
+          <button
+            key={t.value}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            tabIndex={active ? 0 : -1}
+            title={t.title}
+            onClick={() => onChange(t.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                e.preventDefault();
+                e.stopPropagation();
+                step(i, e.key === "ArrowRight" ? 1 : -1);
+              }
+            }}
+            className={`relative -mb-px inline-flex h-7 items-center gap-1.5 text-meta font-medium outline-none transition-colors duration-150 ease-out-quick focus-visible:text-ink ${
+              active ? "text-ink" : "text-ink-3 hover:text-ink-2"
+            }`}
+          >
+            {t.label}
+            {t.count !== undefined && <span className="tnum font-mono text-fine text-ink-3">{t.count}</span>}
+            <span
+              aria-hidden
+              className={`absolute inset-x-0 bottom-0 h-0.5 rounded-full transition-opacity duration-150 ${
+                active ? "bg-accent opacity-100" : "opacity-0"
+              }`}
+            />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Colour swatches; each option gives its own CSS colour. */
 export function Swatches<T extends string>({
   value,
@@ -501,8 +567,8 @@ export function Ring({
 }
 
 /**
- * Thin meter: label and value on one line, a 4 px bar, then the level's words and the
- * note (reset time) in small type. The track is a light step of the fill's own colour
+ * Thin meter in the Claude manner: label on the left, value and note (reset time) on
+ * the right of one line, a 4 px bar, then the level's words when there are any. The track is a light step of the fill's own colour
  * so the level reads across the whole bar.
  */
 export function Meter({
@@ -531,6 +597,7 @@ export function Meter({
       <div className="flex items-baseline gap-2">
         <span className="min-w-0 flex-1 truncate text-meta text-ink-2">{label}</span>
         <span className={`tnum shrink-0 font-mono text-meta ${dim ? "text-ink-3" : "text-ink"}`}>{value}</span>
+        {note && <span className="max-w-[55%] shrink truncate text-fine text-ink-3">· {note}</span>}
       </div>
       <div
         role="meter"
@@ -544,12 +611,7 @@ export function Meter({
       >
         {p > 0 && <div className="h-full rounded-[2px]" style={{ width: `${Math.max(p, 1.5)}%`, background: color }} />}
       </div>
-      {(levelLabel ?? note) && (
-        <div className="flex min-w-0 items-baseline gap-2">
-          {levelLabel && <LevelNote level={level}>{levelLabel}</LevelNote>}
-          {note && <span className="ml-auto truncate text-fine text-ink-3">{note}</span>}
-        </div>
-      )}
+      {levelLabel && <LevelNote level={level}>{levelLabel}</LevelNote>}
     </div>
   );
 }

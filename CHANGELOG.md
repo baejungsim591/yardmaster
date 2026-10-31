@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Popover tabs.** The menu-bar panel has Limits, Sessions, and Ports tabs (⌘1–⌘3).
+  Limits shows every tool's windows with the reset time and how old the reading is; a
+  tool without local limit data says so instead of showing 0 %. Sessions adds the
+  sessions that finished today (while Yardmaster was running). Typing `kill 3000` jumps
+  to Ports. The main window is unchanged.
+- **Limits in the right-click menu.** One line per tool above the usual items, e.g.
+  `Codex: 5-hour 44% (resets 16:00) · Weekly 12%` or `Claude Code: no local data`.
+  Rescan now also re-reads the limits.
 - **Menu-bar item you arrange.** Settings → Menu bar lists modules to show next to the
   mark: agents running and waiting, ports, dev servers, tokens today, and the Claude
   Code and Codex limits, each as text, a label over the value, two bars (5-hour over

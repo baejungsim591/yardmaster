@@ -101,6 +101,16 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   mark's shape, pulse, and attention dot. *Keys*: `Kbd` grid, filter commands, config path.
   Every row is a `Field` (label + hint left, control right); `Switch` is 26×16 with a
   10 px travel.
+- **Popover tabs**: under the brand row, `TabBar` (text tabs, the active one in `ink`
+  with a 2 px accent rule, counts in muted mono; no pills): Limits · Sessions *n* ·
+  Ports *n*, ⌘1–⌘3. The filter field shows on Sessions and Ports only; the eye only on
+  Ports; the header drops its count badge. *Limits*: per tool a small-caps label with
+  the `VendorDot` and "Updated 2m ago" (or "No local data") right, then a `Meter` per
+  window: `5-hour limit` left, `13% · Resets 16:00` right, a 4 px bar, the level's words
+  under it only at 75 % and up; a tool without a reading shows its reason in `ink-3`,
+  never a 0 % bar. *Sessions*: Agents, Left behind, then "Finished today" (muted tile,
+  title in `ink-2`, "Ended 14:32" right, no actions). The footer on Limits and Sessions
+  reads `3 running · 1 waiting · 2 finished` with Refresh (Limits) and Quit.
 - **Agents section** (Now, popover and window): small-caps "Agents" label with an
   accent "1 waiting" readout; rows reuse the port row rhythm: `AgentTile` (simple-icons
   brand mark, CC0, or a prompt glyph) · title · status · meta line (`agent · project ·

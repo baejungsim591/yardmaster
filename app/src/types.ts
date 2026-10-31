@@ -541,6 +541,21 @@ export interface AgentsPayload {
   sweepable: number;
   /** `2 left behind · 380 MB`; empty when there are none. */
   leftover_summary: string;
+  /** Sessions that ended today while Yardmaster watched, newest first. */
+  ended: EndedRow[];
+}
+
+/** Mirrors `agents_view::EndedRow`. */
+export interface EndedRow {
+  key: string;
+  agent: Agent;
+  /** `Claude Code`. */
+  agent_label: string;
+  title: string;
+  project: string | null;
+  ended_at_ms: number;
+  /** `Ended 14:32`. */
+  ended: string;
 }
 
 export type LeftoverReason = "session_ended" | "session_unknown";
@@ -720,6 +735,8 @@ export interface UsageLimits {
   title: string;
   /** Empty without a reading. */
   as_of: string;
+  /** When the reading was taken (ms since the epoch); null without one. */
+  at_ms: number | null;
   stale: string | null;
   /** Empty without a reading. */
   windows: UsageMeter[];

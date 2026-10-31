@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
-import { getAgents, getSnapshot, subscribe } from "../lib/ipc";
+import { getAgents, getLimits, getSnapshot, subscribe } from "../lib/ipc";
 import {
   rowId,
   type AgentsPayload,
@@ -9,6 +9,7 @@ import {
   type Diff,
   type PortRow,
   type SnapshotPayload,
+  type UsageLimits,
 } from "../types";
 
 interface State {
@@ -59,6 +60,7 @@ export function usePorts() {
   const [anchor, setAnchor] = useState<AnchorPayload>({ arrow_x: null });
   const [navigate, setNavigate] = useState<NavigatePayload | null>(null);
   const [agents, setAgents] = useState<AgentsPayload | null>(null);
+  const [limits, setLimits] = useState<UsageLimits[] | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -74,6 +76,7 @@ export function usePorts() {
         onAnchor: setAnchor,
         onNavigate: setNavigate,
         onAgents: setAgents,
+        onLimits: setLimits,
       });
       if (cancelled) return;
       try {
@@ -85,6 +88,11 @@ export function usePorts() {
       getAgents()
         .then((a) => {
           if (!cancelled) setAgents((current) => current ?? a);
+        })
+        .catch(() => undefined);
+      getLimits()
+        .then((l) => {
+          if (!cancelled) setLimits((current) => current ?? l);
         })
         .catch(() => undefined);
     })();
@@ -103,6 +111,7 @@ export function usePorts() {
     ready: state.ready,
     config,
     agents,
+    limits,
     anchor,
     navigate,
     clearNavigate: () => setNavigate(null),

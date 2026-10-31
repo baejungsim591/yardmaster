@@ -22,10 +22,11 @@ use sysinfo::Networks;
 use tauri::{AppHandle, Emitter, Rect};
 use tauri_plugin_notification::NotificationExt;
 use yardmaster_agents::{AgentLimits, LiveScanner};
-use yardmaster_core::{Config, Discovery, MenuModule, PortEntry};
+use yardmaster_core::{Agent, Config, Discovery, MenuModule, PortEntry, Snapshot};
 
 use crate::agents_view::{self, AgentsPayload};
 use crate::tray;
+use crate::usage_view::{self, Limits};
 use crate::view::{self, Diff, PortRow, RowKey, SnapshotPayload};
 
 /// Event carrying a full row list.
@@ -38,6 +39,9 @@ pub const EVENT_ERROR: &str = "ports://error";
 pub const EVENT_AGENTS: &str = "agents://snapshot";
 /// Event carrying the full [`ConfigPayload`] after any change.
 pub const EVENT_CONFIG: &str = "config://changed";
+/// Event carrying every tool's plan limits ([`Shared::limits`]) after each reading and
+/// whenever the running agents change.
+pub const EVENT_LIMITS: &str = "limits://snapshot";
 
 /// Poll interval while the popover is visible.
 pub const VISIBLE_INTERVAL: Duration = Duration::from_secs(2);
@@ -144,6 +148,18 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Plan limits as the popover and the tray menu list them: Claude Code and Codex
+    /// always, then every other running agent, each with its reading or why there is none.
+    pub fn limits(&self) -> Vec<Limits> {
+        let running: Vec<Agent> = self
+            .agents()
+            .rows
+            .iter()
+            .map(|r| r.live.agent.clone())
+            .collect();
+        usage_view::live_limits(&self.quota(), &running, now_ms())
     }
 
     fn set_quota(&self, limits: Vec<AgentLimits>) {
@@ -384,6 +400,35 @@ fn count_tokens(shared: &Shared) {
     }
 }
 
+/// Scan the live agent sessions, carry today's ended ones over, and store the result.
+/// Returns the previous payload (for notifications), the new one, and whether it changed.
+fn scan_agents(
+    live: &mut LiveScanner,
+    snapshot: &Snapshot,
+    home: Option<&std::path::Path>,
+    shared: &Shared,
+    signature: &mut Option<u64>,
+) -> (AgentsPayload, AgentsPayload, bool) {
+    let mut agents = agents_view::payload(&live.scan(Some(snapshot)), home);
+    let prev = shared.agents();
+    let now = now_ms();
+    agents.ended = agents_view::merge_ended(
+        &prev.ended,
+        agents_view::ended_between(&prev.rows, &agents.rows, now),
+        now,
+    );
+    let next = agents_view::signature(&agents);
+    let changed = *signature != Some(next);
+    *signature = Some(next);
+    shared.set_agents(agents.clone());
+    (prev, agents, changed)
+}
+
+fn emit_error(app: &AppHandle, error: &impl std::fmt::Display) {
+    let message = error.to_string();
+    emit(app, EVENT_ERROR, &ErrorPayload { message });
+}
+
 fn run(app: &AppHandle, shared: &Shared) {
     let mut discovery = Discovery::new();
     let mut networks = Networks::new();
@@ -422,12 +467,13 @@ fn run(app: &AppHandle, shared: &Shared) {
                     unchanged = 0;
                 }
                 live.set_protected(config.protected.clone());
-                let agents = agents_view::payload(&live.scan(Some(&snapshot)), home.as_deref());
-                let prev_agents = shared.agents();
-                let signature = agents_view::signature(&agents);
-                let agents_changed = agents_signature != Some(signature);
-                agents_signature = Some(signature);
-                shared.set_agents(agents.clone());
+                let (prev_agents, agents, agents_changed) = scan_agents(
+                    &mut live,
+                    &snapshot,
+                    home.as_deref(),
+                    shared,
+                    &mut agents_signature,
+                );
                 if full || agents_changed {
                     emit(app, EVENT_AGENTS, &agents);
                 }
@@ -435,12 +481,17 @@ fn run(app: &AppHandle, shared: &Shared) {
                     unchanged = 0;
                 }
 
-                let quota_notices = poll_quota(
+                // A full scan (popover shown, Rescan, config saved) reads the limits again.
+                let (quota_notices, quota_read) = poll_quota(
                     shared,
                     &mut last_quota,
                     &mut last_quota_check,
                     config.app.notify_quota,
+                    full,
                 );
+                if full || quota_read || agents_changed {
+                    emit(app, EVENT_LIMITS, &shared.limits());
+                }
 
                 if !first {
                     let visible = shared.is_visible();
@@ -477,13 +528,7 @@ fn run(app: &AppHandle, shared: &Shared) {
                 );
             }
             Err(e) => {
-                emit(
-                    app,
-                    EVENT_ERROR,
-                    &ErrorPayload {
-                        message: e.to_string(),
-                    },
-                );
+                emit_error(app, &e);
                 unchanged = 0;
             }
         }
@@ -492,19 +537,20 @@ fn run(app: &AppHandle, shared: &Shared) {
     }
 }
 
-/// Read every tool's limits at most once per [`QUOTA_INTERVAL`], store the newest
-/// readings, and return the notices for thresholds crossed since the previous ones.
-/// A tool with no reading this time keeps its previous one; a tool's first reading
-/// after launch is never announced (a window already past 80 % is old news, like the
-/// first port scan).
+/// Read every tool's limits at most once per [`QUOTA_INTERVAL`] (or now, when
+/// `force`), store the newest readings, and return the notices for thresholds crossed
+/// since the previous ones, plus whether a read happened. A tool with no reading this
+/// time keeps its previous one; a tool's first reading after launch is never announced
+/// (a window already past 80 % is old news, like the first port scan).
 fn poll_quota(
     shared: &Shared,
     last: &mut Vec<AgentLimits>,
     last_check: &mut Option<Instant>,
     notify_enabled: bool,
-) -> Vec<Notice> {
-    if last_check.is_some_and(|t| t.elapsed() < QUOTA_INTERVAL) {
-        return Vec::new();
+    force: bool,
+) -> (Vec<Notice>, bool) {
+    if !force && last_check.is_some_and(|t| t.elapsed() < QUOTA_INTERVAL) {
+        return (Vec::new(), false);
     }
     *last_check = Some(Instant::now());
     let now = yardmaster_agents::all_limits(
@@ -514,7 +560,7 @@ fn poll_quota(
     let (merged, notices) = next_quota(last, now, notify_enabled);
     shared.set_quota(merged.clone());
     *last = merged;
-    notices
+    (notices, true)
 }
 
 /// The readings to keep (each new one, plus the previous one of a tool missing now)

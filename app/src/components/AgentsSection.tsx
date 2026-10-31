@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { endAgentSession, focusSession, stopLeftovers } from "../lib/ipc";
-import type { AgentRow, AgentsPayload, LeftoverRow, StopSummary } from "../types";
+import type { AgentRow, AgentsPayload, EndedRow, LeftoverRow, StopSummary } from "../types";
 import { AgentTile, Icon } from "./icons";
 import { Badge, Button, SectionLabel } from "./ui";
 
@@ -18,6 +18,10 @@ function hit(fields: string[], query: string): boolean {
 function matches(row: AgentRow, query: string): boolean {
   const d = row.display;
   return hit([d.title, d.agent, d.project ?? "", d.folder ?? "", ...d.ports.map(String)], query);
+}
+
+function endedMatches(row: EndedRow, query: string): boolean {
+  return hit([row.title, row.agent_label, row.project ?? ""], query);
 }
 
 function leftoverMatches(row: LeftoverRow, query: string): boolean {
@@ -69,6 +73,39 @@ export function AgentsSection({ agents, query }: { agents: AgentsPayload | null;
       )}
     </>
   );
+}
+
+/**
+ * Sessions that ended today while Yardmaster was watching, newest first (Rust keeps the
+ * list in `agents_view::merge_ended`). Nothing to act on; it answers "what just finished".
+ */
+export function EndedSection({ agents, query }: { agents: AgentsPayload | null; query: string }) {
+  const rows = (agents?.ended ?? []).filter((r) => endedMatches(r, query));
+  if (rows.length === 0) return null;
+  return (
+    <section aria-label="Sessions finished today">
+      <SectionLabel>Finished today</SectionLabel>
+      <ul className="flex flex-col gap-px">
+        {rows.map((r) => (
+          <li key={r.key} className="flex items-center gap-2.5 rounded-row px-2.5 py-1.5">
+            <AgentTile agent={agentId(r.agent)} label={r.agent_label} muted />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-title font-title text-ink-2">{r.title}</span>
+              <span className="block truncate text-meta text-ink-3">
+                {[r.agent_label, r.project && r.project !== r.title ? r.project : null].filter(Boolean).join(" · ")}
+              </span>
+            </span>
+            <span className="tnum shrink-0 text-fine text-ink-3">{r.ended}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** How many ended sessions `EndedSection` would show for `query`. */
+export function endedMatching(agents: AgentsPayload | null, query: string): number {
+  return (agents?.ended ?? []).filter((r) => endedMatches(r, query)).length;
 }
 
 function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onToggle: () => void }) {

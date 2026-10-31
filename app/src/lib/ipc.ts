@@ -45,6 +45,7 @@ import type {
   SecretsRequest,
   SkillInstallRequest,
   SkillLinkRequest,
+  UsageLimits,
   UsagePayload,
   RelayStatus,
   UsageRequest,
@@ -58,6 +59,7 @@ export const EVENTS = {
   error: "ports://error",
   config: "config://changed",
   agents: "agents://snapshot",
+  limits: "limits://snapshot",
   anchor: "window://anchor",
   navigate: "window://navigate",
   dashboardTab: "dashboard://tab",
@@ -74,12 +76,15 @@ export interface PortListeners {
   onAnchor: (anchor: AnchorPayload) => void;
   onNavigate: (nav: NavigatePayload) => void;
   onAgents: (agents: AgentsPayload) => void;
+  onLimits: (limits: UsageLimits[]) => void;
 }
 
 interface Backend {
   getSnapshot(): Promise<SnapshotPayload>;
   /** Live agent sessions as known by the poller. */
   getAgents(): Promise<AgentsPayload>;
+  /** Every tool's plan limits as the popover lists them (Claude Code and Codex always). */
+  getLimits(): Promise<UsageLimits[]>;
   rescan(): Promise<void>;
   hideWindow(): Promise<void>;
   quitApp(): Promise<void>;
@@ -167,6 +172,7 @@ interface Backend {
 const tauriBackend: Backend = {
   getSnapshot: () => invoke<SnapshotPayload>("get_snapshot"),
   getAgents: () => invoke<AgentsPayload>("get_agents"),
+  getLimits: () => invoke<UsageLimits[]>("get_limits"),
   rescan: () => invoke("rescan"),
   hideWindow: () => invoke("hide_window"),
   quitApp: () => invoke("quit_app"),
@@ -197,6 +203,7 @@ const tauriBackend: Backend = {
       listen<AnchorPayload>(EVENTS.anchor, (e) => handlers.onAnchor(e.payload)),
       listen<NavigatePayload>(EVENTS.navigate, (e) => handlers.onNavigate(e.payload)),
       listen<AgentsPayload>(EVENTS.agents, (e) => handlers.onAgents(e.payload)),
+      listen<UsageLimits[]>(EVENTS.limits, (e) => handlers.onLimits(e.payload)),
     ]);
     return () => {
       for (const un of unlisteners) un();
@@ -240,6 +247,7 @@ const backend: Backend =
 export const {
   getSnapshot,
   getAgents,
+  getLimits,
   rescan,
   hideWindow,
   quitApp,

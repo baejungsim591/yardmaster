@@ -8,6 +8,7 @@
 //! limit). On macOS that is one template image; elsewhere the mark alone, with the slots
 //! as the indicator label (Linux) and in the tooltip.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -27,6 +28,7 @@ use yardmaster_core::AppSettings;
 use crate::agents_view::AgentsPayload;
 use crate::menubar::{self, Frame, Readings};
 use crate::poller::Shared;
+use crate::usage_view::Limits;
 use crate::view::{self, PortRow};
 
 /// Id of the single tray icon.
@@ -64,8 +66,8 @@ const MARGIN: f64 = 8.0;
 #[derive(Default)]
 pub struct TrayState {
     drawn: Mutex<Option<Frame>>,
-    /// Keys of the sessions listed under "Waiting for you"; `None` before the first build.
-    waiting: Mutex<Vec<String>>,
+    /// What the current menu lists besides its fixed items.
+    menu: Mutex<MenuContent>,
     /// The "Launch at Login" item of the current menu (rebuilt with the menu).
     autostart: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     last_count: Mutex<Option<usize>>,
@@ -168,10 +170,46 @@ fn waiting_label(name: &str, max: usize) -> String {
     }
 }
 
-/// The tray menu: fixed items, then the sessions waiting for the user (`key`, label).
+/// What the native menu lists besides its fixed items; it is rebuilt when this changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct MenuContent {
+    /// One line per tool, from [`limit_line`].
+    limits: Vec<String>,
+    /// Sessions waiting for the user: key and label.
+    waiting: Vec<(String, String)>,
+}
+
+/// `Claude Code: 5-hour 13% (resets 16:00) · Weekly 12%`, or `Codex: no local data`.
+fn limit_line(l: &Limits) -> String {
+    let name = l.agent.label();
+    if l.windows.is_empty() {
+        return format!("{name}: no local data");
+    }
+    let windows: Vec<String> = l
+        .windows
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let mut part = format!("{} {}%", w.label, w.percent);
+            // The shortest window's reset is the one worth a glance.
+            if i == 0 && !w.reset.is_empty() {
+                let mut reset = w.reset.clone();
+                if let Some(first) = reset.get_mut(..1) {
+                    first.make_ascii_lowercase();
+                }
+                let _ = write!(part, " ({reset})");
+            }
+            part
+        })
+        .collect();
+    format!("{name}: {}", windows.join(" · "))
+}
+
+/// The tray menu: each tool's limits, the fixed items, then the sessions waiting for
+/// the user.
 fn build_menu(
     app: &AppHandle,
-    waiting: &[(String, String)],
+    content: &MenuContent,
 ) -> tauri::Result<(Menu<tauri::Wry>, CheckMenuItem<tauri::Wry>)> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open Yardmaster", true, None::<&str>)?;
     let window = MenuItem::with_id(app, MENU_WINDOW, "Open Window…", true, None::<&str>)?;
@@ -188,8 +226,18 @@ fn build_menu(
     let settings_item =
         MenuItem::with_id(app, MENU_SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Yardmaster", true, Some("CmdOrCtrl+Q"))?;
+    let mut limits: Vec<MenuItem<tauri::Wry>> = Vec::new();
+    for (i, line) in content.limits.iter().enumerate() {
+        limits.push(MenuItem::with_id(
+            app,
+            format!("limit:{i}"),
+            line,
+            false,
+            None::<&str>,
+        )?);
+    }
     let mut items: Vec<MenuItem<tauri::Wry>> = Vec::new();
-    for (key, label) in waiting {
+    for (key, label) in &content.waiting {
         items.push(MenuItem::with_id(
             app,
             format!("{MENU_FOCUS_PREFIX}{key}"),
@@ -207,11 +255,23 @@ fn build_menu(
             None::<&str>,
         )?);
     }
+    let sep_limits = PredefinedMenuItem::separator(app)?;
     let sep_top = PredefinedMenuItem::separator(app)?;
     let sep_waiting = PredefinedMenuItem::separator(app)?;
     let sep_bottom = PredefinedMenuItem::separator(app)?;
-    let mut all: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
-        vec![&open, &window, &rescan, &sep_top];
+    let mut all: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = Vec::new();
+    for item in &limits {
+        all.push(item);
+    }
+    if !limits.is_empty() {
+        all.push(&sep_limits);
+    }
+    all.extend([
+        &open as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
+        &window,
+        &rescan,
+        &sep_top,
+    ]);
     for item in &items {
         all.push(item);
     }
@@ -224,8 +284,8 @@ fn build_menu(
     Ok((menu, autostart))
 }
 
-/// Rebuild the menu when the set of waiting sessions changed.
-fn sync_waiting_menu(app: &AppHandle, state: &TrayState, agents: &AgentsPayload) {
+/// Rebuild the menu when the limit lines or the set of waiting sessions changed.
+fn sync_menu(app: &AppHandle, state: &TrayState, agents: &AgentsPayload, limits: &[Limits]) {
     let waiting: Vec<(String, String)> = agents
         .rows
         .iter()
@@ -235,18 +295,21 @@ fn sync_waiting_menu(app: &AppHandle, state: &TrayState, agents: &AgentsPayload)
             (r.key.clone(), waiting_label(name, WAITING_LABEL_CHARS))
         })
         .collect();
-    let keys: Vec<String> = waiting.iter().map(|(k, _)| k.clone()).collect();
+    let content = MenuContent {
+        limits: limits.iter().map(limit_line).collect(),
+        waiting,
+    };
     {
-        let mut last = state.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        if *last == keys {
+        let mut last = state.menu.lock().unwrap_or_else(PoisonError::into_inner);
+        if *last == content {
             return;
         }
-        last.clone_from(&keys);
+        last.clone_from(&content);
     }
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    match build_menu(app, &waiting) {
+    match build_menu(app, &content) {
         Ok((menu, autostart)) => {
             if tray.set_menu(Some(menu)).is_ok() {
                 *state
@@ -266,7 +329,7 @@ fn sync_waiting_menu(app: &AppHandle, state: &TrayState, agents: &AgentsPayload)
 /// Returns the Tauri error when the icon or its menu cannot be created.
 pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
     let state = TrayState::default();
-    let (menu, autostart) = build_menu(app, &[])?;
+    let (menu, autostart) = build_menu(app, &MenuContent::default())?;
     *state
         .autostart
         .lock()
@@ -443,7 +506,8 @@ pub fn refresh(
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
-    sync_waiting_menu(app, &state, agents);
+    let limits = shared.map(Shared::limits).unwrap_or_default();
+    sync_menu(app, &state, agents, &limits);
     let attention = settings.tray_attention
         && (view::needs_attention(rows) || agents.waiting > 0 || agents.sweepable > 0 || quota_hot);
     let want = frame_for(settings, readings, attention);
@@ -706,6 +770,34 @@ mod tests {
         w: 1440.0,
         h: 875.0,
     };
+
+    #[test]
+    fn limit_lines_name_each_window_or_the_missing_data() {
+        use yardmaster_agents::{RateLimits, RateWindow};
+        use yardmaster_core::Agent;
+        let window = |used_percent, window_minutes| RateWindow {
+            used_percent,
+            window_minutes: Some(window_minutes),
+            resets_at_ms: None,
+        };
+        let codex = AgentLimits {
+            agent: Agent::Codex,
+            limits: RateLimits {
+                at_ms: 0,
+                plan: Some("plus".into()),
+                windows: vec![window(44.2, 300), window(12.0, 10_080)],
+            },
+        };
+        let all = crate::usage_view::live_limits(&[codex], &[], 0);
+        let lines: Vec<String> = all.iter().map(limit_line).collect();
+        assert_eq!(
+            lines,
+            [
+                "Claude Code: no local data",
+                "Codex: 5-hour 44% · Weekly 12%"
+            ]
+        );
+    }
 
     #[test]
     fn waiting_labels_are_cut_to_fit() {

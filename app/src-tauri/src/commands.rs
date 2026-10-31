@@ -49,10 +49,10 @@ pub fn get_snapshot(shared: SharedState<'_>) -> SnapshotPayload {
     shared.snapshot()
 }
 
-/// Ask the poller to scan immediately.
+/// Ask the poller to scan immediately, re-read the limits, and send everything again.
 #[tauri::command]
 pub fn rescan(shared: SharedState<'_>) {
-    shared.request_scan();
+    shared.request_full_scan();
 }
 
 /// Hide the popover (Escape key).
@@ -573,6 +573,12 @@ pub async fn export_session(
 #[tauri::command]
 pub fn get_agents(shared: SharedState<'_>) -> AgentsPayload {
     shared.agents()
+}
+
+/// Every tool's plan limits as the popover lists them (the poller's last readings).
+#[tauri::command]
+pub fn get_limits(shared: SharedState<'_>) -> Vec<crate::usage_view::Limits> {
+    shared.limits()
 }
 
 fn agent_stop_options(shared: &Shared, force: bool) -> KillOptions {

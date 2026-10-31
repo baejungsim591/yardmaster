@@ -84,6 +84,7 @@ pub fn run() {
             commands::audit_session,
             commands::export_session,
             commands::get_agents,
+            commands::get_limits,
             commands::end_agent_session,
             commands::focus_session,
             commands::stop_leftovers,

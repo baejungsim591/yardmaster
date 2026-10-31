@@ -13,8 +13,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::usage::{local_format, window_label};
 use yardmaster_agents::{
-    vendor_order, AgentTokens, GroupUsage, RateLimits, Session, TokenTotals, UsageOptions,
-    UsageReport,
+    vendor_order, AgentLimits, AgentTokens, GroupUsage, RateLimits, Session, TokenTotals,
+    UsageOptions, UsageReport,
 };
 use yardmaster_core::Agent;
 
@@ -146,6 +146,9 @@ pub struct Limits {
     pub title: String,
     /// `As of Tue 22 Sep 17:53`; empty without a reading.
     pub as_of: String,
+    /// When the reading was taken, milliseconds since the Unix epoch, for an
+    /// "Updated 2m ago" that keeps counting; `None` without a reading.
+    pub at_ms: Option<u64>,
     /// A hint when the reading is older than a day: tools only report while used.
     pub stale: Option<String>,
     /// Shortest window first; empty without a reading.
@@ -373,23 +376,51 @@ fn all_limits(
             if !sessions.iter().any(|s| s.agent == agent) {
                 return None;
             }
-            let missing = match agent {
-                Agent::ClaudeCode => {
-                    "No reading yet. Claude Code hands its limits only to the statusLine; add the relay line from Settings."
-                }
-                Agent::Codex => "No reading yet. Codex records its limits while you use it.",
-                _ => "Keeps no limit data on disk.",
-            };
-            Some(Limits {
-                title: agent.label(),
-                agent,
-                as_of: String::new(),
-                stale: None,
-                windows: Vec::new(),
-                missing: Some(missing.to_owned()),
-            })
+            Some(without_reading(agent))
         })
         .collect()
+}
+
+/// The popover's Limits tab and the tray menu: Claude Code and Codex always (their
+/// reading, or why there is none), then every other agent running now, in vendor order.
+#[must_use]
+pub fn live_limits(readings: &[AgentLimits], running: &[Agent], now_ms: u64) -> Vec<Limits> {
+    let mut agents: Vec<Agent> = vec![Agent::ClaudeCode, Agent::Codex];
+    let mut others: Vec<Agent> = running
+        .iter()
+        .filter(|a| !agents.contains(a))
+        .cloned()
+        .collect();
+    others.sort_by(vendor_order);
+    others.dedup();
+    agents.extend(others);
+    agents
+        .into_iter()
+        .map(|agent| match readings.iter().find(|r| r.agent == agent) {
+            Some(r) => limits(&agent, &r.limits, now_ms),
+            None => without_reading(agent),
+        })
+        .collect()
+}
+
+/// A tool listed without a reading, with how to get one or that it keeps none.
+fn without_reading(agent: Agent) -> Limits {
+    let missing = match agent {
+        Agent::ClaudeCode => {
+            "No reading yet. Claude Code hands its limits only to the statusLine; add the relay line from Settings."
+        }
+        Agent::Codex => "No reading yet. Codex records its limits while you use it.",
+        _ => "Keeps no limit data on disk.",
+    };
+    Limits {
+        title: agent.label(),
+        agent,
+        as_of: String::new(),
+        at_ms: None,
+        stale: None,
+        windows: Vec::new(),
+        missing: Some(missing.to_owned()),
+    }
 }
 
 fn shares(
@@ -587,6 +618,7 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64) -> Limits {
         agent: agent.clone(),
         title,
         as_of: format!("As of {}", local_format(r.at_ms, "%a %-d %b %H:%M")),
+        at_ms: Some(r.at_ms),
         stale: (now_ms.saturating_sub(r.at_ms) > DAY_MS).then_some(stale),
         missing: None,
         windows: r
@@ -731,6 +763,49 @@ mod tests {
         let only = all_limits(&sessions, Some(&Agent::GeminiCli), Some(&claude), None, 0);
         assert_eq!(only.len(), 1);
         assert_eq!(only[0].agent, Agent::GeminiCli);
+    }
+
+    #[test]
+    fn live_limits_always_list_claude_and_codex() {
+        let codex = AgentLimits {
+            agent: Agent::Codex,
+            limits: RateLimits {
+                at_ms: 5,
+                plan: None,
+                windows: vec![RateWindow {
+                    used_percent: 44.0,
+                    window_minutes: Some(300),
+                    resets_at_ms: None,
+                }],
+            },
+        };
+        let running = [
+            Agent::OpenCode,
+            Agent::GeminiCli,
+            Agent::ClaudeCode,
+            Agent::OpenCode,
+        ];
+        let all = live_limits(&[codex], &running, 10);
+        let agents: Vec<_> = all.iter().map(|l| l.agent.clone()).collect();
+        assert_eq!(
+            agents,
+            [
+                Agent::ClaudeCode,
+                Agent::Codex,
+                Agent::GeminiCli,
+                Agent::OpenCode
+            ]
+        );
+        // No reading: a note and no windows, never a made-up 0 %.
+        assert!(all[0].windows.is_empty() && all[0].missing.is_some());
+        assert_eq!(all[0].at_ms, None);
+        assert_eq!(all[1].windows[0].percent, 44);
+        assert_eq!(all[1].at_ms, Some(5));
+        assert_eq!(
+            all[3].missing.as_deref(),
+            Some("Keeps no limit data on disk.")
+        );
+        assert_eq!(live_limits(&[], &[], 0).len(), 2);
     }
 
     fn report() -> UsageReport {

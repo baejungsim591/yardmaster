@@ -12,8 +12,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use serde::Serialize;
+use yardmaster_agents::usage::local_format;
 use yardmaster_agents::{Leftover, LeftoverReason, LiveScan, LiveSession, LiveStatus, Worktree};
-use yardmaster_core::{AppSettings, KillOutcome, StopReport};
+use yardmaster_core::{Agent, AppSettings, KillOutcome, StopReport};
 
 use crate::poller::Notice;
 
@@ -40,6 +41,62 @@ pub struct AgentsPayload {
     pub sweepable: usize,
     /// `2 left behind · 380 MB`, empty when there are none.
     pub leftover_summary: String,
+    /// Sessions that ended today while Yardmaster watched, newest first (filled in by
+    /// the poller, which sees them go).
+    pub ended: Vec<EndedRow>,
+}
+
+/// Most sessions kept in [`AgentsPayload::ended`].
+pub const ENDED_KEPT: usize = 12;
+
+/// A session that ended today while Yardmaster was running.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EndedRow {
+    /// The live row's key when it ended.
+    pub key: String,
+    /// Which agent, for its colour.
+    pub agent: Agent,
+    /// `Claude Code`.
+    pub agent_label: String,
+    /// Session title, else the project name, else the agent.
+    pub title: String,
+    /// Last path component of the working directory.
+    pub project: Option<String>,
+    /// When it was first seen gone, milliseconds since the Unix epoch.
+    pub ended_at_ms: u64,
+    /// `Ended 14:32`.
+    pub ended: String,
+}
+
+/// The sessions in `prev` whose process is gone from `next`, as ended at `now_ms`.
+/// Keyed by process, so a session that only changed its id (`/clear`) has not ended.
+#[must_use]
+pub fn ended_between(prev: &[AgentRow], next: &[AgentRow], now_ms: u64) -> Vec<EndedRow> {
+    prev.iter()
+        .filter(|p| !next.iter().any(|n| n.live.pid == p.live.pid))
+        .map(|p| EndedRow {
+            key: p.key.clone(),
+            agent: p.live.agent.clone(),
+            agent_label: p.display.agent.clone(),
+            title: p.display.title.clone(),
+            project: p.display.project.clone(),
+            ended_at_ms: now_ms,
+            ended: format!("Ended {}", local_format(now_ms, "%H:%M")),
+        })
+        .collect()
+}
+
+/// `kept` plus `new`, newest first, only those that ended on `now_ms`'s local day, at
+/// most [`ENDED_KEPT`].
+#[must_use]
+pub fn merge_ended(kept: &[EndedRow], new: Vec<EndedRow>, now_ms: u64) -> Vec<EndedRow> {
+    let today = local_format(now_ms, "%Y-%m-%d");
+    let mut all = new;
+    all.extend(kept.iter().cloned());
+    all.retain(|e| local_format(e.ended_at_ms, "%Y-%m-%d") == today);
+    all.sort_by_key(|e| std::cmp::Reverse(e.ended_at_ms));
+    all.truncate(ENDED_KEPT);
+    all
 }
 
 /// One leftover plus its labels.
@@ -158,6 +215,7 @@ pub fn payload(scan: &LiveScan, home: Option<&Path>) -> AgentsPayload {
         leftover_summary: leftover_summary(&scan.leftovers),
         sweepable,
         leftovers,
+        ended: Vec::new(),
     }
 }
 
@@ -420,6 +478,9 @@ fn tilde(path: &Path, home: Option<&Path>) -> String {
 #[must_use]
 pub fn signature(payload: &AgentsPayload) -> u64 {
     let mut h = DefaultHasher::new();
+    for e in &payload.ended {
+        e.key.hash(&mut h);
+    }
     for l in &payload.leftovers {
         l.key.hash(&mut h);
         l.display.ports.hash(&mut h);
@@ -595,6 +656,39 @@ mod tests {
         }
         let d = row(&s, 2_000, None).display;
         assert_eq!(d.worktree.as_deref(), Some("worktree (detached HEAD)"));
+    }
+
+    #[test]
+    fn ended_sessions_are_kept_for_the_day() {
+        const HOUR: u64 = 3_600_000;
+        let a = row(&live(10, LiveStatus::Idle, "cli"), 0, None);
+        let b = row(&live(20, LiveStatus::Working, "cli"), 0, None);
+        let mut b_cleared = live(20, LiveStatus::Working, "cli");
+        b_cleared.session_id = Some("new-id".into());
+        let b_cleared = row(&b_cleared, 0, None);
+        // Same process with a new session id has not ended; a gone process has.
+        let now = 1_000 * HOUR;
+        let ended = ended_between(&[a.clone(), b], &[b_cleared], now);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].key, a.key);
+        assert_eq!(ended[0].title, "Fix the build");
+        assert!(ended[0].ended.starts_with("Ended "));
+
+        // Newest first; yesterday's drop out; at most ENDED_KEPT.
+        let at = |key: &str, ms: u64| EndedRow {
+            key: key.into(),
+            ended_at_ms: ms,
+            ..ended[0].clone()
+        };
+        let merged = merge_ended(&[at("old", now - 48 * HOUR)], vec![at("x", now)], now);
+        assert_eq!(
+            merged.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            ["x"]
+        );
+        let many: Vec<EndedRow> = (0..20).map(|i| at(&i.to_string(), now - i)).collect();
+        let merged = merge_ended(&[], many, now);
+        assert_eq!(merged.len(), ENDED_KEPT);
+        assert_eq!(merged[0].key, "0");
     }
 
     fn scan_payload(sessions: Vec<LiveSession>, leftovers: Vec<Leftover>) -> AgentsPayload {
