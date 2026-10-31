@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { autostartEnabled, copyText, limitsRelay, setAutostart, updateSettings } from "../lib/ipc";
+import { useEffect, useRef, useState } from "react";
+import { autostartEnabled, copyText, limitsRelay, menuBarPreview, setAutostart, updateSettings } from "../lib/ipc";
 import {
   PANEL_OPACITY,
   WINDOW_HEIGHT,
@@ -7,10 +7,14 @@ import {
   type Accent,
   type AppSettings,
   type ConfigPayload,
+  type MenuBarPreview,
+  type MenuModule,
+  type MenuSlot,
   type RelayStatus,
+  type SlotStyle,
 } from "../types";
 import { Icon } from "./icons";
-import { Button, Field, Kbd, Segmented, Slider, Stepper, Swatches, Switch } from "./ui";
+import { Button, Field, IconButton, Kbd, Segmented, Slider, Stepper, Swatches, Switch } from "./ui";
 
 interface Props {
   payload: ConfigPayload;
@@ -372,103 +376,342 @@ function Appearance({ settings, save }: { settings: AppSettings; save: Save }) {
   );
 }
 
+/** What each module is, which styles it takes, and the order "Only in the panel" lists them. */
+const MODULES: Record<MenuModule, { name: string; hint: string; styles: SlotStyle[] }> = {
+  mark: { name: "Yardmaster mark", hint: "Ring or dot; carries the attention dot and the pulse", styles: [] },
+  agents: { name: "Agents", hint: "Sessions running · waiting for you", styles: ["text", "stacked"] },
+  claude_limit: {
+    name: "Claude Code limit",
+    hint: "5-hour window over the weekly one; needs the statusLine relay",
+    styles: ["text", "stacked", "bars", "ring"],
+  },
+  codex_limit: {
+    name: "Codex limit",
+    hint: "5-hour window over the weekly one, from Codex's own files",
+    styles: ["text", "stacked", "bars", "ring"],
+  },
+  tokens: { name: "Tokens today", hint: "Every agent since midnight, recounted every 5 minutes", styles: ["text", "stacked"] },
+  ports: { name: "Ports", hint: "Everything listening", styles: ["text", "stacked"] },
+  dev_ports: { name: "Dev servers", hint: "Ports of dev servers only", styles: ["text", "stacked"] },
+};
+const MODULE_ORDER: MenuModule[] = ["mark", "agents", "claude_limit", "codex_limit", "tokens", "ports", "dev_ports"];
+const STYLE_NAMES: Record<SlotStyle, string> = { text: "Text", stacked: "Stacked", bars: "Bars", ring: "Ring" };
+const STYLE_TITLES: Record<SlotStyle, string> = {
+  text: "One line: CC 13%",
+  stacked: "A small label over the value",
+  bars: "Two thin bars: the 5-hour window over the weekly one",
+  ring: "A ring filled to the 5-hour window, with the value beside it",
+};
+
+const slot = (module: MenuModule, style: SlotStyle = "stacked"): MenuSlot => ({ module, style });
+const PRESETS: { name: string; title: string; slots: MenuSlot[] }[] = [
+  { name: "Minimal", title: "The mark alone", slots: [slot("mark", "text")] },
+  { name: "Agents", title: "The mark, agents, and dev servers", slots: [slot("mark", "text"), slot("agents"), slot("dev_ports")] },
+  {
+    name: "Limits",
+    title: "The mark and both tools' limits as bars",
+    slots: [slot("mark", "text"), slot("claude_limit", "bars"), slot("codex_limit", "bars")],
+  },
+  {
+    name: "Everything",
+    title: "As much as fits in 150 pt",
+    slots: [slot("mark", "text"), slot("agents"), slot("claude_limit", "bars"), slot("codex_limit", "bars"), slot("tokens")],
+  },
+];
+
+/** The slots the tray draws; mirrors `AppSettings::menu_bar` in `yardmaster-core`. */
+function menuSlots(settings: AppSettings): MenuSlot[] {
+  const list =
+    settings.menu_bar ??
+    [slot("mark", "text")].concat(
+      settings.tray_count === "all" ? [slot("ports", "text")] : settings.tray_count === "dev" ? [slot("dev_ports", "text")] : [],
+    );
+  const seen = new Set<MenuModule>();
+  const out = list.filter((s) => {
+    const fresh = !seen.has(s.module);
+    seen.add(s.module);
+    return fresh;
+  });
+  return out.length > 0 ? out : [slot("mark", "text")];
+}
+
+const sameSlots = (a: MenuSlot[], b: MenuSlot[]) =>
+  a.length === b.length && a.every((s, i) => s.module === b[i]?.module && s.style === b[i]?.style);
+
 function MenuBar({ settings, save }: { settings: AppSettings; save: Save }) {
-  const [tick, setTick] = useState(0);
-  const set = (patch: Partial<AppSettings>) => {
-    setTick((t) => t + 1);
-    return save(patch);
-  };
+  const slots = menuSlots(settings);
+  const panel = MODULE_ORDER.filter((m) => !slots.some((s) => s.module === m));
+  const [preview, setPreview] = useState<MenuBarPreview | null>(null);
+  const setSlots = (next: MenuSlot[]) => void save({ menu_bar: next });
+  const previewKey = `${JSON.stringify(slots)}:${settings.tray_icon}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      menuBarPreview(slots)
+        .then((p) => {
+          if (!cancelled) setPreview(p);
+        })
+        .catch(() => {
+          if (!cancelled) setPreview(null);
+        });
+    };
+    load();
+    // The numbers move while Settings is open; the drawing follows them.
+    const timer = window.setInterval(load, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+    // `slots` is rebuilt every render; the key says when it really changed.
+  }, [previewKey]);
+
+  const shown = preview?.shown ?? slots.length;
+  const cut = slots.length - shown;
 
   return (
     <div className="rise">
-      <Section title="Preview">
-        <TrayPreview settings={settings} pulseKey={tick} />
+      <Section
+        title="Preview"
+        trailing={preview && <span className="tnum text-fine text-ink-3">{Math.round(preview.width / 2)} of 150 pt</span>}
+      >
+        <MenuBarStrip preview={preview} />
+        <p className="text-fine leading-snug text-ink-3">
+          {cut > 0
+            ? `${cut === 1 ? "The last slot does" : `The last ${cut} slots do`} not fit in 150 pt and ${cut === 1 ? "is" : "are"} left out.`
+            : "Each slot keeps the width of its widest value, so the item does not shift as numbers change."}{" "}
+          On Windows and Linux the icon stays the mark; the slots show beside it on Linux and in its tooltip.
+        </p>
       </Section>
-      <Section title="Icon">
+      <Section title="Presets">
+        <div className="flex flex-wrap gap-1.5">
+          {PRESETS.map((p) => (
+            <Button key={p.name} variant={sameSlots(p.slots, slots) ? "tint" : "ghost"} title={p.title} onClick={() => setSlots(p.slots)}>
+              {p.name}
+            </Button>
+          ))}
+        </div>
+      </Section>
+      <Section title="In the menu bar">
+        <SlotList slots={slots} shown={shown} onChange={setSlots} />
+      </Section>
+      {panel.length > 0 && (
+        <Section title="Only in the panel">
+          <ul className="flex flex-col gap-px">
+            {panel.map((m) => (
+              <li key={m} className="flex items-center gap-2 rounded-row px-2 py-1.5 hover:bg-wash">
+                <ModuleName module={m} />
+                <Button size="sm" onClick={() => setSlots([...slots, slot(m, m === "mark" ? "text" : "stacked")])}>
+                  Add
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+      <Section title="Mark">
         <Field label="Shape">
           <Segmented
             label="Icon shape"
             value={settings.tray_icon}
-            onChange={(v) => void set({ tray_icon: v })}
+            onChange={(v) => void save({ tray_icon: v })}
             options={[
               { value: "ring", label: <Labelled icon={<Icon.Power />}>Ring</Labelled> },
               { value: "dot", label: <Labelled icon={<DotGlyph />}>Dot</Labelled> },
             ]}
           />
         </Field>
-        <Field label="Number" hint="What the count next to the icon means.">
-          <Segmented
-            label="Count"
-            value={settings.tray_count}
-            onChange={(v) => void set({ tray_count: v })}
-            options={[
-              { value: "off", label: "Off" },
-              { value: "all", label: "Listening" },
-              { value: "dev", label: "Dev only" },
-            ]}
-          />
-        </Field>
-      </Section>
-      <Section title="Signals">
         <Switch
-          label="Pulse when the count changes"
-          hint="A half-second fade so a new or vanished port catches the eye."
+          label="Pulse when the port count changes"
+          hint="A half-second fade of the mark so a new or vanished port catches the eye."
           checked={settings.tray_pulse}
-          onChange={(v) => void set({ tray_pulse: v })}
+          onChange={(v) => void save({ tray_pulse: v })}
         />
         <Switch
           label="Attention dot"
-          hint="While a server is left behind or reachable from your network."
+          hint="While a server is left behind or reachable from your network, an agent waits, or a limit is nearly used up."
           checked={settings.tray_attention}
-          onChange={(v) => void set({ tray_attention: v })}
+          onChange={(v) => void save({ tray_attention: v })}
         />
       </Section>
     </div>
   );
 }
 
-/** A slice of menu bar with the glyph as the app draws it. Mirrors `glyph.rs`. */
-function TrayPreview({ settings, pulseKey }: { settings: AppSettings; pulseKey: number }) {
-  const count = settings.tray_count === "off" ? null : settings.tray_count === "dev" ? 2 : 3;
+function ModuleName({ module }: { module: MenuModule }) {
+  const m = MODULES[module];
   return (
-    <div className="flex h-9 items-center justify-end gap-3 rounded-control bg-bar px-3 text-ink">
-      <span className="text-fine text-ink-2">Tue 9:41</span>
-      <span className="inline-flex items-center gap-1.5 rounded-[5px] bg-bar-2 px-1.5 py-0.5">
-        <span key={pulseKey} className={`relative grid h-[18px] w-[18px] place-items-center ${settings.tray_pulse ? "tray-pulse" : ""}`}>
-          <svg width="18" height="18" viewBox="0 0 36 36" fill="currentColor" aria-hidden>
-            {settings.tray_icon === "ring" ? (
-              <>
-                <path
-                  d="M18 4.5v11"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="3.6"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M10.7 8.3a12.7 12.7 0 1 0 14.6 0"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="3.6"
-                  strokeLinecap="round"
-                />
-              </>
-            ) : (
-              <circle cx="18" cy="18" r="8" />
-            )}
-            {settings.tray_attention && (
-              <>
-                <circle cx="29" cy="29" r="7.5" fill="var(--bar-2)" />
-                <circle cx="29" cy="29" r="4.5" />
-              </>
-            )}
-          </svg>
-        </span>
-        {count !== null && <span className="tnum text-body font-medium">{count}</span>}
-      </span>
-      <span className="h-2.5 w-4 rounded-[2px] bg-ink/60" aria-hidden />
-      <span className="h-2.5 w-2.5 rounded-full bg-ink/60" aria-hidden />
+    <div className="min-w-0 flex-1">
+      <div className="truncate text-ui text-ink">{m.name}</div>
+      <div className="truncate text-fine text-ink-3" title={m.hint}>
+        {m.hint}
+      </div>
     </div>
+  );
+}
+
+/**
+ * The slots in the menu bar, in order. The grip reorders by pointer drag (not HTML5
+ * drag and drop, which the WebView's file-drop handling swallows on Windows) or with the
+ * arrow keys; rows past `shown` did not fit and are dimmed.
+ */
+function SlotList({ slots, shown, onChange }: { slots: MenuSlot[]; shown: number; onChange: (next: MenuSlot[]) => void }) {
+  const [draft, setDraft] = useState<MenuSlot[] | null>(null);
+  const [dragging, setDragging] = useState<MenuModule | null>(null);
+  const rows = useRef(new Map<MenuModule, HTMLLIElement>());
+  const list = draft ?? slots;
+
+  // A saved order comes back through the config event; drop the draft once it has.
+  useEffect(() => {
+    setDraft((d) => (d && sameSlots(d, slots) ? null : d));
+  }, [slots]);
+
+  const move = (module: MenuModule, by: number) => {
+    const from = slots.findIndex((s) => s.module === module);
+    const to = from + by;
+    if (from < 0 || to < 0 || to >= slots.length) return;
+    const next = [...slots];
+    const [item] = next.splice(from, 1);
+    if (item) next.splice(to, 0, item);
+    onChange(next);
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (!dragging || !draft) return;
+    const moving = draft.find((s) => s.module === dragging);
+    if (!moving) return;
+    const others = draft.filter((s) => s.module !== dragging);
+    let at = 0;
+    for (const s of others) {
+      const box = rows.current.get(s.module)?.getBoundingClientRect();
+      if (box && e.clientY > box.top + box.height / 2) at += 1;
+    }
+    const next = [...others.slice(0, at), moving, ...others.slice(at)];
+    if (!sameSlots(next, draft)) setDraft(next);
+  };
+
+  const endDrag = () => {
+    if (!dragging) return;
+    setDragging(null);
+    if (draft && !sameSlots(draft, slots)) onChange(draft);
+    else setDraft(null);
+  };
+
+  return (
+    <ol className="flex flex-col gap-px" onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
+      {list.map((s, i) => {
+        const m = MODULES[s.module];
+        const fits = i < shown;
+        return (
+          <li
+            key={s.module}
+            ref={(el) => {
+              if (el) rows.current.set(s.module, el);
+              else rows.current.delete(s.module);
+            }}
+            className={`flex items-center gap-2 rounded-row px-1 py-1.5 ${dragging === s.module ? "bg-wash-2" : "hover:bg-wash"} ${fits ? "" : "opacity-55"}`}
+          >
+            <button
+              type="button"
+              aria-label={`Move ${m.name}; arrow keys move it up or down`}
+              title="Drag to reorder"
+              className="grid h-6 w-5 shrink-0 cursor-grab touch-none place-items-center rounded-control text-ink-3 hover:text-ink-2 focus-visible:shadow-[0_0_0_2px_var(--accent)] focus-visible:outline-none active:cursor-grabbing"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.currentTarget.parentElement?.parentElement?.setPointerCapture(e.pointerId);
+                setDraft(slots);
+                setDragging(s.module);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  move(s.module, e.key === "ArrowUp" ? -1 : 1);
+                }
+              }}
+            >
+              <GripGlyph />
+            </button>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-ui text-ink">{m.name}</div>
+              <div className="truncate text-fine text-ink-3" title={m.hint}>
+                {fits ? m.hint : "Does not fit in 150 pt"}
+              </div>
+            </div>
+            {m.styles.length > 1 && (
+              <Segmented<SlotStyle>
+                label={`${m.name} style`}
+                value={m.styles.includes(s.style) ? s.style : "stacked"}
+                onChange={(style) => onChange(slots.map((x) => (x.module === s.module ? { ...x, style } : x)))}
+                options={m.styles.map((v) => ({ value: v, label: STYLE_NAMES[v], title: STYLE_TITLES[v] }))}
+              />
+            )}
+            <IconButton label={`Move ${m.name} to the panel only`} onClick={() => onChange(slots.filter((x) => x.module !== s.module))}>
+              <Icon.Close />
+            </IconButton>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/**
+ * A slice of menu bar with the item exactly as Rust draws it (`menu_bar_preview`):
+ * the alpha mask painted in the panel's ink colour, at half its pixel size as macOS
+ * shows a 2× template image.
+ */
+function MenuBarStrip({ preview }: { preview: MenuBarPreview | null }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const el = canvas.current;
+    const ctx = el?.getContext("2d");
+    if (!el || !ctx || !preview) return;
+    el.width = preview.width;
+    el.height = preview.height;
+    const alpha = atob(preview.alpha);
+    const image = ctx.createImageData(preview.width, preview.height);
+    for (let i = 0; i < alpha.length; i += 1) image.data[i * 4 + 3] = alpha.charCodeAt(i);
+    ctx.putImageData(image, 0, 0);
+    // Tint the mask with the ink colour, whatever form the CSS gives it in.
+    ctx.globalCompositeOperation = "source-in";
+    ctx.fillStyle = getComputedStyle(el).color;
+    ctx.fillRect(0, 0, el.width, el.height);
+    ctx.globalCompositeOperation = "source-over";
+  }, [preview]);
+
+  return (
+    <div className="flex h-9 items-center justify-end gap-3 overflow-hidden rounded-control bg-bar px-3 text-ink">
+      <span className="text-fine whitespace-nowrap text-ink-2">Tue 9:41</span>
+      <span className="inline-flex items-center rounded-[5px] bg-bar-2 px-1.5 py-[3px]">
+        {preview ? (
+          <canvas
+            ref={canvas}
+            role="img"
+            aria-label={preview.text || "Yardmaster mark"}
+            style={{ width: preview.width / 2, height: preview.height / 2 }}
+          />
+        ) : (
+          <span className="h-[18px] w-[18px]" />
+        )}
+      </span>
+      <span className="h-2.5 w-4 shrink-0 rounded-[2px] bg-ink/60" aria-hidden />
+      <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-ink/60" aria-hidden />
+    </div>
+  );
+}
+
+function GripGlyph() {
+  return (
+    <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor" aria-hidden>
+      {[2, 7, 12].map((y) => (
+        <g key={y}>
+          <circle cx="3" cy={y} r="1.2" />
+          <circle cx="7" cy={y} r="1.2" />
+        </g>
+      ))}
+    </svg>
   );
 }
 

@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Menu-bar item you arrange.** Settings → Menu bar lists modules to show next to the
+  mark: agents running and waiting, ports, dev servers, tokens today, and the Claude
+  Code and Codex limits, each as text, a label over the value, two bars (5-hour over
+  weekly), or a ring. Drag to order, four presets, and a live preview drawn by the same
+  code as the menu bar. On macOS the item is one template image that keeps its width as
+  numbers change and stops at 150 pt; on Linux the slots are the indicator label, and
+  everywhere they are in the tooltip. Settings from before keep their port count.
 - **Claude Code limits.** `yardmaster limits relay` keeps Claude Code's 5-hour and
   weekly limits from the JSON its status line receives (add one line to your status
   line script, or use `limits relay --print` as the status line); the app binary takes
@@ -140,6 +147,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The macOS menu-bar item no longer turns invisible after a redraw** (a new count or
+  the pulse): every image is set as a template, so it stays readable on a dark menu bar.
 - **Reclaim can filter by Gemini CLI**, and the empty state names it.
 - **The tray tooltip no longer shows a window's old percentage after it resets.**
 - **The ended-agent badge is outlined** instead of struck through; Settings in the main

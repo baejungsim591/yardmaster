@@ -22,7 +22,7 @@ use sysinfo::Networks;
 use tauri::{AppHandle, Emitter, Rect};
 use tauri_plugin_notification::NotificationExt;
 use yardmaster_agents::{AgentLimits, LiveScanner};
-use yardmaster_core::{Config, Discovery, PortEntry};
+use yardmaster_core::{Config, Discovery, MenuModule, PortEntry};
 
 use crate::agents_view::{self, AgentsPayload};
 use crate::tray;
@@ -54,6 +54,11 @@ const MAX_NOTIFICATIONS_PER_TICK: usize = 3;
 const QUOTA_INTERVAL: Duration = Duration::from_secs(60);
 /// A window at or past this share of its limit turns the tray glyph to attention.
 const QUOTA_HOT_PERCENT: f64 = 95.0;
+/// How often "tokens today" is recounted while the menu bar shows it (a full session
+/// scan, so on its own thread and not every tick).
+const TOKENS_INTERVAL: Duration = Duration::from_secs(300);
+/// How often that thread checks whether the menu bar asks for the count at all.
+const TOKENS_CHECK: Duration = Duration::from_secs(15);
 
 /// Config plus where it lives and whether loading it failed.
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +86,7 @@ pub struct Shared {
     config_error: Mutex<Option<String>>,
     last_anchor: Mutex<Option<Rect>>,
     quota: Mutex<Vec<AgentLimits>>,
+    tokens_today: Mutex<Option<u64>>,
 }
 
 impl Default for Shared {
@@ -111,6 +117,7 @@ impl Shared {
             config_error: Mutex::new(config_error),
             last_anchor: Mutex::new(None),
             quota: Mutex::new(Vec::new()),
+            tokens_today: Mutex::new(None),
         }
     }
 
@@ -141,6 +148,22 @@ impl Shared {
 
     fn set_quota(&self, limits: Vec<AgentLimits>) {
         *self.quota.lock().unwrap_or_else(PoisonError::into_inner) = limits;
+    }
+
+    /// Tokens every agent used since local midnight, as last counted; `None` until the
+    /// menu bar first asks for it.
+    pub fn tokens_today(&self) -> Option<u64> {
+        *self
+            .tokens_today
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_tokens_today(&self, tokens: u64) {
+        *self
+            .tokens_today
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(tokens);
     }
 
     fn set_agents(&self, agents: AgentsPayload) {
@@ -321,10 +344,43 @@ struct ErrorPayload {
 
 /// Start the poll thread. Returns immediately.
 pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
+    let tokens_shared = Arc::clone(&shared);
     let builder = thread::Builder::new().name("yardmaster-poller".into());
     let spawned = builder.spawn(move || run(&app, &shared));
     if let Err(e) = spawned {
         eprintln!("yardmaster: could not start poll thread: {e}");
+    }
+    let builder = thread::Builder::new().name("yardmaster-tokens-today".into());
+    if let Err(e) = builder.spawn(move || count_tokens(&tokens_shared)) {
+        eprintln!("yardmaster: could not start the token counter: {e}");
+    }
+}
+
+/// Recount "tokens today" every [`TOKENS_INTERVAL`] while a menu-bar slot shows it; the
+/// poll thread picks the number up on its next tick. Reads session files only.
+fn count_tokens(shared: &Shared) {
+    let mut last: Option<Instant> = None;
+    loop {
+        let wanted = shared
+            .config()
+            .app
+            .menu_bar()
+            .iter()
+            .any(|s| s.module == MenuModule::Tokens);
+        if wanted && last.is_none_or(|t| t.elapsed() >= TOKENS_INTERVAL) {
+            last = Some(Instant::now());
+            let sessions = yardmaster_agents::scan_all().sessions;
+            let report = yardmaster_agents::usage(
+                &sessions,
+                &yardmaster_agents::UsageOptions {
+                    days: 1,
+                    ..yardmaster_agents::UsageOptions::default()
+                },
+            );
+            shared.set_tokens_today(report.total.total());
+            shared.request_scan();
+        }
+        thread::sleep(TOKENS_CHECK);
     }
 }
 

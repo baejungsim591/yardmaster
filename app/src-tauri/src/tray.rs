@@ -1,11 +1,12 @@
 //! Menu-bar / system-tray icon and the popover window that hangs off it.
 //!
 //! Left click toggles the popover directly under (or, on bottom taskbars, above) the
-//! icon. Right click opens a small native menu. The glyph is drawn at runtime
-//! (`glyph`) from the settings: ring or dot, an attention badge while a server is
-//! orphaned or LAN-exposed, and a short pulse when the count changes. The title next
-//! to it shows the number of listening ports so the count is visible without opening
-//! anything.
+//! icon. Right click opens a small native menu. The item is drawn at runtime from the
+//! settings: the mark (`glyph`: ring or dot, an attention badge while a server is
+//! orphaned or LAN-exposed, a short pulse when the count changes) followed by the
+//! menu-bar slots the user picked (`menubar`: agents, ports, tokens today, each tool's
+//! limit). On macOS that is one template image; elsewhere the mark alone, with the slots
+//! as the indicator label (Linux) and in the tooltip.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -13,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::Serialize;
+use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
@@ -20,10 +22,10 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 use yardmaster_agents::{AgentLimits, LiveStatus};
-use yardmaster_core::{AppSettings, TrayCount, TrayIcon};
+use yardmaster_core::AppSettings;
 
 use crate::agents_view::AgentsPayload;
-use crate::glyph::{self, Spec};
+use crate::menubar::{self, Frame, Readings};
 use crate::poller::Shared;
 use crate::view::{self, PortRow};
 
@@ -57,11 +59,11 @@ const GAP: f64 = 6.0;
 /// Minimum distance from the work-area edge, in logical pixels.
 const MARGIN: f64 = 8.0;
 
-/// What the glyph currently shows, so ticks without a change touch nothing, plus the
+/// What the item currently shows, so ticks without a change touch nothing, plus the
 /// pulse guard. Kept in managed state.
 #[derive(Default)]
 pub struct TrayState {
-    drawn: Mutex<Option<(TrayIcon, bool)>>,
+    drawn: Mutex<Option<Frame>>,
     /// Keys of the sessions listed under "Waiting for you"; `None` before the first build.
     waiting: Mutex<Vec<String>>,
     /// The "Launch at Login" item of the current menu (rebuilt with the menu).
@@ -77,9 +79,76 @@ impl std::fmt::Debug for TrayState {
 }
 
 impl TrayState {
-    fn drawn(&self) -> Option<(TrayIcon, bool)> {
-        *self.drawn.lock().unwrap_or_else(PoisonError::into_inner)
+    fn drawn(&self) -> Option<Frame> {
+        self.drawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
+}
+
+/// The item's image: on macOS the whole frame as one template image, as wide as its
+/// slots; elsewhere the square mark alone, in the platform colour.
+fn item_image(frame: &Frame) -> Image<'static> {
+    #[cfg(target_os = "macos")]
+    {
+        let (rgba, width) = menubar::render(frame);
+        Image::new_owned(rgba, width, menubar::HEIGHT)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::glyph::image(
+            crate::glyph::Spec::platform(frame.icon, frame.attention).with_alpha(frame.mark_alpha),
+        )
+    }
+}
+
+/// Replace the item's image. On macOS `set_icon` alone clears the template flag
+/// (tray-icon 0.24 passes `false`), leaving black ink that vanishes on a dark menu bar,
+/// so the flag is set in the same call.
+fn set_image(tray: &tauri::tray::TrayIcon, frame: &Frame) {
+    let _ = tray.set_icon_with_as_template(Some(item_image(frame)), true);
+}
+
+/// What the item draws for these settings and numbers. Off macOS only the mark is
+/// drawn, so the slots and numbers stay out of the frame (they would only cause
+/// redraws of an unchanged image).
+fn frame_for(settings: &AppSettings, readings: Readings, attention: bool) -> Frame {
+    let (slots, readings) = if cfg!(target_os = "macos") {
+        (settings.menu_bar(), readings)
+    } else {
+        (Vec::new(), Readings::default())
+    };
+    Frame {
+        slots,
+        readings,
+        icon: settings.tray_icon,
+        attention,
+        mark_alpha: 1.0,
+    }
+}
+
+/// The numbers the menu-bar slots show, from one tick's rows and sessions plus the
+/// shared limit readings and token count.
+fn readings_from(rows: &[PortRow], agents: &AgentsPayload, shared: Option<&Shared>) -> Readings {
+    let mut readings = Readings {
+        running: agents.rows.len(),
+        waiting: agents.waiting,
+        ports: view::visible_count(rows),
+        dev_ports: view::dev_count(rows),
+        tokens_today: shared.and_then(Shared::tokens_today),
+        ..Readings::default()
+    };
+    if let Some(shared) = shared {
+        readings.set_limits(&shared.quota(), crate::poller::now_ms());
+    }
+    readings
+}
+
+/// The numbers the menu bar shows right now (for the Settings preview).
+#[must_use]
+pub fn current_readings(shared: &Shared) -> Readings {
+    readings_from(&shared.rows(), &shared.agents(), Some(shared))
 }
 
 /// Longest label of a "waiting" menu item, in characters.
@@ -202,11 +271,12 @@ pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
         .autostart
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(autostart);
-    *state.drawn.lock().unwrap_or_else(PoisonError::into_inner) = Some((settings.tray_icon, false));
+    let frame = frame_for(settings, Readings::default(), false);
+    // Drawn at runtime as a template image (alpha only); macOS tints it to the bar.
+    let icon = item_image(&frame);
+    *state.drawn.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
     app.manage(state);
 
-    // Drawn at runtime as a template image (alpha only); macOS tints it to the bar.
-    let icon = glyph::image(Spec::platform(settings.tray_icon, false));
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .icon_as_template(true)
@@ -348,17 +418,20 @@ pub fn refresh(
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let listening = view::visible_count(rows);
-    let count = match settings.tray_count {
-        TrayCount::Off => None,
-        TrayCount::All => Some(listening),
-        TrayCount::Dev => Some(view::dev_count(rows)),
-    };
-    let title = count.filter(|c| *c > 0).map(|c| c.to_string());
+    let shared = app.try_state::<std::sync::Arc<Shared>>();
+    let shared = shared.as_deref().map(std::sync::Arc::as_ref);
+    let readings = readings_from(rows, agents, shared);
+    let listening = readings.ports;
     let noun = if listening == 1 { "port" } else { "ports" };
+    // macOS draws the slots into the image; elsewhere they are the label (Linux; Windows
+    // has none).
+    let title = if cfg!(target_os = "macos") {
+        None
+    } else {
+        Some(menubar::text_line(&settings.menu_bar(), &readings)).filter(|t| !t.is_empty())
+    };
     let _ = tray.set_title(title);
-    let quota_text = app
-        .try_state::<std::sync::Arc<Shared>>()
+    let quota_text = shared
         .map(|shared| quota_summary(&shared.quota(), crate::poller::now_ms()))
         .unwrap_or_default();
     let _ = tray.set_tooltip(Some(tooltip(
@@ -371,22 +444,19 @@ pub fn refresh(
         return;
     };
     sync_waiting_menu(app, &state, agents);
-    let want = (
-        settings.tray_icon,
-        settings.tray_attention
-            && (view::needs_attention(rows)
-                || agents.waiting > 0
-                || agents.sweepable > 0
-                || quota_hot),
-    );
+    let attention = settings.tray_attention
+        && (view::needs_attention(rows) || agents.waiting > 0 || agents.sweepable > 0 || quota_hot);
+    let want = frame_for(settings, readings, attention);
     let redraw = {
         let mut drawn = state.drawn.lock().unwrap_or_else(PoisonError::into_inner);
-        let changed = *drawn != Some(want);
-        *drawn = Some(want);
+        let changed = drawn.as_ref() != Some(&want);
+        if changed {
+            *drawn = Some(want.clone());
+        }
         changed
     };
     if redraw {
-        let _ = tray.set_icon(Some(glyph::image(Spec::platform(want.0, want.1))));
+        set_image(&tray, &want);
     }
     let previous = state
         .last_count
@@ -398,8 +468,8 @@ pub fn refresh(
     }
 }
 
-/// Fade the glyph out and back twice, about half a second in total. Skipped while a
-/// pulse is already running.
+/// Fade the mark out and back twice, about half a second in total; the slots after it
+/// stay put. Skipped while a pulse is already running.
 fn pulse(app: AppHandle) {
     const FRAMES: [f32; 6] = [0.3, 0.65, 1.0, 0.3, 0.65, 1.0];
     const FRAME: Duration = Duration::from_millis(90);
@@ -418,9 +488,14 @@ fn pulse(app: AppHandle) {
             {
                 for alpha in FRAMES {
                     // Re-read each frame so a redraw during the pulse is not undone.
-                    let (icon, attention) = state.drawn().unwrap_or((TrayIcon::Ring, false));
-                    let spec = Spec::platform(icon, attention).with_alpha(alpha);
-                    let _ = tray.set_icon(Some(glyph::image(spec)));
+                    let Some(frame) = state.drawn() else {
+                        break;
+                    };
+                    let faded = Frame {
+                        mark_alpha: alpha,
+                        ..frame
+                    };
+                    set_image(&tray, &faded);
                     thread::sleep(FRAME);
                 }
                 state.pulsing.store(false, Ordering::Relaxed);

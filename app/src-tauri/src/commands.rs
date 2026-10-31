@@ -18,7 +18,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 use yardmaster_agents::hygiene::SecretOptions;
 use yardmaster_agents::Archive;
-use yardmaster_core::{kill_safely, AppSettings, KillOptions, KillReport};
+use yardmaster_core::{kill_safely, AppSettings, KillOptions, KillReport, MenuSlot};
 
 use crate::agents_view::{self, AgentsPayload, StopSummary};
 use crate::config_view::{
@@ -39,7 +39,7 @@ use crate::write_view::{
     self, McpCopyRequest, PendingWrite, RuleDocument, RuleEditRequest, RulePathRequest,
     SkillInstallRequest, SkillLinkRequest, WritePlan, WritePreview, WriteResult,
 };
-use crate::{dashboard, explain, shortcut, tray};
+use crate::{dashboard, explain, menubar, shortcut, tray};
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
 
@@ -202,6 +202,22 @@ pub fn update_settings(
         crate::poller::quota_hot(&shared.quota(), now_ms()),
     );
     result
+}
+
+/// The menu-bar item as it would look with `slots` and the current numbers, for the
+/// live preview in Settings. The slots are normalised the way the tray reads them (each
+/// module once, the mark when empty), so the preview matches what gets drawn.
+#[tauri::command]
+pub fn menu_bar_preview(shared: SharedState<'_>, slots: Vec<MenuSlot>) -> menubar::Preview {
+    let app = AppSettings {
+        menu_bar: Some(slots),
+        ..shared.config().app
+    };
+    menubar::preview(
+        app.menu_bar(),
+        tray::current_readings(&shared),
+        app.tray_icon,
+    )
 }
 
 /// Prompt describing a row, for the clipboard.

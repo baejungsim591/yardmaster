@@ -93,8 +93,12 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   list, launch at login, assistant and search engine for "what is this". *Appearance*:
   theme, accent `Swatches`, opacity `Slider` (live preview while dragging, saved on
   release), text size and weight, window width and height `Stepper`s with a reset.
-  *Menu bar*: a mock menu-bar strip that mirrors the real glyph, icon shape, what the
-  count means, pulse, attention dot. *Keys*: `Kbd` grid, filter commands, config path.
+  *Menu bar*: a menu-bar strip with the item exactly as Rust draws it (`menu_bar_preview`,
+  tinted with the ink colour, refreshed every 5 s), its width against the 150 pt cap,
+  four presets (Minimal, Agents, Limits, Everything), "In the menu bar" (ordered by
+  dragging the grip or with ↑/↓ on it; a style `Segmented` per slot; × moves it out;
+  slots that do not fit are dimmed and say so), "Only in the panel" with Add, then the
+  mark's shape, pulse, and attention dot. *Keys*: `Kbd` grid, filter commands, config path.
   Every row is a `Field` (label + hint left, control right); `Switch` is 26×16 with a
   10 px travel.
 - **Agents section** (Now, popover and window): small-caps "Agents" label with an
@@ -229,5 +233,11 @@ Amber power ring with a bone-white stem on graphite (`app/src-tauri/icons`, sour
 SVG in `notes/`). The menu-bar glyph is not an asset: `glyph.rs` rasterises the same
 ring (or a dot) at 36 px with an alpha channel only, so macOS tints it as a template
 image, adds a badge with a moat when something needs attention, and fades it for the
-pulse. Windows and Linux get the same shape in amber. Expect a redraw when the final
+pulse. Windows and Linux get the same shape in amber.
+
+On macOS the slots the user picks are drawn into the same image (`menubar.rs`):
+Geist Mono Medium, 12 pt for one-line text, a 7.5 pt label over a 10.5 pt value when
+stacked, 2 pt bars with a 30 % track, a 14 pt ring; 6 pt between slots. Monochrome on
+purpose: a template image follows the menu bar's light or dark look by itself, and a
+coloured item would need its own appearance detection (a separate decision). Expect a redraw when the final
 name lands.

@@ -21,6 +21,9 @@ import type {
   HealthRequest,
   HealthRow,
   KillReport,
+  MenuBarPreview,
+  MenuModule,
+  MenuSlot,
   LeftoverRow,
   McpCopyRequest,
   PortRow,
@@ -236,6 +239,7 @@ const config: Config = {
     window_height: 520,
     tray_icon: "ring",
     tray_count: "all",
+    menu_bar: null,
     tray_pulse: true,
     tray_attention: true,
     assistant: "claude",
@@ -1541,6 +1545,137 @@ function applyPending(planId: number): WriteResult {
   return { done, failed: 0, summary: done > 0 ? `${done} done` : "Nothing changed", rows };
 }
 
+/**
+ * A rough stand-in for `menubar.rs` so Settings has an item to show in a plain browser:
+ * the same slot order, styles, and 150 pt cap, drawn with canvas text. The tray app
+ * draws the real one in Rust.
+ */
+function mockMenuBar(requested: MenuSlot[]): MenuBarPreview {
+  const H = 36;
+  const GAP = 12;
+  const MAX = 300;
+  const seen = new Set<MenuModule>();
+  const slots = requested.filter((s) => !seen.has(s.module) && seen.add(s.module));
+  if (slots.length === 0) slots.push({ module: "mark", style: "text" });
+  const listening = rows.filter((r) => !r.entry.classification.hidden_by_default && !r.display.user_hidden).length;
+  type Content = { label: string; short: string; value: string; reserve: number; windows: number[] };
+  const content = (m: MenuModule): Content | null => {
+    const limit = (label: string, w: number[]): Content => ({ label, short: label, value: `${w[0]}%`, reserve: 4, windows: w });
+    switch (m) {
+      case "mark":
+        return null;
+      case "agents":
+        return { label: "AGENTS", short: "AG", value: "3·1", reserve: 3, windows: [] };
+      case "ports":
+        return { label: "PORTS", short: "", value: String(listening), reserve: 2, windows: [] };
+      case "dev_ports":
+        return { label: "DEV", short: "", value: "2", reserve: 2, windows: [] };
+      case "tokens":
+        return { label: "TODAY", short: "TK", value: "12M", reserve: 4, windows: [] };
+      case "claude_limit":
+        return limit("CC", [13, 82]);
+      case "codex_limit":
+        return limit("CX", [62, 8]);
+    }
+  };
+  const adv = (n: number, px: number) => n * px * 0.6;
+  const placed: { slot: MenuSlot; c: Content | null; w: number; style: MenuSlot["style"] }[] = [];
+  let width = 0;
+  for (const slot of slots) {
+    const c = content(slot.module);
+    const isLimit = slot.module === "claude_limit" || slot.module === "codex_limit";
+    const style = !isLimit && (slot.style === "bars" || slot.style === "ring") ? "stacked" : slot.style;
+    let w = 36;
+    if (c) {
+      const v = Math.max(c.value.length, c.reserve);
+      const label = adv(c.label.length, 15);
+      w = Math.ceil(
+        style === "text"
+          ? adv(c.short.length, 24) + (c.short ? 6 : 0) + adv(v, 24)
+          : style === "stacked"
+            ? Math.max(label, adv(v, 21))
+            : style === "bars"
+              ? Math.max(label, 40)
+              : 34 + Math.max(label, adv(v, 21)),
+      );
+    }
+    const next = placed.length === 0 ? w : width + GAP + w;
+    if (next > MAX) break;
+    width = next;
+    placed.push({ slot, c, w, style });
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, width);
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const font = (px: number) => `500 ${px}px "Geist Mono Variable", ui-monospace, monospace`;
+    const centred = (text: string, x: number, w: number, y: number, px: number) => {
+      ctx.font = font(px);
+      ctx.fillText(text, x + (w - adv(text.length, px)) / 2, y);
+    };
+    let x = 0;
+    for (const { c, w, style } of placed) {
+      ctx.fillStyle = "#000";
+      ctx.strokeStyle = "#000";
+      if (!c) {
+        ctx.lineWidth = 3.6;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.arc(x + 18, 20, 12.7, -Math.PI / 2 + 0.75, -Math.PI / 2 - 0.75 + Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x + 18, 4.5);
+        ctx.lineTo(x + 18, 15.5);
+        ctx.stroke();
+      } else if (style === "text") {
+        ctx.font = font(24);
+        ctx.fillText(c.short, x, 26.5);
+        ctx.fillText(c.value, x + w - adv(c.value.length, 24), 26.5);
+      } else if (style === "stacked") {
+        centred(c.label, x, w, 13, 15);
+        centred(c.value, x, w, 33.5, 21);
+      } else if (style === "bars") {
+        centred(c.label, x, w, 13, 15);
+        const bx = x + (w - 40) / 2;
+        [18, 27].forEach((top, i) => {
+          const p = c.windows[i] ?? c.windows[0] ?? 0;
+          ctx.globalAlpha = 0.3;
+          ctx.fillRect(bx, top, 40, 4);
+          ctx.globalAlpha = 1;
+          ctx.fillRect(bx, top, p > 0 ? Math.max(2, (40 * p) / 100) : 0, 4);
+        });
+      } else {
+        const p = c.windows[0] ?? 0;
+        ctx.lineWidth = 4;
+        ctx.lineCap = "butt";
+        ctx.globalAlpha = 0.3;
+        ctx.beginPath();
+        ctx.arc(x + 14, 18, 12, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.arc(x + 14, 18, 12, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * p) / 100);
+        ctx.stroke();
+        ctx.font = font(15);
+        ctx.fillText(c.label, x + 34, 13);
+        ctx.font = font(21);
+        ctx.fillText(c.value, x + 34, 33.5);
+      }
+      x += w + GAP;
+    }
+  }
+  const data = ctx?.getImageData(0, 0, canvas.width, H).data ?? new Uint8ClampedArray(canvas.width * H * 4);
+  let bin = "";
+  for (let i = 3; i < data.length; i += 4) bin += String.fromCharCode(data[i] ?? 0);
+  const text = slots
+    .map((s) => content(s.module))
+    .filter((c): c is Content => c !== null)
+    .map((c) => (c.short ? `${c.short} ${c.value}` : c.value))
+    .join(" · ");
+  return { width: canvas.width, height: H, alpha: btoa(bin), shown: placed.length, text };
+}
+
 export const mockBackend = {
   getSnapshot(): Promise<SnapshotPayload> {
     return Promise.resolve({ taken_at_ms: Date.now(), rows });
@@ -1636,6 +1771,9 @@ export const mockBackend = {
     const on = toggleIn(config.hidden, keyOf(key));
     applyConfig();
     return Promise.resolve(on);
+  },
+  menuBarPreview(slots: MenuSlot[]): Promise<MenuBarPreview> {
+    return later(mockMenuBar(slots), 40);
   },
   updateSettings(settings: AppSettings): Promise<void> {
     if (settings.shortcut && !/\+/.test(settings.shortcut)) {

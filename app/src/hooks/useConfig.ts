@@ -18,6 +18,7 @@ export const defaultSettings: AppSettings = {
   window_height: 520,
   tray_icon: "ring",
   tray_count: "all",
+  menu_bar: null,
   tray_pulse: true,
   tray_attention: true,
   assistant: "claude",

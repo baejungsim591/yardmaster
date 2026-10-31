@@ -36,6 +36,10 @@ tauri-plugin-autostart = "2.5"
 # the "ask / search" URLs.
 base64 = "0.22"
 percent-encoding = "2"
+# Turns the bundled Geist Mono (OFL-1.1, `assets/fonts/`) into pixel coverage for the
+# menu-bar item's labels and values. Apache-2.0, pure Rust, maintained by alexheretic
+# (also behind glyph_brush); its parsers ttf-parser / owned_ttf_parser are MIT/Apache.
+ab_glyph = "0.2"
 
 [lints]
 workspace = true

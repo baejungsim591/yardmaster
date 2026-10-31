@@ -115,6 +115,82 @@ pub enum TrayCount {
     Dev,
 }
 
+/// One thing the menu-bar item can show. The item draws its slots left to right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuModule {
+    /// The brand glyph ([`TrayIcon`]), with the attention badge.
+    Mark,
+    /// Live agent sessions: running, and waiting for the user.
+    Agents,
+    /// Ports shown in the list by default.
+    Ports,
+    /// Dev servers only.
+    DevPorts,
+    /// Tokens every agent used since local midnight.
+    Tokens,
+    /// Claude Code's plan limit (relayed from its statusLine).
+    ClaudeLimit,
+    /// Codex's plan limit (from its session files).
+    CodexLimit,
+}
+
+/// How a slot draws its value. `Bars` and `Ring` apply to limits only; other modules
+/// draw them as `Stacked`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SlotStyle {
+    /// One line: `CC 13%`.
+    Text,
+    /// A small label over the value.
+    #[default]
+    Stacked,
+    /// A small label over two thin bars (shortest window over the longest).
+    Bars,
+    /// A ring for the shortest window, then its value.
+    Ring,
+}
+
+/// One slot of the menu-bar item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MenuSlot {
+    /// What it shows.
+    pub module: MenuModule,
+    /// How it shows it (ignored by [`MenuModule::Mark`]).
+    #[serde(default)]
+    pub style: SlotStyle,
+}
+
+impl MenuSlot {
+    /// A slot in the default style.
+    #[must_use]
+    pub fn new(module: MenuModule, style: SlotStyle) -> Self {
+        Self { module, style }
+    }
+}
+
+/// `menu_bar` without the slots this version does not know.
+fn known_slots<'de, D>(deserializer: D) -> std::result::Result<Option<Vec<MenuSlot>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Slot {
+        Known(MenuSlot),
+        Unknown(serde::de::IgnoredAny),
+    }
+    let slots: Option<Vec<Slot>> = Option::deserialize(deserializer)?;
+    Ok(slots.map(|list| {
+        list.into_iter()
+            .filter_map(|s| match s {
+                Slot::Known(slot) => Some(slot),
+                Slot::Unknown(_) => None,
+            })
+            .collect()
+    }))
+}
+
 /// Assistant opened by "Ask about this port".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -190,8 +266,14 @@ pub struct AppSettings {
     pub window_height: u16,
     /// Shape of the tray glyph.
     pub tray_icon: TrayIcon,
-    /// What the number next to the glyph counts.
+    /// What the number next to the glyph counts. Only read while `menu_bar` is unset
+    /// (settings from before the menu-bar modules); see [`AppSettings::menu_bar`].
     pub tray_count: TrayCount,
+    /// The menu-bar item's slots in order, as the user arranged them; `None` until they
+    /// do. Read it through [`AppSettings::menu_bar`]. Slots a later version added are
+    /// skipped on load rather than failing the whole file.
+    #[serde(deserialize_with = "known_slots")]
+    pub menu_bar: Option<Vec<MenuSlot>>,
     /// Briefly pulse the glyph when the count changes.
     pub tray_pulse: bool,
     /// Mark the glyph with a dot while a server is orphaned or reachable from the LAN, an
@@ -221,6 +303,7 @@ impl Default for AppSettings {
             window_height: DEFAULT_WINDOW_HEIGHT,
             tray_icon: TrayIcon::Ring,
             tray_count: TrayCount::All,
+            menu_bar: None,
             tray_pulse: true,
             tray_attention: true,
             assistant: Assistant::Claude,
@@ -230,6 +313,37 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// The menu-bar slots to draw: the user's list, or, before they made one, the mark
+    /// and the port count `tray_count` asked for. Each module at most once; the list is
+    /// never empty (an empty one shows the mark, since the item cannot be blank).
+    #[must_use]
+    pub fn menu_bar(&self) -> Vec<MenuSlot> {
+        let list = self.menu_bar.clone().unwrap_or_else(|| {
+            let mut slots = vec![MenuSlot::new(MenuModule::Mark, SlotStyle::Text)];
+            match self.tray_count {
+                TrayCount::Off => {}
+                TrayCount::All => slots.push(MenuSlot::new(MenuModule::Ports, SlotStyle::Text)),
+                TrayCount::Dev => {
+                    slots.push(MenuSlot::new(MenuModule::DevPorts, SlotStyle::Text));
+                }
+            }
+            slots
+        });
+        let mut seen = Vec::new();
+        let mut out: Vec<MenuSlot> = list
+            .into_iter()
+            .filter(|s| {
+                let new = !seen.contains(&s.module);
+                seen.push(s.module);
+                new
+            })
+            .collect();
+        if out.is_empty() {
+            out.push(MenuSlot::new(MenuModule::Mark, SlotStyle::Text));
+        }
+        out
+    }
+
     /// Pull numeric fields back into their allowed ranges. Applied on load and on every
     /// update so a hand-edited file cannot produce a 10-pixel popover.
     #[must_use]
@@ -517,6 +631,37 @@ mod tests {
         let partial = Config::load_from(&path).expect("load partial");
         assert_eq!(partial.label(Protocol::Tcp, 80), Some("nginx"));
         assert!(partial.app.notify_new_ports);
+    }
+
+    #[test]
+    fn menu_bar_falls_back_to_the_count_and_skips_unknown_slots() {
+        let mark = MenuSlot::new(MenuModule::Mark, SlotStyle::Text);
+        let mut app = AppSettings::default();
+        assert_eq!(
+            app.menu_bar(),
+            [mark, MenuSlot::new(MenuModule::Ports, SlotStyle::Text)]
+        );
+        app.tray_count = TrayCount::Off;
+        assert_eq!(app.menu_bar(), [mark]);
+        app.menu_bar = Some(Vec::new());
+        assert_eq!(app.menu_bar(), [mark], "never blank");
+
+        let json = r#"{"app":{"menu_bar":[
+            {"module":"claude_limit","style":"bars"},
+            {"module":"cpu","style":"ring"},
+            {"module":"agents"},
+            {"module":"agents","style":"text"}]}}"#;
+        let cfg: Config = serde_json::from_str(json).expect("parse");
+        assert_eq!(
+            cfg.app.menu_bar(),
+            [
+                MenuSlot::new(MenuModule::ClaudeLimit, SlotStyle::Bars),
+                MenuSlot::new(MenuModule::Agents, SlotStyle::Stacked),
+            ]
+        );
+        let back: Config =
+            serde_json::from_str(&serde_json::to_string(&cfg).expect("json")).expect("parse");
+        assert_eq!(back, cfg);
     }
 
     #[test]

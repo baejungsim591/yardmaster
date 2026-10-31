@@ -15,6 +15,8 @@ import type {
   AgentConfigRequest,
   AuditPayload,
   AppSettings,
+  MenuBarPreview,
+  MenuSlot,
   ConfigPayload,
   DashboardTab,
   DashboardTabPayload,
@@ -91,6 +93,8 @@ interface Backend {
   togglePin(key: RowKey): Promise<boolean>;
   toggleHidden(key: RowKey): Promise<boolean>;
   updateSettings(settings: AppSettings): Promise<void>;
+  /** The menu-bar item as Rust would draw these slots with the current numbers. */
+  menuBarPreview(slots: MenuSlot[]): Promise<MenuBarPreview>;
   autostartEnabled(): Promise<boolean>;
   setAutostart(enabled: boolean): Promise<void>;
   listOpeners(): Promise<Opener[]>;
@@ -176,6 +180,7 @@ const tauriBackend: Backend = {
   togglePin: (key) => invoke<boolean>("toggle_pin", { key }),
   toggleHidden: (key) => invoke<boolean>("toggle_hidden", { key }),
   updateSettings: (settings) => invoke("update_settings", { settings }),
+  menuBarPreview: (slots) => invoke<MenuBarPreview>("menu_bar_preview", { slots }),
   autostartEnabled: () => invoke<boolean>("autostart_enabled"),
   setAutostart: (enabled) => invoke("set_autostart", { enabled }),
   listOpeners: () => invoke<Opener[]>("list_openers"),
@@ -248,6 +253,7 @@ export const {
   togglePin,
   toggleHidden,
   updateSettings,
+  menuBarPreview,
   autostartEnabled,
   setAutostart,
   listOpeners,

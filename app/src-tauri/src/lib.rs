@@ -21,6 +21,7 @@ pub mod glyph;
 pub mod health_view;
 pub mod history;
 pub mod hygiene_view;
+pub mod menubar;
 pub mod openers;
 pub mod poller;
 pub mod reclaim;
@@ -64,6 +65,7 @@ pub fn run() {
             commands::toggle_pin,
             commands::toggle_hidden,
             commands::update_settings,
+            commands::menu_bar_preview,
             commands::autostart_enabled,
             commands::set_autostart,
             commands::list_openers,

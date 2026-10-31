@@ -197,6 +197,28 @@ export type TextSize = "small" | "medium" | "large";
 export type TextWeight = "light" | "regular" | "bold";
 export type TrayIcon = "ring" | "dot";
 export type TrayCount = "off" | "all" | "dev";
+
+/** What a menu-bar slot shows (`yardmaster_core::MenuModule`). */
+export type MenuModule = "mark" | "agents" | "ports" | "dev_ports" | "tokens" | "claude_limit" | "codex_limit";
+/** How a slot draws its value; bars and ring apply to limits only (`SlotStyle`). */
+export type SlotStyle = "text" | "stacked" | "bars" | "ring";
+export interface MenuSlot {
+  module: MenuModule;
+  style: SlotStyle;
+}
+
+/** The menu-bar item drawn by Rust (`menubar::Preview`): alpha only, the WebView tints it. */
+export interface MenuBarPreview {
+  /** Pixels at 2×; the item is half as many points. */
+  width: number;
+  height: number;
+  /** One alpha byte per pixel, row-major, base64. */
+  alpha: string;
+  /** How many of the requested slots fit in 150 pt. */
+  shown: number;
+  /** The slots as one line of text (`CC 13% · AG 3·1`). */
+  text: string;
+}
 export type Assistant = "claude" | "chatgpt" | "perplexity";
 export type SearchEngine = "duckduckgo" | "google" | "kagi";
 
@@ -219,7 +241,10 @@ export interface AppSettings {
   /** Logical pixels, 360–900. */
   window_height: number;
   tray_icon: TrayIcon;
+  /** Read only while `menu_bar` is null (the slots replaced it). */
   tray_count: TrayCount;
+  /** Menu-bar slots in order; null until the user arranges them (then `tray_count` decides). */
+  menu_bar: MenuSlot[] | null;
   tray_pulse: boolean;
   tray_attention: boolean;
   assistant: Assistant;
