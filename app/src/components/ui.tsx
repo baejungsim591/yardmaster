@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import type { Level } from "../types";
 
 /* Primitives shared by every view. Keep them dumb: no port logic, no IPC. */
 
@@ -386,5 +387,321 @@ export function SkeletonRows({ count = 4 }: { count?: number }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/* --- data primitives (docs/design.md § Data) --------------------------------------------- */
+
+/** Mark colour per limit level; the level's words come from Rust (`level_label`). */
+const LEVEL_COLOR: Record<Level, string> = {
+  ok: "var(--level-ok)",
+  near: "var(--level-warn)",
+  over: "var(--level-over)",
+};
+
+const VENDOR_COLOR: Record<string, string> = {
+  "claude-code": "var(--vendor-claude)",
+  codex: "var(--vendor-codex)",
+  "gemini-cli": "var(--vendor-gemini)",
+  "open-code": "var(--vendor-opencode)",
+};
+
+/** The vendor's data colour, or a neutral for agents without one. Never for text. */
+export function vendorColor(agent: string): string {
+  return VENDOR_COLOR[agent] ?? "var(--ink-3)";
+}
+
+/** 8px dot in the vendor's colour; always placed beside the vendor's name. */
+export function VendorDot({ agent }: { agent: string }) {
+  return <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: vendorColor(agent) }} />;
+}
+
+/** Small warning mark that goes with a level's words, so a level never rests on colour. */
+function LevelNote({ level, children }: { level: Level; children: ReactNode }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-fine font-medium text-ink">
+      <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden fill="none" stroke={LEVEL_COLOR[level]} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M8 2.5 14 13H2L8 2.5ZM8 6.5v3M8 11.6v.1" />
+      </svg>
+      {children}
+    </span>
+  );
+}
+
+/**
+ * Ring gauge: 52 px, 6 px stroke from 12 o'clock, the value in mono inside, a caption
+ * and a detail line under it. The arc takes the level's colour; `levelLabel` adds the
+ * words. `dim` draws the arc in the track colour (a window that reset since).
+ */
+export function Ring({
+  percent,
+  value,
+  caption,
+  detail,
+  level = "ok",
+  levelLabel = null,
+  dim = false,
+  label,
+}: {
+  percent: number;
+  /** `13%`; drawn inside the ring. */
+  value: string;
+  caption: string;
+  detail?: string | undefined;
+  level?: Level;
+  levelLabel?: string | null;
+  dim?: boolean;
+  /** Spoken name: `Claude Code 5-hour limit`. */
+  label: string;
+}) {
+  const size = 52;
+  const stroke = 6;
+  const r = (size - stroke) / 2;
+  const length = 2 * Math.PI * r;
+  const p = Math.min(100, Math.max(0, percent));
+  // A sliver stays visible above zero; round caps would otherwise swallow it.
+  const arc = p === 0 ? 0 : Math.max(p, 3) / 100;
+  return (
+    <figure className="m-0 flex min-w-[76px] flex-col items-center gap-1 text-center">
+      <span
+        role="meter"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(p)}
+        aria-valuetext={[value, levelLabel].filter(Boolean).join(", ")}
+        className="relative grid place-items-center"
+        style={{ width: size, height: size }}
+      >
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="absolute inset-0 -rotate-90" aria-hidden>
+          <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--track)" strokeWidth={stroke} />
+          {arc > 0 && (
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={r}
+              fill="none"
+              stroke={dim ? "var(--ink-3)" : LEVEL_COLOR[level]}
+              strokeOpacity={dim ? 0.4 : 1}
+              strokeWidth={stroke}
+              strokeLinecap="round"
+              strokeDasharray={`${arc * length} ${length}`}
+              className="transition-[stroke-dasharray] duration-300 ease-out-quick"
+            />
+          )}
+        </svg>
+        <span className={`tnum relative font-mono text-meta font-semibold ${dim ? "text-ink-3" : "text-ink"}`}>{value}</span>
+      </span>
+      <figcaption className="flex flex-col items-center gap-0.5">
+        <span className="text-meta text-ink-2">{caption}</span>
+        {levelLabel ? <LevelNote level={level}>{levelLabel}</LevelNote> : detail && <span className="text-fine text-ink-3">{detail}</span>}
+      </figcaption>
+    </figure>
+  );
+}
+
+/**
+ * Thin meter: label and value on one line, a 4 px bar, then the level's words and the
+ * note (reset time) in small type. The track is a light step of the fill's own colour
+ * so the level reads across the whole bar.
+ */
+export function Meter({
+  label,
+  value,
+  percent,
+  note,
+  level = "ok",
+  levelLabel = null,
+  dim = false,
+}: {
+  label: string;
+  /** `13% used`. */
+  value: string;
+  percent: number;
+  /** `Resets 16:00`. */
+  note?: string | undefined;
+  level?: Level;
+  levelLabel?: string | null;
+  dim?: boolean;
+}) {
+  const color = dim ? "var(--ink-3)" : LEVEL_COLOR[level];
+  const p = Math.min(100, Math.max(0, percent));
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex items-baseline gap-2">
+        <span className="min-w-0 flex-1 truncate text-meta text-ink-2">{label}</span>
+        <span className={`tnum shrink-0 font-mono text-meta ${dim ? "text-ink-3" : "text-ink"}`}>{value}</span>
+      </div>
+      <div
+        role="meter"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(p)}
+        aria-valuetext={[value, levelLabel, note].filter(Boolean).join(", ")}
+        className="h-1 overflow-hidden rounded-[2px]"
+        style={{ background: dim ? "var(--track)" : `color-mix(in oklch, ${color} 22%, transparent)` }}
+      >
+        {p > 0 && <div className="h-full rounded-[2px]" style={{ width: `${Math.max(p, 1.5)}%`, background: color }} />}
+      </div>
+      {(levelLabel ?? note) && (
+        <div className="flex min-w-0 items-baseline gap-2">
+          {levelLabel && <LevelNote level={level}>{levelLabel}</LevelNote>}
+          {note && <span className="ml-auto truncate text-fine text-ink-3">{note}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One series of a `BarChart`, in fixed order (bottom of the stack first). */
+export interface ChartSeries {
+  key: string;
+  label: string;
+  /** A data token: `var(--series-1)`, `var(--vendor-claude)`. */
+  color: string;
+}
+
+/** One bucket of a `BarChart`. */
+export interface ChartBar {
+  key: string;
+  /** Under the bar: `Tue`. */
+  label: string;
+  /** Used instead of `label` when the chart is dense: `27 Oct`. */
+  sub?: string;
+  /** The readout while hovered: `Tue 27 Oct · 12.4M tokens`. */
+  title: string;
+  /** One value per series, same order as `series`; any unit, scaled to the largest bar. */
+  values: number[];
+  /** The values as text, same order; while the bar is hovered the legend shows them. */
+  valueLabels?: string[];
+  /** `12.4M`, printed on the cap of the current and the tallest bar only. */
+  value?: string;
+  current?: boolean;
+}
+
+/** Labels under every bar up to this many; beyond it only every fifth, ending today. */
+const LABEL_ALL = 12;
+
+/**
+ * Thin stacked columns in the iStat manner: 8 px bars with air around them, a 2 px gap
+ * between series, a 1.5 px rounded cap, the current bucket in full colour and the
+ * others at 55 %. No gridlines; values only on the current and the tallest bar; the
+ * hovered bar's numbers in a readout above. A legend appears for two series or more.
+ */
+export function BarChart({
+  bars,
+  series,
+  label,
+  height = 112,
+}: {
+  bars: ChartBar[];
+  series: ChartSeries[];
+  /** Spoken name of the chart. */
+  label: string;
+  height?: number;
+}) {
+  const [hover, setHover] = useState<string | null>(null);
+  const totals = bars.map((b) => b.values.reduce((a, v) => a + Math.max(0, v), 0));
+  const max = Math.max(0, ...totals);
+  const tallest = max > 0 ? totals.indexOf(max) : -1;
+  const dense = bars.length > LABEL_ALL;
+  const shown = bars.find((b) => b.key === hover);
+  return (
+    <div className="px-2.5 pt-1">
+      <div className="flex h-5 items-center gap-3">
+        {series.length > 1 &&
+          series.map((s, si) => (
+            <span key={s.key} className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-fine text-ink-2">
+              <span aria-hidden className="h-2 w-2 rounded-[2px]" style={{ background: s.color }} />
+              {s.label}
+              {shown?.valueLabels?.[si] !== undefined && <span className="tnum font-mono text-ink">{shown.valueLabels[si]}</span>}
+            </span>
+          ))}
+        <span className="tnum ml-auto truncate text-fine text-ink-2" aria-live="polite">
+          {shown?.title ?? ""}
+        </span>
+      </div>
+      <div className="flex items-end" style={{ height }} role="list" aria-label={label} onMouseLeave={() => setHover(null)}>
+        {bars.map((b, i) => {
+          const total = totals[i] ?? 0;
+          const h = max > 0 ? (total / max) * (height - 16) : 0;
+          const showValue = b.value && total > 0 && (b.current || i === tallest);
+          return (
+            <div
+              key={b.key}
+              role="listitem"
+              aria-label={b.title}
+              onMouseEnter={() => setHover(b.key)}
+              className={`flex h-full min-w-0 flex-1 flex-col items-center justify-end rounded-t-[4px] transition-colors duration-100 ${
+                hover === b.key ? "bg-wash" : ""
+              }`}
+            >
+              {showValue && <span className="tnum mb-1 whitespace-nowrap font-mono text-fine text-ink-2">{b.value}</span>}
+              <div
+                className="flex w-2 flex-col-reverse gap-[2px]"
+                style={{ height: total > 0 ? Math.max(h, 2) : 0, opacity: b.current || hover === b.key ? 1 : 0.55 }}
+              >
+                {series.map((s, si) => {
+                  const v = Math.max(0, b.values[si] ?? 0);
+                  if (v === 0) return null;
+                  const top = b.values.slice(si + 1).every((x) => !(x > 0));
+                  return (
+                    <div
+                      key={s.key}
+                      className={top ? "rounded-t-[1.5px]" : ""}
+                      style={{ flexGrow: v, flexBasis: 0, minHeight: 1, background: s.color }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex border-t border-line pt-1">
+        {bars.map((b, i) => {
+          const visible = !dense || (bars.length - 1 - i) % 5 === 0;
+          // Dense labels sit under every fifth bar and may spill into the empty
+          // neighbours, so they are not truncated to one narrow column.
+          return (
+            <span key={b.key} className="relative h-4 min-w-0 flex-1">
+              {visible && (
+                <span
+                  className={`absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-fine ${b.current ? "font-medium text-ink-2" : "text-ink-3"}`}
+                >
+                  {dense ? (b.sub ?? b.label) : b.label}
+                </span>
+              )}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Summary card: a sentence-case label, one figure, a detail line, and an optional
+ * graphic (rings, a meter) under them. One row of these per view, never nested.
+ */
+export function StatCard({
+  label,
+  value,
+  detail,
+  children,
+}: {
+  label: string;
+  value?: string | undefined;
+  detail?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <section className="flex min-w-0 flex-col gap-1 rounded-row bg-wash px-3 py-2.5">
+      <span className="truncate text-meta text-ink-3">{label}</span>
+      {value && <span className="truncate font-mono text-figure font-semibold tracking-[-0.02em] text-ink">{value}</span>}
+      {detail && <span className="text-meta text-ink-3">{detail}</span>}
+      {children && <div className="mt-1">{children}</div>}
+    </section>
   );
 }

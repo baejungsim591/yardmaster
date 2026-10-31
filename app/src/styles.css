@@ -48,6 +48,33 @@
   /* solid stand-ins for the menu bar in the Settings preview */
   --bar: oklch(91% 0.004 80);
   --bar-2: oklch(84% 0.006 80);
+
+  /*
+    Data colours (charts, rings, meters). Checked with the dataviz palette validator
+    against --surface in both schemes (2026-10-31): every mark ≥ 3:1 on the panel.
+    Text never wears these; a coloured mark sits beside ink-coloured text.
+    series-1 is the accent hue at chart lightness (the accent itself is too light on
+    paper); series-2 is a second hue picked per preset so the pair stays apart for
+    colour-blind readers (accent + 150° failed for rose and teal).
+  */
+  --s1-l: 58%;
+  --s2-l: 52%;
+  --series-2-h: 225;
+  --series-2-c: 0.13;
+  --series-1: oklch(var(--s1-l) var(--accent-c) var(--accent-h));
+  --series-2: oklch(var(--s2-l) var(--series-2-c) var(--series-2-h));
+  /* unfilled part of a ring, meter, or bar slot */
+  --track: oklch(0% 0 0 / 0.08);
+  /* Limit levels: a fixed ramp, independent of the accent (amber would equal warn). */
+  --level-ok: oklch(56% 0.12 235);
+  --level-warn: oklch(64% 0.15 75);
+  --level-over: oklch(52% 0.2 25);
+  /* One colour per vendor, in this order; only for dots, tile strokes, and chart
+     series, always beside the vendor's name (CVD 7.4 between Claude and Codex). */
+  --vendor-claude: oklch(60% 0.14 40);
+  --vendor-codex: oklch(58% 0.11 165);
+  --vendor-gemini: oklch(50% 0.16 265);
+  --vendor-opencode: oklch(64% 0.19 330);
 }
 
 :root[data-theme="dark"] {
@@ -74,32 +101,62 @@
   --raised: oklch(100% 0 0 / 0.16);
   --bar: oklch(30% 0.012 260);
   --bar-2: oklch(38% 0.012 260);
+
+  --s1-l: 66%;
+  --s2-l: 60%;
+  --track: oklch(100% 0 0 / 0.1);
+  --level-ok: oklch(62% 0.12 235);
+  --level-warn: oklch(66.5% 0.15 80);
+  --level-over: oklch(58% 0.2 25);
+  --vendor-claude: oklch(64% 0.14 40);
+  --vendor-codex: oklch(64% 0.12 165);
+  --vendor-gemini: oklch(65% 0.16 265);
+  --vendor-opencode: oklch(65% 0.14 330);
 }
 
 /* Accent presets: hue and chroma only; lightness stays per scheme. */
 :root[data-accent="blue"] {
   --accent-h: 250;
   --accent-c: 0.16;
+  --series-2-h: 50;
+  --series-2-c: 0.15;
 }
 :root[data-accent="green"] {
   --accent-h: 150;
   --accent-c: 0.15;
+  --series-2-h: 300;
+  --series-2-c: 0.14;
 }
 :root[data-accent="violet"] {
   --accent-h: 300;
   --accent-c: 0.16;
+  --series-2-h: 85;
+  --series-2-c: 0.14;
 }
 :root[data-accent="rose"] {
   --accent-h: 10;
   --accent-c: 0.17;
+  --series-2-h: 250;
+  --series-2-c: 0.14;
 }
 :root[data-accent="teal"] {
   --accent-h: 195;
   --accent-c: 0.13;
+  --series-2-h: 50;
+  --series-2-c: 0.15;
 }
 :root[data-accent="graphite"] {
   --accent-h: 260;
   --accent-c: 0;
+  --series-2-h: 250;
+  --series-2-c: 0.15;
+  /* grey against blue: a darker grey on paper, a lighter one on graphite */
+  --s1-l: 48%;
+  --s2-l: 56%;
+}
+:root[data-theme="dark"][data-accent="graphite"] {
+  --s1-l: 66%;
+  --s2-l: 56%;
 }
 
 :root[data-text="small"] {
@@ -121,6 +178,7 @@
 /* Type ramp and weights as Tailwind utilities (text-port, font-title, …). Not inline
    so the generated CSS references the variables and the scale can change at runtime. */
 @theme {
+  --text-figure: calc(22px * var(--text-scale));
   --text-port: calc(15px * var(--text-scale));
   --text-title: calc(13px * var(--text-scale));
   --text-body: calc(12.5px * var(--text-scale));
@@ -159,6 +217,16 @@
   --color-raised: var(--raised);
   --color-bar: var(--bar);
   --color-bar-2: var(--bar-2);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-track: var(--track);
+  --color-level-ok: var(--level-ok);
+  --color-level-warn: var(--level-warn);
+  --color-level-over: var(--level-over);
+  --color-vendor-claude: var(--vendor-claude);
+  --color-vendor-codex: var(--vendor-codex);
+  --color-vendor-gemini: var(--vendor-gemini);
+  --color-vendor-opencode: var(--vendor-opencode);
 
   --radius-panel: 12px;
   --radius-row: 8px;

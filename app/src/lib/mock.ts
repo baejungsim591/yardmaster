@@ -46,6 +46,7 @@ import type {
   SkillInstallRequest,
   SkillLinkRequest,
   UsageBar,
+  UsagePart,
   UsagePayload,
   RelayStatus,
   UsageRequest,
@@ -641,35 +642,69 @@ function archivePayload(): ArchivePayload {
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** Tokens per day for the last 30 days, newest last: Claude Code, Codex. */
-const DAILY: Array<[number, number]> = Array.from({ length: 30 }, (_, i) => {
-  const weekend = (i + 2) % 7 < 2;
-  const claude = weekend ? (i % 3) * 1.2e6 : 6e6 + ((i * 7919) % 11) * 5.5e6;
-  const codex = i % 4 === 0 ? 0 : 0.4e6 + ((i * 104729) % 5) * 0.3e6;
-  return [Math.round(claude), Math.round(codex)];
+/** Tokens per day for the last 30 days, newest last: Claude Code, Codex, Gemini CLI. */
+const DAILY: Array<[number, number, number]> = Array.from({ length: 30 }, (_, i) => {
+  // Quiet weekends, counted back from today.
+  const weekday = (new Date().getDay() - (29 - i) + 35) % 7;
+  const weekend = weekday === 0 || weekday === 6;
+  const claude = weekend ? (i % 3) * 1.2e6 : 6e6 + ((i * 7919) % 11) * 4.5e6;
+  const codex = i % 4 === 0 ? 0 : 2e6 + ((i * 104729) % 5) * 3e6;
+  const gemini = i % 3 === 1 ? 3e6 + ((i * 31) % 4) * 2e6 : 0;
+  return [Math.round(claude), Math.round(codex), Math.round(gemini)];
 });
+const USAGE_AGENTS = ["claude-code", "codex", "gemini-cli"] as const;
+/** Input + output as a share of all tokens; the rest is cache. */
+const FRESH = 0.012;
 
 function tokenLabel(n: number): string {
   return n < 1e3 ? String(n) : n < 1e6 ? `${(n / 1e3).toFixed(1)}k` : n < 1e9 ? `${(n / 1e6).toFixed(1)}M` : `${(n / 1e9).toFixed(1)}B`;
 }
 
-function shareRows(rows: Array<[key: string, label: string, detail: string | null, tokens: number, note: string]>, total: number): UsageShare[] {
+/** One part per agent with use, in vendor order. */
+function agentParts(tokens: readonly number[]): UsagePart[] {
+  return USAGE_AGENTS.flatMap((agent, i) => {
+    const n = Math.round(tokens[i] ?? 0);
+    return n > 0 ? [{ key: agentLabel(agent), label: agentLabel(agent), agent, tokens: n, value: tokenLabel(n) }] : [];
+  });
+}
+
+function kindParts(total: number): UsagePart[] {
+  if (total === 0) return [];
+  const fresh = Math.round(total * FRESH);
+  return [
+    { key: "fresh", label: "Input + output", agent: null, tokens: fresh, value: tokenLabel(fresh) },
+    { key: "cache", label: "Cache", agent: null, tokens: total - fresh, value: tokenLabel(total - fresh) },
+  ];
+}
+
+type ShareInput = [key: string, label: string, detail: string | null, perAgent: readonly number[], note: string];
+
+function shareRows(rows: ShareInput[], total: number, agentOf?: (key: string) => Agent): UsageShare[] {
   return rows
-    .filter((r) => r[3] > 0)
-    .sort((a, b) => b[3] - a[3])
-    .map(([key, label, detail, tokens, note]) => ({ key, label, detail, value: tokenLabel(tokens), note, percent: total ? Math.round((tokens / total) * 100) : 0 }));
+    .map(([key, label, detail, perAgent, note]) => {
+      const tokens = Math.round(perAgent.reduce((a, b) => a + b, 0));
+      const parts = agentParts(perAgent);
+      const agent = agentOf?.(key) ?? (parts.length === 1 ? (parts[0]?.agent ?? null) : null);
+      return { key, label, detail, value: tokenLabel(tokens), note, percent: total ? Math.round((tokens / total) * 100) : 0, agent, parts, tokens };
+    })
+    .filter((r) => r.tokens > 0)
+    .sort((a, b) => b.tokens - a.tokens)
+    .map(({ tokens: _, ...row }) => row);
 }
 
 function usagePayload(request: UsageRequest): UsagePayload {
   const span = request.days === 0 ? 30 : request.days;
   const today = new Date();
-  const days = DAILY.slice(30 - span).map(([claude, codex], i) => {
+  const keep = (agent: string, n: number) => (request.agent === undefined || request.agent === agent ? n : 0);
+  const days = DAILY.slice(30 - span).map((row, i) => {
     const date = new Date(today);
     date.setDate(today.getDate() - (span - 1 - i));
-    const tokens = (request.agent !== "codex" ? claude : 0) + (request.agent !== "claude-code" ? codex : 0);
-    return { date, tokens, sessions: tokens ? 1 + (tokens % 4) : 0 };
+    const perAgent = USAGE_AGENTS.map((agent, j) => keep(agent, row[j] ?? 0));
+    const tokens = perAgent.reduce((a, b) => a + b, 0);
+    return { date, perAgent, tokens, sessions: tokens ? 1 + (tokens % 4) : 0 };
   });
-  const total = days.reduce((acc, d) => acc + d.tokens, 0);
+  const perAgent = USAGE_AGENTS.map((_, j) => days.reduce((acc, d) => acc + (d.perAgent[j] ?? 0), 0));
+  const total = perAgent.reduce((a, b) => a + b, 0);
   const max = Math.max(...days.map((d) => d.tokens));
   const short = (d: Date) => `${d.getDate()} ${MONTH_NAMES[d.getMonth()] ?? ""}`;
   const bars: UsageBar[] = days.map((d, i) => {
@@ -681,14 +716,23 @@ function usagePayload(request: UsageRequest): UsagePayload {
       percent: max ? Math.round((d.tokens / max) * 100) : 0,
       title: d.tokens ? `${when} · ${tokenLabel(d.tokens)} tokens in ${plural(d.sessions, "session", "sessions")}` : `${when} · no use`,
       current: i === days.length - 1,
+      agents: agentParts(d.perAgent),
+      kinds: kindParts(d.tokens),
     };
+  });
+  const months: UsageBar[] = [
+    ["Aug", "2026", 0.35, 54, "Aug 2026", false],
+    ["Sep", "2026", 0.65, 100, "Sep 2026", false],
+    [MONTH_NAMES[today.getMonth()] ?? "", String(today.getFullYear()), 0.2, 31, "This month", true],
+  ].map(([label, sub, f, percent, title, current]) => {
+    const scaled = perAgent.map((n) => n * Number(f));
+    const tokens = Math.round(total * Number(f));
+    return { label: String(label), sub: String(sub), value: tokenLabel(tokens), percent: Number(percent), title: String(title), current: Boolean(current), agents: agentParts(scaled), kinds: kindParts(tokens) };
   });
   const sessions = days.reduce((acc, d) => acc + d.sessions, 0);
   const part = (f: number) => Math.round(total * f);
+  const [claude = 0, codex = 0, gemini = 0] = perAgent;
   const first = days[0]?.date ?? today;
-  const codexShare = request.agent === "codex" ? 1 : request.agent === undefined ? 0.06 : 0;
-  const geminiShare = request.agent === "gemini-cli" ? 1 : 0;
-  const claudeShare = 1 - codexShare - geminiShare;
   const shows = (agent: string) => request.agent === undefined || request.agent === agent;
   return {
     total: tokenLabel(total),
@@ -700,50 +744,43 @@ function usagePayload(request: UsageRequest): UsagePayload {
       { label: "Cache writes", value: tokenLabel(part(0.038)), title: "Input tokens written to the prompt cache" },
     ],
     chart_title: request.days === 1 ? "" : request.days === 0 ? "Per month" : "Per day",
-    bars:
-      request.days === 1
-        ? []
-        : request.days === 0
-          ? [
-              { label: "Aug", sub: "2026", value: tokenLabel(part(0.35)), percent: 54, title: "Aug 2026", current: false },
-              { label: "Sep", sub: "2026", value: tokenLabel(part(0.65)), percent: 100, title: "Sep 2026", current: false },
-              { label: MONTH_NAMES[today.getMonth()] ?? "", sub: String(today.getFullYear()), value: tokenLabel(part(0.2)), percent: 31, title: "This month", current: true },
-            ]
-          : bars,
+    bars: request.days === 1 ? [] : request.days === 0 ? months : bars,
+    chart_agents: agentParts(perAgent),
+    chart_kinds: kindParts(total),
     agents: shareRows(
       [
-        ["Claude Code", "Claude Code", null, part(claudeShare), plural(Math.ceil(sessions * 0.8), "session", "sessions")],
-        ["Codex", "Codex", null, part(codexShare), plural(Math.ceil(sessions * 0.2), "session", "sessions")],
-        ["Gemini CLI", "Gemini CLI", null, part(geminiShare), plural(Math.ceil(sessions * 0.1), "session", "sessions")],
+        ["Claude Code", "Claude Code", null, [claude, 0, 0], plural(Math.ceil(sessions * 0.7), "session", "sessions")],
+        ["Codex", "Codex", null, [0, codex, 0], plural(Math.ceil(sessions * 0.2), "session", "sessions")],
+        ["Gemini CLI", "Gemini CLI", null, [0, 0, gemini], plural(Math.ceil(sessions * 0.1), "session", "sessions")],
       ],
       total,
     ),
     projects: shareRows(
       [
-        ["/Users/me/code/storefront", "storefront", "~/code/storefront", part(0.46), "9 sessions"],
-        ["/Users/me/code/api", "api", "~/code/api", part(0.31), "6 sessions"],
-        ["/Users/me/code/docs-site", "docs-site", "~/code/docs-site", part(0.15), "3 sessions"],
-        ["", "No folder recorded", null, part(0.08), "1 session"],
+        ["/Users/me/code/storefront", "storefront", "~/code/storefront", [claude * 0.55, codex * 0.2, 0], "9 sessions"],
+        ["/Users/me/code/api", "api", "~/code/api", [claude * 0.3, codex * 0.8, 0], "6 sessions"],
+        ["/Users/me/code/docs-site", "docs-site", "~/code/docs-site", [claude * 0.07, 0, gemini * 0.9], "3 sessions"],
+        ["", "No folder recorded", null, [claude * 0.08, 0, gemini * 0.1], "1 session"],
       ],
       total,
     ),
     models: shareRows(
       [
-        ["claude-opus-5-5", "claude-opus-5-5", null, part(claudeShare * 0.62), "11 sessions"],
-        ["claude-sonnet-5-5", "claude-sonnet-5-5", null, part(claudeShare * 0.33), "5 sessions"],
-        ["claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", null, part(claudeShare * 0.05), "4 sessions"],
-        ["gpt-5.5", "gpt-5.5", null, part(codexShare), "3 sessions"],
-        ["gemini-3-pro-preview", "gemini-3-pro-preview", null, part(geminiShare), "2 sessions"],
+        ["claude-opus-5-5", "claude-opus-5-5", null, [claude * 0.62, 0, 0], "11 sessions"],
+        ["claude-sonnet-5-5", "claude-sonnet-5-5", null, [claude * 0.33, 0, 0], "5 sessions"],
+        ["claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", null, [claude * 0.05, 0, 0], "4 sessions"],
+        ["gpt-5.5", "gpt-5.5", null, [0, codex, 0], "3 sessions"],
+        ["gemini-3-pro-preview", "gemini-3-pro-preview", null, [0, 0, gemini], "2 sessions"],
       ],
       total,
     ),
     sessions: shareRows(
       [
-        ["claude-code:11111111", "Health endpoint + test", "storefront", part(claudeShare * 0.3), "Claude Code"],
-        ["claude-code:44444444", "Migrate the checkout to the new payments API", "storefront", part(claudeShare * 0.18), "Claude Code"],
-        ["codex:aaaaaaaa", "Add health check", "api", part(codexShare * 0.7), "Codex"],
-        ["gemini-cli:22222222", "Summarize the changelog", "docs-site", part(geminiShare * 0.7), "Gemini CLI"],
-        ["claude-code:55555555", "\"why is the docs build slow?\"", "docs-site", part(claudeShare * 0.09), "Claude Code"],
+        ["claude-code:11111111", "Health endpoint + test", "storefront", [claude * 0.3, 0, 0], "Claude Code"],
+        ["claude-code:44444444", "Migrate the checkout to the new payments API", "storefront", [claude * 0.18, 0, 0], "Claude Code"],
+        ["codex:aaaaaaaa", "Add health check", "api", [0, codex * 0.7, 0], "Codex"],
+        ["gemini-cli:22222222", "Summarize the changelog", "docs-site", [0, 0, gemini * 0.7], "Gemini CLI"],
+        ["claude-code:55555555", "\"why is the docs build slow?\"", "docs-site", [claude * 0.09, 0, 0], "Claude Code"],
       ],
       total,
     ),
@@ -754,8 +791,8 @@ function usagePayload(request: UsageRequest): UsagePayload {
         as_of: "As of 14:23",
         stale: null,
         windows: [
-          { label: "5-hour", used: "13% used", percent: 13, reset: "Resets 16:00", reset_since: false },
-          { label: "Weekly", used: "82% used", percent: 82, reset: "Resets Thu 5 Nov", reset_since: false },
+          { label: "5-hour", used: "13% used", percent: 13, reset: "Resets 16:00", reset_since: false, level: "ok" as const, level_label: null },
+          { label: "Weekly", used: "82% used", percent: 82, reset: "Resets Thu 5 Nov", reset_since: false, level: "near" as const, level_label: "Near limit" },
         ],
         missing: null,
       },
@@ -765,8 +802,8 @@ function usagePayload(request: UsageRequest): UsagePayload {
         as_of: "As of Tue 22 Sep 17:53",
         stale: "Codex records this only while you use it.",
         windows: [
-          { label: "5-hour", used: "0% used", percent: 0, reset: "Reset at 22:53", reset_since: true },
-          { label: "Weekly", used: "43% used", percent: 43, reset: "Resets Thu 8 Oct", reset_since: false },
+          { label: "5-hour", used: "0% used", percent: 0, reset: "Reset at 22:53", reset_since: true, level: "ok" as const, level_label: null },
+          { label: "Weekly", used: "43% used", percent: 43, reset: "Resets Thu 8 Oct", reset_since: false, level: "ok" as const, level_label: null },
         ],
         missing: null,
       },

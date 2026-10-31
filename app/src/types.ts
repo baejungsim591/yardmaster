@@ -631,6 +631,10 @@ export interface UsagePayload {
   /** Empty when there is nothing to chart. */
   chart_title: string;
   bars: UsageBar[];
+  /** The period's agents in vendor order with their totals: legend of the per-agent split. */
+  chart_agents: UsagePart[];
+  /** Input + output, then cache: legend of the per-kind split. */
+  chart_kinds: UsagePart[];
   agents: UsageShare[];
   projects: UsageShare[];
   models: UsageShare[];
@@ -654,6 +658,21 @@ export interface UsageBar {
   percent: number;
   title: string;
   current: boolean;
+  /** The same tokens per agent, in the order of `chart_agents`. */
+  agents: UsagePart[];
+  /** The same tokens as input + output, then cache. Empty for no use. */
+  kinds: UsagePart[];
+}
+
+/** Mirrors `usage_view::Part`: one agent's tokens, or one kind of token. */
+export interface UsagePart {
+  /** The agent's label, or `fresh` / `cache`. */
+  key: string;
+  label: string;
+  /** Set for an agent part; it picks the colour. */
+  agent: Agent | null;
+  tokens: number;
+  value: string;
 }
 
 export interface UsageShare {
@@ -664,6 +683,10 @@ export interface UsageShare {
   note: string;
   /** Share of the period's total, 0–100. */
   percent: number;
+  /** The agent of an agent or session row, for its colour dot. */
+  agent: Agent | null;
+  /** The same tokens per agent, in vendor order, for a stacked bar. */
+  parts: UsagePart[];
 }
 
 /** Mirrors `usage_view::Limits`: one tool's last reading, or why there is none. */
@@ -696,7 +719,13 @@ export interface UsageMeter {
   percent: number;
   reset: string;
   reset_since: boolean;
+  /** Mirrors `usage_view::Level`: under 75 %, 75–89 %, 90 % and up. */
+  level: Level;
+  /** `Near limit` / `At limit`; null under 75 %. */
+  level_label: string | null;
 }
+
+export type Level = "ok" | "near" | "over";
 
 /* --- agent config (yardmaster-agents::config, app `config_view.rs`) ------------------------ */
 /* Named `AgentConfig*` here because `Config` / `ConfigPayload` above are the app's own settings. */

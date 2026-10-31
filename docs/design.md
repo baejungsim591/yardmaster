@@ -5,14 +5,18 @@ How the tray app looks and why. Tokens live in `app/src/styles.css`; primitives 
 
 ## Stance
 
-A calm instrument panel for localhost. The popover respects its platform (system font,
-translucent surface, hairline separators) and earns its own identity through three
-things: tabular monospace numerals with character, a runtime glyph tile on every row,
-and colour used as *signal*, not decoration. Quiet by default; loud only when something
-needs a decision (a server reachable from the LAN, a process that survived SIGTERM, a
-refusal).
+A calm instrument panel for the agents on your machine. The popover respects its
+platform (system font, translucent surface, hairline separators) and earns its own
+identity through tabular monospace numerals with character, a glyph tile on every row,
+and colour used as *signal*. Quiet by default; loud only when something needs a
+decision (a server reachable from the LAN, a process that survived SIGTERM, a limit
+near its end, a refusal).
 
-Not: dashboards, gradients, mascots, badge rainbows.
+Numbers that change over time get a picture, in the manner of iStat Menus: thin
+coloured bars, rings, and meters on the plain panel. The colour is in the data marks
+only; chrome stays neutral. Native first, then colourful where the data is.
+
+Not: gradients, glows, gridlines, 3D, mascots, badge rainbows, colour without words.
 
 ## Tokens
 
@@ -27,6 +31,12 @@ Not: dashboards, gradients, mascots, badge rainbows.
 | `danger` | red | red | Stop, refusals |
 | `live`, `db`, `docker` | green, violet, blue | same | the 6 px category dot only |
 | `bar`, `bar-2` | solid greys | solid greys | the menu-bar mock in Settings only |
+| `series-1` | accent hue at 58 % L | accent hue at 66 % L | first chart series (the accent itself is ~2.4:1 on paper) |
+| `series-2` | per-preset hue at 52 % L | same at 60 % L | second chart series |
+| `track` | black 8 % | white 10 % | unfilled ring, bar slot |
+| `level-ok` / `level-warn` / `level-over` | blue / yellow / red | same, lighter | limit level of a ring or meter |
+| `vendor-claude` / `-codex` / `-gemini` / `-opencode` | terracotta / green / blue / pink | same, lighter | an agent's dot and chart series |
+| `text-figure` | 22 px | | the one figure of a `StatCard` |
 
 One accent. Its hue and chroma come from `--accent-h` / `--accent-c`, chosen by
 `data-accent` on `<html>`: amber (default, the link LED on a network port, doubles as
@@ -138,19 +148,72 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   second. Only these two controls delete for good. A fine `ink-3` line names the
   archive folder.
 - **Usage**: a controls line under the header (period `Segmented` Today · 7 d · 30 d ·
-  All, default 7 d · agent `Segmented`). The total in mono `text-port` with the Rust
-  summary in `ink-3`, beside the split (input, output, cache reads, cache writes) as
-  fine `ink-3` terms over mono `ink-2` values. Codex limits in a wash card: title, "As
-  of …" in `ink-3`, one row per window (label · 6 px `accent/70` meter · mono "43%
-  used" · reset text); a window that reset since the snapshot greys its meter to
-  `ink-3/40` and strikes the number through, and a stale snapshot adds one fine line.
-  Bars in `accent/55`, today (or this month) in `accent`, a mono value over each bar
-  when there are 12 or fewer, else only every fifth date under the axis, ending today;
-  no gridlines, the hover title carries the exact numbers. Agents, projects, models,
-  and largest sessions reuse the Reclaim row (label and second line · bar · mono value
-  · note). The previous numbers dim to 60 % while another period loads.
+  All, default 7 d · agent `Segmented`). Limits come first, since they do not depend
+  on the period: one wash card per tool (two columns from `md`, three from `xl`):
+  vendor dot, title, "As of …" on the right; a `Ring` per window (5-hour, weekly) with
+  the reset time or the level's words under it; a window that reset since the
+  snapshot draws its arc in `ink-3`; a tool without a reading says why in one `ink-3`
+  line, never 0 %. Then the total in mono `text-port` with the Rust summary in
+  `ink-3`, beside the split (input, output, cache reads, cache writes) as fine `ink-3`
+  terms over mono `ink-2` values. The per-day (or per-month) `BarChart` is stacked
+  by agent in vendor colours, or by kind (input + output in `series-1` under cache in
+  `series-2`); a small `Segmented` (Agent · Kind) on the section label switches it,
+  shown only when more than one agent used tokens (one agent gets the kind split).
+  Agents, projects, models, and largest sessions are rows of label and second line
+  (a vendor dot first when the row belongs to one agent) · a bar on the `track`
+  split by agent in vendor colours · mono value · note; two columns of lists from
+  `lg`. The previous numbers dim to 60 % while another period loads.
 - **States**: skeleton rows while the first scan runs; composed empty state; notices
   for errors and unsaved config.
+
+## Data
+
+Charts follow one method (form first, colour by job, validate, then marks), checked
+with a palette validator against `surface` in both schemes on 2026-10-31.
+
+Colour by job:
+
+- **Series** (identity of a measure, e.g. input and output tokens): `series-1`, then
+  `series-2`, in that order. `series-1` is the accent hue at chart lightness, so the
+  theme preset still colours the charts. `series-2` is set per preset
+  (`--series-2-h` / `--series-2-c` beside `--accent-h`): accent + 150° failed the
+  colour-blind check for rose and teal, so each preset names a partner that passes
+  (amber → teal-blue, blue → orange, green → violet, violet → ochre, rose → blue,
+  teal → orange, graphite → blue against a neutral grey).
+- **Vendor** (identity of an agent): `vendor-*`, fixed order Claude Code, Codex,
+  Gemini CLI, OpenCode. Only for dots, tile strokes, and chart series, and always
+  beside the vendor's name: Claude's terracotta and Codex's green are 7.4 ΔE apart for
+  a red-green reader, legal only with a label. Agents without a colour get `ink-3`.
+- **Level** (state of a limit): a fixed ramp, independent of the accent, because the
+  default amber equals the warning colour. Under 75 % `level-ok`, 75–89 % `level-warn`,
+  90 % and up `level-over`. Rust decides the level and its words (`usage_view::Level`,
+  `level_label`: "Near limit", "At limit"); the UI shows the words with a warning mark,
+  never colour alone.
+- **Text** never wears a data colour. Values and labels are ink; the coloured mark sits
+  beside them.
+
+Every mark is ≥ 3:1 on the panel except older bars at 55 % (the hover readout and the
+labels carry their numbers).
+
+Primitives (`components/ui.tsx`):
+
+- **`Ring`**: 52 px, 6 px stroke starting at 12 o'clock, round cap, a sliver for any
+  value above zero; mono value inside; caption (`5-hour`) and a detail line (reset
+  time) or the level's words under it. `role="meter"` with the value and level as text.
+- **`Meter`**: label and mono value on one line, a 4 px bar whose track is the fill's
+  colour at 22 %, then the level's words and the note (reset time) in fine type.
+- **`BarChart`**: stacked columns, 8 px wide in a slot that keeps the rest as air, 2 px
+  surface gap between series, 1.5 px rounded cap, square at the baseline; the current
+  bucket in full colour, older ones at 55 %, a hovered one at full. No gridlines, a
+  hairline baseline. Values only on the current and the tallest bar; the hovered bar's
+  `title` in a readout at the top right. A legend (square swatch + ink label) for two
+  series or more, none for one; while a bar is hovered each legend entry adds that
+  bar's value in mono `ink` (`valueLabels`), so the readout stays short. Dates under every bar up to 12, else every fifth
+  ending today.
+- **`StatCard`**: wash card, sentence-case `ink-3` label, one mono `text-figure` value,
+  an `ink-3` detail line, and an optional graphic (rings, meters) under them. One row
+  of these per view, never nested.
+- **`VendorDot`** / `vendorColor(agent)`: the vendor's 8 px dot and its colour.
 
 ## Icons
 

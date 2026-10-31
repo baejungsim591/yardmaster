@@ -76,7 +76,9 @@ pub use search::{search, SearchHit, SearchOptions, SearchResult, Snippet};
 pub use stop::{end_session, stop_leftover, sweep, EndRefused};
 pub use terminal::{Terminal, TerminalKind};
 pub use transcript::{Entry, Speaker};
-pub use usage::{usage, DayUsage, GroupUsage, SessionUsage, UsageOptions, UsageReport};
+pub use usage::{
+    usage, vendor_order, AgentTokens, DayUsage, GroupUsage, SessionUsage, UsageOptions, UsageReport,
+};
 
 use yardmaster_core::Agent;
 

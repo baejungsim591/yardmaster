@@ -65,6 +65,8 @@ pub struct DayUsage {
     pub tokens: TokenTotals,
     /// Sessions with use that day.
     pub sessions: usize,
+    /// The same tokens per agent, in [`vendor_order`].
+    pub agents: Vec<AgentTokens>,
 }
 
 /// Tokens of one agent, folder, or model.
@@ -76,6 +78,35 @@ pub struct GroupUsage {
     pub tokens: TokenTotals,
     /// Sessions that contributed.
     pub sessions: usize,
+    /// The same tokens per agent, in [`vendor_order`].
+    pub agents: Vec<AgentTokens>,
+}
+
+/// One agent's share of a day, folder, or model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentTokens {
+    /// Which agent.
+    pub agent: Agent,
+    /// Its tokens.
+    pub tokens: TokenTotals,
+}
+
+/// Fixed order for charts and legends: Claude Code, Codex, Gemini CLI, OpenCode, then
+/// every other agent by label. A colour follows the agent, never its rank.
+#[must_use]
+pub fn vendor_order(a: &Agent, b: &Agent) -> std::cmp::Ordering {
+    fn rank(a: &Agent) -> u8 {
+        match a {
+            Agent::ClaudeCode => 0,
+            Agent::Codex => 1,
+            Agent::GeminiCli => 2,
+            Agent::OpenCode => 3,
+            _ => 4,
+        }
+    }
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| a.label().cmp(&b.label()))
 }
 
 /// Tokens of one session in the period.
@@ -136,7 +167,7 @@ pub fn usage_in<Tz: TimeZone>(
         n => today.checked_sub_days(Days::new(u64::from(n - 1))),
     };
     let mut total = TokenTotals::default();
-    let mut days: BTreeMap<NaiveDate, (TokenTotals, HashSet<usize>)> = BTreeMap::new();
+    let mut days: BTreeMap<NaiveDate, Acc> = BTreeMap::new();
     let mut agents: Groups = HashMap::new();
     let mut projects: Groups = HashMap::new();
     let mut models: Groups = HashMap::new();
@@ -163,12 +194,13 @@ pub fn usage_in<Tz: TimeZone>(
             }
             tokens.add(&slot.tokens);
             last_ms = last_ms.max(slot.start_ms);
-            let day = days.entry(date).or_default();
-            day.0.add(&slot.tokens);
-            day.1.insert(index);
+            days.entry(date)
+                .or_default()
+                .add(&s.agent, &slot.tokens, index);
             add(
                 &mut models,
                 slot.model.clone().unwrap_or_default(),
+                &s.agent,
                 &slot.tokens,
                 index,
             );
@@ -177,9 +209,15 @@ pub fn usage_in<Tz: TimeZone>(
             continue;
         }
         total.add(&tokens);
-        add(&mut agents, s.agent.label(), &tokens, index);
+        add(&mut agents, s.agent.label(), &s.agent, &tokens, index);
         let folder = s.cwd.as_deref().map(|c| c.display().to_string());
-        add(&mut projects, folder.unwrap_or_default(), &tokens, index);
+        add(
+            &mut projects,
+            folder.unwrap_or_default(),
+            &s.agent,
+            &tokens,
+            index,
+        );
         per_session.push(SessionUsage {
             index,
             agent: s.agent.clone(),
@@ -191,14 +229,7 @@ pub fn usage_in<Tz: TimeZone>(
     }
 
     if let Some(first) = first_day {
-        let mut date = first;
-        while date <= today {
-            days.entry(date).or_default();
-            match date.succ_opt() {
-                Some(next) => date = next,
-                None => break,
-            }
-        }
+        fill_days(&mut days, first, today);
     }
     per_session.sort_by(|a, b| {
         b.tokens
@@ -214,11 +245,12 @@ pub fn usage_in<Tz: TimeZone>(
         session_count: per_session.len(),
         days: days
             .into_iter()
-            .map(|(date, (tokens, sessions))| DayUsage {
+            .map(|(date, acc)| DayUsage {
                 date: date.to_string(),
                 weekday: date.format("%a").to_string(),
-                tokens,
-                sessions: sessions.len(),
+                tokens: acc.tokens,
+                sessions: acc.sessions.len(),
+                agents: acc.per_agent(),
             })
             .collect(),
         agents: ranked(agents),
@@ -226,6 +258,19 @@ pub fn usage_in<Tz: TimeZone>(
         models: ranked(models),
         sessions: per_session,
         rate_limits: rate_limits.cloned(),
+    }
+}
+
+/// An empty entry for every day from `first` to `today` without use, so the chart has
+/// no gaps.
+fn fill_days(days: &mut BTreeMap<NaiveDate, Acc>, first: NaiveDate, today: NaiveDate) {
+    let mut date = first;
+    while date <= today {
+        days.entry(date).or_default();
+        match date.succ_opt() {
+            Some(next) => date = next,
+            None => break,
+        }
     }
 }
 
@@ -268,22 +313,51 @@ pub fn window_label(minutes: Option<u64>) -> String {
     }
 }
 
-type Groups = HashMap<String, (TokenTotals, HashSet<usize>)>;
+/// Tokens, the sessions they came from, and the same tokens per agent.
+#[derive(Default)]
+struct Acc {
+    tokens: TokenTotals,
+    sessions: HashSet<usize>,
+    agents: HashMap<Agent, TokenTotals>,
+}
 
-fn add(groups: &mut Groups, key: String, tokens: &TokenTotals, session: usize) {
-    let entry = groups.entry(key).or_default();
-    entry.0.add(tokens);
-    entry.1.insert(session);
+impl Acc {
+    fn add(&mut self, agent: &Agent, tokens: &TokenTotals, session: usize) {
+        self.tokens.add(tokens);
+        self.sessions.insert(session);
+        self.agents.entry(agent.clone()).or_default().add(tokens);
+    }
+
+    fn per_agent(&self) -> Vec<AgentTokens> {
+        let mut out: Vec<AgentTokens> = self
+            .agents
+            .iter()
+            .filter(|(_, t)| t.total() > 0)
+            .map(|(agent, tokens)| AgentTokens {
+                agent: agent.clone(),
+                tokens: *tokens,
+            })
+            .collect();
+        out.sort_by(|a, b| vendor_order(&a.agent, &b.agent));
+        out
+    }
+}
+
+type Groups = HashMap<String, Acc>;
+
+fn add(groups: &mut Groups, key: String, agent: &Agent, tokens: &TokenTotals, session: usize) {
+    groups.entry(key).or_default().add(agent, tokens, session);
 }
 
 fn ranked(groups: Groups) -> Vec<GroupUsage> {
     let mut out: Vec<GroupUsage> = groups
         .into_iter()
-        .filter(|(_, (tokens, _))| tokens.total() > 0)
-        .map(|(key, (tokens, sessions))| GroupUsage {
+        .filter(|(_, acc)| acc.tokens.total() > 0)
+        .map(|(key, acc)| GroupUsage {
+            agents: acc.per_agent(),
             key,
-            tokens,
-            sessions: sessions.len(),
+            tokens: acc.tokens,
+            sessions: acc.sessions.len(),
         })
         .collect();
     out.sort_by(|a, b| {
@@ -412,6 +486,39 @@ mod tests {
         assert_eq!(all.total.input, 115);
         assert_eq!(all.days.len(), 3, "only days with use");
         assert_eq!(all.from.as_deref(), Some(all.days[0].date.as_str()));
+    }
+
+    #[test]
+    fn days_and_groups_split_by_agent_in_vendor_order() {
+        let sessions = [
+            session(Agent::Codex, "c", "/w/app", &[(OCT_3, "gpt", 20)]),
+            session(Agent::GeminiCli, "g", "/w/app", &[(OCT_3, "gemini", 5)]),
+            session(Agent::ClaudeCode, "a", "/w/app", &[(OCT_3, "opus", 10)]),
+        ];
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let report = usage_in(&sessions, &UsageOptions::default(), OCT_3 + HOUR, &utc);
+        let split = |parts: &[AgentTokens]| -> Vec<(Agent, u64)> {
+            parts
+                .iter()
+                .map(|p| (p.agent.clone(), p.tokens.input))
+                .collect()
+        };
+        assert_eq!(
+            split(&report.days[0].agents),
+            vec![
+                (Agent::ClaudeCode, 10),
+                (Agent::Codex, 20),
+                (Agent::GeminiCli, 5)
+            ]
+        );
+        assert_eq!(report.projects[0].key, "/w/app");
+        assert_eq!(report.projects[0].agents.len(), 3);
+        let gpt = report.models.iter().find(|m| m.key == "gpt").unwrap();
+        assert_eq!(split(&gpt.agents), vec![(Agent::Codex, 20)]);
+        assert_eq!(
+            vendor_order(&Agent::OpenCode, &Agent::Aider),
+            std::cmp::Ordering::Less
+        );
     }
 
     #[test]

@@ -1730,6 +1730,7 @@ mod tests {
             key: key.into(),
             tokens,
             sessions: 1,
+            agents: Vec::new(),
         };
         let session = |id: &str| SessionUsage {
             index: 0,

@@ -12,7 +12,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::usage::{local_format, window_label};
-use yardmaster_agents::{GroupUsage, RateLimits, Session, UsageOptions, UsageReport};
+use yardmaster_agents::{
+    vendor_order, AgentTokens, GroupUsage, RateLimits, Session, TokenTotals, UsageOptions,
+    UsageReport,
+};
 use yardmaster_core::Agent;
 
 use crate::sessions::{self, count_label, percent, project_label, tilde};
@@ -47,6 +50,11 @@ pub struct UsagePayload {
     pub chart_title: String,
     /// Oldest first.
     pub bars: Vec<Bar>,
+    /// The period's agents in vendor order, with their totals: the legend of the
+    /// per-agent split.
+    pub chart_agents: Vec<Part>,
+    /// Input + output, then cache: the legend of the per-kind split.
+    pub chart_kinds: Vec<Part>,
     /// Largest first.
     pub agents: Vec<Share>,
     /// Largest first, at most a few.
@@ -86,6 +94,26 @@ pub struct Bar {
     pub title: String,
     /// The bar for today or this month.
     pub current: bool,
+    /// The same tokens per agent, in the order of `chart_agents` (agents without use
+    /// that day left out).
+    pub agents: Vec<Part>,
+    /// The same tokens as input + output, then cache.
+    pub kinds: Vec<Part>,
+}
+
+/// One part of a bar or row: one agent's tokens, or one kind of token.
+#[derive(Debug, Clone, Serialize)]
+pub struct Part {
+    /// Stable key: the agent's label, or `fresh` / `cache`.
+    pub key: String,
+    /// `Claude Code`, `Input + output`, `Cache`.
+    pub label: String,
+    /// The agent of an agent part (it picks the colour); none for a kind.
+    pub agent: Option<Agent>,
+    /// The count; the UI scales parts against each other.
+    pub tokens: u64,
+    /// `12.4M`.
+    pub value: String,
 }
 
 /// One agent, project, model, or session and its share of the period.
@@ -103,6 +131,10 @@ pub struct Share {
     pub note: String,
     /// Share of the period's total, 0–100.
     pub percent: u8,
+    /// The agent of an agent or session row, for its colour dot.
+    pub agent: Option<Agent>,
+    /// The same tokens per agent, in vendor order, for a stacked bar.
+    pub parts: Vec<Part>,
 }
 
 /// One tool's last reported plan limits.
@@ -135,6 +167,42 @@ pub struct Meter {
     pub reset: String,
     /// True when the window has reset since the snapshot; `used` is then 0 %.
     pub reset_since: bool,
+    /// How close to the limit, for the colour of the ring or bar.
+    pub level: Level,
+    /// `Near limit` or `At limit`, so the level never rests on colour alone.
+    pub level_label: Option<String>,
+}
+
+/// A limit window's level: under 75 %, 75–89 %, 90 % and up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// Under 75 %.
+    Ok,
+    /// 75–89 %.
+    Near,
+    /// 90 % and up.
+    Over,
+}
+
+impl Level {
+    /// The level of a used percentage (0–100).
+    #[must_use]
+    pub fn of(percent: u8) -> Self {
+        match percent {
+            0..=74 => Self::Ok,
+            75..=89 => Self::Near,
+            _ => Self::Over,
+        }
+    }
+
+    fn label(self) -> Option<String> {
+        match self {
+            Self::Ok => None,
+            Self::Near => Some("Near limit".to_owned()),
+            Self::Over => Some("At limit".to_owned()),
+        }
+    }
 }
 
 /// The options for `yardmaster_agents::usage`.
@@ -191,6 +259,12 @@ pub fn payload(
         0 => ("Per month".to_owned(), month_bars(report)),
         _ => ("Per day".to_owned(), day_bars(report)),
     };
+    let mut chart_agents: Vec<AgentTokens> = report
+        .agents
+        .iter()
+        .flat_map(|g| g.agents.iter().cloned())
+        .collect();
+    chart_agents.sort_by(|a, b| vendor_order(&a.agent, &b.agent));
     UsagePayload {
         total: count_label(total),
         summary,
@@ -210,6 +284,8 @@ pub fn payload(
         ],
         chart_title,
         bars,
+        chart_agents: agent_parts(&chart_agents),
+        chart_kinds: kind_parts(t),
         agents: shares(&report.agents, total, usize::MAX, |g| (g.key.clone(), None)),
         projects: shares(&report.projects, total, TOP, |g| {
             if g.key.is_empty() {
@@ -226,27 +302,7 @@ pub fn payload(
                 (g.key.clone(), None)
             }
         }),
-        sessions: report
-            .sessions
-            .iter()
-            .take(TOP)
-            .map(|u| {
-                let s = sessions.get(u.index);
-                let title = s
-                    .and_then(|s| s.title.as_deref().or(s.first_prompt.as_deref()))
-                    .map(yardmaster_core::redact::strip_control)
-                    .filter(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| "Untitled".to_owned());
-                Share {
-                    key: s.map_or_else(|| u.id.clone(), sessions::key),
-                    label: title,
-                    detail: Some(project_label(u.cwd.as_deref())),
-                    value: count_label(u.tokens.total()),
-                    note: u.agent.label(),
-                    percent: percent(u.tokens.total(), total),
-                }
-            })
-            .collect(),
+        sessions: session_shares(report, sessions, total),
         limits: all_limits(
             sessions,
             request.agent.as_ref(),
@@ -255,6 +311,36 @@ pub fn payload(
             now_ms,
         ),
     }
+}
+
+/// The largest sessions, titled from `sessions` (the slice the report indexes).
+fn session_shares(report: &UsageReport, sessions: &[Session], total: u64) -> Vec<Share> {
+    report
+        .sessions
+        .iter()
+        .take(TOP)
+        .map(|u| {
+            let s = sessions.get(u.index);
+            let title = s
+                .and_then(|s| s.title.as_deref().or(s.first_prompt.as_deref()))
+                .map(yardmaster_core::redact::strip_control)
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "Untitled".to_owned());
+            Share {
+                key: s.map_or_else(|| u.id.clone(), sessions::key),
+                label: title,
+                detail: Some(project_label(u.cwd.as_deref())),
+                value: count_label(u.tokens.total()),
+                note: u.agent.label(),
+                percent: percent(u.tokens.total(), total),
+                agent: Some(u.agent.clone()),
+                parts: agent_parts(&[AgentTokens {
+                    agent: u.agent.clone(),
+                    tokens: u.tokens,
+                }]),
+            }
+        })
+        .collect()
 }
 
 /// Claude Code and Codex (with a reading, or with sessions), then every other agent
@@ -324,6 +410,12 @@ fn shares(
                 value: count_label(g.tokens.total()),
                 note: sessions_label(g.sessions),
                 percent: percent(g.tokens.total(), total),
+                // A row of one agent (every agent row) gets its dot.
+                agent: match g.agents.as_slice() {
+                    [only] => Some(only.agent.clone()),
+                    _ => None,
+                },
+                parts: agent_parts(&g.agents),
             }
         })
         .collect()
@@ -340,12 +432,12 @@ fn day_bars(report: &UsageReport) -> Vec<Bar> {
         .days
         .iter()
         .map(|d| {
-            let tokens = d.tokens.total();
             let date = short_date(&d.date);
             bar(
                 d.weekday.clone(),
                 date.clone(),
-                tokens,
+                &d.tokens,
+                &d.agents,
                 max,
                 &format!("{} {date}", d.weekday),
                 d.sessions,
@@ -356,25 +448,40 @@ fn day_bars(report: &UsageReport) -> Vec<Bar> {
 }
 
 fn month_bars(report: &UsageReport) -> Vec<Bar> {
-    let mut months: BTreeMap<&str, (u64, usize)> = BTreeMap::new();
+    let mut months: BTreeMap<&str, (TokenTotals, usize, Vec<AgentTokens>)> = BTreeMap::new();
     for d in &report.days {
         let entry = months.entry(d.date.get(..7).unwrap_or("")).or_default();
-        entry.0 = entry.0.saturating_add(d.tokens.total());
+        entry.0.add(&d.tokens);
         // A session active on several days counts once per day here; the tooltip says
         // "session-days" to be honest about it.
         entry.1 += d.sessions;
+        for part in &d.agents {
+            match entry.2.iter_mut().find(|p| p.agent == part.agent) {
+                Some(p) => p.tokens.add(&part.tokens),
+                None => entry.2.push(part.clone()),
+            }
+        }
     }
-    let max = months.values().map(|(t, _)| *t).max().unwrap_or(0);
+    for (_, _, parts) in months.values_mut() {
+        parts.sort_by(|a, b| vendor_order(&a.agent, &b.agent));
+    }
+    let max = months
+        .values()
+        .map(|(t, _, _)| t.total())
+        .max()
+        .unwrap_or(0);
     let current = report.to.get(..7).unwrap_or("");
     months
         .into_iter()
-        .map(|(month, (tokens, session_days))| {
+        .map(|(month, (totals, session_days, parts))| {
             let name = month_name(month);
             let year = month.get(..4).unwrap_or("").to_owned();
+            let tokens = totals.total();
             let mut b = bar(
                 name.clone(),
                 year.clone(),
-                tokens,
+                &totals,
+                &parts,
                 max,
                 &format!("{name} {year}"),
                 0,
@@ -391,15 +498,18 @@ fn month_bars(report: &UsageReport) -> Vec<Bar> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)] // one bar's labels; a struct would only rename them
 fn bar(
     label: String,
     sub: String,
-    tokens: u64,
+    totals: &TokenTotals,
+    parts: &[AgentTokens],
     max: u64,
     when: &str,
     sessions: usize,
     current: bool,
 ) -> Bar {
+    let tokens = totals.total();
     Bar {
         label,
         sub,
@@ -419,7 +529,47 @@ fn bar(
             )
         },
         current,
+        agents: agent_parts(parts),
+        kinds: if tokens == 0 {
+            Vec::new()
+        } else {
+            kind_parts(totals)
+        },
     }
+}
+
+/// One part per agent with use, in the order given.
+fn agent_parts(parts: &[AgentTokens]) -> Vec<Part> {
+    parts
+        .iter()
+        .filter(|p| p.tokens.total() > 0)
+        .map(|p| Part {
+            key: p.agent.label(),
+            label: p.agent.label(),
+            agent: Some(p.agent.clone()),
+            tokens: p.tokens.total(),
+            value: count_label(p.tokens.total()),
+        })
+        .collect()
+}
+
+/// Input + output, then cache reads + writes.
+fn kind_parts(t: &TokenTotals) -> Vec<Part> {
+    let fresh = t.input.saturating_add(t.output);
+    let cache = t.cache_read.saturating_add(t.cache_write);
+    [
+        ("fresh", "Input + output", fresh),
+        ("cache", "Cache", cache),
+    ]
+    .into_iter()
+    .map(|(key, label, tokens)| Part {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        agent: None,
+        tokens,
+        value: count_label(tokens),
+    })
+    .collect()
 }
 
 fn limits(agent: &Agent, r: &RateLimits, now_ms: u64) -> Limits {
@@ -458,14 +608,18 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64) -> Limits {
                 // A window that reset after the newest snapshot is unused: any use since
                 // would have written a newer snapshot.
                 let used = w.used_at(now_ms).clamp(0.0, 100.0);
+                // In 0..=100 after the clamp; rounding cannot leave the range.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let percent = used.round() as u8;
+                let level = Level::of(percent);
                 Meter {
                     label: capitalize(&window_label(w.window_minutes)),
                     used: format!("{used:.0}% used"),
-                    // In 0..=100 after the clamp; rounding cannot leave the range.
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    percent: used.round() as u8,
+                    percent,
                     reset,
                     reset_since,
+                    level,
+                    level_label: level.label(),
                 }
             })
             .collect(),
@@ -518,6 +672,21 @@ mod tests {
             weekday: weekday.into(),
             tokens: tokens(n),
             sessions,
+            agents: if n == 0 {
+                Vec::new()
+            } else {
+                vec![AgentTokens {
+                    agent: Agent::Codex,
+                    tokens: tokens(n),
+                }]
+            },
+        }
+    }
+
+    fn codex(n: u64) -> AgentTokens {
+        AgentTokens {
+            agent: Agent::Codex,
+            tokens: tokens(n),
         }
     }
 
@@ -578,23 +747,27 @@ mod tests {
                 key: "Codex".into(),
                 tokens: tokens(3_000),
                 sessions: 2,
+                agents: vec![codex(3_000)],
             }],
             projects: vec![
                 GroupUsage {
                     key: "/home/me/app".into(),
                     tokens: tokens(2_000),
                     sessions: 1,
+                    agents: vec![codex(2_000)],
                 },
                 GroupUsage {
                     key: String::new(),
                     tokens: tokens(1_000),
                     sessions: 1,
+                    agents: vec![codex(1_000)],
                 },
             ],
             models: vec![GroupUsage {
                 key: String::new(),
                 tokens: tokens(3_000),
                 sessions: 2,
+                agents: vec![codex(3_000)],
             }],
             sessions: vec![SessionUsage {
                 index: 0,
@@ -647,6 +820,35 @@ mod tests {
     }
 
     #[test]
+    fn bars_and_rows_split_by_agent_and_kind() {
+        let mut r = report();
+        r.total.cache_read = 1_000;
+        r.days[1].tokens.cache_read = 1_000;
+        let p = payload(&r, &[], &request(2), 0, None, None);
+        assert_eq!(p.chart_agents.len(), 1);
+        assert_eq!(p.chart_agents[0].label, "Codex");
+        assert_eq!(p.chart_agents[0].agent, Some(Agent::Codex));
+        let kinds: Vec<_> = p
+            .chart_kinds
+            .iter()
+            .map(|k| (k.key.as_str(), k.tokens))
+            .collect();
+        assert_eq!(kinds, [("fresh", 3_000), ("cache", 1_000)]);
+        // An empty day has no parts; a used day has one per agent and both kinds.
+        assert!(p.bars[0].agents.is_empty() && p.bars[0].kinds.is_empty());
+        assert_eq!(p.bars[1].agents[0].value, "3.0k");
+        assert_eq!(p.bars[1].kinds[1].tokens, 1_000);
+        // Agent rows get their dot; sessions carry their agent too.
+        assert_eq!(p.agents[0].agent, Some(Agent::Codex));
+        assert_eq!(p.sessions[0].agent, Some(Agent::Codex));
+        assert_eq!(p.sessions[0].parts[0].tokens, 2_000);
+        // Months merge each agent's days into one part.
+        let all = payload(&r, &[], &request(0), 0, None, None);
+        assert_eq!(all.bars[1].agents.len(), 1);
+        assert_eq!(all.bars[1].agents[0].tokens, 3_000);
+    }
+
+    #[test]
     fn limits_say_how_old_they_are() {
         const HOUR: u64 = 3_600_000;
         let now = 1_000 * HOUR;
@@ -678,9 +880,23 @@ mod tests {
         assert_eq!(l.windows[1].label, "Weekly");
         assert_eq!(l.windows[1].percent, 100);
         assert_eq!(l.windows[1].reset, "");
+        assert_eq!(l.windows[0].level, Level::Ok);
+        assert_eq!(l.windows[0].level_label, None);
+        assert_eq!(l.windows[1].level, Level::Over);
+        assert_eq!(l.windows[1].level_label.as_deref(), Some("At limit"));
 
         let fresh = limits(&Agent::Codex, &RateLimits { at_ms: now, ..r }, now);
         assert!(fresh.stale.is_none());
+    }
+
+    #[test]
+    fn limit_levels() {
+        assert_eq!(Level::of(0), Level::Ok);
+        assert_eq!(Level::of(74), Level::Ok);
+        assert_eq!(Level::of(75), Level::Near);
+        assert_eq!(Level::of(89), Level::Near);
+        assert_eq!(Level::of(90), Level::Over);
+        assert_eq!(Level::of(100), Level::Over);
     }
 
     #[test]

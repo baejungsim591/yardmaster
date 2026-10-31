@@ -114,6 +114,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Charts and limits get colour.** Usage shows each tool's limits as rings coloured by
+  level (under 75 %, 75–89 % "Near limit", 90 % and up "At limit", always with the
+  words), the per-day chart as thin iStat-style bars, and each agent has its own
+  colour dot. The palette (chart series per theme preset, vendor colours, limit
+  levels) is checked for contrast and colour blindness in light and dark.
+- **Usage tab redesign.** Limits sit on top, one card per tool. The per-day chart
+  stacks each day by agent in its colour, or by kind (input + output against cache);
+  hovering a day lists each part's tokens in the legend. Agent, project, model, and
+  session rows carry the agent's colour dot and a bar split by agent, and the lists sit
+  in two columns on a wide window.
 - **`yardmaster limits --json`** prints a list of `{agent, limits}`, one per tool,
   instead of Codex's reading alone.
 - **A limit window past its reset reads 0 %** (CLI, app, tray), with the time it reset,
