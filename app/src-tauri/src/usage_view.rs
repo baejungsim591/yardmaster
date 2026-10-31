@@ -2,8 +2,10 @@
 //!
 //! The numbers come from `yardmaster_agents::usage` over the sessions of the last scan
 //! (the same ones History and Reclaim show); every label is made here. Token counts
-//! only: Yardmaster shows no prices. Codex's plan limits are its last on-disk snapshot,
-//! which can be old; the labels say how old and whether a window has reset since.
+//! only: Yardmaster shows no prices. Plan limits are each tool's last reading (Codex's
+//! newest rollout snapshot, Claude Code's last relayed statusLine input), which can be
+//! old; the labels say how old and whether a window has reset since. A tool that keeps
+//! no limits on disk is listed with a note, never with a made-up 0 %.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -28,7 +30,7 @@ const MONTHS: [&str; 12] = [
 pub struct UsageRequest {
     /// Local days, today included; 0 is everything on disk.
     pub days: u32,
-    /// `claude-code`, `codex`, or `open-code`; all agents when absent.
+    /// `claude-code`, `codex`, `gemini-cli`, or `open-code`; all agents when absent.
     pub agent: Option<Agent>,
 }
 
@@ -53,8 +55,9 @@ pub struct UsagePayload {
     pub models: Vec<Share>,
     /// Largest first, at most a few.
     pub sessions: Vec<Share>,
-    /// Codex's plan limits, when it ever reported them and Codex is not filtered out.
-    pub limits: Option<Limits>,
+    /// Plan limits per tool: Claude Code and Codex first, then every other agent with
+    /// sessions on disk (with a note instead of windows); only the agent asked for.
+    pub limits: Vec<Limits>,
 }
 
 /// One number with a name.
@@ -102,17 +105,21 @@ pub struct Share {
     pub percent: u8,
 }
 
-/// Codex's last reported plan limits.
+/// One tool's last reported plan limits.
 #[derive(Debug, Clone, Serialize)]
 pub struct Limits {
-    /// `Codex · Plus plan`.
+    /// Whose limits.
+    pub agent: Agent,
+    /// `Codex · Plus plan`, `Claude Code`.
     pub title: String,
-    /// `As of Tue 22 Sep 17:53`.
+    /// `As of Tue 22 Sep 17:53`; empty without a reading.
     pub as_of: String,
-    /// A hint when the snapshot is older than a day: Codex only writes it while used.
+    /// A hint when the reading is older than a day: tools only report while used.
     pub stale: Option<String>,
-    /// Shortest window first.
+    /// Shortest window first; empty without a reading.
     pub windows: Vec<Meter>,
+    /// Why there is no reading: `Keeps no limit data on disk`, or how to get one.
+    pub missing: Option<String>,
 }
 
 /// One rate-limit window.
@@ -124,9 +131,9 @@ pub struct Meter {
     pub used: String,
     /// 0–100.
     pub percent: u8,
-    /// `Resets 16:00`, `Resets Thu 22 Oct`, `Reset since`.
+    /// `Resets 16:00`, `Resets Thu 22 Oct`; once past, `Reset at 16:00` / `Reset Thu 22 Oct`.
     pub reset: String,
-    /// True when the window has reset since the snapshot, so `used` is out of date.
+    /// True when the window has reset since the snapshot; `used` is then 0 %.
     pub reset_since: bool,
 }
 
@@ -140,15 +147,18 @@ pub fn options(request: &UsageRequest) -> UsageOptions {
     }
 }
 
-/// Labels for a report over `sessions` (the slice it was computed from).
+/// Labels for a report over `sessions` (the slice it was computed from). `claude` is
+/// Claude Code's last relayed reading; Codex's comes with the report.
 #[must_use]
 pub fn payload(
     report: &UsageReport,
     sessions: &[Session],
-    days: u32,
+    request: &UsageRequest,
     now_ms: u64,
     home: Option<&Path>,
+    claude: Option<&RateLimits>,
 ) -> UsagePayload {
+    let days = request.days;
     let total = report.total.total();
     let t = &report.total;
     let stat = |label: &str, value: u64, title: &str| Stat {
@@ -237,8 +247,63 @@ pub fn payload(
                 }
             })
             .collect(),
-        limits: report.rate_limits.as_ref().map(|r| limits(r, now_ms)),
+        limits: all_limits(
+            sessions,
+            request.agent.as_ref(),
+            claude,
+            report.rate_limits.as_ref(),
+            now_ms,
+        ),
     }
+}
+
+/// Claude Code and Codex (with a reading, or with sessions), then every other agent
+/// that has sessions, each with its reading or a note; only `only` when given.
+fn all_limits(
+    sessions: &[Session],
+    only: Option<&Agent>,
+    claude: Option<&RateLimits>,
+    codex: Option<&RateLimits>,
+    now_ms: u64,
+) -> Vec<Limits> {
+    let mut agents: Vec<Agent> = vec![Agent::ClaudeCode, Agent::Codex];
+    for s in sessions {
+        if !agents.contains(&s.agent) {
+            agents.push(s.agent.clone());
+        }
+    }
+    agents
+        .into_iter()
+        .filter(|a| only.is_none_or(|o| o == a))
+        .filter_map(|agent| {
+            let reading = match agent {
+                Agent::ClaudeCode => claude,
+                Agent::Codex => codex,
+                _ => None,
+            };
+            if let Some(r) = reading {
+                return Some(limits(&agent, r, now_ms));
+            }
+            if !sessions.iter().any(|s| s.agent == agent) {
+                return None;
+            }
+            let missing = match agent {
+                Agent::ClaudeCode => {
+                    "No reading yet. Claude Code hands its limits only to the statusLine; add the relay line from Settings."
+                }
+                Agent::Codex => "No reading yet. Codex records its limits while you use it.",
+                _ => "Keeps no limit data on disk.",
+            };
+            Some(Limits {
+                title: agent.label(),
+                agent,
+                as_of: String::new(),
+                stale: None,
+                windows: Vec::new(),
+                missing: Some(missing.to_owned()),
+            })
+        })
+        .collect()
 }
 
 fn shares(
@@ -357,31 +422,42 @@ fn bar(
     }
 }
 
-fn limits(r: &RateLimits, now_ms: u64) -> Limits {
+fn limits(agent: &Agent, r: &RateLimits, now_ms: u64) -> Limits {
     const DAY_MS: u64 = 24 * 3_600_000;
+    let name = agent.label();
     let title = match r.plan.as_deref().filter(|p| !p.is_empty()) {
-        Some(plan) => format!("Codex · {} plan", capitalize(plan)),
-        None => "Codex".to_owned(),
+        Some(plan) => format!("{name} · {} plan", capitalize(plan)),
+        None => name.clone(),
+    };
+    let stale = match agent {
+        Agent::ClaudeCode => "Claude Code reports this only while a session is open.".to_owned(),
+        _ => format!("{name} records this only while you use it."),
     };
     Limits {
+        agent: agent.clone(),
         title,
         as_of: format!("As of {}", local_format(r.at_ms, "%a %-d %b %H:%M")),
-        stale: (now_ms.saturating_sub(r.at_ms) > DAY_MS)
-            .then(|| "Codex records this only while you use it.".to_owned()),
+        stale: (now_ms.saturating_sub(r.at_ms) > DAY_MS).then_some(stale),
+        missing: None,
         windows: r
             .windows
             .iter()
             .map(|w| {
                 let reset_since = w.resets_at_ms.is_some_and(|at| at <= now_ms);
                 let reset = match w.resets_at_ms {
-                    Some(_) if reset_since => "Reset since".to_owned(),
+                    Some(at) if reset_since && now_ms - at < DAY_MS => {
+                        format!("Reset at {}", local_format(at, "%H:%M"))
+                    }
+                    Some(at) if reset_since => format!("Reset {}", local_format(at, "%a %-d %b")),
                     Some(at) if at - now_ms < DAY_MS => {
                         format!("Resets {}", local_format(at, "%H:%M"))
                     }
                     Some(at) => format!("Resets {}", local_format(at, "%a %-d %b")),
                     None => String::new(),
                 };
-                let used = w.used_percent.clamp(0.0, 100.0);
+                // A window that reset after the newest snapshot is unused: any use since
+                // would have written a newer snapshot.
+                let used = w.used_at(now_ms).clamp(0.0, 100.0);
                 Meter {
                     label: capitalize(&window_label(w.window_minutes)),
                     used: format!("{used:.0}% used"),
@@ -445,6 +521,49 @@ mod tests {
         }
     }
 
+    fn request(days: u32) -> UsageRequest {
+        UsageRequest { days, agent: None }
+    }
+
+    #[test]
+    fn every_tool_gets_limits_or_a_note() {
+        let claude = RateLimits {
+            at_ms: 0,
+            plan: None,
+            windows: vec![RateWindow {
+                used_percent: 13.4,
+                window_minutes: Some(300),
+                resets_at_ms: None,
+            }],
+        };
+        let sessions = [
+            Session::new(Agent::GeminiCli, "g".into(), PathBuf::from("g")),
+            Session::new(Agent::Codex, "c".into(), PathBuf::from("c")),
+        ];
+        let all = all_limits(&sessions, None, Some(&claude), None, 0);
+        let names: Vec<_> = all.iter().map(|l| l.title.as_str()).collect();
+        assert_eq!(names, ["Claude Code", "Codex", "Gemini CLI"]);
+        assert_eq!(all[0].windows[0].used, "13% used");
+        assert!(all[0].missing.is_none());
+        assert!(all[1].windows.is_empty());
+        assert!(all[1]
+            .missing
+            .as_deref()
+            .unwrap()
+            .starts_with("No reading yet"));
+        assert_eq!(
+            all[2].missing.as_deref(),
+            Some("Keeps no limit data on disk.")
+        );
+        // No Claude sessions and no reading: not listed; a filter keeps one tool.
+        assert!(all_limits(&sessions, None, None, None, 0)
+            .iter()
+            .all(|l| l.agent != Agent::ClaudeCode));
+        let only = all_limits(&sessions, Some(&Agent::GeminiCli), Some(&claude), None, 0);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].agent, Agent::GeminiCli);
+    }
+
     fn report() -> UsageReport {
         UsageReport {
             from: Some("2026-09-30".into()),
@@ -494,7 +613,7 @@ mod tests {
         let mut s = Session::new(Agent::Codex, "abc".into(), PathBuf::from("abc"));
         s.first_prompt = Some("fix the build".into());
         let home = PathBuf::from("/home/me");
-        let p = payload(&report(), &[s], 2, 0, Some(&home));
+        let p = payload(&report(), &[s], &request(2), 0, Some(&home), None);
         assert_eq!(p.total, "3.0k");
         assert_eq!(p.summary, "tokens in 2 sessions · 30 Sep – 1 Oct");
         assert_eq!(p.chart_title, "Per day");
@@ -511,11 +630,11 @@ mod tests {
         assert_eq!(p.sessions[0].key, "codex:abc");
         assert_eq!(p.sessions[0].note, "Codex");
 
-        let today = payload(&report(), &[], 1, 0, None);
+        let today = payload(&report(), &[], &request(1), 0, None, None);
         assert!(today.bars.is_empty());
         assert_eq!(today.summary, "tokens in 2 sessions · today");
 
-        let all = payload(&report(), &[], 0, 0, None);
+        let all = payload(&report(), &[], &request(0), 0, None, None);
         assert_eq!(all.chart_title, "Per month");
         assert_eq!(
             all.bars
@@ -547,19 +666,20 @@ mod tests {
                 },
             ],
         };
-        let l = limits(&r, now);
+        let l = limits(&Agent::Codex, &r, now);
         assert_eq!(l.title, "Codex · Plus plan");
         assert!(l.as_of.starts_with("As of "));
         assert!(l.stale.is_some());
         assert_eq!(l.windows[0].label, "5-hour");
-        assert_eq!(l.windows[0].used, "43% used");
-        assert_eq!(l.windows[0].reset, "Reset since");
+        assert_eq!(l.windows[0].used, "0% used");
+        assert_eq!(l.windows[0].percent, 0);
+        assert!(l.windows[0].reset.starts_with("Reset at "));
         assert!(l.windows[0].reset_since);
         assert_eq!(l.windows[1].label, "Weekly");
         assert_eq!(l.windows[1].percent, 100);
         assert_eq!(l.windows[1].reset, "");
 
-        let fresh = limits(&RateLimits { at_ms: now, ..r }, now);
+        let fresh = limits(&Agent::Codex, &RateLimits { at_ms: now, ..r }, now);
         assert!(fresh.stale.is_none());
     }
 

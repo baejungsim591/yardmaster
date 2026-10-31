@@ -563,7 +563,8 @@ export interface PruneRequest {
   older_than_days?: number;
   /** Which group to look at; sessions when absent. */
   what?: "sessions" | "caches" | "worktrees" | "all";
-  agent?: "claude-code" | "codex";
+  /** OpenCode keeps sessions in a database, which clean-up leaves alone. */
+  agent?: "claude-code" | "codex" | "gemini-cli";
   ids?: string[];
 }
 
@@ -619,7 +620,7 @@ export interface ArchivePayload {
 export interface UsageRequest {
   /** Local days, today included; 0 is everything on disk. */
   days: number;
-  agent?: "claude-code" | "codex" | "open-code";
+  agent?: "claude-code" | "codex" | "gemini-cli" | "open-code";
 }
 
 /** Mirrors `usage_view::UsagePayload`. Tokens only; no prices. */
@@ -634,7 +635,8 @@ export interface UsagePayload {
   projects: UsageShare[];
   models: UsageShare[];
   sessions: UsageShare[];
-  limits: UsageLimits | null;
+  /** Claude Code and Codex first, then every other agent with sessions; only the one asked for. */
+  limits: UsageLimits[];
 }
 
 export interface UsageStat {
@@ -664,11 +666,28 @@ export interface UsageShare {
   percent: number;
 }
 
+/** Mirrors `usage_view::Limits`: one tool's last reading, or why there is none. */
 export interface UsageLimits {
+  agent: Agent;
   title: string;
+  /** Empty without a reading. */
   as_of: string;
   stale: string | null;
+  /** Empty without a reading. */
   windows: UsageMeter[];
+  /** Why there is no reading; never a made-up 0 %. */
+  missing: string | null;
+}
+
+/** Mirrors `relay::RelayStatus` (command `limits_relay`). */
+export interface RelayStatus {
+  /** Line to add to an existing statusLine script, after `input=$(cat)`. */
+  script_line: string;
+  /** statusLine command for users who have none yet. */
+  command: string;
+  /** `Last reading 14:23 · 5h 13% · 7d 12%` or `No reading yet`. */
+  last: string;
+  connected: boolean;
 }
 
 export interface UsageMeter {
@@ -1029,7 +1048,7 @@ export interface WriteResultRow {
 
 /** Mirrors `hygiene_view::SecretsRequest` (command `scan_secrets`). */
 export interface SecretsRequest {
-  agent?: "claude-code" | "codex" | "open-code";
+  agent?: "claude-code" | "codex" | "gemini-cli" | "open-code";
 }
 
 /** Mirrors `hygiene_view::SecretsPayload`. */

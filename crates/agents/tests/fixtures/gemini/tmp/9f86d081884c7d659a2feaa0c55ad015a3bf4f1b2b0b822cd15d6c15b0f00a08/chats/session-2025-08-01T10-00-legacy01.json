@@ -1,0 +1,11 @@
+{
+  "sessionId": "legacy01-0000-4000-8000-000000000000",
+  "projectHash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "startTime": "2025-08-01T10:00:00.000Z",
+  "lastUpdated": "2025-08-01T10:05:00.000Z",
+  "messages": [
+    { "id": "1", "timestamp": "2025-08-01T10:00:00.000Z", "type": "user", "content": "rename the config flag" },
+    { "id": "2", "timestamp": "2025-08-01T10:04:00.000Z", "type": "gemini", "content": "Renamed in three files.",
+      "model": "gemini-2.5-pro", "tokens": { "input": 400, "output": 25, "cached": 0, "total": 425 } }
+  ]
+}

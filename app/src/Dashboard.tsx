@@ -199,7 +199,7 @@ export function Dashboard() {
         )}
         {tab === "settings" && (
           <div className="mx-auto flex h-full w-full max-w-[560px] flex-col pt-3">
-            <Settings payload={config} onClose={() => setTab("now")} />
+            <Settings payload={config} />
           </div>
         )}
       </section>

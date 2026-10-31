@@ -9,7 +9,7 @@ import { ViewHeader } from "./ViewHeader";
 import { Footnotes } from "./ReclaimView";
 
 type Period = "1" | "7" | "30" | "0";
-type AgentChoice = "all" | "claude-code" | "codex" | "open-code";
+type AgentChoice = "all" | "claude-code" | "codex" | "gemini-cli" | "open-code";
 
 const PERIODS: { value: Period; label: string; title: string }[] = [
   { value: "1", label: "Today", title: "Since midnight" },
@@ -22,12 +22,13 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
   { value: "all", label: "All agents" },
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
+  { value: "gemini-cli", label: "Gemini CLI" },
   { value: "open-code", label: "OpenCode" },
 ];
 
 /**
- * Tokens agents used, per day, agent, project, model, and session, plus Codex's last
- * reported plan limits. Computed in Rust (`usage_view.rs`) from the sessions of the
+ * Tokens agents used, per day, agent, project, model, and session, plus each tool's last
+ * reported plan limits (a tool that keeps none on disk says so). Computed in Rust (`usage_view.rs`) from the sessions of the
  * window's one scan, so a rescan refreshes it. Token counts only: no prices.
  */
 export function UsageView({ sessions }: { sessions: SessionsState }) {
@@ -83,12 +84,18 @@ export function UsageView({ sessions }: { sessions: SessionsState }) {
         ) : (
           <div className={`transition-opacity duration-150 ${shownFor === wanted ? "" : "opacity-60"}`}>
             <Totals usage={usage} />
-            {usage.limits && <Limits limits={usage.limits} />}
+            {usage.limits.length > 0 && (
+              <div className="mx-1 mt-3 grid gap-2 lg:grid-cols-2">
+                {usage.limits.map((l) => (
+                  <Limits key={l.title} limits={l} />
+                ))}
+              </div>
+            )}
             {usage.agents.length === 0 ? (
               <div className="h-48">
                 <EmptyState
                   title="No token use in this period"
-                  hint="Claude Code and Codex record tokens in their session files; pick a longer period or another agent."
+                  hint="Agents record tokens in their session files; pick a longer period or another agent."
                 />
               </div>
             ) : (
@@ -186,28 +193,31 @@ function Bars({ bars }: { bars: UsageBar[] }) {
 
 function Limits({ limits }: { limits: UsageLimits }) {
   return (
-    <section className="mx-1 mt-3 rounded-control bg-wash px-2.5 py-2">
+    <section className="rounded-control bg-wash px-2.5 py-2">
       <div className="flex items-baseline gap-2">
         <span className="text-ui font-medium text-ink">{limits.title}</span>
         <span className="text-fine text-ink-3">{limits.as_of}</span>
       </div>
+      {limits.missing && <p className="mt-1 text-meta text-ink-3">{limits.missing}</p>}
+      {limits.windows.length > 0 && (
       <ul className="mt-1.5 flex flex-col gap-1">
         {limits.windows.map((w) => (
-          <li key={w.label} className="grid grid-cols-[72px_minmax(0,1fr)_76px_128px] items-center gap-3">
+          <li key={w.label} className="grid grid-cols-[56px_minmax(0,1fr)_64px_112px] items-center gap-3">
             <span className="text-meta text-ink-2">{w.label}</span>
-            <div className="h-1.5 overflow-hidden rounded-full bg-wash-2" title={w.reset_since ? "Out of date: the window has reset since" : w.used}>
+            <div className="h-1.5 overflow-hidden rounded-full bg-wash-2" title={w.reset_since ? "This window has reset since the last snapshot and is unused" : w.used}>
               <div
                 className={`h-full rounded-full ${w.reset_since ? "bg-ink-3/40" : "bg-accent/70"}`}
                 style={{ width: `${Math.max(w.percent, 1)}%` }}
               />
             </div>
-            <span className={`tnum text-right font-mono text-meta ${w.reset_since ? "text-ink-3 line-through" : "text-ink-2"}`}>
+            <span className={`tnum text-right font-mono text-meta ${w.reset_since ? "text-ink-3" : "text-ink-2"}`}>
               {w.used}
             </span>
             <span className="truncate text-meta text-ink-3">{w.reset}</span>
           </li>
         ))}
       </ul>
+      )}
       {limits.stale && <p className="mt-1 text-fine text-ink-3">{limits.stale}</p>}
     </section>
   );

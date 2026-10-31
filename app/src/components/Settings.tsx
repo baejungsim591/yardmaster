@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { autostartEnabled, setAutostart, updateSettings } from "../lib/ipc";
+import { autostartEnabled, copyText, limitsRelay, setAutostart, updateSettings } from "../lib/ipc";
 import {
   PANEL_OPACITY,
   WINDOW_HEIGHT,
@@ -7,13 +7,15 @@ import {
   type Accent,
   type AppSettings,
   type ConfigPayload,
+  type RelayStatus,
 } from "../types";
 import { Icon } from "./icons";
 import { Button, Field, Kbd, Segmented, Slider, Stepper, Swatches, Switch } from "./ui";
 
 interface Props {
   payload: ConfigPayload;
-  onClose: () => void;
+  /** The popover's way back to the list; the main window switches tabs instead. */
+  onClose?: () => void;
 }
 
 type Tab = "general" | "appearance" | "menubar" | "keys";
@@ -42,7 +44,7 @@ export function Settings({ payload, onClose }: Props) {
     <main className="scroll rise flex-1 overflow-y-auto px-3 pb-3">
       <div className="flex items-center justify-between pt-1 pb-2">
         <h2 className="text-title font-semibold tracking-[-0.01em] text-ink">Settings</h2>
-        <Button onClick={onClose}>Done</Button>
+        {onClose && <Button onClick={onClose}>Done</Button>}
       </div>
       <div className="flex justify-center pb-1">
         <Segmented<Tab>
@@ -141,12 +143,14 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
           onChange={(v) => void save({ notify_agents: v })}
         />
         <Switch
-          label="Notify when Codex limits pass 80 % and 95 %"
-          hint="Read from the newest Codex session on this machine."
+          label="Notify when plan limits pass 80 % and 95 %"
+          hint="Codex from its newest session; Claude Code once the relay below is set up."
           checked={settings.notify_quota}
           onChange={(v) => void save({ notify_quota: v })}
         />
       </Section>
+
+      <ClaudeLimits />
 
       <Section title="List">
         <Switch
@@ -192,6 +196,65 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
           />
         </Field>
       </Section>
+    </div>
+  );
+}
+
+/**
+ * Claude Code hands its plan limits only to the statusLine command, so the user adds one
+ * line to their own statusLine script; Yardmaster never edits Claude Code's settings.
+ */
+function ClaudeLimits() {
+  const [relay, setRelay] = useState<RelayStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<"line" | "command" | null>(null);
+
+  useEffect(() => {
+    limitsRelay()
+      .then(setRelay)
+      .catch((e: unknown) => setError(String(e)));
+  }, []);
+
+  const copy = (which: "line" | "command", text: string) => {
+    copyText(text)
+      .then(() => setCopied(which))
+      .catch((e: unknown) => setError(String(e)));
+  };
+
+  return (
+    <Section
+      title="Claude Code limits"
+      trailing={
+        relay && (
+          <span className={`text-fine ${relay.connected ? "text-ink-2" : "text-ink-3"}`}>{relay.last}</span>
+        )
+      }
+    >
+      <p className="text-fine leading-snug text-ink-3">
+        Claude Code shows its 5-hour and weekly limits only to your status line, on Pro and Max plans. To see them
+        here, add this line to your status line script, after <Mono>input=$(cat)</Mono>. It keeps the percentages and
+        reset times, nothing else.
+      </p>
+      {relay && (
+        <>
+          <Snippet text={relay.script_line} copied={copied === "line"} onCopy={() => copy("line", relay.script_line)} />
+          <p className="text-fine leading-snug text-ink-3">
+            No status line yet? Set its command in <Mono>~/.claude/settings.json</Mono> to this; it shows the limits
+            too.
+          </p>
+          <Snippet text={relay.command} copied={copied === "command"} onCopy={() => copy("command", relay.command)} />
+        </>
+      )}
+      {error && <Problem>{error}</Problem>}
+    </Section>
+  );
+}
+
+function Snippet({ text, copied, onCopy }: { text: string; copied: boolean; onCopy: () => void }) {
+  return (
+    <div className="flex items-start gap-2 rounded-control bg-field px-2 py-1.5">
+      <code className="min-w-0 flex-1 font-mono text-fine leading-snug break-all text-ink-2 select-text">{text}</code>
+      <Button onClick={onCopy}>{copied ? "Copied" : "Copy"}</Button>
     </div>
   );
 }

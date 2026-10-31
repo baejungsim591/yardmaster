@@ -1,11 +1,13 @@
-//! `yardmaster usage`: tokens per day, project, model, or session, and Codex's limits.
+//! `yardmaster usage`: tokens per day, project, model, or session; `yardmaster limits`:
+//! each tool's plan limits, and the relay that keeps Claude Code's.
 
 use std::path::PathBuf;
 
-use clap::ValueEnum;
+use clap::{Subcommand, ValueEnum};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, CellAlignment, ContentArrangement, Table};
 use yardmaster_agents::usage::{local_format, window_label};
-use yardmaster_agents::{usage, RateLimits, TokenTotals, UsageOptions, UsageReport};
+use yardmaster_agents::{usage, AgentLimits, RateLimits, TokenTotals, UsageOptions, UsageReport};
+use yardmaster_core::Agent;
 
 use super::{human_count, plural, truncate, AgentFilter};
 
@@ -82,8 +84,16 @@ pub(crate) fn run(
             println!("{split}");
         }
     }
-    if let Some(limits) = &report.rate_limits {
-        println!("{}", limits_line(limits, now_ms()));
+    let claude = yardmaster_core::config::data_dir()
+        .as_deref()
+        .and_then(yardmaster_agents::claude_limits);
+    for (agent, limits) in [
+        (Agent::ClaudeCode, claude.as_ref()),
+        (Agent::Codex, report.rate_limits.as_ref()),
+    ] {
+        if let Some(limits) = limits {
+            println!("{}", limits_line(&agent.label(), limits, now_ms()));
+        }
     }
     for note in &scan.notes {
         eprintln!("note: {note}");
@@ -194,8 +204,9 @@ fn right_align(table: &mut Table) {
     }
 }
 
-/// `Codex limits (Plus, as of Sat 3 Oct 14:05): 5-hour 12% used, resets 16:00 · …`
-pub(crate) fn limits_line(limits: &RateLimits, now_ms: u64) -> String {
+/// `Codex limits (plus plan, as of Sat 3 Oct 14:05): 5-hour 12% used, resets 16:00 · …`.
+/// A window past its reset reads 0 %: any use since would have brought a newer reading.
+pub(crate) fn limits_line(agent: &str, limits: &RateLimits, now_ms: u64) -> String {
     let plan = limits
         .plan
         .as_deref()
@@ -205,26 +216,28 @@ pub(crate) fn limits_line(limits: &RateLimits, now_ms: u64) -> String {
         .windows
         .iter()
         .map(|w| {
-            let reset = match w.resets_at_ms {
-                Some(at) if at <= now_ms => ", reset since".to_owned(),
-                Some(at) if at - now_ms < 24 * 3_600_000 => {
-                    format!(", resets {}", local_format(at, "%H:%M"))
-                }
-                Some(at) => format!(", resets {}", local_format(at, "%a %-d %b")),
-                None => String::new(),
+            let (used, reset) = match w.resets_at_ms {
+                Some(at) if at <= now_ms => (0.0, format!(", reset {}", when(at, now_ms))),
+                Some(at) => (w.used_percent, format!(", resets {}", when(at, now_ms))),
+                None => (w.used_percent, String::new()),
             };
-            format!(
-                "{} {:.0}% used{reset}",
-                window_label(w.window_minutes),
-                w.used_percent
-            )
+            format!("{} {used:.0}% used{reset}", window_label(w.window_minutes))
         })
         .collect::<Vec<_>>()
         .join(" · ");
     format!(
-        "Codex limits ({plan}as of {}): {windows}",
+        "{agent} limits ({plan}as of {}): {windows}",
         local_format(limits.at_ms, "%a %-d %b %H:%M")
     )
+}
+
+/// `16:00` within a day of now, else `Thu 5 Nov`.
+fn when(at_ms: u64, now_ms: u64) -> String {
+    if at_ms.abs_diff(now_ms) < 24 * 3_600_000 {
+        local_format(at_ms, "%H:%M")
+    } else {
+        local_format(at_ms, "%a %-d %b")
+    }
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -233,18 +246,91 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// `yardmaster limits`: Codex's newest plan limits from the tail of its latest
-/// rollout, without a session scan.
+/// `yardmaster limits relay`.
+#[derive(Subcommand)]
+pub(crate) enum LimitsAction {
+    /// Keep Claude Code's plan limits from the JSON its statusLine command gets on
+    /// stdin. Add `printf '%s' "$input" | yardmaster limits relay` to your statusLine
+    /// script (after `input=$(cat)`); Yardmaster never edits Claude Code's settings.
+    /// Only the limit numbers are kept; prints nothing unless --print
+    Relay {
+        /// Print a short line (`5h 13% · 7d 12%`) for a statusLine with nothing else
+        #[arg(long)]
+        print: bool,
+    },
+}
+
+/// `yardmaster limits`: every tool's plan limits kept on this machine, without a
+/// session scan.
 pub fn limits(json: bool) -> anyhow::Result<()> {
-    let root = yardmaster_agents::ConfigRoots::detect().and_then(|r| r.codex);
-    let limits = root.as_deref().and_then(yardmaster_agents::codex_limits);
+    let codex = yardmaster_agents::ConfigRoots::detect().and_then(|r| r.codex);
+    let data = yardmaster_core::config::data_dir();
+    let all = yardmaster_agents::all_limits(codex.as_deref(), data.as_deref());
     if json {
-        println!("{}", serde_json::to_string_pretty(&limits)?);
+        println!("{}", serde_json::to_string_pretty(&all)?);
         return Ok(());
     }
-    match limits {
-        Some(l) => println!("{}", limits_line(&l, now_ms())),
-        None => println!("No Codex limits found (no recent rollout under ~/.codex/sessions)."),
+    let now = now_ms();
+    for agent in [Agent::ClaudeCode, Agent::Codex] {
+        match all.iter().find(|l| l.agent == agent) {
+            Some(AgentLimits { limits, .. }) => println!("{}", limits_line(&agent.label(), limits, now)),
+            None if agent == Agent::ClaudeCode => println!(
+                "Claude Code: no reading yet. Pipe your statusLine input to `yardmaster limits relay` (see its --help)."
+            ),
+            None => println!("Codex: no limits found (no recent rollout under ~/.codex/sessions)."),
+        }
+    }
+    println!("Gemini CLI, OpenCode, Cursor, and Copilot CLI keep no limits on disk.");
+    Ok(())
+}
+
+/// `yardmaster limits relay`: silent unless `print`, so it can sit in a statusLine
+/// pipeline; with `print`, the short line even when this input held no limits (the
+/// last reading, when there is one).
+pub fn relay(print: bool) -> anyhow::Result<()> {
+    let dir =
+        yardmaster_core::config::data_dir().ok_or_else(|| anyhow::anyhow!("no data directory"))?;
+    let fresh = yardmaster_agents::relay_claude(std::io::stdin().lock(), &dir, now_ms())?;
+    if print {
+        if let Some(limits) = fresh.or_else(|| yardmaster_agents::claude_limits(&dir)) {
+            println!(
+                "{}",
+                yardmaster_agents::quota::short_line(&limits, now_ms())
+            );
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yardmaster_agents::RateWindow;
+
+    fn reading() -> RateLimits {
+        RateLimits {
+            at_ms: 1_000,
+            plan: None,
+            windows: vec![
+                RateWindow {
+                    used_percent: 13.4,
+                    window_minutes: Some(300),
+                    resets_at_ms: Some(5_000),
+                },
+                RateWindow {
+                    used_percent: 12.0,
+                    window_minutes: Some(10080),
+                    resets_at_ms: Some(9_000_000_000),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn limits_line_names_the_tool() {
+        let line = limits_line("Claude Code", &reading(), 6_000);
+        assert!(line.starts_with("Claude Code limits (as of "), "{line}");
+        assert!(line.contains("5-hour 0% used, reset "), "{line}");
+        assert!(line.contains("weekly 12% used, resets "), "{line}");
+    }
 }

@@ -1,0 +1,3 @@
+{"sessionId":"33333333-bbbb-4ccc-8ddd-eeeeeeeeeeee","projectHash":"1a1a","startTime":"2026-10-29T15:30:00.000Z","lastUpdated":"2026-10-29T15:30:00.000Z","kind":"main"}
+{"id":"a1","timestamp":"2026-10-29T15:30:02.000Z","type":"user","content":"explain @src/main.rs","displayContent":"explain @src/main.rs"}
+{"id":"a2","timestamp":"2026-10-29T15:30:09.000Z","type":"gemini","content":[{"text":"Weighing the entry point.","thought":true},{"text":"It starts the server on port 8080."}],"model":"gemini-3-flash-preview","toolCalls":[{"id":"t1","name":"read_file","args":{"absolute_path":"/tmp/api-service/src/main.rs"},"status":"success"}],"tokens":{"input":800,"output":30,"cached":0,"thoughts":12,"total":842}}

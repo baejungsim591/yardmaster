@@ -199,7 +199,7 @@ pub fn update_settings(
         &shared.rows(),
         &shared.agents(),
         &settings,
-        crate::poller::quota_hot(shared.quota().as_ref()),
+        crate::poller::quota_hot(&shared.quota(), now_ms()),
     );
     result
 }
@@ -244,11 +244,7 @@ pub fn explain_open(
         .map_err(|e| e.to_string())
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use crate::poller::now_ms;
 
 /// Whether the app is registered to start at login.
 ///
@@ -372,6 +368,19 @@ pub async fn list_sessions(app: AppHandle) -> Result<SessionsPayload, String> {
     .map_err(|e| e.to_string())
 }
 
+/// The relay line for Claude Code's statusLine (with this app's own path) and whether a
+/// reading has arrived.
+///
+/// # Errors
+///
+/// Returns a message when the app's own path is unknown.
+#[tauri::command]
+pub fn limits_relay() -> Result<crate::relay::RelayStatus, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let data = yardmaster_core::config::data_dir();
+    Ok(crate::relay::status(&exe, data.as_deref(), now_ms()))
+}
+
 /// Tokens agents used in a period, from the sessions of the last `list_sessions`.
 ///
 /// # Errors
@@ -383,7 +392,17 @@ pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePay
         let sessions = app.state::<SessionCache>().get();
         let report = yardmaster_agents::usage(&sessions, &usage_view::options(&request));
         let home = yardmaster_agents::paths::home();
-        usage_view::payload(&report, &sessions, request.days, now_ms(), home.as_deref())
+        let claude = yardmaster_core::config::data_dir()
+            .as_deref()
+            .and_then(yardmaster_agents::claude_limits);
+        usage_view::payload(
+            &report,
+            &sessions,
+            &request,
+            now_ms(),
+            home.as_deref(),
+            claude.as_ref(),
+        )
     })
     .await
     .map_err(|e| e.to_string())

@@ -14,8 +14,11 @@
 //!   process's working directory is read from `opencode.db` (read-only), and the state
 //!   from that session's latest messages ([`crate::opencode_live`]); a pending
 //!   permission prompt lives in memory, so it never shows as waiting.
-//! - **Everything else** (Gemini CLI, Copilot CLI, Aider, …) is found by process
-//!   signature only; the state is unknown.
+//! - **Gemini CLI** keeps no per-process file either. Its newest session file in the
+//!   project folder for the process's working directory is read ([`crate::gemini`]):
+//!   the id from the first line, the title and state from the last records.
+//! - **Everything else** (Copilot CLI, Aider, …) is found by process signature only;
+//!   the state is unknown.
 //!
 //! Footprint = the root process plus its descendants, plus any tree the session
 //! started that has since been reparented ([`crate::leftovers`]): count, resident
@@ -146,6 +149,7 @@ pub struct LiveScanner {
     claude_root: Option<PathBuf>,
     codex_root: Option<PathBuf>,
     opencode_root: Option<PathBuf>,
+    gemini_root: Option<PathBuf>,
     /// Codex thread id → rollout path, rebuilt when an id is missing.
     rollouts: HashMap<String, PathBuf>,
     /// Extra protected names from user configuration.
@@ -164,6 +168,7 @@ impl LiveScanner {
     pub fn new() -> Self {
         Self::with_roots(paths::claude_root(), paths::codex_root())
             .with_opencode_root(paths::opencode_root())
+            .with_gemini_root(paths::gemini_root())
     }
 
     /// Scanner reading the given vendor directories (tests).
@@ -174,6 +179,7 @@ impl LiveScanner {
             claude_root,
             codex_root,
             opencode_root: None,
+            gemini_root: None,
             rollouts: HashMap::new(),
             protected: Vec::new(),
         }
@@ -183,6 +189,13 @@ impl LiveScanner {
     #[must_use]
     pub fn with_opencode_root(mut self, root: Option<PathBuf>) -> Self {
         self.opencode_root = root;
+        self
+    }
+
+    /// Read Gemini CLI's session files from this directory (`None`: do not).
+    #[must_use]
+    pub fn with_gemini_root(mut self, root: Option<PathBuf>) -> Self {
+        self.gemini_root = root;
         self
     }
 
@@ -210,6 +223,8 @@ impl LiveScanner {
                 self.codex_details(&mut table, &mut s);
             } else if s.agent == Agent::OpenCode {
                 self.opencode_details(&mut s);
+            } else if s.agent == Agent::GeminiCli {
+                self.gemini_details(&mut s);
             }
             sessions.push(s);
         }
@@ -311,6 +326,21 @@ impl LiveScanner {
             s.title = found.title;
             s.status = found.status;
             s.status_since_ms = found.since_ms;
+        }
+    }
+
+    /// Session id, title, and state from the newest session file of the process's
+    /// project; nothing when there is none.
+    fn gemini_details(&self, s: &mut LiveSession) {
+        let (Some(root), Some(cwd)) = (&self.gemini_root, s.cwd.as_deref()) else {
+            return;
+        };
+        if let Some(found) = crate::gemini::newest_in(root, cwd, s.started_at_ms) {
+            s.session_id = Some(found.id);
+            s.title = found.title;
+            s.status = found.status;
+            s.status_since_ms = found.since_ms;
+            s.transcript = Some(found.transcript);
         }
     }
 

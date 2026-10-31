@@ -21,7 +21,7 @@ use serde::Serialize;
 use sysinfo::Networks;
 use tauri::{AppHandle, Emitter, Rect};
 use tauri_plugin_notification::NotificationExt;
-use yardmaster_agents::{LiveScanner, RateLimits};
+use yardmaster_agents::{AgentLimits, LiveScanner};
 use yardmaster_core::{Config, Discovery, PortEntry};
 
 use crate::agents_view::{self, AgentsPayload};
@@ -80,7 +80,7 @@ pub struct Shared {
     config: Mutex<Config>,
     config_error: Mutex<Option<String>>,
     last_anchor: Mutex<Option<Rect>>,
-    quota: Mutex<Option<RateLimits>>,
+    quota: Mutex<Vec<AgentLimits>>,
 }
 
 impl Default for Shared {
@@ -110,7 +110,7 @@ impl Shared {
             config: Mutex::new(config),
             config_error: Mutex::new(config_error),
             last_anchor: Mutex::new(None),
-            quota: Mutex::new(None),
+            quota: Mutex::new(Vec::new()),
         }
     }
 
@@ -130,16 +130,17 @@ impl Shared {
             .clone()
     }
 
-    /// Latest Codex rate-limit reading, if any session has recorded one.
-    pub fn quota(&self) -> Option<RateLimits> {
+    /// Latest plan-limit reading of each tool that keeps one (Claude Code through the
+    /// relay, Codex from its rollouts).
+    pub fn quota(&self) -> Vec<AgentLimits> {
         self.quota
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn set_quota(&self, limits: RateLimits) {
-        *self.quota.lock().unwrap_or_else(PoisonError::into_inner) = Some(limits);
+    fn set_quota(&self, limits: Vec<AgentLimits>) {
+        *self.quota.lock().unwrap_or_else(PoisonError::into_inner) = limits;
     }
 
     fn set_agents(&self, agents: AgentsPayload) {
@@ -337,7 +338,7 @@ fn run(app: &AppHandle, shared: &Shared) {
     let mut live = LiveScanner::new();
     let home = yardmaster_agents::paths::home();
     let mut agents_signature: Option<u64> = None;
-    let mut last_quota: Option<RateLimits> = None;
+    let mut last_quota: Vec<AgentLimits> = Vec::new();
     let mut last_quota_check: Option<Instant> = None;
 
     loop {
@@ -416,7 +417,7 @@ fn run(app: &AppHandle, shared: &Shared) {
                     &shared.rows(),
                     &agents,
                     &config.app,
-                    quota_hot(last_quota.as_ref()),
+                    quota_hot(&last_quota, now_ms()),
                 );
             }
             Err(e) => {
@@ -435,13 +436,14 @@ fn run(app: &AppHandle, shared: &Shared) {
     }
 }
 
-/// Read the Codex limits at most once per [`QUOTA_INTERVAL`], store the newest reading,
-/// and return the notices for thresholds crossed since the previous one. A missing
-/// reading keeps the previous one; the first reading after launch is never announced
-/// (a window that was already past 80 % is old news, like the first port scan).
+/// Read every tool's limits at most once per [`QUOTA_INTERVAL`], store the newest
+/// readings, and return the notices for thresholds crossed since the previous ones.
+/// A tool with no reading this time keeps its previous one; a tool's first reading
+/// after launch is never announced (a window already past 80 % is old news, like the
+/// first port scan).
 fn poll_quota(
     shared: &Shared,
-    last: &mut Option<RateLimits>,
+    last: &mut Vec<AgentLimits>,
     last_check: &mut Option<Instant>,
     notify_enabled: bool,
 ) -> Vec<Notice> {
@@ -449,34 +451,65 @@ fn poll_quota(
         return Vec::new();
     }
     *last_check = Some(Instant::now());
-    let Some(now) = yardmaster_agents::paths::codex_root()
-        .and_then(|root| yardmaster_agents::codex_limits(&root))
-    else {
-        return Vec::new();
-    };
-    let notices = if notify_enabled && last.is_some() {
-        yardmaster_agents::quota_alerts(last.as_ref(), &now)
-            .into_iter()
-            .map(|a| Notice {
-                title: a.title,
-                body: a.body,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    shared.set_quota(now.clone());
-    *last = Some(now);
+    let now = yardmaster_agents::all_limits(
+        yardmaster_agents::paths::codex_root().as_deref(),
+        yardmaster_core::config::data_dir().as_deref(),
+    );
+    let (merged, notices) = next_quota(last, now, notify_enabled);
+    shared.set_quota(merged.clone());
+    *last = merged;
     notices
 }
 
-/// Whether any window of the reading is at or past 95 % of its limit.
+/// The readings to keep (each new one, plus the previous one of a tool missing now)
+/// and the notices the new ones deserve.
+fn next_quota(
+    last: &[AgentLimits],
+    now: Vec<AgentLimits>,
+    notify_enabled: bool,
+) -> (Vec<AgentLimits>, Vec<Notice>) {
+    let mut notices = Vec::new();
+    for reading in &now {
+        let Some(before) = last.iter().find(|l| l.agent == reading.agent) else {
+            continue;
+        };
+        if notify_enabled {
+            let label = reading.agent.label();
+            notices.extend(
+                yardmaster_agents::quota_alerts(&label, Some(&before.limits), &reading.limits)
+                    .into_iter()
+                    .map(|a| Notice {
+                        title: a.title,
+                        body: a.body,
+                    }),
+            );
+        }
+    }
+    let mut merged = now;
+    for old in last {
+        if !merged.iter().any(|m| m.agent == old.agent) {
+            merged.push(old.clone());
+        }
+    }
+    (merged, notices)
+}
+
+/// Milliseconds since the Unix epoch, now.
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Whether any tool's window is at or past 95 % of its limit at `now_ms` (a window
+/// past its reset time counts as unused).
 #[must_use]
-pub fn quota_hot(limits: Option<&RateLimits>) -> bool {
-    limits.is_some_and(|l| {
-        l.windows
+pub fn quota_hot(limits: &[AgentLimits], now_ms: u64) -> bool {
+    limits.iter().any(|l| {
+        l.limits
+            .windows
             .iter()
-            .any(|w| w.used_percent >= QUOTA_HOT_PERCENT)
+            .any(|w| w.used_at(now_ms) >= QUOTA_HOT_PERCENT)
     })
 }
 
@@ -620,7 +653,7 @@ fn emit<T: Serialize + Clone>(app: &AppHandle, event: &str, payload: &T) {
 mod tests {
     use super::*;
     use yardmaster_core::{
-        AppSettings, BindScope, Category, Classification, OrphanReason, Protocol,
+        Agent, AppSettings, BindScope, Category, Classification, OrphanReason, Protocol,
     };
 
     fn entry(port: u16, pid: u32) -> PortEntry {
@@ -657,28 +690,64 @@ mod tests {
         view::row(e, &Config::default())
     }
 
+    fn reading(agent: Agent, p: f64, resets_at_ms: Option<u64>) -> AgentLimits {
+        use yardmaster_agents::{RateLimits, RateWindow};
+        AgentLimits {
+            agent,
+            limits: RateLimits {
+                at_ms: 0,
+                plan: None,
+                windows: vec![
+                    RateWindow {
+                        used_percent: p,
+                        window_minutes: Some(300),
+                        resets_at_ms,
+                    },
+                    RateWindow {
+                        used_percent: 10.0,
+                        window_minutes: Some(10080),
+                        resets_at_ms: None,
+                    },
+                ],
+            },
+        }
+    }
+
     #[test]
-    fn quota_hot_needs_a_window_at_95_percent() {
-        use yardmaster_agents::RateWindow;
-        let at = |p: f64| RateLimits {
-            at_ms: 0,
-            plan: None,
-            windows: vec![
-                RateWindow {
-                    used_percent: 10.0,
-                    window_minutes: Some(10080),
-                    resets_at_ms: None,
-                },
-                RateWindow {
-                    used_percent: p,
-                    window_minutes: Some(300),
-                    resets_at_ms: None,
-                },
-            ],
-        };
-        assert!(!quota_hot(None));
-        assert!(!quota_hot(Some(&at(94.9))));
-        assert!(quota_hot(Some(&at(95.0))));
+    fn quota_hot_needs_a_live_window_at_95_percent() {
+        assert!(!quota_hot(&[], 0));
+        assert!(!quota_hot(&[reading(Agent::Codex, 94.9, None)], 0));
+        assert!(quota_hot(&[reading(Agent::Codex, 95.0, None)], 0));
+        let claude = reading(Agent::ClaudeCode, 99.0, Some(1_000));
+        assert!(quota_hot(std::slice::from_ref(&claude), 999));
+        // Past its reset the window is unused again.
+        assert!(!quota_hot(&[claude], 1_000));
+    }
+
+    #[test]
+    fn quota_is_tracked_per_tool() {
+        let first = vec![reading(Agent::Codex, 50.0, Some(9))];
+        // A tool's first reading is not announced, even past a threshold.
+        let now = vec![
+            reading(Agent::ClaudeCode, 90.0, Some(5)),
+            reading(Agent::Codex, 60.0, Some(9)),
+        ];
+        let (merged, notices) = next_quota(&first, now, true);
+        assert!(notices.is_empty());
+        assert_eq!(merged.len(), 2);
+        // Claude crosses 95; Codex has no reading this time and keeps its last one.
+        let (merged, notices) = next_quota(
+            &merged,
+            vec![reading(Agent::ClaudeCode, 96.0, Some(5))],
+            true,
+        );
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].title, "Claude Code 5-hour limit at 96 %");
+        assert_eq!(merged.len(), 2);
+        assert!(merged.iter().any(|m| m.agent == Agent::Codex));
+        // Notifications off: no notices, readings still move on.
+        let (_, notices) = next_quota(&first, vec![reading(Agent::Codex, 97.0, Some(9))], false);
+        assert!(notices.is_empty());
     }
 
     #[test]

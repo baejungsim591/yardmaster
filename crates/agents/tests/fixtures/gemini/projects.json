@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "/tmp/gemini-demo": "gemini-demo",
+    "/tmp/api-service": "api"
+  }
+}

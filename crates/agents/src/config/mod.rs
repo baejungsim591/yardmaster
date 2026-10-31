@@ -87,7 +87,7 @@ impl ConfigRoots {
             claude_json_extra,
             codex: paths::codex_root(),
             cursor: Some(home.join(".cursor")),
-            gemini: Some(home.join(".gemini")),
+            gemini: paths::gemini_root(),
             opencode: paths::opencode_config_dir(),
             skills: Some(home.join(".agents").join("skills")),
             home,

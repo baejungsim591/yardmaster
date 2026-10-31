@@ -1,4 +1,4 @@
-//! Codex's plan limits as they stand now, cheaply, and when to say something.
+//! Plan limits as they stand now, cheaply, and when to say something.
 //!
 //! Codex writes its `rate_limits` (the 5-hour and weekly windows, with `used_percent`
 //! and `resets_at`) into every `token_count` event of the rollout it is working on.
@@ -6,6 +6,11 @@
 //! under the last two day folders, so a poll costs one small read, not a session
 //! scan. [`alerts`] turns two consecutive readings into the notices worth showing:
 //! a window crossing 80 % or 95 %, once per window until it resets.
+//!
+//! Claude Code keeps no limits on disk: it hands them only to the user's statusLine
+//! command. [`relay_claude`] is what that command pipes its input to; it keeps the
+//! numbers under Yardmaster's data directory, where [`claude_limits`] reads them.
+//! Gemini CLI, OpenCode, Cursor, and Copilot keep none anywhere local.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -15,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::fsutil::{files_with_ext, modified_ms, subdirs};
-use crate::model::RateLimits;
+use yardmaster_core::Agent;
+
+use crate::model::{RateLimits, RateWindow};
 use crate::usage::{rfc3339_ms, window_label};
 
 /// Bytes read from the end of the rollout.
@@ -115,6 +122,202 @@ pub fn limits_from_tail(tail: &[u8]) -> Option<RateLimits> {
     None
 }
 
+/// The most a relay reads from stdin. Claude Code's statusLine JSON is a few KiB; a
+/// larger input is not that JSON and is ignored.
+pub const RELAY_MAX_BYTES: u64 = 1024 * 1024;
+/// The most a stored reading may weigh when read back.
+const STORED_MAX_BYTES: u64 = 64 * 1024;
+
+/// One tool's plan limits as last seen on this machine.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AgentLimits {
+    /// Whose limits these are.
+    pub agent: Agent,
+    /// The reading.
+    pub limits: RateLimits,
+}
+
+/// Where the relay keeps Claude Code's last reading: `limits/claude.json` under
+/// Yardmaster's data directory.
+#[must_use]
+pub fn claude_limits_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("limits").join("claude.json")
+}
+
+/// Keep Claude Code's plan limits from the JSON its statusLine command receives on
+/// stdin, so Yardmaster can show them later. Claude Code writes them nowhere on disk;
+/// it hands them only to that command (`rate_limits.five_hour` and `.seven_day`, each
+/// `used_percentage` and `resets_at` in Unix seconds, on Pro and Max plans after the
+/// first reply). The user adds the relay to their own statusLine script; Yardmaster
+/// never edits Claude Code's settings.
+///
+/// Only the window numbers and the time are kept: nothing else in the input (paths,
+/// session ids, model, cost) is parsed, stored, or logged. Reads at most
+/// [`RELAY_MAX_BYTES`]. An input without rate limits (before the first reply, or on an
+/// API-key plan) leaves the stored reading as it is. The write is atomic (a temp file
+/// in the same folder, then a rename), so concurrent sessions never leave a torn file.
+///
+/// Returns the reading stored, or `None` when the input held no limits.
+///
+/// # Errors
+///
+/// [`Error::Io`] when stdin cannot be read or the reading cannot be written.
+pub fn relay_claude(
+    input: impl Read,
+    data_dir: &Path,
+    now_ms: u64,
+) -> crate::Result<Option<RateLimits>> {
+    let mut buf = Vec::new();
+    input
+        .take(RELAY_MAX_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|source| crate::Error::Io {
+            path: PathBuf::from("<stdin>"),
+            source,
+        })?;
+    if buf.len() as u64 > RELAY_MAX_BYTES {
+        return Ok(None);
+    }
+    let Some(limits) = claude_limits_from_status(&buf, now_ms) else {
+        return Ok(None);
+    };
+    let path = claude_limits_path(data_dir);
+    write_atomically(&path, &limits).map_err(|source| crate::Error::Io { path, source })?;
+    Ok(Some(limits))
+}
+
+/// Claude Code's last relayed reading under `data_dir`, checked again on the way in
+/// (finite percentages clamped to 0–100, known window lengths only). `None` when no
+/// reading has arrived or the file is not one the relay wrote.
+#[must_use]
+pub fn claude_limits(data_dir: &Path) -> Option<RateLimits> {
+    let file = File::open(claude_limits_path(data_dir)).ok()?;
+    let mut buf = Vec::new();
+    file.take(STORED_MAX_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > STORED_MAX_BYTES {
+        return None;
+    }
+    let stored: RateLimits = serde_json::from_slice(&buf).ok()?;
+    let windows: Vec<RateWindow> = stored
+        .windows
+        .into_iter()
+        .filter(|w| {
+            w.used_percent.is_finite() && matches!(w.window_minutes, Some(FIVE_HOURS | WEEK))
+        })
+        .map(|w| RateWindow {
+            used_percent: w.used_percent.clamp(0.0, 100.0),
+            ..w
+        })
+        .collect();
+    (!windows.is_empty()).then_some(RateLimits {
+        at_ms: stored.at_ms,
+        plan: None,
+        windows,
+    })
+}
+
+/// Every tool's plan limits that this machine keeps: Codex from its newest rollout
+/// under `codex_root`, Claude Code from the relay's reading under `data_dir`. Other
+/// tools keep no limits on disk and are absent.
+#[must_use]
+pub fn all_limits(codex_root: Option<&Path>, data_dir: Option<&Path>) -> Vec<AgentLimits> {
+    let claude = data_dir.and_then(claude_limits).map(|limits| AgentLimits {
+        agent: Agent::ClaudeCode,
+        limits,
+    });
+    let codex = codex_root.and_then(codex_limits).map(|limits| AgentLimits {
+        agent: Agent::Codex,
+        limits,
+    });
+    claude.into_iter().chain(codex).collect()
+}
+
+const FIVE_HOURS: u64 = 300;
+const WEEK: u64 = 7 * 24 * 60;
+
+/// The limits in a statusLine input, or `None` when it carries none.
+fn claude_limits_from_status(input: &[u8], now_ms: u64) -> Option<RateLimits> {
+    #[derive(Deserialize)]
+    struct Status {
+        rate_limits: Option<Windows>,
+    }
+    #[derive(Deserialize)]
+    struct Windows {
+        five_hour: Option<Window>,
+        seven_day: Option<Window>,
+    }
+    #[derive(Deserialize)]
+    struct Window {
+        used_percentage: Option<f64>,
+        resets_at: Option<f64>,
+    }
+    let status: Status = serde_json::from_slice(input).ok()?;
+    let windows = status.rate_limits?;
+    let windows: Vec<RateWindow> = [(FIVE_HOURS, windows.five_hour), (WEEK, windows.seven_day)]
+        .into_iter()
+        .filter_map(|(minutes, w)| {
+            let w = w?;
+            let used = w.used_percentage.filter(|p| p.is_finite())?;
+            Some(RateWindow {
+                used_percent: used.clamp(0.0, 100.0),
+                window_minutes: Some(minutes),
+                resets_at_ms: w.resets_at.and_then(seconds_to_ms),
+            })
+        })
+        .collect();
+    (!windows.is_empty()).then_some(RateLimits {
+        at_ms: now_ms,
+        plan: None,
+        windows,
+    })
+}
+
+/// Unix seconds (possibly fractional) to milliseconds; `None` when not a plausible
+/// time (negative, not finite, or past the year 9999).
+fn seconds_to_ms(seconds: f64) -> Option<u64> {
+    const MAX_SECONDS: f64 = 253_402_300_799.0;
+    if !seconds.is_finite() || !(0.0..=MAX_SECONDS).contains(&seconds) {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // range checked above
+    Some((seconds * 1000.0).round() as u64)
+}
+
+fn write_atomically(path: &Path, limits: &RateLimits) -> std::io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no parent directory"))?;
+    std::fs::create_dir_all(dir)?;
+    let json = serde_json::to_vec(limits).map_err(std::io::Error::other)?;
+    // One temp file per process: several Claude Code sessions may relay at once.
+    let tmp = dir.join(format!(".claude.json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// `5h 13% · 7d 12%`, for a statusLine or a menu: each window's use at `now_ms`
+/// (0 % once it has reset).
+#[must_use]
+pub fn short_line(limits: &RateLimits, now_ms: u64) -> String {
+    const DAY: u64 = 24 * 60;
+    limits
+        .windows
+        .iter()
+        .map(|w| {
+            let label = match w.window_minutes {
+                Some(m) if m > 0 && m % DAY == 0 => format!("{}d", m / DAY),
+                Some(m) if m > 0 && m % 60 == 0 => format!("{}h", m / 60),
+                Some(m) => format!("{m}m"),
+                None => "limit".to_owned(),
+            };
+            format!("{label} {:.0}%", w.used_at(now_ms))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 /// A plan-limit window that just crossed a threshold.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct QuotaAlert {
@@ -126,7 +329,7 @@ pub struct QuotaAlert {
     pub used_percent: f64,
     /// When the window resets, milliseconds since the Unix epoch, when known.
     pub resets_at_ms: Option<u64>,
-    /// `Codex 5-hour limit at 82 %`.
+    /// `Codex 5-hour limit at 82 %`, `Claude Code weekly limit at 95 %`.
     pub title: String,
     /// `Resets at 17:30` or `Window resets later`.
     pub body: String,
@@ -135,9 +338,10 @@ pub struct QuotaAlert {
 /// The alerts a new reading deserves, given the previous one. A window is announced
 /// when it is at or above a threshold the previous reading was below (or the
 /// previous reading was for an earlier window, by `resets_at_ms`, or there was
-/// none). Only the highest threshold crossed is reported per window.
+/// none). Only the highest threshold crossed is reported per window. `agent` names the
+/// tool in the title (`Codex`, `Claude Code`).
 #[must_use]
-pub fn alerts(previous: Option<&RateLimits>, now: &RateLimits) -> Vec<QuotaAlert> {
+pub fn alerts(agent: &str, previous: Option<&RateLimits>, now: &RateLimits) -> Vec<QuotaAlert> {
     let mut out = Vec::new();
     for window in &now.windows {
         let before = previous.and_then(|p| {
@@ -164,7 +368,7 @@ pub fn alerts(previous: Option<&RateLimits>, now: &RateLimits) -> Vec<QuotaAlert
                 threshold,
                 used_percent: window.used_percent,
                 resets_at_ms: window.resets_at_ms,
-                title: format!("Codex {label} limit at {used} %"),
+                title: format!("{agent} {label} limit at {used} %"),
                 body: match window.resets_at_ms {
                     Some(at) => format!("Resets {}", crate::usage::local_format(at, "%a %H:%M")),
                     None => "The window resets later".to_owned(),
@@ -178,7 +382,6 @@ pub fn alerts(previous: Option<&RateLimits>, now: &RateLimits) -> Vec<QuotaAlert
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::RateWindow;
 
     fn limits(at_ms: u64, five: f64, five_reset: Option<u64>, week: f64) -> RateLimits {
         RateLimits {
@@ -202,28 +405,28 @@ mod tests {
     #[test]
     fn announces_each_threshold_once_per_window() {
         let a = limits(1, 50.0, Some(1_000_000), 10.0);
-        assert!(alerts(None, &a).is_empty());
+        assert!(alerts("Codex", None, &a).is_empty());
         let b = limits(2, 83.0, Some(1_000_000), 10.0);
-        let got = alerts(Some(&a), &b);
+        let got = alerts("Codex", Some(&a), &b);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].window, "5-hour");
         assert_eq!(got[0].threshold, 80);
         assert_eq!(got[0].title, "Codex 5-hour limit at 83 %");
         // Still above 80, nothing new.
-        assert!(alerts(Some(&b), &limits(3, 90.0, Some(1_000_000), 10.0)).is_empty());
+        assert!(alerts("Codex", Some(&b), &limits(3, 90.0, Some(1_000_000), 10.0)).is_empty());
         // Jumping over both thresholds reports the higher one only.
         let c = limits(4, 97.0, Some(1_000_000), 96.0);
-        let got = alerts(Some(&b), &c);
+        let got = alerts("Codex", Some(&b), &c);
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].threshold, got[1].threshold), (95, 95));
         assert_eq!(got[1].window, "weekly");
         // A new window (different reset) starts over.
         let d = limits(5, 85.0, Some(1_500_000), 96.0);
-        let got = alerts(Some(&c), &d);
+        let got = alerts("Codex", Some(&c), &d);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].threshold, 80);
         // The very first reading above a threshold is announced.
-        assert_eq!(alerts(None, &d).len(), 2);
+        assert_eq!(alerts("Codex", None, &d).len(), 2);
     }
 
     #[test]
@@ -270,5 +473,104 @@ mod tests {
         assert!((codex_limits(&dir).unwrap().windows[0].used_percent - 81.0).abs() < f64::EPSILON);
         assert!(codex_limits(Path::new("/nonexistent/yardmaster")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A statusLine input as Claude Code sends it, trimmed, hand-written.
+    const STATUS: &str = r#"{"session_id":"00000000-0000-0000-0000-000000000000","transcript_path":"/tmp/x.jsonl","cwd":"/tmp/project","model":{"id":"claude-opus","display_name":"Opus"},"workspace":{"current_dir":"/tmp/project"},"cost":{"total_cost_usd":1.5},"rate_limits":{"five_hour":{"used_percentage":13.4,"resets_at":1793520000},"seven_day":{"used_percentage":12,"resets_at":1793865600}}}"#;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yardmaster-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn relays_only_the_limit_numbers() {
+        let dir = temp_dir("relay");
+        let got = relay_claude(STATUS.as_bytes(), &dir, 42).unwrap().unwrap();
+        assert_eq!(got.at_ms, 42);
+        assert_eq!(got.windows.len(), 2);
+        assert_eq!(got.windows[0].window_minutes, Some(300));
+        assert!((got.windows[0].used_percent - 13.4).abs() < f64::EPSILON);
+        assert_eq!(got.windows[0].resets_at_ms, Some(1_793_520_000_000));
+        assert_eq!(got.windows[1].window_minutes, Some(10080));
+        // Nothing but the numbers reaches the disk.
+        let stored = std::fs::read_to_string(claude_limits_path(&dir)).unwrap();
+        for leak in ["session", "tmp", "project", "Opus", "cost", "1.5"] {
+            assert!(!stored.contains(leak), "{leak} in {stored}");
+        }
+        assert_eq!(claude_limits(&dir), Some(got.clone()));
+        // No temp file is left behind.
+        let names: Vec<_> = std::fs::read_dir(dir.join("limits"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("claude.json")]);
+
+        // Before the first reply there are no limits: the last reading stays.
+        assert!(
+            relay_claude(&br#"{"session_id":"x","model":{}}"#[..], &dir, 50)
+                .unwrap()
+                .is_none()
+        );
+        assert!(relay_claude(&b"not json"[..], &dir, 50).unwrap().is_none());
+        assert_eq!(claude_limits(&dir).map(|l| l.at_ms), Some(42));
+
+        // A window Claude Code dropped after its reset is simply absent.
+        let weekly_only = r#"{"rate_limits":{"seven_day":{"used_percentage":140,"resets_at":-5}}}"#;
+        let got = relay_claude(weekly_only.as_bytes(), &dir, 60)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.windows.len(), 1);
+        assert!((got.windows[0].used_percent - 100.0).abs() < f64::EPSILON);
+        assert_eq!(got.windows[0].resets_at_ms, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relay_ignores_oversized_input() {
+        let dir = temp_dir("relay-big");
+        let mut big = STATUS.as_bytes().to_vec();
+        big.extend(std::iter::repeat_n(
+            b' ',
+            usize::try_from(RELAY_MAX_BYTES).unwrap(),
+        ));
+        assert!(relay_claude(big.as_slice(), &dir, 1).unwrap().is_none());
+        assert!(claude_limits(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stored_readings_are_checked_again() {
+        let dir = temp_dir("relay-read");
+        let path = claude_limits_path(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"at_ms":7,"plan":"secret","windows":[{"used_percent":250.0,"window_minutes":300,"resets_at_ms":null},{"used_percent":5.0,"window_minutes":17,"resets_at_ms":null}]}"#).unwrap();
+        let got = claude_limits(&dir).unwrap();
+        assert_eq!(got.plan, None);
+        assert_eq!(got.windows.len(), 1);
+        assert!((got.windows[0].used_percent - 100.0).abs() < f64::EPSILON);
+        std::fs::write(&path, "garbage").unwrap();
+        assert!(claude_limits(&dir).is_none());
+        assert!(claude_limits(Path::new("/nonexistent/yardmaster")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn short_line_reads_zero_after_a_reset() {
+        let mut r = limits(0, 13.4, Some(5_000), 12.0);
+        assert_eq!(short_line(&r, 2_000), "5h 13% · 7d 12%");
+        assert_eq!(short_line(&r, 6_000), "5h 0% · 7d 12%");
+        r.windows[0].window_minutes = Some(43_200);
+        assert_eq!(short_line(&r, 0), "30d 13% · 7d 12%");
+    }
+
+    #[test]
+    fn alerts_name_the_tool() {
+        let a = limits(1, 96.0, Some(1_000_000), 10.0);
+        assert_eq!(
+            alerts("Claude Code", None, &a)[0].title,
+            "Claude Code 5-hour limit at 96 %"
+        );
     }
 }

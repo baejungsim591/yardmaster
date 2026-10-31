@@ -1,0 +1,14 @@
+{"sessionId":"22222222-aaaa-4bbb-8ccc-dddddddddddd","projectHash":"0f0f","startTime":"2026-10-30T09:00:00.000Z","lastUpdated":"2026-10-30T09:00:00.000Z","kind":"main"}
+{"id":"m0","timestamp":"2026-10-30T09:00:00.500Z","type":"user","content":[{"text":"<session_context>\nThis is the Gemini CLI. Workspace: /tmp/gemini-demo\n</session_context>"}]}
+{"id":"m1","timestamp":"2026-10-30T09:00:01.000Z","type":"user","content":[{"text":"add a health endpoint"}]}
+{"id":"m2","timestamp":"2026-10-30T09:00:03.000Z","type":"gemini","content":"","model":"gemini-3-pro-preview"}
+{"id":"m2","timestamp":"2026-10-30T09:00:03.000Z","type":"gemini","content":"I'll add the route.","model":"gemini-3-pro-preview","toolCalls":[{"id":"t1","name":"write_file","args":{"file_path":"/tmp/gemini-demo/src/health.ts","content":"export const ok = true;"},"status":"success","timestamp":"2026-10-30T09:00:04.000Z"}],"tokens":{"input":1200,"output":40,"cached":1000,"thoughts":10,"tool":0,"total":1250}}
+{"$set":{"lastUpdated":"2026-10-30T09:00:05.000Z","summary":"Add a health endpoint"}}
+{"id":"m3","timestamp":"2026-10-30T09:01:00.000Z","type":"user","content":[{"text":"/stats"}]}
+{"id":"m4","timestamp":"2026-10-30T09:01:10.000Z","type":"user","content":[{"text":"also log every request"}]}
+{"id":"m5","timestamp":"2026-10-30T09:01:12.000Z","type":"gemini","content":"Logging added.","model":"gemini-3-pro-preview","tokens":{"input":500,"output":5,"cached":0,"total":505}}
+{"$rewindTo":"m4"}
+{"id":"m6","timestamp":"2026-10-30T09:02:00.000Z","type":"user","content":[{"text":"add a test too"}]}
+{"id":"m7","timestamp":"2026-10-30T09:02:05.000Z","type":"gemini","content":"Test added and passing.","model":"gemini-3-pro-preview","toolCalls":[{"id":"t2","name":"run_shell_command","args":{"command":"npm test","description":"Run the tests"},"status":"success","timestamp":"2026-10-30T09:02:04.000Z"},{"id":"t3","name":"invoke_agent","args":{"agent_name":"codebase_investigator","prompt":"find the router"},"status":"success"}],"tokens":{"input":1500,"output":20,"cached":1200,"thoughts":0,"tool":30,"total":1550}}
+{"$set":{"lastUpdated":"2026-10-30T09:02:06.000Z"}}
+{"id":"m8","timestamp":"2026-10-30T09:0

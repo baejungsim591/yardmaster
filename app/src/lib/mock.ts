@@ -47,6 +47,7 @@ import type {
   SkillLinkRequest,
   UsageBar,
   UsagePayload,
+  RelayStatus,
   UsageRequest,
   UsageShare,
   WritePreview,
@@ -280,8 +281,10 @@ function toggleIn(list: string[], k: string): boolean {
 
 const MB = 1024 * 1024;
 
+const SESSION_LABELS = { "claude-code": "Claude Code", codex: "Codex", "gemini-cli": "Gemini CLI" } as const;
+
 function session(p: {
-  agent: "claude-code" | "codex";
+  agent: "claude-code" | "codex" | "gemini-cli";
   id: string;
   title: string | null;
   prompt?: string;
@@ -295,7 +298,7 @@ function session(p: {
   subagent?: boolean;
   archived?: boolean;
 }): SessionRow {
-  const label = p.agent === "codex" ? "Codex" : "Claude Code";
+  const label = SESSION_LABELS[p.agent];
   const modified = Date.now() - p.hoursAgo * 3600_000;
   const project = p.cwd ? (p.cwd.split("/").pop() ?? p.cwd) : "No folder recorded";
   const tags = [
@@ -317,12 +320,12 @@ function session(p: {
       folder: p.cwd?.replace("/Users/me", "~") ?? null,
       active: age,
       size: p.mb >= 1 ? `${p.mb.toFixed(1)} MB` : `${Math.round(p.mb * 1024)}.0 KB`,
-      tokens: p.tokens >= 1e6 ? `${(p.tokens / 1e6).toFixed(1)}M` : `${(p.tokens / 1e3).toFixed(1)}k`,
+      tokens: tokenLabel(p.tokens),
       models: p.models.join(", "),
       tags,
       resume: p.subagent
         ? null
-        : `${p.cwd ? `cd ${p.cwd} && ` : ""}${p.agent === "codex" ? `codex resume ${p.id}` : `claude --resume ${p.id}`}`,
+        : `${p.cwd ? `cd ${p.cwd} && ` : ""}${p.agent === "codex" ? `codex resume ${p.id}` : p.agent === "gemini-cli" ? `gemini --resume ${p.id}` : `claude --resume ${p.id}`}`,
     },
     session: {
       agent: p.agent,
@@ -331,7 +334,7 @@ function session(p: {
       first_prompt: p.prompt ?? null,
       cwd: p.cwd,
       git_branch: "main",
-      agent_version: p.agent === "codex" ? "0.150.0" : "2.1.200",
+      agent_version: p.agent === "codex" ? "0.150.0" : p.agent === "gemini-cli" ? "0.40.0" : "2.1.200",
       models: p.models,
       started_at: null,
       last_activity_at: new Date(modified).toISOString(),
@@ -341,7 +344,11 @@ function session(p: {
       subagents: p.subagents ?? 0,
       subagent: p.subagent ?? false,
       archived: p.archived ?? false,
-      paths: [`/Users/me/.${p.agent === "codex" ? "codex" : "claude"}/${p.id}.jsonl`],
+      paths: [
+        p.agent === "gemini-cli"
+          ? `/Users/me/.gemini/tmp/${project}/chats/session-2026-10-30T09-00-${p.id.slice(0, 8)}.jsonl`
+          : `/Users/me/.${p.agent === "codex" ? "codex" : "claude"}/${p.id}.jsonl`,
+      ],
       bytes: Math.round(p.mb * MB),
       skipped_lines: 0,
     },
@@ -351,9 +358,11 @@ function session(p: {
 let sessionRows: SessionRow[] = [
   session({ agent: "claude-code", id: "11111111-1111-4111-8111-111111111111", title: "Add a health check endpoint", prompt: "Add a /healthz endpoint that returns 200 and the build sha", cwd: "/Users/me/code/storefront", hoursAgo: 0.2, mb: 1.2, turns: 6, tokens: 2_900_000, models: ["claude-opus-5-5"] }),
   session({ agent: "codex", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "Fix flaky checkout test", prompt: "The checkout e2e test fails one run in five, find out why", cwd: "/Users/me/code/storefront", hoursAgo: 3, mb: 43.3, turns: 148, tokens: 141_600_000, models: ["gpt-5.5-codex"], subagents: 1 }),
+  session({ agent: "gemini-cli", id: "22222222-aaaa-4222-8222-222222222222", title: "Summarize the changelog", prompt: "summarize what changed in the last three releases", cwd: "/Users/me/code/docs-site", hoursAgo: 5, mb: 0.8, turns: 9, tokens: 1_400_000, models: ["gemini-3-pro-preview"] }),
   session({ agent: "claude-code", id: "22222222-2222-4222-8222-222222222222", title: "Research comparable tools", cwd: "/Users/me/code/yardmaster", hoursAgo: 7, mb: 29.1, turns: 36, tokens: 149_200_000, models: ["claude-opus-5-5", "claude-haiku-4-5-20251001"], subagents: 15 }),
   session({ agent: "claude-code", id: "33333333-3333-4333-8333-333333333333", title: null, prompt: "why does the rate limiter reset on deploy?", cwd: "/Users/me/code/api", hoursAgo: 30, mb: 0.002, turns: 0, tokens: 0, models: [] }),
   session({ agent: "codex", id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", title: null, cwd: "/Users/me/code/api", hoursAgo: 50, mb: 0.1, turns: 1, tokens: 15_300, models: ["gpt-5.5-codex"], subagent: true }),
+  session({ agent: "gemini-cli", id: "33333333-bbbb-4333-8333-333333333333", title: "Add dark mode toggle", cwd: "/Users/me/code/mobile", hoursAgo: 80, mb: 0.3, turns: 5, tokens: 620_000, models: ["gemini-3-pro-preview", "gemini-3-flash-preview"] }),
   session({ agent: "codex", id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", title: "Generate App Store screenshots", cwd: "/Users/me/code/mobile", hoursAgo: 1200, mb: 28.4, turns: 6, tokens: 10_800_000, models: ["gpt-5.5-codex"], archived: true }),
   session({ agent: "codex", id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", title: "Migrate build to pnpm", prompt: "move the build from npm to pnpm workspaces", cwd: null, hoursAgo: 9000, mb: 3.2, turns: 2, tokens: 0, models: [], archived: true }),
 ];
@@ -640,8 +649,9 @@ const DAILY: Array<[number, number]> = Array.from({ length: 30 }, (_, i) => {
   return [Math.round(claude), Math.round(codex)];
 });
 
-const tokenLabel = (n: number) =>
-  n < 1e3 ? String(n) : n < 1e6 ? `${(n / 1e3).toFixed(1)}k` : n < 1e9 ? `${(n / 1e6).toFixed(1)}M` : `${(n / 1e9).toFixed(1)}B`;
+function tokenLabel(n: number): string {
+  return n < 1e3 ? String(n) : n < 1e6 ? `${(n / 1e3).toFixed(1)}k` : n < 1e9 ? `${(n / 1e6).toFixed(1)}M` : `${(n / 1e9).toFixed(1)}B`;
+}
 
 function shareRows(rows: Array<[key: string, label: string, detail: string | null, tokens: number, note: string]>, total: number): UsageShare[] {
   return rows
@@ -676,8 +686,10 @@ function usagePayload(request: UsageRequest): UsagePayload {
   const sessions = days.reduce((acc, d) => acc + d.sessions, 0);
   const part = (f: number) => Math.round(total * f);
   const first = days[0]?.date ?? today;
-  const codexShare = request.agent === "claude-code" ? 0 : request.agent === "codex" ? 1 : 0.06;
-  const hasCodex = request.agent !== "claude-code";
+  const codexShare = request.agent === "codex" ? 1 : request.agent === undefined ? 0.06 : 0;
+  const geminiShare = request.agent === "gemini-cli" ? 1 : 0;
+  const claudeShare = 1 - codexShare - geminiShare;
+  const shows = (agent: string) => request.agent === undefined || request.agent === agent;
   return {
     total: tokenLabel(total),
     summary: total === 0 ? "tokens · today" : `tokens in ${plural(sessions, "session", "sessions")} · ${request.days === 1 ? "today" : `${short(first)} – ${short(today)}`}`,
@@ -700,8 +712,9 @@ function usagePayload(request: UsageRequest): UsagePayload {
           : bars,
     agents: shareRows(
       [
-        ["Claude Code", "Claude Code", null, part(1 - codexShare), plural(Math.ceil(sessions * 0.8), "session", "sessions")],
+        ["Claude Code", "Claude Code", null, part(claudeShare), plural(Math.ceil(sessions * 0.8), "session", "sessions")],
         ["Codex", "Codex", null, part(codexShare), plural(Math.ceil(sessions * 0.2), "session", "sessions")],
+        ["Gemini CLI", "Gemini CLI", null, part(geminiShare), plural(Math.ceil(sessions * 0.1), "session", "sessions")],
       ],
       total,
     ),
@@ -716,33 +729,56 @@ function usagePayload(request: UsageRequest): UsagePayload {
     ),
     models: shareRows(
       [
-        ["claude-opus-5-5", "claude-opus-5-5", null, part((1 - codexShare) * 0.62), "11 sessions"],
-        ["claude-sonnet-5-5", "claude-sonnet-5-5", null, part((1 - codexShare) * 0.33), "5 sessions"],
-        ["claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", null, part((1 - codexShare) * 0.05), "4 sessions"],
+        ["claude-opus-5-5", "claude-opus-5-5", null, part(claudeShare * 0.62), "11 sessions"],
+        ["claude-sonnet-5-5", "claude-sonnet-5-5", null, part(claudeShare * 0.33), "5 sessions"],
+        ["claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", null, part(claudeShare * 0.05), "4 sessions"],
         ["gpt-5.5", "gpt-5.5", null, part(codexShare), "3 sessions"],
+        ["gemini-3-pro-preview", "gemini-3-pro-preview", null, part(geminiShare), "2 sessions"],
       ],
       total,
     ),
     sessions: shareRows(
       [
-        ["claude-code:11111111", "Health endpoint + test", "storefront", part((1 - codexShare) * 0.3), "Claude Code"],
-        ["claude-code:44444444", "Migrate the checkout to the new payments API", "storefront", part((1 - codexShare) * 0.18), "Claude Code"],
+        ["claude-code:11111111", "Health endpoint + test", "storefront", part(claudeShare * 0.3), "Claude Code"],
+        ["claude-code:44444444", "Migrate the checkout to the new payments API", "storefront", part(claudeShare * 0.18), "Claude Code"],
         ["codex:aaaaaaaa", "Add health check", "api", part(codexShare * 0.7), "Codex"],
-        ["claude-code:55555555", "\"why is the docs build slow?\"", "docs-site", part((1 - codexShare) * 0.09), "Claude Code"],
+        ["gemini-cli:22222222", "Summarize the changelog", "docs-site", part(geminiShare * 0.7), "Gemini CLI"],
+        ["claude-code:55555555", "\"why is the docs build slow?\"", "docs-site", part(claudeShare * 0.09), "Claude Code"],
       ],
       total,
     ),
-    limits: hasCodex
-      ? {
-          title: "Codex · Plus plan",
-          as_of: "As of Tue 22 Sep 17:53",
-          stale: "Codex records this only while you use it.",
-          windows: [
-            { label: "5-hour", used: "12% used", percent: 12, reset: "Reset since", reset_since: true },
-            { label: "Weekly", used: "43% used", percent: 43, reset: "Resets Thu 8 Oct", reset_since: false },
-          ],
-        }
-      : null,
+    limits: [
+      {
+        agent: "claude-code",
+        title: "Claude Code",
+        as_of: "As of 14:23",
+        stale: null,
+        windows: [
+          { label: "5-hour", used: "13% used", percent: 13, reset: "Resets 16:00", reset_since: false },
+          { label: "Weekly", used: "82% used", percent: 82, reset: "Resets Thu 5 Nov", reset_since: false },
+        ],
+        missing: null,
+      },
+      {
+        agent: "codex",
+        title: "Codex · Plus plan",
+        as_of: "As of Tue 22 Sep 17:53",
+        stale: "Codex records this only while you use it.",
+        windows: [
+          { label: "5-hour", used: "0% used", percent: 0, reset: "Reset at 22:53", reset_since: true },
+          { label: "Weekly", used: "43% used", percent: 43, reset: "Resets Thu 8 Oct", reset_since: false },
+        ],
+        missing: null,
+      },
+      {
+        agent: "gemini-cli",
+        title: "Gemini CLI",
+        as_of: "",
+        stale: null,
+        windows: [],
+        missing: "Keeps no limit data on disk.",
+      },
+    ].filter((l) => shows(l.agent)),
   };
 }
 
@@ -836,7 +872,7 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
       ],
     },
   ];
-  const folder = request.agent === "codex" ? "/.codex/" : request.agent === "open-code" ? "/opencode/" : null;
+  const folder = request.agent === "codex" ? "/.codex/" : request.agent === "gemini-cli" ? "/.gemini/" : request.agent === "open-code" ? "/opencode/" : null;
   const groups = folder ? all.filter((g) => g.hits.some((h) => h.file.includes(folder))) : all;
   const places = groups.reduce((n, g) => n + g.places, 0);
   return {
@@ -1091,6 +1127,8 @@ function mcpCommand(agent: string, server: (typeof mockMcp)[number]): string {
       return remote ? `claude mcp add --scope user --transport ${kind} ${name} ${how}` : `claude mcp add --scope user ${name} -- ${how}`;
     case "Codex":
       return remote ? `codex mcp add ${name} --url ${how}` : `codex mcp add ${name} -- ${how}`;
+    case "Gemini CLI":
+      return remote ? `gemini mcp add --scope user --transport ${kind} ${name} ${how}` : `gemini mcp add --scope user ${name} ${how.replace(" ", " -- ")}`;
     default:
       return remote ? `opencode mcp add --global ${name} --url ${how}` : `opencode mcp add --global ${name} -- ${how}`;
   }
@@ -1118,7 +1156,6 @@ function mcpCopyPreview(request: McpCopyRequest): WritePreview {
     const step = { agent, item: server.name };
     if (server.agents.some((a) => a.agent === agent)) return { ...step, kind: "skip", detail: "already there" };
     if (agent === "Cursor") return { ...step, kind: "refuse", detail: "Cursor has no `mcp add` command; add it in Cursor Settings, MCP" };
-    if (agent === "Gemini CLI") return { ...step, kind: "refuse", detail: "Yardmaster does not run `gemini mcp add` yet; add it in Gemini CLI" };
     return {
       ...step,
       kind: "write",
@@ -1858,6 +1895,18 @@ export const mockBackend = {
   },
   getUsage(request: UsageRequest): Promise<UsagePayload> {
     return later(usagePayload(request), 250);
+  },
+  limitsRelay(): Promise<RelayStatus> {
+    const exe = "'/Applications/Yardmaster.app/Contents/MacOS/yardmaster-app'";
+    return later(
+      {
+        script_line: `printf '%s' "$input" | ${exe} limits relay || true`,
+        command: `${exe} limits relay --print`,
+        last: "Last reading 14:23 · 5h 13% · 7d 82%",
+        connected: true,
+      },
+      120,
+    );
   },
   listSessions(): Promise<SessionsPayload> {
     const payload: SessionsPayload = {

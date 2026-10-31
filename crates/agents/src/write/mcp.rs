@@ -5,8 +5,8 @@
 //! | Claude Code | `claude mcp add --scope user [--transport http\|sse] <name> <url>`, or `… <name> -- <command> <args…>` | `CLAUDE_CONFIG_DIR` = the folder of the `.claude.json` that is read, removed when that is `~/.claude.json` |
 //! | Codex | `codex mcp add <name> --url <url>`, or `… <name> -- <command> <args…>` | `CODEX_HOME` |
 //! | OpenCode | `opencode mcp add --global <name> --url <url>`, or `… -- <command> <args…>` | `XDG_CONFIG_HOME` |
+//! | Gemini CLI | `gemini mcp add --scope user --transport http\|sse <name> <url>`, or `… <name> <command> -- <args…>` | `GEMINI_CLI_HOME` = the folder holding `.gemini` |
 //! | Cursor | refused: it has no command that adds a server | |
-//! | Gemini CLI | refused: its command is not driven yet | |
 //!
 //! Only what the inventory already shows is copied: the name and the command line or
 //! URL. A server whose entry has environment variables, headers, or anything that
@@ -290,7 +290,8 @@ fn plan_step(
         Agent::ClaudeCode => Some("claude"),
         Agent::Codex => Some("codex"),
         Agent::OpenCode => Some("opencode"),
-        Agent::Cursor | Agent::GeminiCli => None,
+        Agent::GeminiCli => Some("gemini"),
+        Agent::Cursor => None,
         other => return refuse(format!("{} cannot be configured here", other.label())),
     };
     if !installed(agent, roots) {
@@ -312,11 +313,9 @@ fn plan_step(
         return skip(format!("already there as {}", same.name));
     }
     let Some(binary) = binary else {
-        return refuse(if *agent == Agent::Cursor {
-            "Cursor has no command that adds a server; add it in Cursor Settings, MCP".to_owned()
-        } else {
-            "Yardmaster does not run `gemini mcp add` yet; add it in Gemini CLI".to_owned()
-        });
+        return refuse(
+            "Cursor has no command that adds a server; add it in Cursor Settings, MCP".to_owned(),
+        );
     };
     if let Some(problem) = problem {
         return refuse(problem.to_owned());
@@ -326,6 +325,17 @@ fn plan_step(
             "Codex reaches remote servers over streamable HTTP only, and this one uses SSE"
                 .to_owned(),
         );
+    }
+    if *agent == Agent::GeminiCli {
+        if let Transport::Stdio { command, .. } = &source.transport {
+            // `gemini mcp add` takes the command before `--`, where a leading `-` would
+            // read as an option.
+            if command.starts_with('-') {
+                return refuse(format!(
+                    "Gemini CLI would read the command {command} as an option"
+                ));
+            }
+        }
     }
     let Some(program) = find(binary) else {
         return refuse(format!(
@@ -421,6 +431,11 @@ fn invocation(
                 Transport::Unknown => return None,
             }
         }
+        Agent::GeminiCli => {
+            let (home, words) = gemini_args(source, roots)?;
+            env.push(("GEMINI_CLI_HOME".into(), Some(home)));
+            args.extend(words);
+        }
         _ => return None,
     }
     Some(Invocation {
@@ -429,6 +444,38 @@ fn invocation(
         env,
         cwd: roots.home.clone(),
     })
+}
+
+/// `GEMINI_CLI_HOME` and the words after `gemini mcp add` for `source`.
+/// `GEMINI_CLI_HOME` stands in for the home folder (`.gemini` is appended), so the
+/// folder Yardmaster reads must be named `.gemini`.
+fn gemini_args(source: &McpServer, roots: &ConfigRoots) -> Option<(PathBuf, Vec<String>)> {
+    let dir = roots.gemini.as_ref()?;
+    if dir.file_name()? != ".gemini" {
+        return None;
+    }
+    let name = source.name.clone();
+    // Without `--scope user` the server goes to the project in the working folder.
+    let mut words: Vec<String> = vec!["--scope".into(), "user".into()];
+    match &source.transport {
+        Transport::Http { url } => {
+            words.extend(["--transport".into(), "http".into(), name, url.clone()]);
+        }
+        Transport::Sse { url } => {
+            words.extend(["--transport".into(), "sse".into(), name, url.clone()]);
+        }
+        Transport::Stdio { command, args } => {
+            if command.starts_with('-') {
+                return None;
+            }
+            // Name and command are positionals; the arguments go after `--` so none is
+            // read as an option of `gemini mcp add`.
+            words.extend([name, command.clone(), "--".into()]);
+            words.extend(args.iter().cloned());
+        }
+        Transport::Unknown => return None,
+    }
+    Some((dir.parent()?.to_path_buf(), words))
 }
 
 /// Why this entry cannot be copied by Yardmaster, if it cannot.
@@ -687,6 +734,32 @@ mod tests {
             vec![("CLAUDE_CONFIG_DIR".to_owned(), Some(home.join(".claude")))]
         );
         assert!(args(&Agent::Cursor, &pw, &roots).is_none());
+
+        let (a, env) = args(&Agent::GeminiCli, &pw, &roots).unwrap();
+        assert_eq!(
+            a, "mcp add --scope user pw npx -- -y @playwright/mcp",
+            "arguments after `--`, never read as options"
+        );
+        assert_eq!(
+            env,
+            vec![("GEMINI_CLI_HOME".to_owned(), Some(home.clone()))]
+        );
+        let (a, _) = args(&Agent::GeminiCli, &figma, &roots).unwrap();
+        assert_eq!(
+            a,
+            "mcp add --scope user --transport http figma https://mcp.figma.com/mcp"
+        );
+        let (a, _) = args(&Agent::GeminiCli, &old, &roots).unwrap();
+        assert_eq!(
+            a,
+            "mcp add --scope user --transport sse old https://o.example/sse"
+        );
+        let dashed = server(Agent::Codex, "d", stdio("-x", &[]));
+        assert!(args(&Agent::GeminiCli, &dashed, &roots).is_none());
+        // A Gemini folder not named `.gemini` cannot be reached through
+        // GEMINI_CLI_HOME.
+        roots.gemini = Some(home.join("gemini-data"));
+        assert!(args(&Agent::GeminiCli, &pw, &roots).is_none());
     }
 
     fn temp(name: &str) -> PathBuf {
@@ -916,6 +989,44 @@ mod tests {
         assert!(report.results[0]
             .detail
             .contains("changed since the dry run"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gemini_writes_where_yardmaster_reads() {
+        let (home, roots) = home_with_servers("gemini");
+        fs::create_dir_all(home.join(".gemini")).unwrap();
+        let bin = home.join("bin");
+        // `gemini mcp add --scope user --transport http <name> <url>`: writes what real
+        // Gemini CLI would, under `$GEMINI_CLI_HOME/.gemini`.
+        script(
+            &bin,
+            "gemini",
+            r#"[ "$3 $4 $5 $6" = "--scope user --transport http" ] || exit 3
+printf '{"mcpServers":{"%s":{"url":"%s","type":"http"}}}' "$7" "$8" > "$GEMINI_CLI_HOME/.gemini/settings.json""#,
+        );
+        let find = |name: &str| Some(bin.join(name));
+        let plan = plan_with(&roots, &[], &pick("docs"), &[Agent::GeminiCli], &find).unwrap();
+        assert_eq!(plan.writes(), 1);
+        let report = apply_mcp_copy(&plan);
+        assert_eq!(report.results[0].outcome, Outcome::Done, "{report:?}");
+        assert!(report.results[0].detail.ends_with("settings.json"));
+        assert_eq!(
+            apply_mcp_copy(&plan).results[0].outcome,
+            Outcome::Skipped,
+            "found on the second run"
+        );
+
+        let dashed = home.join(".cursor").join("mcp.json");
+        fs::write(
+            &dashed,
+            r#"{ "mcpServers": { "odd": { "command": "-x" } } }"#,
+        )
+        .unwrap();
+        let plan = plan_with(&roots, &[], &pick("odd"), &[Agent::GeminiCli], &find).unwrap();
+        assert_eq!(plan.steps()[0].kind, PlanKind::Refuse);
+        assert!(plan.steps()[0].detail.contains("as an option"));
         let _ = fs::remove_dir_all(&home);
     }
 }

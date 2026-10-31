@@ -69,7 +69,7 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
             {data.rows.length === 0 ? (
               <EmptyState
                 title="No agent sessions found"
-                hint="Claude Code keeps sessions in ~/.claude and Codex in ~/.codex. Nothing is there yet."
+                hint="Claude Code keeps sessions in ~/.claude, Codex in ~/.codex, and Gemini CLI in ~/.gemini. Nothing is there yet."
               />
             ) : (
               <>
@@ -108,7 +108,7 @@ const WHATS: { value: What; label: string; title: string }[] = [
   { value: "worktrees", label: "Worktrees", title: "Git worktrees agents created; only ones with nothing uncommitted" },
   { value: "all", label: "All", title: "Sessions, leftovers, and worktrees" },
 ];
-type AgentChoice = "all" | "claude-code" | "codex";
+type AgentChoice = "all" | NonNullable<PruneRequest["agent"]>;
 
 const AGES: { value: Age; label: string; title: string }[] = [
   { value: "7", label: "1 w", title: "Not used for a week" },
@@ -122,6 +122,7 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
   { value: "all", label: "All agents" },
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
+  { value: "gemini-cli", label: "Gemini CLI" },
 ];
 
 type CleanFlow =

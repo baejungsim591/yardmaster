@@ -297,7 +297,7 @@ pub struct LeftoverOutput {
 pub struct UsageArgs {
     /// Local calendar days to cover, today included (default 7; 1 = today; 0 = all).
     pub days: Option<u32>,
-    /// Only `claude` (Claude Code), `codex`, or `opencode` sessions.
+    /// Only `claude` (Claude Code), `codex`, `gemini` (Gemini CLI), or `opencode` sessions.
     pub agent: Option<String>,
     /// Only sessions that ran in this folder or below it (absolute path).
     pub project: Option<String>,
@@ -326,6 +326,9 @@ pub struct UsageOutput {
     pub top_sessions: Vec<SessionTokens>,
     /// Codex's last reported plan limits; absent when Codex never reported any.
     pub codex_limits: Option<LimitsOutput>,
+    /// Claude Code's last relayed plan limits; absent until the user pipes Claude Code's
+    /// statusLine input to `yardmaster limits relay`, or when Claude Code is filtered out.
+    pub claude_limits: Option<LimitsOutput>,
 }
 
 /// Tokens by kind.
@@ -357,7 +360,7 @@ pub struct UsageBucket {
 /// One session's tokens in the period.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SessionTokens {
-    /// `Claude Code` or `Codex`.
+    /// `Claude Code`, `Codex`, ….
     pub agent: String,
     /// Vendor session id.
     pub id: String,
@@ -370,7 +373,7 @@ pub struct SessionTokens {
 /// A rate-limit snapshot.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LimitsOutput {
-    /// When Codex reported it (RFC 3339); it may be old.
+    /// When the agent reported it (RFC 3339); it may be old.
     pub as_of: String,
     /// The plan, when reported.
     pub plan: Option<String>,
@@ -875,10 +878,12 @@ impl YardmasterServer {
 
     #[tool(
         name = "get_usage",
-        description = "Tokens AI coding agents (Claude Code, Codex, OpenCode) used on this machine, per \
+        description = "Tokens AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode) used on this machine, per \
                        local day, agent, project folder, and model, plus the largest sessions \
-                       and Codex's last reported plan limits. Read from local files; token \
-                       counts only, no cost. Default: the last 7 days.",
+                       and the last plan limits Codex and Claude Code reported (Claude Code's \
+                       only when the user relays its statusLine to `yardmaster limits relay`; \
+                       other agents keep none on disk). Read from local files; token counts \
+                       only, no cost. Default: the last 7 days.",
         annotations(read_only_hint = true, idempotent_hint = true)
     )]
     async fn get_usage(&self, Parameters(args): Parameters<UsageArgs>) -> ToolResult<UsageOutput> {
@@ -886,26 +891,36 @@ impl YardmasterServer {
             None | Some("") => None,
             Some("claude" | "claude-code") => Some(yardmaster_core::Agent::ClaudeCode),
             Some("codex") => Some(yardmaster_core::Agent::Codex),
+            Some("gemini" | "gemini-cli") => Some(yardmaster_core::Agent::GeminiCli),
             Some("opencode" | "open-code") => Some(yardmaster_core::Agent::OpenCode),
             Some(other) => {
                 return Err(ErrorData::invalid_params(
-                    format!("unknown agent `{other}`; use `claude`, `codex`, or `opencode`"),
+                    format!(
+                        "unknown agent `{other}`; use `claude`, `codex`, `gemini`, or `opencode`"
+                    ),
                     None,
                 ))
             }
         };
+        let want_claude = agent
+            .as_ref()
+            .is_none_or(|a| *a == yardmaster_core::Agent::ClaudeCode);
         let options = yardmaster_agents::UsageOptions {
             days: args.days.unwrap_or(7),
             agent,
             project: args.project.filter(|p| !p.is_empty()).map(Into::into),
         };
-        let report = tokio::task::spawn_blocking(move || {
+        let (report, claude) = tokio::task::spawn_blocking(move || {
             let scan = yardmaster_agents::scan_all();
-            yardmaster_agents::usage(&scan.sessions, &options)
+            let claude = want_claude
+                .then(yardmaster_core::config::data_dir)
+                .flatten()
+                .and_then(|d| yardmaster_agents::claude_limits(&d));
+            (yardmaster_agents::usage(&scan.sessions, &options), claude)
         })
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-        Ok(Json(usage_output(&report, now_ms())))
+        Ok(Json(usage_output(&report, claude.as_ref(), now_ms())))
     }
 
     #[tool(
@@ -1046,8 +1061,11 @@ impl ServerHandler for YardmasterServer {
 /// Top projects and sessions an agent gets back; the full lists are in the CLI and app.
 const USAGE_TOP: usize = 10;
 
-fn usage_output(report: &yardmaster_agents::UsageReport, now_ms: u64) -> UsageOutput {
-    use yardmaster_agents::usage::{ms_rfc3339, window_label};
+fn usage_output(
+    report: &yardmaster_agents::UsageReport,
+    claude: Option<&yardmaster_agents::RateLimits>,
+    now_ms: u64,
+) -> UsageOutput {
     let buckets = |groups: &[yardmaster_agents::GroupUsage], limit: usize| {
         groups
             .iter()
@@ -1094,20 +1112,29 @@ fn usage_output(report: &yardmaster_agents::UsageReport, now_ms: u64) -> UsageOu
                 tokens: s.tokens.total(),
             })
             .collect(),
-        codex_limits: report.rate_limits.as_ref().map(|r| LimitsOutput {
-            as_of: ms_rfc3339(r.at_ms),
-            plan: r.plan.clone(),
-            windows: r
-                .windows
-                .iter()
-                .map(|w| WindowOutput {
-                    window: window_label(w.window_minutes),
-                    used_percent: w.used_percent,
-                    resets_at: w.resets_at_ms.map(ms_rfc3339),
-                    reset_since: w.resets_at_ms.is_some_and(|at| at <= now_ms),
-                })
-                .collect(),
-        }),
+        codex_limits: report
+            .rate_limits
+            .as_ref()
+            .map(|r| limits_output(r, now_ms)),
+        claude_limits: claude.map(|r| limits_output(r, now_ms)),
+    }
+}
+
+fn limits_output(r: &yardmaster_agents::RateLimits, now_ms: u64) -> LimitsOutput {
+    use yardmaster_agents::usage::{ms_rfc3339, window_label};
+    LimitsOutput {
+        as_of: ms_rfc3339(r.at_ms),
+        plan: r.plan.clone(),
+        windows: r
+            .windows
+            .iter()
+            .map(|w| WindowOutput {
+                window: window_label(w.window_minutes),
+                used_percent: w.used_percent,
+                resets_at: w.resets_at_ms.map(ms_rfc3339),
+                reset_since: w.resets_at_ms.is_some_and(|at| at <= now_ms),
+            })
+            .collect(),
     }
 }
 
@@ -1733,7 +1760,14 @@ mod tests {
                 windows: vec![window(5_000), window(50_000)],
             }),
         };
-        let out = usage_output(&report, 10_000);
+        let claude = RateLimits {
+            at_ms: 2_000,
+            plan: None,
+            windows: vec![window(50_000)],
+        };
+        let out = usage_output(&report, Some(&claude), 10_000);
+        assert_eq!(out.claude_limits.unwrap().windows[0].window, "5-hour");
+        assert!(usage_output(&report, None, 10_000).claude_limits.is_none());
         assert_eq!(out.total.total, 10);
         assert_eq!(out.projects.len(), USAGE_TOP);
         assert_eq!(out.top_sessions.len(), USAGE_TOP);

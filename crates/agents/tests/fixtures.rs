@@ -1,5 +1,5 @@
 //! Adapters against hand-written fixture trees in `tests/fixtures/`. The fixtures mirror
-//! the shapes of real Claude Code 2.1 and Codex 0.35–0.153 files but contain no real
+//! the shapes of real Claude Code 2.1, Codex 0.35–0.153, and Gemini CLI files but contain no real
 //! transcript content: never copy a real transcript in here, they carry secrets.
 
 // Integration-test helpers are not under `cfg(test)`, so clippy's tests exemption misses
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use yardmaster_agents::export::ExportOptions;
 use yardmaster_agents::usage::{rfc3339_ms, usage_in};
 use yardmaster_agents::{
-    search, session_markdown, ClaudeCode, Codex, SearchOptions, Session, TokenTotals, UsageOptions,
-    Vendor,
+    resume_command, search, session_markdown, ClaudeCode, Codex, GeminiCli, SearchOptions, Session,
+    TokenTotals, UsageOptions, Vendor,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -179,6 +179,100 @@ fn search_and_export_fixtures() {
     assert!(!md.contains("environment_context"));
 }
 
+#[test]
+fn gemini_sessions_from_fixture() {
+    let root = fixture("gemini");
+    let scan = GeminiCli::at(&root).sessions().unwrap();
+    assert_eq!(scan.sessions.len(), 3, "the subagent folds into its parent");
+
+    let s = find(&scan.sessions, "22222222");
+    assert_eq!(s.title.as_deref(), Some("Add a health endpoint"));
+    assert_eq!(s.cwd.as_deref(), Some(Path::new("/tmp/gemini-demo")));
+    assert_eq!(s.first_prompt.as_deref(), Some("add a health endpoint"));
+    assert_eq!(
+        s.turns, 2,
+        "injected context, slash commands, and rewound prompts are not turns"
+    );
+    assert_eq!(s.subagents, 1);
+    assert!(!s.subagent);
+    assert_eq!(
+        s.models,
+        vec!["gemini-3-flash-preview", "gemini-3-pro-preview"]
+    );
+    assert_eq!(
+        s.tokens,
+        TokenTotals {
+            input: 1230,
+            cache_read: 2300,
+            cache_write: 0,
+            output: 87,
+            reasoning: 10,
+        },
+        "rewound replies still used tokens; rewrites count once"
+    );
+    assert_eq!(slot_sum(s), s.tokens);
+    assert_eq!(s.started_at.as_deref(), Some("2026-10-30T09:00:00.000Z"));
+    assert_eq!(
+        s.last_activity_at.as_deref(),
+        Some("2026-10-30T09:02:06.000Z")
+    );
+    assert_eq!(s.skipped_lines, 1, "the half-written last line");
+    let demo = root.join("tmp/gemini-demo");
+    let id = "22222222-aaaa-4bbb-8ccc-dddddddddddd";
+    let expected = vec![
+        demo.join("chats/session-2026-10-30T09-00-22222222.jsonl"),
+        demo.join(format!("logs/session-{id}.jsonl")),
+        demo.join(format!("tool-outputs/session-{id}")),
+        demo.join(id),
+        demo.join(format!("chats/{id}/x7k2pq9m.jsonl")),
+    ];
+    assert_eq!(s.paths, expected);
+    assert_eq!(s.bytes, expected.iter().map(|p| walk(p)).sum::<u64>());
+    assert_eq!(
+        resume_command(s).as_deref(),
+        Some("cd /tmp/gemini-demo && gemini --resume 22222222-aaaa-4bbb-8ccc-dddddddddddd")
+    );
+
+    let api = find(&scan.sessions, "33333333");
+    assert_eq!(
+        api.cwd.as_deref(),
+        Some(Path::new("/tmp/api-service")),
+        "from projects.json"
+    );
+    assert_eq!(api.title, None);
+    assert_eq!(api.first_prompt.as_deref(), Some("explain @src/main.rs"));
+    assert_eq!(api.tokens.output, 42);
+    assert_eq!(api.tokens.reasoning, 12);
+
+    let legacy = find(&scan.sessions, "legacy01");
+    assert_eq!(legacy.cwd, None, "a hashed folder name cannot be reversed");
+    assert_eq!(legacy.turns, 1);
+    assert_eq!(legacy.tokens.total(), 425);
+    assert_eq!(legacy.skipped_lines, 0);
+
+    let sessions = &scan.sessions;
+    let result = search(sessions, "health endpoint", SearchOptions::default());
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.unreadable, 0);
+    let result = search(sessions, "log every request", SearchOptions::default());
+    assert!(result.hits.is_empty(), "rewound messages are gone");
+
+    let md = session_markdown(s, ExportOptions::default()).unwrap();
+    assert!(md.starts_with("# Add a health endpoint\n"), "{md}");
+    assert!(md.contains("add a health endpoint"));
+    assert!(md.contains("I'll add the route."));
+    assert!(
+        md.contains("- write_file: `/tmp/gemini-demo/src/health.ts`"),
+        "{md}"
+    );
+    assert!(md.contains("- run_shell_command: `npm test`"), "{md}");
+    assert!(!md.contains("session_context"));
+    assert!(!md.contains("Logging added."));
+    let md = session_markdown(api, ExportOptions::default()).unwrap();
+    assert!(md.contains("It starts the server on port 8080."));
+    assert!(!md.contains("Weighing"), "thoughts are left out");
+}
+
 fn slot_sum(s: &Session) -> TokenTotals {
     let mut sum = TokenTotals::default();
     for slot in &s.usage {
@@ -271,6 +365,11 @@ fn missing_roots_are_empty_not_errors() {
         .sessions
         .is_empty());
     assert!(Codex::at(&nowhere).sessions().unwrap().sessions.is_empty());
+    assert!(GeminiCli::at(&nowhere)
+        .sessions()
+        .unwrap()
+        .sessions
+        .is_empty());
 }
 
 fn walk(path: &Path) -> u64 {

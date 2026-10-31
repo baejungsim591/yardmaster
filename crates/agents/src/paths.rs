@@ -1,8 +1,8 @@
 //! Default data directories per vendor.
 //!
-//! Claude Code and Codex document an override variable: `CLAUDE_CONFIG_DIR` and
-//! `CODEX_HOME`; OpenCode follows `XDG_DATA_HOME` / `XDG_CONFIG_HOME`. An empty value
-//! is treated as unset.
+//! Claude Code, Codex, and Gemini CLI document an override variable:
+//! `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `GEMINI_CLI_HOME`; OpenCode follows
+//! `XDG_DATA_HOME` / `XDG_CONFIG_HOME`. An empty value is treated as unset.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -29,6 +29,16 @@ pub fn codex_root() -> Option<PathBuf> {
     non_empty("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| home().map(|h| h.join(".codex")))
+}
+
+/// Gemini CLI's directory: `$GEMINI_CLI_HOME/.gemini`, else `~/.gemini`
+/// (`GEMINI_CLI_HOME` stands in for the home folder, so `.gemini` is still appended).
+#[must_use]
+pub fn gemini_root() -> Option<PathBuf> {
+    non_empty("GEMINI_CLI_HOME")
+        .map(PathBuf::from)
+        .or_else(home)
+        .map(|h| h.join(".gemini"))
 }
 
 /// OpenCode's data directory (sessions in `opencode.db`). OpenCode uses

@@ -34,7 +34,8 @@ comment; FSL and unlicensed repos are ideas-only.
 
 ```
 crates/core   yardmaster-core  — discovery, project detection, attribution, safe kill. No UI deps.
-crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Codex): sessions,
+crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Codex, Gemini CLI,
+                              OpenCode): sessions,
                               sizes, tokens from the files agents keep on disk; live
                               sessions, leftovers, `stop` (via core), and `prune`
                               (Reclaim: dry run, archive, restore, purge);
@@ -124,8 +125,8 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   `plan_skill_links`, `plan_skill_unlinks`; the plans cannot be built any other way),
   then apply, which re-checks each step, performs it, and verifies by reading again.
   Configuration changes run the vendor's own CLI (`claude mcp add`, `codex mcp add`,
-  `opencode mcp add`); Yardmaster never edits `~/.claude.json`, `config.toml`,
-  `opencode.json`, or any other vendor config itself, and refuses agents without such
+  `gemini mcp add`, `opencode mcp add`); Yardmaster never edits `~/.claude.json`,
+  `config.toml`, `settings.json`, `opencode.json`, or any other vendor config itself, and refuses agents without such
   a command. Skills are shared only as symlinks into `~/.agents/skills`: never copied,
   never replacing a real folder, and unlinking removes only a link that points into
   that folder. Transcripts are never edited. Nothing with environment values, headers,
@@ -140,7 +141,9 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   write tools and no health check. Never run a write-capable vendor CLI
   against the real configuration while developing or testing (a shell alias can
   redirect `CLAUDE_CONFIG_DIR`): tests use fake binaries and temporary homes. Never
-  call vendor usage/OAuth endpoints. Transcripts contain secrets: test fixtures are
+  call vendor usage/OAuth endpoints. Claude Code's plan limits come only through
+  `limits relay`, a line the user adds to their own statusLine script; it keeps the
+  window numbers and nothing else, and Yardmaster never edits the statusLine setting. Transcripts contain secrets: test fixtures are
   hand-written (`crates/agents/tests/fixtures/`), never copied from a real machine.
 - **Secret values never leave the scanner.** `yardmaster-agents::hygiene` reports a
   credential as a kind, a key name, a fingerprint, and a preview with the value masked;

@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Status: pre-release.** Everything below works today on macOS, Windows, and Linux with
-Claude Code, Codex, and OpenCode sessions (Cursor and Gemini CLI for configuration).
+Claude Code, Codex, Gemini CLI, and OpenCode sessions (Cursor for configuration).
 Signed builds are coming.
 
 ![Yardmaster demo: the Now, Reclaim, History, Usage, Config, and Hygiene tabs](docs/demo.gif)
@@ -20,7 +20,7 @@ Signed builds are coming.
 | **Now** | Which agent sessions are running, working or waiting for you, in which project and worktree, and which ports, dev servers, and child processes each one holds. One click brings a session's terminal to the front; ended sessions' leftovers can be stopped safely. |
 | **Reclaim** | How much disk agent data takes (transcripts, debug logs, shell snapshots, caches, worktrees), and what can go. Clean-up is a dry run first and moves everything to an archive you can restore from. |
 | **History** | Every session across vendors, full-text search, a readable transcript, Markdown export, and the command to resume it. |
-| **Usage** | Tokens per day, agent, project, model, and session, and Codex's plan limits with alerts at 80 % and 95 %. Token counts only: Yardmaster shows no prices. |
+| **Usage** | Tokens per day, agent, project, model, and session, and Claude Code's and Codex's plan limits with alerts at 80 % and 95 %. Token counts only: Yardmaster shows no prices. |
 | **Config** | What each agent loads: MCP servers, skills, rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) and whether they drifted apart, hooks, permissions, and what deserves a look. Check that an MCP server starts and answers, copy a server to the other agents, install a skill from GitHub and share it, edit a rule file or fix drift, each with a preview first. |
 | **Hygiene** | Credentials agents left in transcripts, tool output, and config files (shown masked, never the value), and a per-session audit of commands run, files written, and risky actions. |
 
@@ -78,7 +78,7 @@ yardmaster sessions                  # every session, newest first
 yardmaster search "migration"        # full-text search across transcripts
 yardmaster export <session-id>       # one session as Markdown
 yardmaster usage --by model          # tokens per day, agent, project, model, or session
-yardmaster limits                    # Codex's newest plan limits, no scan
+yardmaster limits                    # Claude Code's and Codex's plan limits, no scan
 
 # Config
 yardmaster config                    # MCP servers, skills, rules and drift, hooks, permissions, findings
@@ -95,6 +95,20 @@ yardmaster audit <session-id>        # what one session did; --risky
 ```
 
 Every command that changes something prints a dry run and needs `--yes`.
+
+**Claude Code's limits.** Claude Code keeps its 5-hour and weekly limits off disk and
+hands them only to your status line (Pro and Max plans). To see them in Yardmaster, add
+one line to your status line script after `input=$(cat)`:
+
+```bash
+printf '%s' "$input" | yardmaster limits relay || true
+```
+
+It keeps the percentages and reset times and nothing else, in Yardmaster's data folder.
+No status line yet? Use `yardmaster limits relay --print` as its command; it prints
+`5h 13% · 7d 12%`. Settings → General shows the same line with the app's own path.
+Yardmaster never edits Claude Code's settings. Gemini CLI, OpenCode, Cursor, and Copilot
+keep no limits on disk, so Yardmaster shows none for them.
 
 **MCP server** (`yardmaster-mcp`), so your agents can ask the same questions.
 
@@ -114,8 +128,8 @@ skills, edit rules, or scan for credentials.
 ## What it will and will not touch
 
 - **Agent configuration** changes only through each vendor's own command (`claude mcp
-  add`, `codex mcp add`, `opencode mcp add`). Yardmaster never edits `~/.claude.json`,
-  `config.toml`, or `opencode.json` itself, and never copies a server that carries
+  add`, `codex mcp add`, `gemini mcp add`, `opencode mcp add`). Yardmaster never edits
+  `~/.claude.json`, `config.toml`, `settings.json`, or `opencode.json` itself, and never copies a server that carries
   environment values, headers, or credentials.
 - **Skills** are installed from GitHub only (`owner/repo`, `owner/repo/path`, `@ref`,
   or a github.com URL) into `~/.agents/skills/<name>`, after a preview of the commit,

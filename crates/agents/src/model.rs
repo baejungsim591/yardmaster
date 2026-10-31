@@ -135,6 +135,19 @@ pub struct RateWindow {
     pub resets_at_ms: Option<u64>,
 }
 
+impl RateWindow {
+    /// The window's use at `now_ms`: 0 once its reset time has passed, since any use
+    /// after the reset would have brought a newer reading.
+    #[must_use]
+    pub fn used_at(&self, now_ms: u64) -> f64 {
+        if self.resets_at_ms.is_some_and(|at| at <= now_ms) {
+            0.0
+        } else {
+            self.used_percent
+        }
+    }
+}
+
 /// One conversation with an agent, including the subagents it spawned.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {

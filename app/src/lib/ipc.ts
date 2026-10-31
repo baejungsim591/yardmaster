@@ -44,6 +44,7 @@ import type {
   SkillInstallRequest,
   SkillLinkRequest,
   UsagePayload,
+  RelayStatus,
   UsageRequest,
   WritePreview,
   WriteResult,
@@ -115,6 +116,8 @@ interface Backend {
   searchSessions(query: string): Promise<SearchPayload>;
   /** Tokens used in a period, from the last listed sessions. */
   getUsage(request: UsageRequest): Promise<UsagePayload>;
+  /** The statusLine relay line for Claude Code's limits and whether a reading arrived. */
+  limitsRelay(): Promise<RelayStatus>;
   /** What each agent loads from disk: MCP servers, skills, rules, hooks, permissions. */
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload>;
   /** Scan every transcript and config file for credentials (read-only; previews are masked). */
@@ -202,6 +205,7 @@ const tauriBackend: Backend = {
   searchSessions: (query) => invoke<SearchPayload>("search_sessions", { query }),
   exportSession: (key, redact) => invoke<ExportResult>("export_session", { key, redact }),
   getUsage: (request) => invoke<UsagePayload>("get_usage", { request }),
+  limitsRelay: () => invoke<RelayStatus>("limits_relay"),
   getAgentConfig: (request) => invoke<AgentConfigPayload>("get_agent_config", { request }),
   scanSecrets: (request) => invoke<SecretsPayload>("scan_secrets", { request }),
   auditSession: (key) => invoke<AuditPayload>("audit_session", { key }),
@@ -260,6 +264,7 @@ export const {
   searchSessions,
   exportSession,
   getUsage,
+  limitsRelay,
   getAgentConfig,
   scanSecrets,
   auditSession,

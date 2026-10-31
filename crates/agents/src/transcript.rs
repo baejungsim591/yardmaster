@@ -106,6 +106,10 @@ pub fn read(session: &Session) -> Result<Vec<Entry>> {
 ///
 /// [`Error::Io`] when the file cannot be opened or read.
 pub fn read_file(agent: &Agent, path: &Path) -> Result<Vec<Entry>> {
+    if *agent == Agent::GeminiCli {
+        // Later records replace and rewind earlier ones: not one entry per line.
+        return crate::gemini::entries(path);
+    }
     let mut entries = Vec::new();
     for_each_line(path, |line| {
         parse_line(agent, line, &mut entries);
@@ -257,17 +261,21 @@ fn detail(value: Option<&Value>) -> Option<String> {
 
 /// The most telling argument of a tool call.
 pub(crate) fn tool_detail(input: &Value) -> Option<String> {
-    const KEYS: [&str; 10] = [
+    const KEYS: [&str; 14] = [
         "command",
         "cmd",
         "file_path",
         "filePath",
+        "absolute_path",
         "path",
+        "dir_path",
         "notebook_path",
         "pattern",
+        "include",
         "url",
         "query",
         "description",
+        "prompt",
     ];
     KEYS.iter().find_map(|k| detail(input.get(*k)))
 }

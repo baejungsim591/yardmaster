@@ -62,7 +62,7 @@ pub struct PruneRequest {
     /// Which group; sessions when absent.
     #[serde(default)]
     pub what: What,
-    /// `claude-code` or `codex`; all agents when absent.
+    /// `claude-code`, `codex`, or `gemini-cli`; all agents when absent.
     pub agent: Option<Agent>,
     /// Exact session ids.
     #[serde(default)]

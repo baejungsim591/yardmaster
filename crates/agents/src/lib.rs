@@ -32,6 +32,7 @@ pub mod error;
 pub mod export;
 pub mod focus;
 mod fsutil;
+pub mod gemini;
 pub mod health;
 pub mod hygiene;
 mod jsonl;
@@ -58,6 +59,7 @@ pub use config::{inventory, inventory_for, ConfigRoots, Inventory};
 pub use error::{Error, Result};
 pub use export::{resume_command, session_markdown, ExportOptions};
 pub use focus::{focus_session, FocusError, Focused};
+pub use gemini::GeminiCli;
 pub use leftovers::{Leftover, LeftoverReason};
 pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
 pub use model::{RateLimits, RateWindow, Scan, Session, TokenTotals, UsageSlot};
@@ -66,7 +68,10 @@ pub use prune::{
     kinds_label, plan_prune, prune_safely, Archive, Batch, Group, ItemKind, PrunePlan,
     PruneRefusal, PruneReport, Roots, Scope, Selection,
 };
-pub use quota::{alerts as quota_alerts, codex_limits, QuotaAlert};
+pub use quota::{
+    alerts as quota_alerts, all_limits, claude_limits, claude_limits_path, codex_limits,
+    relay_claude, AgentLimits, QuotaAlert, RELAY_MAX_BYTES,
+};
 pub use search::{search, SearchHit, SearchOptions, SearchResult, Snippet};
 pub use stop::{end_session, stop_leftover, sweep, EndRefused};
 pub use terminal::{Terminal, TerminalKind};
@@ -95,7 +100,8 @@ pub trait Vendor {
 }
 
 /// Adapters for every supported vendor at their default locations (honouring
-/// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `XDG_DATA_HOME`). Empty when no home directory
+/// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, and `XDG_DATA_HOME`). Empty when
+/// no home directory
 /// is known.
 #[must_use]
 pub fn vendors() -> Vec<Box<dyn Vendor>> {
@@ -105,6 +111,9 @@ pub fn vendors() -> Vec<Box<dyn Vendor>> {
     }
     if let Some(root) = paths::codex_root() {
         out.push(Box::new(Codex::at(root)));
+    }
+    if let Some(root) = paths::gemini_root() {
+        out.push(Box::new(GeminiCli::at(root)));
     }
     if let Some(root) = paths::opencode_root() {
         out.push(Box::new(OpenCode::at(root)));

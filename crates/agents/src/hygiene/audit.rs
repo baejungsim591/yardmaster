@@ -271,17 +271,29 @@ pub fn classify(tool: &str) -> ActionKind {
 
 fn classify_lowercase(tool: &str) -> ActionKind {
     match tool {
-        // `exec` is the name Codex used for its shell tool in some versions.
-        "bash" | "shell" | "exec" | "exec_command" | "local_shell_call" | "container.exec" => {
-            ActionKind::Command
-        }
-        "write" => ActionKind::Write,
+        // `exec` is the name Codex used for its shell tool in some versions;
+        // `run_shell_command`, `write_file`, `replace`, and the like are Gemini CLI's.
+        "bash" | "shell" | "exec" | "exec_command" | "local_shell_call" | "container.exec"
+        | "run_shell_command" => ActionKind::Command,
+        "write" | "write_file" => ActionKind::Write,
         // `patch` and `list` are OpenCode's.
-        "apply_patch" | "patch" | "edit" | "multiedit" | "notebookedit" => ActionKind::Edit,
-        "read" | "read_file" | "view_image" => ActionKind::Read,
-        "glob" | "grep" | "ls" | "list" | "grep_files" | "list_dir" => ActionKind::Search,
-        "webfetch" | "websearch" | "web_search" | "fetch" => ActionKind::Fetch,
-        "agent" | "task" | "spawn_agent" | "send_input" => ActionKind::Subagent,
+        "apply_patch" | "patch" | "edit" | "multiedit" | "notebookedit" | "replace" => {
+            ActionKind::Edit
+        }
+        "read" | "read_file" | "read_many_files" | "view_image" => ActionKind::Read,
+        "glob"
+        | "grep"
+        | "ls"
+        | "list"
+        | "grep_files"
+        | "list_dir"
+        | "grep_search"
+        | "search_file_content"
+        | "list_directory" => ActionKind::Search,
+        "webfetch" | "websearch" | "web_search" | "fetch" | "web_fetch" | "google_web_search" => {
+            ActionKind::Fetch
+        }
+        "agent" | "task" | "spawn_agent" | "send_input" | "invoke_agent" => ActionKind::Subagent,
         _ => ActionKind::Other,
     }
 }
@@ -732,6 +744,13 @@ mod tests {
         assert_eq!(classify("exec_command"), ActionKind::Command);
         assert_eq!(classify("container.exec"), ActionKind::Command);
         assert_eq!(classify("apply_patch"), ActionKind::Edit);
+        assert_eq!(classify("run_shell_command"), ActionKind::Command);
+        assert_eq!(classify("write_file"), ActionKind::Write);
+        assert_eq!(classify("replace"), ActionKind::Edit);
+        assert_eq!(classify("read_many_files"), ActionKind::Read);
+        assert_eq!(classify("grep_search"), ActionKind::Search);
+        assert_eq!(classify("google_web_search"), ActionKind::Fetch);
+        assert_eq!(classify("invoke_agent"), ActionKind::Subagent);
         assert_eq!(classify("view_image"), ActionKind::Read);
         assert_eq!(classify("list_dir"), ActionKind::Search);
         assert_eq!(classify("web_search"), ActionKind::Fetch);

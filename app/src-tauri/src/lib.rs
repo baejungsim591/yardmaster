@@ -24,6 +24,7 @@ pub mod hygiene_view;
 pub mod openers;
 pub mod poller;
 pub mod reclaim;
+pub mod relay;
 pub mod sessions;
 pub mod shortcut;
 pub mod tray;
@@ -75,6 +76,7 @@ pub fn run() {
             commands::list_sessions,
             commands::search_sessions,
             commands::get_usage,
+            commands::limits_relay,
             commands::get_agent_config,
             commands::scan_secrets,
             commands::audit_session,

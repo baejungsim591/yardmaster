@@ -18,6 +18,7 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
   { value: "all", label: "All" },
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
+  { value: "gemini-cli", label: "Gemini CLI" },
   { value: "open-code", label: "OpenCode" },
 ];
 

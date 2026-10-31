@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::thread;
 
 use serde::Serialize;
+use yardmaster_core::Agent;
 
 use crate::jsonl::for_each_line;
 use crate::model::Session;
@@ -164,6 +165,16 @@ fn search_session(
         let entries = crate::transcript::read(session).ok()?;
         match_entries(&entries, needle, max_snippets, &mut matches, &mut snippets);
         session.bytes
+    } else if session.agent == Agent::GeminiCli {
+        // Later records replace and rewind earlier ones: the file is read whole, and
+        // parsed only when its bytes can hold the query.
+        let raw = std::fs::read(session.transcript()?).ok()?;
+        let mut lowered = Vec::new();
+        if needle.may_match(&raw, &mut lowered) {
+            let entries = crate::gemini::entries_from(&raw);
+            match_entries(&entries, needle, max_snippets, &mut matches, &mut snippets);
+        }
+        raw.len() as u64
     } else {
         let path = session.transcript()?;
         let mut bytes = 0u64;

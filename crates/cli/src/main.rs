@@ -267,9 +267,12 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Show Codex's newest plan limits (5-hour and weekly windows) from its latest
-    /// rollout, cheaply and without a session scan
-    Limits,
+    /// Show each tool's plan limits (5-hour and weekly windows) kept on this machine:
+    /// Codex from its latest rollout, Claude Code from what `limits relay` kept
+    Limits {
+        #[command(subcommand)]
+        action: Option<usage::LimitsAction>,
+    },
     /// Print one stored session as Markdown (secrets masked unless --no-redact)
     Export {
         /// The session id or its first characters (as shown by `yardmaster sessions`)
@@ -287,6 +290,7 @@ enum Command {
 enum AgentFilter {
     Claude,
     Codex,
+    Gemini,
     Opencode,
 }
 
@@ -295,6 +299,7 @@ impl AgentFilter {
         match self {
             Self::Claude => yardmaster_core::Agent::ClaudeCode,
             Self::Codex => yardmaster_core::Agent::Codex,
+            Self::Gemini => yardmaster_core::Agent::GeminiCli,
             Self::Opencode => yardmaster_core::Agent::OpenCode,
         }
     }
@@ -304,6 +309,7 @@ impl AgentFilter {
             (self, agent),
             (Self::Claude, yardmaster_core::Agent::ClaudeCode)
                 | (Self::Codex, yardmaster_core::Agent::Codex)
+                | (Self::Gemini, yardmaster_core::Agent::GeminiCli)
                 | (Self::Opencode, yardmaster_core::Agent::OpenCode)
         )
     }
@@ -388,7 +394,10 @@ fn main() -> anyhow::Result<()> {
             project,
             limit,
         } => usage::run(json, days, by, agent, project, limit),
-        Command::Limits => usage::limits(json),
+        Command::Limits { action: None } => usage::limits(json),
+        Command::Limits {
+            action: Some(usage::LimitsAction::Relay { print }),
+        } => usage::relay(print),
         Command::Config {
             what,
             project,

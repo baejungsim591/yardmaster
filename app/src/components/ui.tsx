@@ -89,7 +89,7 @@ export function Badge({
   const tones: Record<BadgeTone, string> = {
     neutral: "bg-wash-2 text-ink-2",
     accent: "bg-accent/18 text-accent-ink",
-    ghost: "bg-transparent text-ink-3 line-through decoration-ink-3/60",
+    ghost: "bg-transparent text-ink-3 shadow-[inset_0_0_0_1px_var(--line)]",
     danger: "bg-danger/12 text-danger",
   };
   return (

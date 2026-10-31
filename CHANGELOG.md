@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Claude Code limits.** `yardmaster limits relay` keeps Claude Code's 5-hour and
+  weekly limits from the JSON its status line receives (add one line to your status
+  line script, or use `limits relay --print` as the status line); the app binary takes
+  the same arguments, and Settings shows the line with its path and the last reading.
+  Only the percentages and reset times are kept; Yardmaster never edits Claude Code's
+  settings. `yardmaster limits`, the Usage tab, the tray tooltip, the 80 %/95 %
+  notifications, and MCP `get_usage` (`claude_limits`) now cover Claude Code next to
+  Codex; tools that keep no limits on disk (Gemini CLI, OpenCode) say so instead of
+  showing 0 %.
+
 - **MCP health check.** `yardmaster mcp check <name>` (or `--all`) and a Check button in
   the Config tab start a configured server once, the way its agent would (its command,
   folder, and environment values, given to that process only), ask for its tools, and
@@ -28,12 +38,20 @@ All notable changes to this project are documented here. The format follows
   data folder first, the new one is written atomically and read back.
 - **Copy MCP servers and share skills.** `yardmaster mcp copy <name>` adds a server
   one agent has to the others by running each agent's own command (`claude mcp add`,
-  `codex mcp add`, `opencode mcp add`); Yardmaster never edits their config files.
+  `codex mcp add`, `gemini mcp add`, `opencode mcp add`); Yardmaster never edits their config files.
   Servers that carry environment values, headers, or credentials are not copied.
   `yardmaster skills link` / `unlink` share skills from `~/.agents/skills` with Claude
   Code, Codex, Cursor, and Gemini CLI as symbolic links, never replacing a folder and
   removing only links into that folder. Both are a dry run until `--yes`; the Config
   tab offers the same with a preview before anything changes.
+- **Gemini CLI sessions.** Sessions Gemini CLI keeps in `~/.gemini/tmp/<project>/chats/`
+  (JSONL and the older JSON files; `GEMINI_CLI_HOME` honoured) appear in `sessions`,
+  History, search, Markdown export with `gemini --resume <id>`, `audit`, Usage, and the
+  credential scan, with subagents folded into their parent and rewound turns left out
+  of the transcript (their tokens still count). A running `gemini` shows its session,
+  title, and working / waiting / idle state in Now. Reclaim archives a Gemini session
+  with its log, tool output, and plan files, and restores it. `mcp copy` now adds
+  servers to Gemini CLI with `gemini mcp add --scope user`.
 - **OpenCode sessions.** Sessions OpenCode keeps in `opencode.db` (1.x and 2.x schemas)
   appear in `sessions`, History, search, Markdown export, `audit`, and Usage, with
   tokens per model and child sessions folded into their parent. The database is opened
@@ -96,6 +114,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **`yardmaster limits --json`** prints a list of `{agent, limits}`, one per tool,
+  instead of Codex's reading alone.
+- **A limit window past its reset reads 0 %** (CLI, app, tray), with the time it reset,
+  instead of the old percentage struck through as "reset since".
+
 - **`yardmaster config` is now the Config command.** Yardmaster's own config file
   (labels, pins, protected names) moved to `yardmaster settings`.
 - **Renamed to Yardmaster.** Crates `yardmaster-core`, `-agents`, `-cli`, `-mcp`,
@@ -106,6 +129,11 @@ All notable changes to this project are documented here. The format follows
   load.
 
 ### Fixed
+
+- **Reclaim can filter by Gemini CLI**, and the empty state names it.
+- **The tray tooltip no longer shows a window's old percentage after it resets.**
+- **The ended-agent badge is outlined** instead of struck through; Settings in the main
+  window has no Done button.
 
 - **Config sees both Claude Code state files.** When Claude Code keeps a second
   `.claude.json` (started with `CLAUDE_CONFIG_DIR`, for example from a shell alias),

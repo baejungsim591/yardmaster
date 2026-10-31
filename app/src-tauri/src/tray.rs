@@ -19,7 +19,7 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, Rect, WebviewWindow,
 };
 use tauri_plugin_autostart::ManagerExt;
-use yardmaster_agents::{LiveStatus, RateLimits};
+use yardmaster_agents::{AgentLimits, LiveStatus};
 use yardmaster_core::{AppSettings, TrayCount, TrayIcon};
 
 use crate::agents_view::AgentsPayload;
@@ -314,17 +314,26 @@ fn tooltip(listening: usize, noun: &str, agents: &[&str]) -> String {
     out
 }
 
-/// `Codex 5-hour 83 %` for the shortest window of a reading.
-fn quota_summary(limits: &RateLimits) -> Option<String> {
-    let w = limits
-        .windows
+/// `Claude Code 5-hour 13 % · Codex 5-hour 0 %`: the shortest window of each tool's
+/// reading, as used at `now_ms` (0 % once it has reset).
+fn quota_summary(limits: &[AgentLimits], now_ms: u64) -> String {
+    limits
         .iter()
-        .min_by_key(|w| w.window_minutes.unwrap_or(u64::MAX))?;
-    Some(format!(
-        "Codex {} {:.0} %",
-        yardmaster_agents::usage::window_label(w.window_minutes),
-        w.used_percent
-    ))
+        .filter_map(|l| {
+            let w = l
+                .limits
+                .windows
+                .iter()
+                .min_by_key(|w| w.window_minutes.unwrap_or(u64::MAX))?;
+            Some(format!(
+                "{} {} {:.0} %",
+                l.agent.label(),
+                yardmaster_agents::usage::window_label(w.window_minutes),
+                w.used_at(now_ms)
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// Update glyph, count, and tooltip from the latest rows. Safe to call from any thread;
@@ -350,8 +359,7 @@ pub fn refresh(
     let _ = tray.set_title(title);
     let quota_text = app
         .try_state::<std::sync::Arc<Shared>>()
-        .and_then(|shared| shared.quota())
-        .and_then(|q| quota_summary(&q))
+        .map(|shared| quota_summary(&shared.quota(), crate::poller::now_ms()))
         .unwrap_or_default();
     let _ = tray.set_tooltip(Some(tooltip(
         listening,

@@ -84,16 +84,20 @@ pub struct Roots {
     pub claude_cache: Option<PathBuf>,
     /// Codex's directory (`~/.codex`).
     pub codex: Option<PathBuf>,
+    /// Gemini CLI's directory (`~/.gemini`).
+    pub gemini: Option<PathBuf>,
 }
 
 impl Roots {
-    /// The default locations, honouring `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+    /// The default locations, honouring `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and
+    /// `GEMINI_CLI_HOME`.
     #[must_use]
     pub fn default_locations() -> Self {
         Self {
             claude: paths::claude_root(),
             claude_cache: paths::claude_cache_root(),
             codex: paths::codex_root(),
+            gemini: paths::gemini_root(),
         }
     }
 
@@ -101,6 +105,7 @@ impl Roots {
         match agent {
             Agent::ClaudeCode => self.claude.as_deref(),
             Agent::Codex => self.codex.as_deref(),
+            Agent::GeminiCli => self.gemini.as_deref(),
             _ => None,
         }
     }
@@ -632,7 +637,9 @@ struct Guard {
 impl Guard {
     /// One live scan; with `processes`, also every process's working folder (worktrees).
     fn scan(roots: &Roots, processes: bool) -> Self {
-        let live = LiveScanner::with_roots(roots.claude.clone(), roots.codex.clone()).scan(None);
+        let live = LiveScanner::with_roots(roots.claude.clone(), roots.codex.clone())
+            .with_gemini_root(roots.gemini.clone())
+            .scan(None);
         let mut guard = Self::from_live(&live, now_ms());
         guard.roots = roots.clone();
         if processes {
@@ -656,7 +663,7 @@ impl Guard {
             if let Some(cwd) = &s.cwd {
                 guard.busy.push((s.pid, s.agent.label(), cwd.clone()));
             }
-            if !matches!(s.agent, Agent::ClaudeCode | Agent::Codex) {
+            if !matches!(s.agent, Agent::ClaudeCode | Agent::Codex | Agent::GeminiCli) {
                 continue;
             }
             if s.agent == Agent::ClaudeCode {
@@ -913,6 +920,44 @@ fn is_session_shape(agent: &Agent, parts: &[&str], id: &str) -> bool {
                     && Path::new(name).extension().is_some_and(|e| e == "jsonl")
                     && is_plain_name(name)
             }
+            _ => false,
+        },
+        Agent::GeminiCli => is_gemini_session_shape(parts, id),
+        _ => false,
+    }
+}
+
+/// Gemini CLI keeps a session in its project folder `tmp/<project>/`: the transcript
+/// `chats/session-<time>-<first 8 of id>.jsonl` (older: `.json`), subagent transcripts in
+/// `chats/<id>/`, and `logs/session-<id>.jsonl`, `tool-outputs/session-<id>/`, and
+/// `<id>/`. The id must be one that can name a folder without meaning another one.
+fn is_gemini_session_shape(parts: &[&str], id: &str) -> bool {
+    if !crate::gemini::is_safe_id(id) {
+        return false;
+    }
+    let Some(short) = id.get(..8) else {
+        return false;
+    };
+    let transcript = |name: &str| {
+        is_plain_name(name)
+            && Path::new(name)
+                .extension()
+                .is_some_and(|e| e == "jsonl" || e == "json")
+    };
+    match parts {
+        ["tmp", project, rest @ ..] if is_plain_name(project) => match rest {
+            ["chats", name] => {
+                name.starts_with("session-")
+                    && transcript(name)
+                    && Path::new(name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.ends_with(&format!("-{short}")))
+            }
+            ["chats", dir, name] => *dir == id && transcript(name),
+            ["logs", name] => *name == format!("session-{id}.jsonl"),
+            ["tool-outputs", name] => *name == format!("session-{id}"),
+            [name] => *name == id,
             _ => false,
         },
         _ => false,
@@ -1176,6 +1221,7 @@ fn agent_dir(agent: &Agent) -> &'static str {
     match agent {
         Agent::ClaudeCode => "claude-code",
         Agent::Codex => "codex",
+        Agent::GeminiCli => "gemini-cli",
         _ => "other",
     }
 }
@@ -1625,12 +1671,132 @@ mod tests {
         assert!(!codex("auth.json"));
         assert!(!codex("sqlite/state_5.sqlite"));
         assert!(!codex("memories/rollout-x.jsonl"));
+        let id = "22222222-aaaa-4bbb-8ccc-dddddddddddd";
+        let gemini = |rel: &str, id: &str| {
+            shape_ok(ItemKind::Session, &Agent::GeminiCli, Path::new(rel), id)
+        };
+        assert!(gemini(
+            "tmp/app/chats/session-2026-10-30T09-00-22222222.jsonl",
+            id
+        ));
+        assert!(gemini(
+            "tmp/app/chats/session-2025-08-01T10-00-22222222.json",
+            id
+        ));
+        assert!(gemini(&format!("tmp/app/chats/{id}/x7k2pq9m.jsonl"), id));
+        assert!(gemini(&format!("tmp/app/logs/session-{id}.jsonl"), id));
+        assert!(gemini(&format!("tmp/app/tool-outputs/session-{id}"), id));
+        assert!(gemini(&format!("tmp/app/{id}"), id));
+        assert!(
+            !gemini("tmp/app/chats/session-2026-10-30T09-00-33333333.jsonl", id),
+            "another session's transcript"
+        );
+        assert!(!gemini("tmp/app/chats/notes.jsonl", id));
+        assert!(!gemini(&format!("tmp/app/chats/other/{id}.jsonl"), id));
+        assert!(!gemini(&format!("tmp/app/logs/session-{id}.jsonl.bak"), id));
+        assert!(!gemini("tmp/app/logs/logs.json", id));
+        assert!(!gemini("tmp/app/memory", "memory"), "reserved and never");
+        assert!(!gemini("tmp/app/checkpoints", "checkpoints"));
+        assert!(!gemini("tmp/app/shell_history", "shell_history"));
+        assert!(!gemini("tmp/app/.project_root", ".project_root"));
+        assert!(!gemini("tmp/app/settings.json", "settings.json"));
+        assert!(!gemini("settings.json", id));
+        assert!(!gemini("projects.json", id));
+        assert!(!gemini(&format!("history/app/{id}"), id));
+        assert!(!gemini(&format!("tmp/{id}"), id), "a project folder itself");
+        assert!(!gemini("tmp/app/chats/session-x-short.jsonl", "short"));
+        assert!(!gemini("tmp/app/../x/chats/session-a-22222222.jsonl", id));
         assert!(!shape_ok(
             ItemKind::Session,
             &Agent::GeminiCli,
             Path::new("sessions/rollout-x.jsonl"),
             "x"
         ));
+    }
+
+    #[test]
+    fn gemini_sessions_archive_and_restore() {
+        let tmp = Temp::new("gemini");
+        let root = tmp.0.join(".gemini");
+        copy_dir(&fixture("gemini"), &root);
+        fs::write(root.join("settings.json"), "{}").unwrap();
+        let sessions = crate::GeminiCli::at(&root).sessions().unwrap().sessions;
+        assert_eq!(sessions.len(), 3);
+        let roots = Roots {
+            gemini: Some(root.clone()),
+            ..Roots::default()
+        };
+        let plan = build_plan(&roots, &sessions, Vec::new(), &all(), &later());
+        assert!(plan.refused().is_empty(), "{:?}", plan.refused());
+        assert_eq!(plan.items().len(), 3);
+        assert_eq!(plan.bytes(), sessions.iter().map(|s| s.bytes).sum::<u64>());
+
+        let archive = Archive::at(tmp.0.join("archive"));
+        let report = execute(&plan, &archive, &later());
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.archived.len(), 3);
+
+        let demo = root.join("tmp/gemini-demo");
+        let id = "22222222-aaaa-4bbb-8ccc-dddddddddddd";
+        assert!(!demo
+            .join("chats/session-2026-10-30T09-00-22222222.jsonl")
+            .exists());
+        assert!(!demo.join(format!("chats/{id}/x7k2pq9m.jsonl")).exists());
+        assert!(!demo.join(format!("logs/session-{id}.jsonl")).exists());
+        assert!(!demo.join(format!("tool-outputs/session-{id}")).exists());
+        assert!(!demo.join(id).exists());
+        // What Gemini CLI keeps per project, and its settings, stay.
+        assert!(demo.join(".project_root").is_file());
+        assert!(root.join("projects.json").is_file());
+        assert!(root.join("settings.json").is_file());
+        assert!(crate::GeminiCli::at(&root)
+            .sessions()
+            .unwrap()
+            .sessions
+            .is_empty());
+
+        let batch = archive.batches().0.remove(0);
+        assert!(archive
+            .root()
+            .join(&batch.id)
+            .join("gemini-cli/tmp/gemini-demo")
+            .join(id)
+            .join("plan.md")
+            .is_file());
+        let restored = archive.restore(&batch.id).unwrap();
+        assert_eq!(restored.restored.len(), 3);
+        let back = crate::GeminiCli::at(&root).sessions().unwrap().sessions;
+        assert_eq!(back.len(), 3);
+        let s = back.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(s.subagents, 1);
+        assert!(demo.join(id).join("plan.md").is_file());
+    }
+
+    #[test]
+    fn a_live_gemini_session_is_refused() {
+        let tmp = Temp::new("gemini-live");
+        let root = tmp.0.join(".gemini");
+        copy_dir(&fixture("gemini"), &root);
+        let sessions = crate::GeminiCli::at(&root).sessions().unwrap().sessions;
+        let roots = Roots {
+            gemini: Some(root.clone()),
+            ..Roots::default()
+        };
+        let mut guard = later();
+        guard.ids.insert((
+            Agent::GeminiCli,
+            "22222222-aaaa-4bbb-8ccc-dddddddddddd".into(),
+        ));
+        guard
+            .unknown
+            .push((Agent::GeminiCli, Some(PathBuf::from("/tmp/api-service"))));
+        let plan = build_plan(&roots, &sessions, Vec::new(), &all(), &guard);
+        assert_eq!(plan.items().len(), 1, "only the legacy session");
+        assert_eq!(plan.refused().len(), 2);
+        assert!(plan
+            .refused()
+            .iter()
+            .all(|r| r.reason == PruneRefusal::Live));
     }
 
     #[test]
@@ -1990,6 +2156,7 @@ mod tests {
             claude: Some(claude.clone()),
             claude_cache: Some(cache.clone()),
             codex: Some(codex.clone()),
+            gemini: None,
         };
         let sessions = ClaudeCode::at(&claude).sessions().unwrap().sessions;
         let guard = later_with(&roots);
@@ -2249,6 +2416,10 @@ mod tests {
         assert!(!guard.is_live(&Agent::Codex, "other", None, &[]));
         assert!(guard.is_live(&Agent::ClaudeCode, "x", Some(Path::new("/work")), &[]));
         assert!(!guard.is_live(&Agent::ClaudeCode, "x", Some(Path::new("/else")), &[]));
-        assert!(guard.unknown.len() == 1, "other agents are not pruned");
+        assert!(
+            guard.is_live(&Agent::GeminiCli, "any", None, &[]),
+            "a Gemini CLI process whose session is unknown blocks every Gemini session"
+        );
+        assert_eq!(guard.unknown.len(), 2);
     }
 }
