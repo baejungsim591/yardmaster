@@ -1,0 +1,4 @@
+{"type":"metadata","protocol_version":"1.5","min_protocol_version":"1.5","created_at":1793779301000}
+{"type":"turn.prompt","agentId":"agent-0","input":[{"type":"text","text":"find imports of store"}],"origin":"task","turnId":1,"time":1793779301000}
+{"type":"usage.record","agentId":"agent-0","model":"kimi-k2.5-turbo","usage":{"inputOther":500,"output":40,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1793779317000}
+{"type":"turn.ended","agentId":"agent-0","turnId":1,"reason":"completed","time":1793779318000}

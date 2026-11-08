@@ -8,6 +8,26 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Now at a glance.** The main window's Now tab opens with a row of cards: agents
+  running and waiting (with what finished today and what was left behind), each tool's
+  limit rings, tokens used today split by agent, and the disk the agents' data takes.
+  The limits and tokens cards open Usage, the disk card Reclaim. Below them, sessions and ports sit
+  side by side in windows 1024 px and wider, each column scrolling on its own;
+  sessions that finished today now show there too.
+- **Five more agents.** Cursor (the editor's agent and `cursor-agent`), Antigravity,
+  Pi, Qwen Code, and Kimi Code sessions appear in History, search, export, the action
+  audit, Usage, and the credential scan; their configuration (MCP servers, skills,
+  rule files including `QWEN.md`) in Config. `cursor-agent`, Pi, Qwen Code, and Kimi
+  Code sessions show live in Now. Reclaim moves Cursor, Pi, and Qwen Code sessions to
+  the archive; Antigravity and Kimi Code sessions are left alone. `qwen mcp add` and
+  `pi mcp add` join the copy targets; Kimi Code and Antigravity have no such command
+  and are refused. Pi, Qwen Code, and Kimi Code read `~/.agents/skills` themselves, so
+  they need no links. `--agent cursor|antigravity|pi|qwen|kimi` works in the CLI and
+  the MCP server.
+- **Usage by provider.** Tokens are grouped by the model's maker as well (Anthropic,
+  OpenAI, Google, DeepSeek, Moonshot AI, Alibaba (Qwen), Zhipu AI, MiniMax, xAI,
+  Mistral AI, Meta), worked out from the model id, so DeepSeek, Kimi, or Qwen used
+  through any agent is visible. Read from local files only.
 - **Popover tabs.** The menu-bar panel has Limits, Sessions, and Ports tabs (⌘1–⌘3).
   Limits shows every tool's windows with the reset time and how old the reading is; a
   tool without local limit data says so instead of showing 0 %. Sessions adds the

@@ -1,0 +1,2 @@
+# Qwen rules
+- be terse

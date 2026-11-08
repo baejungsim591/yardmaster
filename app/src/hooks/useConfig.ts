@@ -16,7 +16,7 @@ export const defaultSettings: AppSettings = {
   text_weight: "regular",
   window_width: 400,
   window_height: 520,
-  tray_icon: "ring",
+  tray_icon: "mark",
   tray_count: "all",
   menu_bar: null,
   tray_pulse: true,

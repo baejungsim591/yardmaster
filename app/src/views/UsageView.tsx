@@ -9,7 +9,7 @@ import { ViewHeader } from "./ViewHeader";
 import { Footnotes } from "./ReclaimView";
 
 type Period = "1" | "7" | "30" | "0";
-type AgentChoice = "all" | "claude-code" | "codex" | "gemini-cli" | "open-code";
+type AgentChoice = "all" | NonNullable<UsageRequest["agent"]>;
 type Split = "agent" | "kind";
 
 const SPLITS: { value: Split; label: string; title: string }[] = [
@@ -32,6 +32,10 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
   { value: "codex", label: "Codex" },
   { value: "gemini-cli", label: "Gemini CLI" },
   { value: "open-code", label: "OpenCode" },
+  { value: "antigravity", label: "Antigravity" },
+  { value: "pi", label: "Pi" },
+  { value: "qwen-code", label: "Qwen Code" },
+  { value: "kimi-code", label: "Kimi Code" },
 ];
 
 /**
@@ -127,6 +131,12 @@ export function UsageView({ sessions }: { sessions: SessionsState }) {
                     <SectionLabel>Models</SectionLabel>
                     <Shares rows={usage.models} />
                   </div>
+                  {usage.providers.length > 0 && (
+                    <div>
+                      <SectionLabel>Providers</SectionLabel>
+                      <Shares rows={usage.providers} />
+                    </div>
+                  )}
                   <div>
                     <SectionLabel>Largest sessions</SectionLabel>
                     <Shares rows={usage.sessions} />

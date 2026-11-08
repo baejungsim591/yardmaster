@@ -65,6 +65,29 @@ pub(super) fn read_json(path: &Path) -> Result<Option<Value>, String> {
         .map_err(|e| format!("not valid JSON: {e}"))
 }
 
+/// Read an `mcpServers` JSON file (`mcp.json`, `mcp_config.json`) for `agent` into the
+/// inventory: records the source (or its problem) and adds every server. A missing file
+/// contributes nothing, not even a source.
+pub(super) fn read_mcp_servers_file(
+    path: &Path,
+    agent: &Agent,
+    scope: Scope,
+    project: Option<&Path>,
+    inv: &mut Inventory,
+) {
+    let place = Place::new(agent.clone(), scope, project, path.to_path_buf());
+    match read_json(path) {
+        Ok(None) => {}
+        Ok(Some(json)) => {
+            record_source(inv, &place, None);
+            if let Some(map) = json.get("mcpServers").and_then(Value::as_object) {
+                inv.mcp.extend(mcp_from_json(map, &place, &[]));
+            }
+        }
+        Err(problem) => record_source(inv, &place, Some(problem)),
+    }
+}
+
 /// The file parsed as JSON with comments and trailing commas (JSONC, what OpenCode's
 /// `opencode.jsonc` allows), or why not. A missing file is `Ok(None)`.
 pub(super) fn read_jsonc(path: &Path) -> Result<Option<Value>, String> {
@@ -214,7 +237,8 @@ pub(super) fn mcp_from_json(
         .collect()
 }
 
-/// One server entry in the JSON shape Claude Code, Cursor, and Gemini share:
+/// One server entry in the JSON shape Claude Code, Cursor, Gemini (and its fork Qwen
+/// Code), Pi, Kimi Code, and Antigravity share:
 /// `command` + `args` + `env` for stdio, `url` / `httpUrl` (+ `headers`) for remote,
 /// an optional `type` / `transport`, and `disabled` / `enabled` flags.
 pub(super) fn mcp_entry(name: &str, entry: &Value, place: &Place) -> McpServer {
@@ -235,7 +259,8 @@ pub(super) fn mcp_entry(name: &str, entry: &Value, place: &Place) -> McpServer {
             args: str_list(get("args")),
         },
         (_, None, Some(url)) => {
-            if get("httpUrl").is_none() && place.agent == Agent::GeminiCli {
+            if get("httpUrl").is_none() && matches!(place.agent, Agent::GeminiCli | Agent::QwenCode)
+            {
                 Transport::Sse { url }
             } else {
                 Transport::Http { url }

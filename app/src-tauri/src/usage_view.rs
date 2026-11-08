@@ -33,7 +33,7 @@ const MONTHS: [&str; 12] = [
 pub struct UsageRequest {
     /// Local days, today included; 0 is everything on disk.
     pub days: u32,
-    /// `claude-code`, `codex`, `gemini-cli`, or `open-code`; all agents when absent.
+    /// Any agent's serde name (`claude-code`, `codex`, `gemini-cli`, `qwen-code`, …); all agents when absent.
     pub agent: Option<Agent>,
 }
 
@@ -61,6 +61,8 @@ pub struct UsagePayload {
     pub projects: Vec<Share>,
     /// Largest first, at most a few.
     pub models: Vec<Share>,
+    /// Per model provider, largest first, at most a few.
+    pub providers: Vec<Share>,
     /// Largest first, at most a few.
     pub sessions: Vec<Share>,
     /// Plan limits per tool: Claude Code and Codex first, then every other agent with
@@ -301,6 +303,13 @@ pub fn payload(
         models: shares(&report.models, total, TOP, |g| {
             if g.key.is_empty() {
                 ("Model not recorded".to_owned(), None)
+            } else {
+                (g.key.clone(), None)
+            }
+        }),
+        providers: shares(&report.providers, total, TOP, |g| {
+            if g.key.is_empty() {
+                ("Provider not known".to_owned(), None)
             } else {
                 (g.key.clone(), None)
             }
@@ -844,6 +853,12 @@ mod tests {
                 sessions: 2,
                 agents: vec![codex(3_000)],
             }],
+            providers: vec![GroupUsage {
+                key: "OpenAI".into(),
+                tokens: tokens(3_000),
+                sessions: 2,
+                agents: vec![codex(3_000)],
+            }],
             sessions: vec![SessionUsage {
                 index: 0,
                 agent: Agent::Codex,
@@ -874,6 +889,7 @@ mod tests {
         assert_eq!(p.projects[0].percent, 67);
         assert_eq!(p.projects[1].label, "No folder recorded");
         assert_eq!(p.models[0].label, "Model not recorded");
+        assert_eq!(p.providers[0].label, "OpenAI");
         assert_eq!(p.sessions[0].label, "fix the build");
         assert_eq!(p.sessions[0].key, "codex:abc");
         assert_eq!(p.sessions[0].note, "Codex");

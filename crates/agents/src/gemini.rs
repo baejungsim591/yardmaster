@@ -32,8 +32,7 @@
 //! [`TokenTotals`]. Tokens of rewound messages still count: they were used.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -41,7 +40,7 @@ use yardmaster_core::Agent;
 
 use crate::claude::note_skipped;
 use crate::fsutil::{modified_ms, subdirs, tree_bytes};
-use crate::live::LiveStatus;
+use crate::live::{file_ends, newest_since, LiveFound, LiveStatus};
 use crate::model::{Scan, Session, SlotSink, TokenTotals};
 use crate::transcript::{clean_prompt, one_line, tool_detail, Entry, Speaker, FIRST_PROMPT_CHARS};
 use crate::usage::rfc3339_ms;
@@ -63,13 +62,6 @@ const RESERVED: [&str; 9] = [
     "tasks",
     "shell_history",
 ];
-
-/// Bytes read from each end of a live session's file.
-const LIVE_PROBE_BYTES: u64 = 64 * 1024;
-
-/// A session file written up to this long before its process started still counts
-/// (clock skew; a resumed session keeps its file).
-const START_SLACK_MS: u64 = 60_000;
 
 /// Reader for a Gemini CLI directory.
 #[derive(Debug, Clone)]
@@ -685,65 +677,22 @@ fn conversation_entries(conv: &Conversation) -> Vec<Entry> {
 
 /* --- Live -------------------------------------------------------------------------- */
 
-/// The session a running Gemini CLI process works on, as far as its files tell.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct LiveFound {
-    pub id: String,
-    pub title: Option<String>,
-    pub status: LiveStatus,
-    pub since_ms: Option<u64>,
-    pub transcript: PathBuf,
-}
-
 /// The newest main session file of the project in `cwd` written since `started_ms`
 /// (less a minute of slack). Reads the file's first and last 64 KiB only, so a long
 /// session costs the same as a short one.
 pub(crate) fn newest_in(root: &Path, cwd: &Path, started_ms: Option<u64>) -> Option<LiveFound> {
     let registry = read_registry(root);
-    let mut best: Option<(u64, PathBuf)> = None;
-    for project in subdirs(&root.join("tmp")).ok()? {
-        if !project_folder(&project, &registry).is_some_and(|f| same_folder(&f, cwd)) {
-            continue;
-        }
-        for file in chat_files(&project.join("chats")) {
-            if !is_session_file(&file) {
-                continue;
-            }
-            let Some(modified) = modified_ms(&file) else {
-                continue;
-            };
-            if started_ms.is_some_and(|s| modified.saturating_add(START_SLACK_MS) < s) {
-                continue;
-            }
-            if best.as_ref().is_none_or(|(m, _)| modified > *m) {
-                best = Some((modified, file));
-            }
-        }
-    }
-    let (_, path) = best?;
-    let (head, tail) = ends(&path)?;
+    let files = subdirs(&root.join("tmp"))
+        .ok()?
+        .into_iter()
+        .filter(|project| project_folder(project, &registry).is_some_and(|f| same_folder(&f, cwd)))
+        .flat_map(|project| chat_files(&project.join("chats")))
+        .filter(|file| is_session_file(file));
+    let path = newest_since(files, started_ms)?;
+    let (head, tail) = file_ends(&path)?;
     let mut found = live_from(&head, &tail)?;
     found.transcript = path;
     Some(found)
-}
-
-/// The first and last [`LIVE_PROBE_BYTES`] of a file (the same bytes twice when it
-/// is short).
-fn ends(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let mut head = Vec::new();
-    (&mut file)
-        .take(LIVE_PROBE_BYTES)
-        .read_to_end(&mut head)
-        .ok()?;
-    if len <= LIVE_PROBE_BYTES {
-        return Some((head.clone(), head));
-    }
-    file.seek(SeekFrom::Start(len - LIVE_PROBE_BYTES)).ok()?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
-    Some((head, tail))
 }
 
 /// Session id from the metadata line at the head; title and state from the newest

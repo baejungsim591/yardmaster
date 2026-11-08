@@ -86,11 +86,18 @@ pub struct Roots {
     pub codex: Option<PathBuf>,
     /// Gemini CLI's directory (`~/.gemini`).
     pub gemini: Option<PathBuf>,
+    /// Cursor's directory (`~/.cursor`).
+    pub cursor: Option<PathBuf>,
+    /// Pi's session directory (`~/.pi/agent/sessions`).
+    pub pi: Option<PathBuf>,
+    /// The Qwen Code folder holding `projects/` (`~/.qwen`).
+    pub qwen: Option<PathBuf>,
 }
 
 impl Roots {
-    /// The default locations, honouring `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and
-    /// `GEMINI_CLI_HOME`.
+    /// The default locations, honouring `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+    /// `GEMINI_CLI_HOME`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`,
+    /// `QWEN_HOME`, and `QWEN_RUNTIME_DIR`.
     #[must_use]
     pub fn default_locations() -> Self {
         Self {
@@ -98,6 +105,9 @@ impl Roots {
             claude_cache: paths::claude_cache_root(),
             codex: paths::codex_root(),
             gemini: paths::gemini_root(),
+            cursor: paths::cursor_root(),
+            pi: paths::pi_sessions_root(),
+            qwen: paths::qwen_runtime_root(),
         }
     }
 
@@ -106,6 +116,9 @@ impl Roots {
             Agent::ClaudeCode => self.claude.as_deref(),
             Agent::Codex => self.codex.as_deref(),
             Agent::GeminiCli => self.gemini.as_deref(),
+            Agent::Cursor => self.cursor.as_deref(),
+            Agent::Pi => self.pi.as_deref(),
+            Agent::QwenCode => self.qwen.as_deref(),
             _ => None,
         }
     }
@@ -637,8 +650,16 @@ struct Guard {
 impl Guard {
     /// One live scan; with `processes`, also every process's working folder (worktrees).
     fn scan(roots: &Roots, processes: bool) -> Self {
+        // Qwen Code registers live sessions under its home, wherever its transcripts go.
         let live = LiveScanner::with_roots(roots.claude.clone(), roots.codex.clone())
             .with_gemini_root(roots.gemini.clone())
+            .with_root(&Agent::Cursor, roots.cursor.clone())
+            .with_root(&Agent::Pi, roots.pi.clone())
+            .with_root(
+                &Agent::QwenCode,
+                paths::qwen_root().or_else(|| roots.qwen.clone()),
+            )
+            .with_qwen_runtime(roots.qwen.clone())
             .scan(None);
         let mut guard = Self::from_live(&live, now_ms());
         guard.roots = roots.clone();
@@ -663,7 +684,15 @@ impl Guard {
             if let Some(cwd) = &s.cwd {
                 guard.busy.push((s.pid, s.agent.label(), cwd.clone()));
             }
-            if !matches!(s.agent, Agent::ClaudeCode | Agent::Codex | Agent::GeminiCli) {
+            if !matches!(
+                s.agent,
+                Agent::ClaudeCode
+                    | Agent::Codex
+                    | Agent::GeminiCli
+                    | Agent::Cursor
+                    | Agent::Pi
+                    | Agent::QwenCode
+            ) {
                 continue;
             }
             if s.agent == Agent::ClaudeCode {
@@ -923,6 +952,45 @@ fn is_session_shape(agent: &Agent, parts: &[&str], id: &str) -> bool {
             _ => false,
         },
         Agent::GeminiCli => is_gemini_session_shape(parts, id),
+        // `projects/<slug>/agent-transcripts/<id>/<id>.jsonl` and its `subagents/`.
+        Agent::Cursor => {
+            crate::pi::is_safe_id(id)
+                && match parts {
+                    ["projects", slug, "agent-transcripts", dir, name] => {
+                        is_plain_name(slug)
+                            && *dir == id
+                            && (*name == format!("{id}.jsonl") || *name == "subagents")
+                    }
+                    _ => false,
+                }
+        }
+        // `--<folder>--/<time>_<id>.jsonl`.
+        Agent::Pi => {
+            crate::pi::is_safe_id(id)
+                && match parts {
+                    [dir, name] => {
+                        is_plain_name(dir)
+                            && dir.len() > 4
+                            && dir.starts_with("--")
+                            && dir.ends_with("--")
+                            && is_plain_name(name)
+                            && crate::pi::id_from_name(name) == Some(id)
+                    }
+                    _ => false,
+                }
+        }
+        // `projects/<folder>/chats/<id>.jsonl` and `<id>.runtime.json`.
+        Agent::QwenCode => {
+            crate::qwen::is_safe_id(id)
+                && match parts {
+                    ["projects", folder, "chats", name] => {
+                        is_plain_name(folder)
+                            && (*name == format!("{id}.jsonl")
+                                || *name == format!("{id}.runtime.json"))
+                    }
+                    _ => false,
+                }
+        }
         _ => false,
     }
 }
@@ -1222,6 +1290,9 @@ fn agent_dir(agent: &Agent) -> &'static str {
         Agent::ClaudeCode => "claude-code",
         Agent::Codex => "codex",
         Agent::GeminiCli => "gemini-cli",
+        Agent::Cursor => "cursor",
+        Agent::Pi => "pi",
+        Agent::QwenCode => "qwen-code",
         _ => "other",
     }
 }
@@ -1773,6 +1844,147 @@ mod tests {
     }
 
     #[test]
+    fn cursor_pi_and_qwen_session_shapes() {
+        let id = "44444444-aaaa-4bbb-8ccc-dddddddddddd";
+        let cursor =
+            |rel: &str, id: &str| shape_ok(ItemKind::Session, &Agent::Cursor, Path::new(rel), id);
+        let dir = format!("projects/w-app/agent-transcripts/{id}");
+        assert!(cursor(&format!("{dir}/{id}.jsonl"), id));
+        assert!(cursor(&format!("{dir}/subagents"), id));
+        assert!(!cursor(&format!("{dir}/other.jsonl"), id));
+        assert!(
+            !cursor(&format!("projects/w-app/agent-transcripts/{id}"), id),
+            "the folder"
+        );
+        assert!(!cursor("projects/w-app/mcps/x.json", id));
+        assert!(!cursor("ide_state.json", id));
+        assert!(!cursor(
+            &format!("projects/w-app/agent-transcripts/x/{id}.jsonl"),
+            id
+        ));
+        assert!(!cursor("projects/w-app/agent-transcripts/../x.jsonl", ".."));
+
+        let id = "77777777-aaaa-4bbb-8ccc-dddddddddddd";
+        let pi = |rel: &str, id: &str| shape_ok(ItemKind::Session, &Agent::Pi, Path::new(rel), id);
+        assert!(pi(
+            &format!("--w-app--/2026-11-05T08-00-00-000Z_{id}.jsonl"),
+            id
+        ));
+        assert!(!pi("--w-app--/2026_other-id-12345.jsonl", id));
+        assert!(
+            !pi(&format!("w-app/x_{id}.jsonl"), id),
+            "not a folder of Pi's"
+        );
+        assert!(!pi(&format!("x_{id}.jsonl"), id));
+        assert!(!pi("--w-app--/settings.json", "settings.json"));
+        assert!(!pi(&format!("--w-app--/sub/x_{id}.jsonl"), id));
+
+        let id = "88888888-aaaa-4bbb-8ccc-dddddddddddd";
+        let qwen =
+            |rel: &str, id: &str| shape_ok(ItemKind::Session, &Agent::QwenCode, Path::new(rel), id);
+        assert!(qwen(&format!("projects/-w-app/chats/{id}.jsonl"), id));
+        assert!(qwen(
+            &format!("projects/-w-app/chats/{id}.runtime.json"),
+            id
+        ));
+        assert!(!qwen(&format!("projects/-w-app/chats/{id}.json"), id));
+        assert!(
+            !qwen(&format!("sessions/{id}.json"), id),
+            "the live registry"
+        );
+        assert!(!qwen("settings.json", id));
+        assert!(!qwen(&format!("projects/-w-app/{id}.jsonl"), id));
+        assert!(
+            !qwen("projects/-w-app/chats/x.jsonl", "x"),
+            "an id too short to be one"
+        );
+        assert!(!shape_ok(
+            ItemKind::Session,
+            &Agent::KimiCode,
+            Path::new("sessions/wd_x/1/agents/main/wire.jsonl"),
+            "1"
+        ));
+    }
+
+    /// Plan, archive, and restore every session of one fixture vendor root.
+    fn round_trip(agent: &Agent, roots: &Roots, root: &Path, scan: impl Fn() -> Vec<Session>) {
+        let sessions = scan();
+        assert!(!sessions.is_empty());
+        let plan = build_plan(roots, &sessions, Vec::new(), &all(), &later());
+        assert!(plan.refused().is_empty(), "{agent:?}: {:?}", plan.refused());
+        assert_eq!(plan.items().len(), sessions.len());
+        let archive = Archive::at(root.with_extension("archive"));
+        let report = execute(&plan, &archive, &later());
+        assert!(report.failed.is_empty(), "{agent:?}: {:?}", report.failed);
+        assert!(scan().is_empty(), "{agent:?}: nothing left to list");
+        for s in &sessions {
+            for p in &s.paths {
+                assert!(!p.exists(), "{agent:?}: {} moved", p.display());
+            }
+        }
+        let batch = archive.batches().0.remove(0);
+        archive.restore(&batch.id).unwrap();
+        let back = scan();
+        assert_eq!(back.len(), sessions.len(), "{agent:?}: restored");
+        assert_eq!(back[0].tokens, sessions[0].tokens);
+    }
+
+    #[test]
+    fn cursor_pi_and_qwen_sessions_archive_and_restore() {
+        let tmp = Temp::new("more-agents");
+
+        let cursor = tmp.0.join(".cursor");
+        copy_dir(&fixture("cursor/dot-cursor"), &cursor);
+        fs::write(cursor.join("ide_state.json"), "{}").unwrap();
+        let roots = Roots {
+            cursor: Some(cursor.clone()),
+            ..Roots::default()
+        };
+        round_trip(&Agent::Cursor, &roots, &cursor, || {
+            crate::Cursor::at(&cursor)
+                .with_user_dir(None)
+                .sessions()
+                .unwrap()
+                .sessions
+        });
+        assert!(cursor.join("ide_state.json").is_file());
+
+        let pi = tmp.0.join("pi-sessions");
+        copy_dir(&fixture("pi/sessions"), &pi);
+        let roots = Roots {
+            pi: Some(pi.clone()),
+            ..Roots::default()
+        };
+        round_trip(&Agent::Pi, &roots, &pi, || {
+            crate::Pi::at(&pi).sessions().unwrap().sessions
+        });
+
+        let qwen = tmp.0.join(".qwen");
+        copy_dir(&fixture("qwen"), &qwen);
+        fs::write(qwen.join("settings.json"), "{}").unwrap();
+        let roots = Roots {
+            qwen: Some(qwen.clone()),
+            ..Roots::default()
+        };
+        round_trip(&Agent::QwenCode, &roots, &qwen, || {
+            crate::QwenCode::at(&qwen).sessions().unwrap().sessions
+        });
+        assert!(qwen.join("settings.json").is_file());
+    }
+
+    #[test]
+    fn kimi_and_antigravity_sessions_are_not_pruned() {
+        let kimi = crate::KimiCode::at(fixture("kimi"))
+            .sessions()
+            .unwrap()
+            .sessions;
+        let roots = Roots::default();
+        let plan = build_plan(&roots, &kimi, Vec::new(), &all(), &later());
+        assert!(plan.items().is_empty());
+        assert_eq!(plan.refused().len(), 1);
+    }
+
+    #[test]
     fn a_live_gemini_session_is_refused() {
         let tmp = Temp::new("gemini-live");
         let root = tmp.0.join(".gemini");
@@ -2157,6 +2369,7 @@ mod tests {
             claude_cache: Some(cache.clone()),
             codex: Some(codex.clone()),
             gemini: None,
+            ..Roots::default()
         };
         let sessions = ClaudeCode::at(&claude).sessions().unwrap().sessions;
         let guard = later_with(&roots);

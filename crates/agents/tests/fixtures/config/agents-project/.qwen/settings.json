@@ -1,0 +1,1 @@
+{ "mcpServers": { "qwen-project": { "command": "qwen-mcp", "cwd": "tools" } } }

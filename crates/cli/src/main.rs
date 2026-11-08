@@ -292,6 +292,13 @@ enum AgentFilter {
     Codex,
     Gemini,
     Opencode,
+    Cursor,
+    Antigravity,
+    Pi,
+    #[value(alias = "qwen-code")]
+    Qwen,
+    #[value(alias = "kimi-code")]
+    Kimi,
 }
 
 impl AgentFilter {
@@ -301,17 +308,16 @@ impl AgentFilter {
             Self::Codex => yardmaster_core::Agent::Codex,
             Self::Gemini => yardmaster_core::Agent::GeminiCli,
             Self::Opencode => yardmaster_core::Agent::OpenCode,
+            Self::Cursor => yardmaster_core::Agent::Cursor,
+            Self::Antigravity => yardmaster_core::Agent::Antigravity,
+            Self::Pi => yardmaster_core::Agent::Pi,
+            Self::Qwen => yardmaster_core::Agent::QwenCode,
+            Self::Kimi => yardmaster_core::Agent::KimiCode,
         }
     }
 
     fn matches(self, agent: &yardmaster_core::Agent) -> bool {
-        matches!(
-            (self, agent),
-            (Self::Claude, yardmaster_core::Agent::ClaudeCode)
-                | (Self::Codex, yardmaster_core::Agent::Codex)
-                | (Self::Gemini, yardmaster_core::Agent::GeminiCli)
-                | (Self::Opencode, yardmaster_core::Agent::OpenCode)
-        )
+        self.agent() == *agent
     }
 }
 
@@ -1397,7 +1403,25 @@ fn human_uptime(started_at: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{human_bytes, human_count, human_uptime, truncate};
+    use super::{human_bytes, human_count, human_uptime, truncate, AgentFilter};
+    use clap::ValueEnum;
+
+    #[test]
+    fn agent_filter_spellings() {
+        for (name, agent) in [
+            ("cursor", yardmaster_core::Agent::Cursor),
+            ("antigravity", yardmaster_core::Agent::Antigravity),
+            ("pi", yardmaster_core::Agent::Pi),
+            ("qwen", yardmaster_core::Agent::QwenCode),
+            ("qwen-code", yardmaster_core::Agent::QwenCode),
+            ("kimi", yardmaster_core::Agent::KimiCode),
+            ("kimi-code", yardmaster_core::Agent::KimiCode),
+        ] {
+            let f = AgentFilter::from_str(name, false).unwrap();
+            assert!(f.matches(&agent), "{name}");
+            assert_eq!(f.agent(), agent);
+        }
+    }
 
     #[test]
     fn formats_counts_and_truncates() {

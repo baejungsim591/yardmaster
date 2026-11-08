@@ -297,7 +297,7 @@ pub struct LeftoverOutput {
 pub struct UsageArgs {
     /// Local calendar days to cover, today included (default 7; 1 = today; 0 = all).
     pub days: Option<u32>,
-    /// Only `claude` (Claude Code), `codex`, `gemini` (Gemini CLI), or `opencode` sessions.
+    /// Only `claude` (Claude Code), `codex`, `gemini` (Gemini CLI), `opencode`, `cursor`, `antigravity`, `pi`, `qwen` (Qwen Code), or `kimi` (Kimi Code) sessions.
     pub agent: Option<String>,
     /// Only sessions that ran in this folder or below it (absolute path).
     pub project: Option<String>,
@@ -322,6 +322,8 @@ pub struct UsageOutput {
     pub projects: Vec<UsageBucket>,
     /// Tokens per model, largest first.
     pub models: Vec<UsageBucket>,
+    /// Tokens per model provider (Anthropic, DeepSeek, …), largest first; empty key = unknown.
+    pub providers: Vec<UsageBucket>,
     /// The largest sessions (at most 10).
     pub top_sessions: Vec<SessionTokens>,
     /// Codex's last reported plan limits; absent when Codex never reported any.
@@ -878,8 +880,8 @@ impl YardmasterServer {
 
     #[tool(
         name = "get_usage",
-        description = "Tokens AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode) used on this machine, per \
-                       local day, agent, project folder, and model, plus the largest sessions \
+        description = "Tokens AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode, Cursor, Antigravity, Pi, Qwen Code, Kimi Code) used on this machine, per \
+                       local day, agent, project folder, model, and model provider, plus the largest sessions \
                        and the last plan limits Codex and Claude Code reported (Claude Code's \
                        only when the user relays its statusLine to `yardmaster limits relay`; \
                        other agents keep none on disk). Read from local files; token counts \
@@ -893,10 +895,15 @@ impl YardmasterServer {
             Some("codex") => Some(yardmaster_core::Agent::Codex),
             Some("gemini" | "gemini-cli") => Some(yardmaster_core::Agent::GeminiCli),
             Some("opencode" | "open-code") => Some(yardmaster_core::Agent::OpenCode),
+            Some("cursor") => Some(yardmaster_core::Agent::Cursor),
+            Some("antigravity") => Some(yardmaster_core::Agent::Antigravity),
+            Some("pi") => Some(yardmaster_core::Agent::Pi),
+            Some("qwen" | "qwen-code") => Some(yardmaster_core::Agent::QwenCode),
+            Some("kimi" | "kimi-code") => Some(yardmaster_core::Agent::KimiCode),
             Some(other) => {
                 return Err(ErrorData::invalid_params(
                     format!(
-                        "unknown agent `{other}`; use `claude`, `codex`, `gemini`, or `opencode`"
+                        "unknown agent `{other}`; use `claude`, `codex`, `gemini`, `opencode`, `cursor`, `antigravity`, `pi`, `qwen`, or `kimi`"
                     ),
                     None,
                 ))
@@ -1101,6 +1108,7 @@ fn usage_output(
         agents: buckets(&report.agents, usize::MAX),
         projects: buckets(&report.projects, USAGE_TOP),
         models: buckets(&report.models, usize::MAX),
+        providers: buckets(&report.providers, usize::MAX),
         top_sessions: report
             .sessions
             .iter()
@@ -1754,6 +1762,7 @@ mod tests {
             agents: vec![group("Codex")],
             projects: (0..12).map(|i| group(&format!("/w/{i}"))).collect(),
             models: vec![group("")],
+            providers: vec![group("DeepSeek")],
             sessions: (0..12).map(|i| session(&i.to_string())).collect(),
             rate_limits: Some(RateLimits {
                 at_ms: 1_000,
@@ -1770,6 +1779,7 @@ mod tests {
         assert_eq!(out.claude_limits.unwrap().windows[0].window, "5-hour");
         assert!(usage_output(&report, None, 10_000).claude_limits.is_none());
         assert_eq!(out.total.total, 10);
+        assert_eq!(out.providers[0].key, "DeepSeek");
         assert_eq!(out.projects.len(), USAGE_TOP);
         assert_eq!(out.top_sessions.len(), USAGE_TOP);
         assert_eq!(out.top_sessions[0].cwd.as_deref(), Some("/w/app"));

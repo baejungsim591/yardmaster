@@ -128,6 +128,11 @@ pub(crate) fn parse_line(agent: &Agent, line: &[u8], out: &mut Vec<Entry>) {
     match agent {
         Agent::ClaudeCode => claude_line(line, out),
         Agent::Codex => codex_line(line, out),
+        Agent::Cursor => crate::cursor::parse_line(line, out),
+        Agent::Antigravity => crate::antigravity::parse_line(line, out),
+        Agent::Pi => crate::pi::parse_line(line, out),
+        Agent::QwenCode => crate::qwen::parse_line(line, out),
+        Agent::KimiCode => crate::kimi::parse_line(line, out),
         _ => {}
     }
 }
@@ -261,7 +266,7 @@ fn detail(value: Option<&Value>) -> Option<String> {
 
 /// The most telling argument of a tool call.
 pub(crate) fn tool_detail(input: &Value) -> Option<String> {
-    const KEYS: [&str; 14] = [
+    const KEYS: [&str; 16] = [
         "command",
         "cmd",
         "file_path",
@@ -271,7 +276,9 @@ pub(crate) fn tool_detail(input: &Value) -> Option<String> {
         "dir_path",
         "notebook_path",
         "pattern",
+        "glob_pattern",
         "include",
+        "target_directory",
         "url",
         "query",
         "description",

@@ -1,0 +1,1 @@
+{ "mcpServers": { "agy-docs": { "command": "npx", "args": ["agy-docs-mcp"], "env": { "AGY_KEY": "agy-fake-value-4444" } } } }

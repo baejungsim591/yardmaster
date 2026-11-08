@@ -6,7 +6,14 @@
 //! | Codex | `codex mcp add <name> --url <url>`, or `… <name> -- <command> <args…>` | `CODEX_HOME` |
 //! | OpenCode | `opencode mcp add --global <name> --url <url>`, or `… -- <command> <args…>` | `XDG_CONFIG_HOME` |
 //! | Gemini CLI | `gemini mcp add --scope user --transport http\|sse <name> <url>`, or `… <name> <command> -- <args…>` | `GEMINI_CLI_HOME` = the folder holding `.gemini` |
-//! | Cursor | refused: it has no command that adds a server | |
+//! | Qwen Code | `qwen mcp add --scope user --transport http\|sse <name> <url>`, or `… <name> <command> -- <args…>` | `QWEN_HOME` |
+//! | Pi | `pi mcp add <name> --url <url>`, or `… <name> -- <command> <args…>` (streamable HTTP only) | `PI_CODING_AGENT_DIR` |
+//! | Cursor, Kimi Code, Antigravity | refused: none has a command that adds a server | |
+//!
+//! `qwen mcp add` and `pi mcp add` replace a server of the same name without asking, so
+//! a target that already has the name (for Pi, also a name that differs only in `-`
+//! and `_`, which Pi treats as the same) is refused at the dry run and checked again
+//! right before the command runs.
 //!
 //! Only what the inventory already shows is copied: the name and the command line or
 //! URL. A server whose entry has environment variables, headers, or anything that
@@ -154,7 +161,9 @@ pub fn apply_mcp_copy(plan: &McpCopyPlan) -> WriteReport {
             ));
             continue;
         }
-        if let Some(existing) = user_level(&before, &step.agent).find(|s| &s.name == name) {
+        if let Some(existing) =
+            user_level(&before, &step.agent).find(|s| same_name(&step.agent, &s.name, name))
+        {
             results.push(if existing.identity == plan.source.identity {
                 step.applied(Outcome::Skipped, "already there")
             } else {
@@ -246,6 +255,10 @@ fn default_targets(roots: &ConfigRoots, inv: &Inventory, source: &McpServer) -> 
         Agent::OpenCode,
         Agent::Cursor,
         Agent::GeminiCli,
+        Agent::QwenCode,
+        Agent::Pi,
+        Agent::KimiCode,
+        Agent::Antigravity,
     ]
     .into_iter()
     .filter(|a| installed(a, roots))
@@ -263,7 +276,24 @@ fn installed(agent: &Agent, roots: &ConfigRoots) -> bool {
         Agent::OpenCode => is_dir(roots.opencode.as_deref()),
         Agent::Cursor => is_dir(roots.cursor.as_deref()),
         Agent::GeminiCli => is_dir(roots.gemini.as_deref()),
+        Agent::QwenCode => is_dir(roots.qwen.as_deref()),
+        Agent::Pi => is_dir(roots.pi.as_deref()),
+        Agent::KimiCode => is_dir(roots.kimi.as_deref()),
+        Agent::Antigravity => is_dir(roots.antigravity.as_deref()),
         _ => false,
+    }
+}
+
+/// Whether `agent` takes `a` and `b` for the same server name: Pi treats names that
+/// differ only in `-` and `_` as one; every other agent compares them exactly.
+fn same_name(agent: &Agent, a: &str, b: &str) -> bool {
+    if *agent == Agent::Pi {
+        a.len() == b.len()
+            && a.bytes()
+                .zip(b.bytes())
+                .all(|(x, y)| x == y || matches!((x, y), (b'-', b'_') | (b'_', b'-')))
+    } else {
+        a == b
     }
 }
 
@@ -291,15 +321,21 @@ fn plan_step(
         Agent::Codex => Some("codex"),
         Agent::OpenCode => Some("opencode"),
         Agent::GeminiCli => Some("gemini"),
-        Agent::Cursor => None,
+        Agent::QwenCode => Some("qwen"),
+        Agent::Pi => Some("pi"),
+        Agent::Cursor | Agent::KimiCode | Agent::Antigravity => None,
         other => return refuse(format!("{} cannot be configured here", other.label())),
     };
     if !installed(agent, roots) {
         return refuse(format!("{} is not installed here", agent.label()));
     }
-    if let Some(same) = user_level(inv, agent).find(|s| s.name == name) {
+    if let Some(same) = user_level(inv, agent).find(|s| same_name(agent, &s.name, name)) {
         return if !source.identity.is_empty() && same.identity == source.identity {
-            skip("already there".to_owned())
+            skip(if same.name == name {
+                "already there".to_owned()
+            } else {
+                format!("already there as {}", same.name)
+            })
         } else {
             refuse(format!(
                 "{} already has a different server named {name}",
@@ -313,26 +349,35 @@ fn plan_step(
         return skip(format!("already there as {}", same.name));
     }
     let Some(binary) = binary else {
-        return refuse(
-            "Cursor has no command that adds a server; add it in Cursor Settings, MCP".to_owned(),
-        );
+        let place = match agent {
+            Agent::Cursor => "in Cursor Settings, MCP",
+            Agent::KimiCode => "to Kimi Code's mcp.json by hand",
+            _ => "in Antigravity's MCP settings",
+        };
+        return refuse(format!(
+            "{} has no command that adds a server; add it {place}",
+            agent.label()
+        ));
     };
     if let Some(problem) = problem {
         return refuse(problem.to_owned());
     }
-    if *agent == Agent::Codex && matches!(source.transport, Transport::Sse { .. }) {
-        return refuse(
-            "Codex reaches remote servers over streamable HTTP only, and this one uses SSE"
-                .to_owned(),
-        );
+    if matches!(agent, Agent::Codex | Agent::Pi)
+        && matches!(source.transport, Transport::Sse { .. })
+    {
+        return refuse(format!(
+            "{} reaches remote servers over streamable HTTP only, and this one uses SSE",
+            agent.label()
+        ));
     }
-    if *agent == Agent::GeminiCli {
+    if matches!(agent, Agent::GeminiCli | Agent::QwenCode) {
         if let Transport::Stdio { command, .. } = &source.transport {
-            // `gemini mcp add` takes the command before `--`, where a leading `-` would
-            // read as an option.
+            // `gemini mcp add` and `qwen mcp add` take the command before `--`, where a
+            // leading `-` would read as an option.
             if command.starts_with('-') {
                 return refuse(format!(
-                    "Gemini CLI would read the command {command} as an option"
+                    "{} would read the command {command} as an option",
+                    agent.label()
                 ));
             }
         }
@@ -436,6 +481,18 @@ fn invocation(
             env.push(("GEMINI_CLI_HOME".into(), Some(home)));
             args.extend(words);
         }
+        Agent::QwenCode => {
+            // `QWEN_HOME` is the folder itself; a relative one would resolve against
+            // the child's working folder, not the one Yardmaster read.
+            let dir = roots.qwen.as_ref().filter(|d| d.is_absolute())?;
+            env.push(("QWEN_HOME".into(), Some(dir.clone())));
+            args.extend(gemini_words(source)?);
+        }
+        Agent::Pi => {
+            let dir = roots.pi.as_ref().filter(|d| d.is_absolute())?;
+            env.push(("PI_CODING_AGENT_DIR".into(), Some(dir.clone())));
+            args.extend(pi_words(source)?);
+        }
         _ => return None,
     }
     Some(Invocation {
@@ -446,6 +503,21 @@ fn invocation(
     })
 }
 
+/// The words after `pi mcp add` for `source`. User level is Pi's default (`--local`
+/// would write the project's file); remote servers are streamable HTTP only.
+fn pi_words(source: &McpServer) -> Option<Vec<String>> {
+    let mut words = vec![source.name.clone()];
+    match &source.transport {
+        Transport::Http { url } => words.extend(["--url".into(), url.clone()]),
+        Transport::Stdio { command, args } => {
+            words.extend(["--".to_owned(), command.clone()]);
+            words.extend(args.iter().cloned());
+        }
+        Transport::Sse { .. } | Transport::Unknown => return None,
+    }
+    Some(words)
+}
+
 /// `GEMINI_CLI_HOME` and the words after `gemini mcp add` for `source`.
 /// `GEMINI_CLI_HOME` stands in for the home folder (`.gemini` is appended), so the
 /// folder Yardmaster reads must be named `.gemini`.
@@ -454,6 +526,12 @@ fn gemini_args(source: &McpServer, roots: &ConfigRoots) -> Option<(PathBuf, Vec<
     if dir.file_name()? != ".gemini" {
         return None;
     }
+    Some((dir.parent()?.to_path_buf(), gemini_words(source)?))
+}
+
+/// The words after `mcp add` for Gemini CLI and Qwen Code (a Gemini CLI fork with the
+/// same command).
+fn gemini_words(source: &McpServer) -> Option<Vec<String>> {
     let name = source.name.clone();
     // Without `--scope user` the server goes to the project in the working folder.
     let mut words: Vec<String> = vec!["--scope".into(), "user".into()];
@@ -475,7 +553,7 @@ fn gemini_args(source: &McpServer, roots: &ConfigRoots) -> Option<(PathBuf, Vec<
         }
         Transport::Unknown => return None,
     }
-    Some((dir.parent()?.to_path_buf(), words))
+    Some(words)
 }
 
 /// Why this entry cannot be copied by Yardmaster, if it cannot.
@@ -762,6 +840,94 @@ mod tests {
         assert!(args(&Agent::GeminiCli, &pw, &roots).is_none());
     }
 
+    #[test]
+    fn qwen_and_pi_invocations() {
+        let home = PathBuf::from("/h");
+        let mut roots = ConfigRoots::under(&home);
+        let pw = server(Agent::Codex, "pw", stdio("npx", &["-y", "@playwright/mcp"]));
+        let figma = server(Agent::Codex, "figma", http("https://mcp.figma.com/mcp"));
+        let old = server(
+            Agent::Codex,
+            "old",
+            Transport::Sse {
+                url: "https://o.example/sse".into(),
+            },
+        );
+        let dashed = server(Agent::Codex, "d", stdio("-x", &[]));
+        let prog = PathBuf::from("/bin/tool");
+        let args = |agent: &Agent, s: &McpServer, roots: &ConfigRoots| {
+            invocation(agent, s, roots, prog.clone()).map(|i| (i.args.join(" "), i.env))
+        };
+
+        let (a, env) = args(&Agent::QwenCode, &pw, &roots).unwrap();
+        assert_eq!(a, "mcp add --scope user pw npx -- -y @playwright/mcp");
+        assert_eq!(
+            env,
+            vec![("QWEN_HOME".to_owned(), Some(home.join(".qwen")))]
+        );
+        let (a, _) = args(&Agent::QwenCode, &old, &roots).unwrap();
+        assert_eq!(
+            a,
+            "mcp add --scope user --transport sse old https://o.example/sse"
+        );
+        assert!(args(&Agent::QwenCode, &dashed, &roots).is_none());
+
+        let (a, env) = args(&Agent::Pi, &pw, &roots).unwrap();
+        assert_eq!(a, "mcp add pw -- npx -y @playwright/mcp");
+        assert_eq!(
+            env,
+            vec![(
+                "PI_CODING_AGENT_DIR".to_owned(),
+                Some(home.join(".pi").join("agent"))
+            )]
+        );
+        let (a, _) = args(&Agent::Pi, &figma, &roots).unwrap();
+        assert_eq!(a, "mcp add figma --url https://mcp.figma.com/mcp");
+        assert!(args(&Agent::Pi, &old, &roots).is_none(), "Pi has no SSE");
+
+        // A relative folder from QWEN_HOME or PI_CODING_AGENT_DIR would resolve
+        // against the child's working folder.
+        roots.qwen = Some(PathBuf::from("rel/.qwen"));
+        roots.pi = Some(PathBuf::from("rel/agent"));
+        assert!(args(&Agent::QwenCode, &pw, &roots).is_none());
+        assert!(args(&Agent::Pi, &pw, &roots).is_none());
+        assert!(args(&Agent::KimiCode, &pw, &roots).is_none());
+        assert!(args(&Agent::Antigravity, &pw, &roots).is_none());
+    }
+
+    #[test]
+    fn pi_names_that_differ_in_dash_and_underscore_are_one() {
+        assert!(same_name(&Agent::Pi, "my-docs", "my_docs"));
+        assert!(same_name(&Agent::Pi, "docs", "docs"));
+        assert!(!same_name(&Agent::Pi, "docs", "docs2"));
+        assert!(!same_name(&Agent::Pi, "my-docs", "my.docs"));
+        assert!(!same_name(&Agent::Codex, "my-docs", "my_docs"));
+    }
+
+    #[test]
+    fn agents_without_an_add_command_are_refused() {
+        let (home, roots) = home_with_servers("refused");
+        fs::create_dir_all(home.join(".kimi-code")).unwrap();
+        fs::create_dir_all(home.join(".gemini").join("antigravity")).unwrap();
+        let fake = |name: &str| Some(PathBuf::from(format!("/fake/{name}")));
+        let plan = plan_with(&roots, &[], &pick("docs"), &[], &fake).unwrap();
+        for agent in [Agent::KimiCode, Agent::Antigravity] {
+            let step = plan
+                .steps()
+                .iter()
+                .find(|s| s.agent == agent)
+                .expect("installed, so a target");
+            assert_eq!(step.kind, PlanKind::Refuse, "{agent:?}");
+            assert!(step.detail.contains("no command that adds a server"));
+        }
+        assert!(plan
+            .runs
+            .iter()
+            .zip(plan.steps())
+            .all(|(run, step)| { run.is_some() == (step.kind == PlanKind::Write) }));
+        let _ = fs::remove_dir_all(&home);
+    }
+
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "yardmaster-write-mcp-{name}-{}",
@@ -1027,6 +1193,91 @@ printf '{"mcpServers":{"%s":{"url":"%s","type":"http"}}}' "$7" "$8" > "$GEMINI_C
         let plan = plan_with(&roots, &[], &pick("odd"), &[Agent::GeminiCli], &find).unwrap();
         assert_eq!(plan.steps()[0].kind, PlanKind::Refuse);
         assert!(plan.steps()[0].detail.contains("as an option"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn qwen_writes_where_yardmaster_reads_and_never_replaces() {
+        let (home, roots) = home_with_servers("qwen");
+        fs::create_dir_all(home.join(".qwen")).unwrap();
+        let bin = home.join("bin");
+        // `qwen mcp add --scope user --transport http <name> <url>`: writes what real
+        // Qwen Code would, in `$QWEN_HOME/settings.json`.
+        script(
+            &bin,
+            "qwen",
+            r#"[ "$3 $4 $5 $6" = "--scope user --transport http" ] || exit 3
+printf '{"mcpServers":{"%s":{"httpUrl":"%s"}}}' "$7" "$8" > "$QWEN_HOME/settings.json""#,
+        );
+        let find = |name: &str| Some(bin.join(name));
+        let plan = plan_with(&roots, &[], &pick("docs"), &[Agent::QwenCode], &find).unwrap();
+        assert_eq!(plan.writes(), 1, "{:?}", plan.steps());
+        let report = apply_mcp_copy(&plan);
+        assert_eq!(report.results[0].outcome, Outcome::Done, "{report:?}");
+        assert!(report.results[0].detail.ends_with("settings.json"));
+        assert_eq!(apply_mcp_copy(&plan).results[0].outcome, Outcome::Skipped);
+
+        // `qwen mcp add` would replace a different server of that name: refused, and
+        // also when it appears between the dry run and the apply.
+        fs::write(
+            home.join(".qwen").join("settings.json"),
+            r#"{"mcpServers":{"docs":{"httpUrl":"https://other.example/mcp"}}}"#,
+        )
+        .unwrap();
+        let picked = McpPick {
+            name: "docs".into(),
+            agent: Some(Agent::Cursor),
+        };
+        let refused = plan_with(&roots, &[], &picked, &[Agent::QwenCode], &find).unwrap();
+        assert_eq!(refused.steps()[0].kind, PlanKind::Refuse);
+        assert!(refused.steps()[0]
+            .detail
+            .contains("different server named docs"));
+        let report = apply_mcp_copy(&plan);
+        assert_eq!(report.results[0].outcome, Outcome::Refused, "{report:?}");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pi_writes_where_yardmaster_reads_and_never_replaces() {
+        let (home, roots) = home_with_servers("pi");
+        let agent_dir = home.join(".pi").join("agent");
+        fs::create_dir_all(&agent_dir).unwrap();
+        let bin = home.join("bin");
+        // `pi mcp add <name> -- <command> <args…>`: writes what real Pi would, in
+        // `$PI_CODING_AGENT_DIR/mcp.json`.
+        script(
+            &bin,
+            "pi",
+            r#"[ "$1 $2 $4 $5 $6 $7" = "mcp add -- npx -y @playwright/mcp" ] || exit 3
+printf '{"mcpServers":{"%s":{"command":"npx","args":["-y","@playwright/mcp"]}}}' "$3" > "$PI_CODING_AGENT_DIR/mcp.json""#,
+        );
+        let find = |name: &str| Some(bin.join(name));
+        let plan = plan_with(&roots, &[], &pick("pw"), &[Agent::Pi], &find).unwrap();
+        assert_eq!(plan.writes(), 1, "{:?}", plan.steps());
+        let report = apply_mcp_copy(&plan);
+        assert_eq!(report.results[0].outcome, Outcome::Done, "{report:?}");
+        assert!(report.results[0].detail.ends_with("mcp.json"));
+
+        // Pi counts `p-w` and `p_w` as one name, and `pi mcp add` replaces: a
+        // different server under the other spelling blocks the copy.
+        fs::write(
+            agent_dir.join("mcp.json"),
+            r#"{"mcpServers":{"d_ocs":{"url":"https://other.example/mcp"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join(".cursor").join("mcp.json"),
+            r#"{"mcpServers":{"d-ocs":{"url":"https://docs.example.com/mcp"},
+                "old":{"type":"sse","url":"https://o.example/sse"}}}"#,
+        )
+        .unwrap();
+        let plan = plan_with(&roots, &[], &pick("d-ocs"), &[Agent::Pi], &find).unwrap();
+        assert_eq!(plan.steps()[0].kind, PlanKind::Refuse, "{:?}", plan.steps());
+        let plan = plan_with(&roots, &[], &pick("old"), &[Agent::Pi], &find).unwrap();
+        assert!(plan.steps()[0].detail.contains("streamable HTTP only"));
         let _ = fs::remove_dir_all(&home);
     }
 }

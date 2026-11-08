@@ -30,7 +30,7 @@ export function Nav() {
         aria-label="Main"
       >
         <a href="#top" className="flex items-center gap-2.5 text-[16px] font-medium tracking-[-0.01em]">
-          <Mark size={20} />
+          <Mark size={24} />
           Yardmaster
         </a>
         <ul className="hidden items-center gap-1 text-[14.5px] text-ink-2 md:flex">

@@ -14,6 +14,10 @@
 //! | Codex | `config.toml` (user and project `.codex/`), `hooks.json`, `skills/`, `AGENTS.md` |
 //! | Cursor | `mcp.json`, `hooks.json` (user and project `.cursor/`), `skills/`, `rules/*.mdc`, `.cursorrules` |
 //! | Gemini CLI | `settings.json` (user and project `.gemini/`), `skills/`, `GEMINI.md` |
+//! | Pi | `mcp.json` (user `~/.pi/agent`, project `.pi/`), `skills/`, `AGENTS.md`, `CLAUDE.md` |
+//! | Qwen Code | `settings.json` (user `~/.qwen`, project `.qwen/`; Gemini format), `skills/`, `QWEN.md`, `AGENTS.md` |
+//! | Kimi Code | `mcp.json` (user `~/.kimi-code`, project `.kimi-code/`), `skills/`, `AGENTS.md` |
+//! | Antigravity | `mcp_config.json` (user `~/.gemini/antigravity`, workspace `.agents/`); MCP only |
 //! | OpenCode | `opencode.json` / `opencode.jsonc` (user `~/.config/opencode`, project root and `.opencode/`), `skills/`, `AGENTS.md` |
 //!
 //! Secrets: environment values, headers, and tokens in these files are never copied
@@ -30,14 +34,18 @@ use yardmaster_core::Agent;
 use crate::model::Session;
 use crate::paths;
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 mod common;
 pub mod cursor;
 mod findings;
 pub mod gemini;
+pub mod kimi;
 pub mod launch;
 pub mod opencode;
+pub mod pi;
+pub mod qwen;
 mod rules;
 pub(crate) mod skills;
 
@@ -68,13 +76,22 @@ pub struct ConfigRoots {
     /// OpenCode's user configuration folder (`$XDG_CONFIG_HOME/opencode`, else
     /// `~/.config/opencode`, on every OS).
     pub opencode: Option<PathBuf>,
+    /// Antigravity's folder (`~/.gemini/antigravity`).
+    pub antigravity: Option<PathBuf>,
+    /// Pi's agent folder (`$PI_CODING_AGENT_DIR` or `~/.pi/agent`).
+    pub pi: Option<PathBuf>,
+    /// Qwen Code's folder (`$QWEN_HOME` or `~/.qwen`).
+    pub qwen: Option<PathBuf>,
+    /// Kimi Code's folder (`$KIMI_CODE_HOME` or `~/.kimi-code`).
+    pub kimi: Option<PathBuf>,
     /// The canonical skills folder shared by every agent (`~/.agents/skills`).
     pub skills: Option<PathBuf>,
 }
 
 impl ConfigRoots {
-    /// The roots on this machine, honouring `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and
-    /// `XDG_CONFIG_HOME` (OpenCode).
+    /// The roots on this machine, honouring `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+    /// `XDG_CONFIG_HOME` (OpenCode), `PI_CODING_AGENT_DIR`, `QWEN_HOME`, and
+    /// `KIMI_CODE_HOME`.
     /// `None` when no home directory is known.
     #[must_use]
     pub fn detect() -> Option<Self> {
@@ -89,6 +106,10 @@ impl ConfigRoots {
             cursor: Some(home.join(".cursor")),
             gemini: paths::gemini_root(),
             opencode: paths::opencode_config_dir(),
+            antigravity: paths::antigravity_root(),
+            pi: paths::pi_root(),
+            qwen: paths::qwen_root(),
+            kimi: paths::kimi_root(),
             skills: Some(home.join(".agents").join("skills")),
             home,
         })
@@ -107,6 +128,10 @@ impl ConfigRoots {
             cursor: Some(home.join(".cursor")),
             gemini: Some(home.join(".gemini")),
             opencode: Some(home.join(".config").join("opencode")),
+            antigravity: Some(home.join(".gemini").join("antigravity")),
+            pi: Some(home.join(".pi").join("agent")),
+            qwen: Some(home.join(".qwen")),
+            kimi: Some(home.join(".kimi-code")),
             skills: Some(home.join(".agents").join("skills")),
             home,
         }
@@ -429,6 +454,8 @@ pub enum RuleKind {
     AgentsMd,
     /// `GEMINI.md`.
     GeminiMd,
+    /// `QWEN.md` (Qwen Code).
+    QwenMd,
     /// `.cursor/rules/*.mdc`.
     CursorRule,
     /// `.cursorrules` (legacy).
@@ -440,14 +467,22 @@ impl RuleKind {
     #[must_use]
     pub fn readers(self) -> Vec<Agent> {
         match self {
-            Self::ClaudeMd | Self::ClaudeLocalMd | Self::ClaudeRule => vec![Agent::ClaudeCode],
+            // Pi also loads a project's `CLAUDE.md` (it looks for `AGENTS.md` first and
+            // falls back to `CLAUDE.md`, which does not change drift: that compares
+            // file contents, not readers).
+            Self::ClaudeMd => vec![Agent::ClaudeCode, Agent::Pi],
+            Self::ClaudeLocalMd | Self::ClaudeRule => vec![Agent::ClaudeCode],
             Self::AgentsMd => vec![
                 Agent::Codex,
                 Agent::Cursor,
                 Agent::CopilotCli,
                 Agent::OpenCode,
+                Agent::Pi,
+                Agent::QwenCode,
+                Agent::KimiCode,
             ],
             Self::GeminiMd => vec![Agent::GeminiCli],
+            Self::QwenMd => vec![Agent::QwenCode],
             Self::CursorRule | Self::Cursorrules => vec![Agent::Cursor],
         }
     }
@@ -461,6 +496,7 @@ impl RuleKind {
             Self::ClaudeRule => ".claude/rules",
             Self::AgentsMd => "AGENTS.md",
             Self::GeminiMd => "GEMINI.md",
+            Self::QwenMd => "QWEN.md",
             Self::CursorRule => ".cursor/rules",
             Self::Cursorrules => ".cursorrules",
         }
@@ -472,7 +508,7 @@ impl RuleKind {
 pub struct Drift {
     /// The project, or `None` for the user-level pair.
     pub project: Option<PathBuf>,
-    /// The first file (`CLAUDE.md` or `GEMINI.md`).
+    /// The first file (`CLAUDE.md`, `GEMINI.md`, or `QWEN.md`).
     pub left: PathBuf,
     /// The second file (`AGENTS.md`).
     pub right: PathBuf,
@@ -574,6 +610,10 @@ pub fn inventory(roots: &ConfigRoots, project_hints: &[PathBuf]) -> Inventory {
     cursor::read(roots, &projects, &mut inv);
     gemini::read(roots, &projects, &mut inv);
     opencode::read(roots, &projects, &mut inv);
+    pi::read(roots, &projects, &mut inv);
+    qwen::read(roots, &projects, &mut inv);
+    kimi::read(roots, &projects, &mut inv);
+    antigravity::read(roots, &projects, &mut inv);
     skills::read(roots, &projects, &mut inv);
     rules::read(roots, &projects, &mut inv);
     findings::derive(&mut inv);
@@ -605,6 +645,10 @@ fn is_project_folder(roots: &ConfigRoots, path: &Path) -> bool {
         roots.cursor.as_deref(),
         roots.gemini.as_deref(),
         roots.opencode.as_deref(),
+        roots.antigravity.as_deref(),
+        roots.pi.as_deref(),
+        roots.qwen.as_deref(),
+        roots.kimi.as_deref(),
         roots.skills.as_deref(),
     ];
     !own.into_iter()

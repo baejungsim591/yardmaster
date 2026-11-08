@@ -258,6 +258,7 @@ fn kind_name(kind: RuleKind) -> &'static str {
         RuleKind::ClaudeMd => "CLAUDE.md",
         RuleKind::AgentsMd => "AGENTS.md",
         RuleKind::GeminiMd => "GEMINI.md",
+        RuleKind::QwenMd => "QWEN.md",
         RuleKind::ClaudeLocalMd => "CLAUDE.local.md",
         RuleKind::ClaudeRule => ".claude/rules",
         RuleKind::CursorRule => ".cursor/rules",

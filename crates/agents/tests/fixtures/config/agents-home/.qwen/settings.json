@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "qwen-remote": { "url": "https://example.test/sse", "headers": { "Authorization": "Bearer qwen-fake-token-2222" }, "trust": true },
+    "qwen-http": { "httpUrl": "https://example.test/mcp" }
+  },
+  "tools": { "sandbox": false }
+}

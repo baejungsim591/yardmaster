@@ -35,7 +35,7 @@ Not: gradients, glows, gridlines, 3D, mascots, badge rainbows, colour without wo
 | `series-2` | per-preset hue at 52 % L | same at 60 % L | second chart series |
 | `track` | black 8 % | white 10 % | unfilled ring, bar slot |
 | `level-ok` / `level-warn` / `level-over` | blue / yellow / red | same, lighter | limit level of a ring or meter |
-| `vendor-claude` / `-codex` / `-gemini` / `-opencode` | terracotta / green / blue / pink | same, lighter | an agent's dot and chart series |
+| `vendor-claude` / `-codex` / `-gemini` / `-opencode` / `-cursor` / `-antigravity` / `-pi` / `-qwen` / `-kimi` | terracotta / green / blue / pink / teal / purple / ochre / lime / crimson (hues 40, 165, 265, 330, 215, 295, 95, 125, 5) | same, lighter | an agent's dot and chart series |
 | `text-figure` | 22 px | | the one figure of a `StatCard` |
 
 One accent. Its hue and chroma come from `--accent-h` / `--accent-c`, chosen by
@@ -195,7 +195,8 @@ Colour by job:
   (amber → teal-blue, blue → orange, green → violet, violet → ochre, rose → blue,
   teal → orange, graphite → blue against a neutral grey).
 - **Vendor** (identity of an agent): `vendor-*`, fixed order Claude Code, Codex,
-  Gemini CLI, OpenCode. Only for dots, tile strokes, and chart series, and always
+  Gemini CLI, OpenCode, Cursor, Antigravity, Pi, Qwen Code, Kimi Code (the five added
+  later are spread over the remaining hues). Only for dots, tile strokes, and chart series, and always
   beside the vendor's name: Claude's terracotta and Codex's green are 7.4 ΔE apart for
   a red-green reader, legal only with a label. Agents without a colour get `ink-3`.
 - **Level** (state of a limit): a fixed ramp, independent of the accent, because the
@@ -226,7 +227,8 @@ Primitives (`components/ui.tsx`):
   ending today.
 - **`StatCard`**: wash card, sentence-case `ink-3` label, one mono `text-figure` value,
   an `ink-3` detail line, and an optional graphic (rings, meters) under them. One row
-  of these per view, never nested.
+  of these per view, never nested. With `onOpen` the whole card is a button to the
+  view behind its figure (hover `wash-2`); a figure not known yet is `—`, never `0`.
 - **`VendorDot`** / `vendorColor(agent)`: the vendor's 8 px dot and its colour.
 
 ## Icons
@@ -239,11 +241,15 @@ prompt. Opener icons (`OpenerIcon`) prefer the app's own icon read by Rust, then
 
 ## Brand mark
 
-Amber power ring with a bone-white stem on graphite (`app/src-tauri/icons`, source
-SVG in `notes/`). The menu-bar glyph is not an asset: `glyph.rs` rasterises the same
-ring (or a dot) at 36 px with an alpha channel only, so macOS tints it as a template
-image, adds a badge with a moat when something needs attention, and fades it for the
-pulse. Windows and Linux get the same shape in amber.
+A bone-white robot mower with an amber `>` prompt in its visor, on a patch of grey
+lawn, on graphite (`app/src-tauri/icons`). From 64 px up the app icon is the
+illustration; at 16 and 32 px it is a hand-drawn simplification of it. The menu-bar
+glyph is not an asset: `glyph.rs` rasterises that silhouette (or a dot) at 36 px with
+an alpha channel only, so macOS tints it as a template image, adds a badge with a moat
+when something needs attention, and fades it for the pulse. Windows and Linux get the
+same shape in amber. In the UI the mark (`Mark` in `components/icons.tsx`, and in the
+site's `ui.tsx`) is the same shape in `currentColor`, with the prompt in the accent
+next to the app name.
 
 On macOS the slots the user picks are drawn into the same image (`menubar.rs`):
 Geist Mono Medium, 12 pt for one-line text, a 7.5 pt label over a 10.5 pt value when

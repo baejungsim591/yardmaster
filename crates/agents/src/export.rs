@@ -146,9 +146,10 @@ pub fn markdown(session: &Session, entries: &[Entry], options: ExportOptions) ->
 }
 
 /// `claude --resume <id>` / `codex resume <id>` / `gemini --resume <id>` /
-/// `opencode --session <id>`, prefixed with `cd <folder> &&` when the folder is known
-/// (Claude Code, Gemini CLI, and OpenCode look sessions up by folder). `None` for
-/// subagents and other agents.
+/// `opencode --session <id>` / `pi --session <id>` / `qwen --resume <id>` /
+/// `kimi --session <id>`, prefixed with `cd <folder> &&` when the folder is known
+/// (most agents look sessions up by folder). `None` for subagents and for agents
+/// without a resume command (Cursor, Antigravity).
 #[must_use]
 pub fn resume_command(session: &Session) -> Option<String> {
     if session.subagent || session.id.is_empty() {
@@ -159,6 +160,9 @@ pub fn resume_command(session: &Session) -> Option<String> {
         Agent::Codex => format!("codex resume {}", session.id),
         Agent::GeminiCli => format!("gemini --resume {}", session.id),
         Agent::OpenCode => format!("opencode --session {}", session.id),
+        Agent::Pi => format!("pi --session {}", session.id),
+        Agent::QwenCode => format!("qwen --resume {}", session.id),
+        Agent::KimiCode => format!("kimi --session {}", session.id),
         _ => return None,
     };
     Some(match &session.cwd {

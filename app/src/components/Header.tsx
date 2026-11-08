@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { Icon } from "./icons";
+import { Icon, Mark } from "./icons";
 import { IconButton, Kbd } from "./ui";
 
 interface Props {
@@ -39,8 +39,8 @@ export function Header(p: Props) {
       <div className="flex items-center gap-2">
         <span className="flex items-center gap-1.5">
           {p.brand && (
-            <span className="text-accent" aria-hidden>
-              <Icon.Power />
+            <span className="text-ink" aria-hidden>
+              <Mark accent />
             </span>
           )}
           <span className="text-title font-semibold tracking-[-0.01em] text-ink">{p.name}</span>

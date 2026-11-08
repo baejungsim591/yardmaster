@@ -4,11 +4,14 @@
 //!
 //! | Where | Who reads it |
 //! |---|---|
-//! | `~/.agents/skills/<name>` | canonical; OpenCode reads it directly, nothing else does |
+//! | `~/.agents/skills/<name>` | canonical; OpenCode, Pi, Qwen Code, and Kimi Code read it directly |
 //! | `~/.claude/skills/<name>`, `<project>/.claude/skills/<name>` | Claude Code |
 //! | `~/.codex/skills/<name>`, `<project>/.codex/skills/<name>` | Codex |
 //! | `~/.cursor/skills/<name>`, `<project>/.cursor/skills/<name>` | Cursor |
 //! | `~/.gemini/skills/<name>`, `<project>/.gemini/skills/<name>` | Gemini CLI |
+//! | `~/.pi/agent/skills/<name>`, `<project>/.pi/skills/<name>` | Pi (also reads `~/.agents/skills`) |
+//! | `~/.qwen/skills/<name>`, `<project>/.qwen/skills/<name>` | Qwen Code (also reads `~/.agents/skills`) |
+//! | `~/.kimi-code/skills/<name>` | Kimi Code (also reads `~/.agents/skills`; only the `<name>/SKILL.md` form, not a flat `<name>.md`) |
 //! | `~/.config/opencode/skills/<name>`, `<project>/.opencode/skills/<name>`, `<project>/.agents/skills/<name>` | OpenCode |
 //!
 //! A folder counts as a skill when it holds a `SKILL.md`. Hidden folders (Codex's
@@ -72,6 +75,9 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
         (Agent::Cursor, roots.cursor.as_deref(), ".cursor"),
         (Agent::GeminiCli, roots.gemini.as_deref(), ".gemini"),
         (Agent::OpenCode, roots.opencode.as_deref(), ".opencode"),
+        (Agent::Pi, roots.pi.as_deref(), ".pi"),
+        (Agent::QwenCode, roots.qwen.as_deref(), ".qwen"),
+        (Agent::KimiCode, roots.kimi.as_deref(), ".kimi-code"),
     ];
     for (agent, root, folder) in hosts {
         if let Some(dir) = root.map(|r| r.join("skills")) {
@@ -107,9 +113,19 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
         }
     }
 
+    // Pi, Qwen Code, and Kimi Code read `~/.agents/skills` themselves.
+    for (agent, root) in [
+        (Agent::Pi, roots.pi.as_deref()),
+        (Agent::QwenCode, roots.qwen.as_deref()),
+        (Agent::KimiCode, roots.kimi.as_deref()),
+    ] {
+        if root.is_some_and(Path::is_dir) {
+            add_canonical_links(&mut skills, &canonical, &agent);
+        }
+    }
     // OpenCode reads `~/.agents/skills` and each project's `.agents/skills` itself.
     if roots.opencode.as_deref().is_some_and(Path::is_dir) {
-        add_canonical_links(&mut skills, &canonical);
+        add_canonical_links(&mut skills, &canonical, &Agent::OpenCode);
         for project in projects {
             let dir = project.join(".agents").join("skills");
             if dir.is_dir() {
@@ -132,12 +148,13 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
     inv.skills.extend(skills.into_values());
 }
 
-/// Give OpenCode an install of every canonical skill that its own skills folder does
+/// Give `agent` an install of every canonical skill that its own skills folder does
 /// not already provide: it loads `~/.agents/skills` directly, which is as good as a
 /// link into it.
 fn add_canonical_links(
     skills: &mut BTreeMap<String, Skill>,
     canonical: &BTreeMap<String, PathBuf>,
+    agent: &Agent,
 ) {
     for (name, path) in canonical {
         let Some(skill) = skills.get_mut(name) else {
@@ -146,10 +163,10 @@ fn add_canonical_links(
         let has_own = skill
             .installs
             .iter()
-            .any(|i| i.agent == Agent::OpenCode && i.scope == Scope::User);
+            .any(|i| i.agent == *agent && i.scope == Scope::User);
         if !has_own {
             skill.installs.push(SkillInstall {
-                agent: Agent::OpenCode,
+                agent: agent.clone(),
                 scope: Scope::User,
                 project: None,
                 path: path.clone(),

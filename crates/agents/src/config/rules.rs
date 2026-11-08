@@ -7,14 +7,18 @@
 //! | `CLAUDE.md` | `~/.claude/CLAUDE.md` | `CLAUDE.md`, `.claude/CLAUDE.md` |
 //! | `CLAUDE.local.md` | | `CLAUDE.local.md` |
 //! | `.claude/rules` | `~/.claude/rules/*.md` | `.claude/rules/*.md` |
-//! | `AGENTS.md` | `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md` | `AGENTS.md` |
+//! | `AGENTS.md` | `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, `~/.kimi-code/AGENTS.md` | `AGENTS.md` |
 //! | `GEMINI.md` | `~/.gemini/GEMINI.md` | `GEMINI.md` |
+//! | `QWEN.md` | `~/.qwen/QWEN.md` | `QWEN.md` |
 //! | `.cursor/rules` | | `.cursor/rules/*.mdc` |
 //! | `.cursorrules` | | `.cursorrules` |
 //!
-//! Drift is checked between `CLAUDE.md` and `AGENTS.md`, and between `GEMINI.md` and
-//! `AGENTS.md`, wherever both exist for the same folder (at user level, against the
-//! first `AGENTS.md` found: Codex's, else OpenCode's).
+//! Drift is checked between `CLAUDE.md` and `AGENTS.md`, between `GEMINI.md` and
+//! `AGENTS.md`, and between `QWEN.md` and `AGENTS.md`, wherever both exist for the same folder (at user level, against the
+//! first `AGENTS.md` found: Codex's, else OpenCode's, Pi's, Kimi Code's).
+//!
+//! Pi, Qwen Code, and Kimi Code read a project's `AGENTS.md`; Pi also reads a
+//! project's `CLAUDE.md`. Antigravity has no rule files here.
 //!
 //! A project's `AGENTS.md` is read by every agent that reads that file name; a
 //! user-level one only by the agent whose folder it is in. OpenCode's own fallback to
@@ -44,13 +48,17 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
 fn user_files(roots: &ConfigRoots) -> Vec<RuleFile> {
     let mut out = Vec::new();
     if let Some(claude) = roots.claude.as_deref() {
-        push_file(
-            &mut out,
+        // `RuleKind::ClaudeMd` lists Pi as a reader of project files; the user-level
+        // one in Claude Code's folder is Claude Code's alone.
+        if let Some(mut file) = rule_file(
             RuleKind::ClaudeMd,
             Scope::User,
             None,
             claude.join("CLAUDE.md"),
-        );
+        ) {
+            file.readers = vec![Agent::ClaudeCode];
+            out.push(file);
+        }
         push_dir(
             &mut out,
             RuleKind::ClaudeRule,
@@ -75,6 +83,21 @@ fn user_files(roots: &ConfigRoots) -> Vec<RuleFile> {
     if let Some(opencode) = roots.opencode.as_deref() {
         push_user_agents_md(&mut out, opencode.join("AGENTS.md"), Agent::OpenCode);
     }
+    if let Some(pi) = roots.pi.as_deref() {
+        push_user_agents_md(&mut out, pi.join("AGENTS.md"), Agent::Pi);
+    }
+    if let Some(qwen) = roots.qwen.as_deref() {
+        push_file(
+            &mut out,
+            RuleKind::QwenMd,
+            Scope::User,
+            None,
+            qwen.join("QWEN.md"),
+        );
+    }
+    if let Some(kimi) = roots.kimi.as_deref() {
+        push_user_agents_md(&mut out, kimi.join("AGENTS.md"), Agent::KimiCode);
+    }
     out
 }
 
@@ -88,12 +111,13 @@ fn push_user_agents_md(out: &mut Vec<RuleFile>, path: PathBuf, reader: Agent) {
 }
 
 fn project_files(project: &Path) -> Vec<RuleFile> {
-    const FILES: [(RuleKind, Scope, &str); 6] = [
+    const FILES: [(RuleKind, Scope, &str); 7] = [
         (RuleKind::ClaudeMd, Scope::Project, "CLAUDE.md"),
         (RuleKind::ClaudeMd, Scope::Project, ".claude/CLAUDE.md"),
         (RuleKind::ClaudeLocalMd, Scope::Local, "CLAUDE.local.md"),
         (RuleKind::AgentsMd, Scope::Project, "AGENTS.md"),
         (RuleKind::GeminiMd, Scope::Project, "GEMINI.md"),
+        (RuleKind::QwenMd, Scope::Project, "QWEN.md"),
         (RuleKind::Cursorrules, Scope::Project, ".cursorrules"),
     ];
     const DIRS: [(RuleKind, &str, &str); 2] = [
@@ -202,14 +226,14 @@ fn imports(text: &str) -> Vec<String> {
     out
 }
 
-/// Drift between `CLAUDE.md` / `GEMINI.md` and `AGENTS.md` among `files`.
+/// Drift between `CLAUDE.md` / `GEMINI.md` / `QWEN.md` and `AGENTS.md` among `files`.
 fn drift_in(files: &[RuleFile], project: Option<&Path>) -> Vec<Drift> {
     let agents = files.iter().find(|f| f.kind == RuleKind::AgentsMd);
     let Some(agents) = agents else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for kind in [RuleKind::ClaudeMd, RuleKind::GeminiMd] {
+    for kind in [RuleKind::ClaudeMd, RuleKind::GeminiMd, RuleKind::QwenMd] {
         // The root CLAUDE.md wins over .claude/CLAUDE.md when both exist.
         let Some(left) = files.iter().find(|f| f.kind == kind) else {
             continue;

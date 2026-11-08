@@ -95,9 +95,11 @@ pub enum TextWeight {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrayIcon {
-    /// The power-ring brand mark.
+    /// The brand mark: a mower on a patch of lawn. Configs written before the mark
+    /// changed say `"ring"`.
     #[default]
-    Ring,
+    #[serde(alias = "ring")]
+    Mark,
     /// A plain dot.
     Dot,
 }
@@ -301,7 +303,7 @@ impl Default for AppSettings {
             text_weight: TextWeight::Regular,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
-            tray_icon: TrayIcon::Ring,
+            tray_icon: TrayIcon::Mark,
             tray_count: TrayCount::All,
             menu_bar: None,
             tray_pulse: true,
@@ -698,6 +700,14 @@ mod tests {
         let cfg = Config::load_from(&path).expect("load");
         assert_eq!(cfg.app.window_width, *WINDOW_WIDTH_RANGE.start());
         assert_eq!(cfg.app.window_height, *WINDOW_HEIGHT_RANGE.end());
+    }
+
+    #[test]
+    fn the_old_ring_icon_reads_as_the_mark() {
+        let cfg: Config = serde_json::from_str(r#"{"app":{"tray_icon":"ring"}}"#).expect("parse");
+        assert_eq!(cfg.app.tray_icon, TrayIcon::Mark);
+        let json = serde_json::to_string(&TrayIcon::Mark).expect("serialise");
+        assert_eq!(json, r#""mark""#);
     }
 
     #[test]

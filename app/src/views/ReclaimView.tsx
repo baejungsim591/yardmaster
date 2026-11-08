@@ -69,7 +69,7 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
             {data.rows.length === 0 ? (
               <EmptyState
                 title="No agent sessions found"
-                hint="Claude Code keeps sessions in ~/.claude, Codex in ~/.codex, and Gemini CLI in ~/.gemini. Nothing is there yet."
+                hint="Yardmaster reads the folders each agent keeps on disk (~/.claude, ~/.codex, …). Nothing is there yet."
               />
             ) : (
               <>
@@ -123,6 +123,9 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
   { value: "gemini-cli", label: "Gemini CLI" },
+  { value: "cursor", label: "Cursor" },
+  { value: "pi", label: "Pi" },
+  { value: "qwen-code", label: "Qwen Code" },
 ];
 
 type CleanFlow =

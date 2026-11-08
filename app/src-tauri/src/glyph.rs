@@ -4,8 +4,10 @@
 //! attention dot, and a short pulse can follow the settings without a pile of image
 //! assets, and so that the alpha channel is always right: macOS tints a *template*
 //! image by its alpha alone, which is how an opaque PNG ends up as a white square in the
-//! menu bar. A tiny supersampled coverage rasteriser is plenty for a ring, a stem, and
-//! two dots.
+//! menu bar. A tiny supersampled coverage rasteriser (flattened polygons, circles, and a
+//! stroke) is plenty for the mower mark and a dot.
+
+use std::sync::OnceLock;
 
 use tauri::image::Image;
 use yardmaster_core::TrayIcon;
@@ -23,7 +25,7 @@ const AMBER: [u8; 3] = [240, 160, 48];
 /// What to draw.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spec {
-    /// Ring (power mark) or plain dot.
+    /// The mower mark or a plain dot.
     pub icon: TrayIcon,
     /// Small badge dot at the bottom right.
     pub attention: bool,
@@ -108,7 +110,7 @@ fn covered(spec: Spec, x: f32, y: f32) -> bool {
     #[allow(clippy::cast_precision_loss)]
     let c = SIZE as f32 / 2.0;
     let glyph = match spec.icon {
-        TrayIcon::Ring => power_ring(x, y, c),
+        TrayIcon::Mark => mark_sample(x, y),
         TrayIcon::Dot => dist(x, y, c, c) <= 8.0,
     };
     if !spec.attention {
@@ -123,34 +125,271 @@ fn covered(spec: Spec, x: f32, y: f32) -> bool {
     glyph && d > 7.5
 }
 
-/// The ⏻ mark: a ring with a gap at the top and a stem through the gap. Geometry is in
-/// pixels of the 36 px canvas (radius 12.7 px = 6.35 pt, stroke 3.6 px = 1.8 pt).
-fn power_ring(x: f32, y: f32, c: f32) -> bool {
-    const RADIUS: f32 = 12.7;
-    const HALF_STROKE: f32 = 1.8;
-    const GAP_HALF_ANGLE: f32 = 0.62; // radians, ≈ 35°
+/// The mower mark (app icon "Yardmaster" with a lawn around it), traced from the app
+/// icon on a 36-unit canvas and drawn at [`MARK_SCALE`] about [`MARK_CENTRE`]: a body
+/// with a visor and a `>` prompt, two wheels set off by a gap, and a mound of grass with
+/// a tuft at each end, held apart from the wheels by a thin halo. Holes and halos knock
+/// out what is under them, in order, so the mark reads at 18 pt as one silhouette.
+///
+/// The shape is the same in `app/src/components/icons.tsx` and the site's `Mark`.
+const MARK_CENTRE: Pt = (18.2, 17.9);
+const MARK_SCALE: f32 = 0.97;
+/// Ground line of the picture, in canvas units.
+const GROUND: f32 = 24.1;
+/// Gap between the grass and whatever it covers.
+const GRASS_HALO: f32 = 0.85;
+/// Half the stroke of the `>` prompt.
+const PROMPT_HALF: f32 = 0.85;
+const PROMPT: [Pt; 3] = [(26.9, 14.2), (28.9, 15.55), (26.9, 16.9)];
+/// Wheels: centre, radius of the gap around it, radius of the wheel.
+const WHEELS: [(Pt, f32, f32); 2] = [((7.7, 18.8), 6.4, 4.9), ((19.9, 21.2), 4.6, 3.2)];
 
-    let dx = x - c;
-    let dy = y - c;
-    let r = (dx * dx + dy * dy).sqrt();
-    // Angle from straight up, so the gap is centred on the stem.
-    let angle = dx.atan2(-dy).abs();
+type Pt = (f32, f32);
 
-    let on_arc = (r - RADIUS).abs() <= HALF_STROKE && angle >= GAP_HALF_ANGLE;
-    // Round caps on both arc ends.
-    let cap = |sign: f32| {
-        let ex = c + sign * RADIUS * GAP_HALF_ANGLE.sin();
-        let ey = c - RADIUS * GAP_HALF_ANGLE.cos();
-        dist(x, y, ex, ey) <= HALF_STROKE
+/// One segment of an outline, from the previous point.
+enum Seg {
+    Line(Pt),
+    Quad(Pt, Pt),
+    Cubic(Pt, Pt, Pt),
+}
+
+/// The flattened outlines of the mark, in canvas units.
+struct MarkShapes {
+    body: Vec<Pt>,
+    visor: Vec<Pt>,
+    grass: Vec<Vec<Pt>>,
+}
+
+impl MarkShapes {
+    fn new() -> Self {
+        use Seg::{Cubic, Line};
+        let body = flatten(
+            (3.0, 14.6),
+            &[
+                Cubic((3.4, 11.4), (5.4, 9.8), (7.8, 9.8)),
+                Line((19.9, 9.6)),
+                Cubic((24.2, 9.6), (28.0, 10.8), (29.8, 12.3)),
+                Cubic((31.4, 13.6), (32.9, 16.0), (32.9, 18.2)),
+                Line((32.9, 20.9)),
+                Cubic((32.9, 21.3), (32.6, 21.6), (32.2, 21.6)),
+                Line((4.4, 21.6)),
+                Cubic((3.6, 21.6), (3.0, 21.0), (3.0, 20.2)),
+            ],
+        );
+        let visor = flatten(
+            (21.6, 13.3),
+            &[
+                Line((30.9, 13.3)),
+                Cubic((31.3, 13.3), (31.6, 13.6), (31.7, 14.0)),
+                Line((32.2, 16.9)),
+                Cubic((32.3, 17.4), (31.9, 17.8), (31.5, 17.8)),
+                Line((22.6, 17.8)),
+                Cubic((22.2, 17.8), (21.9, 17.5), (21.8, 17.1)),
+                Line((21.1, 14.0)),
+                Cubic((21.0, 13.6), (21.2, 13.3), (21.6, 13.3)),
+            ],
+        );
+        let mut grass = vec![lawn(
+            (1.0, 35.0),
+            (GROUND + 0.5, GROUND + 1.3),
+            (GROUND + 3.1, GROUND + 2.3),
+            3.4,
+            1.8,
+        )];
+        grass.extend(tuft(2.2, 4.8, 1.7, GROUND + 0.8));
+        grass.extend(tuft(34.4, 5.6, 1.8, GROUND + 0.6));
+        Self { body, visor, grass }
+    }
+
+    /// Whether a canvas point is ink. Each step paints or knocks out over the last.
+    fn covers(&self, p: Pt) -> bool {
+        let mut ink = inside(&self.body, p);
+        if inside(&self.visor, p) {
+            ink = false;
+        }
+        if PROMPT
+            .windows(2)
+            .any(|w| segment_distance(p, w[0], w[1]) <= PROMPT_HALF)
+        {
+            ink = true;
+        }
+        for (c, gap, radius) in WHEELS {
+            let d = dist(p.0, p.1, c.0, c.1);
+            if d <= gap {
+                ink = d <= radius;
+            }
+        }
+        if self.grass.iter().any(|g| inside(g, p)) {
+            return true;
+        }
+        if self.grass.iter().any(|g| near(g, p, GRASS_HALO)) {
+            return false;
+        }
+        ink
+    }
+}
+
+/// The mark sampled once at every supersample position of the canvas, so pulse frames
+/// and menu-bar redraws only read a table.
+fn mark_samples() -> &'static [bool] {
+    static SAMPLES: OnceLock<Vec<bool>> = OnceLock::new();
+    SAMPLES.get_or_init(|| {
+        let shapes = MarkShapes::new();
+        let n = SIZE * SUPERSAMPLE;
+        #[allow(clippy::cast_precision_loss)] // tiny integers
+        let (step, half) = (1.0 / SUPERSAMPLE as f32, SIZE as f32 / 2.0);
+        (0..n * n)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let (x, y) = (((i % n) as f32 + 0.5) * step, ((i / n) as f32 + 0.5) * step);
+                shapes.covers((
+                    MARK_CENTRE.0 + (x - half) / MARK_SCALE,
+                    MARK_CENTRE.1 + (y - half) / MARK_SCALE,
+                ))
+            })
+            .collect()
+    })
+}
+
+/// The mark at a supersample position (pixel coordinates, as `pixel_coverage` makes them).
+fn mark_sample(x: f32, y: f32) -> bool {
+    let n = SIZE * SUPERSAMPLE;
+    #[allow(clippy::cast_precision_loss)]
+    let ss = SUPERSAMPLE as f32;
+    // Samples sit at (k + 0.5) / SUPERSAMPLE, so the floor is the sample's index.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (ix, iy) = ((x * ss) as u32, (y * ss) as u32);
+    if ix >= n || iy >= n {
+        return false;
+    }
+    mark_samples()[(iy * n + ix) as usize]
+}
+
+/// Points along an outline, curves cut into short lines.
+fn flatten(start: Pt, segs: &[Seg]) -> Vec<Pt> {
+    const STEPS: u8 = 12;
+    let mut pts = vec![start];
+    let mut at = start;
+    for seg in segs {
+        match *seg {
+            Seg::Line(p) => {
+                pts.push(p);
+                at = p;
+            }
+            Seg::Quad(c, p) => {
+                for k in 1..=STEPS {
+                    let t = f32::from(k) / f32::from(STEPS);
+                    let u = 1.0 - t;
+                    pts.push((
+                        u * u * at.0 + 2.0 * u * t * c.0 + t * t * p.0,
+                        u * u * at.1 + 2.0 * u * t * c.1 + t * t * p.1,
+                    ));
+                }
+                at = p;
+            }
+            Seg::Cubic(c1, c2, p) => {
+                for k in 1..=STEPS {
+                    let t = f32::from(k) / f32::from(STEPS);
+                    let u = 1.0 - t;
+                    // Bernstein weights of the four control points.
+                    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                    pts.push((
+                        w[0] * at.0 + w[1] * c1.0 + w[2] * c2.0 + w[3] * p.0,
+                        w[0] * at.1 + w[1] * c1.1 + w[2] * c2.1 + w[3] * p.1,
+                    ));
+                }
+                at = p;
+            }
+        }
+    }
+    pts
+}
+
+/// A grass blade: a curved leaf from a base `w` wide at `(x, base)` up to a tip `h`
+/// above it, leaning `lean` sideways.
+fn blade(x: f32, h: f32, w: f32, lean: f32, base: f32) -> Vec<Pt> {
+    let tip = (x + lean, base - h);
+    flatten(
+        (x - w / 2.0, base),
+        &[
+            Seg::Quad((x - w / 2.0 + lean * 0.25, base - h * 0.55), tip),
+            Seg::Quad(
+                (x + w / 2.0 + lean * 0.1, base - h * 0.45),
+                (x + w / 2.0, base),
+            ),
+        ],
+    )
+}
+
+/// Three blades leaning out from the middle.
+fn tuft(x: f32, h: f32, w: f32, base: f32) -> [Vec<Pt>; 3] {
+    [
+        blade(x - w * 0.75, h * 0.72, w, -h * 0.3, base),
+        blade(x + w * 0.75, h * 0.82, w, h * 0.28, base),
+        blade(x, h, w * 1.05, h * 0.04, base),
+    ]
+}
+
+/// A mound of lawn from `xs.0` to `xs.1` with a serrated top. `top` and `bottom` are the
+/// edge heights (middle, ends) of a parabola; `tooth` is the tooth width, `rise` its height.
+fn lawn(xs: (f32, f32), top: (f32, f32), bottom: (f32, f32), tooth: f32, rise: f32) -> Vec<Pt> {
+    let (x0, x1) = xs;
+    let edge = |(mid, end): (f32, f32), x: f32| {
+        let u = (x - f32::midpoint(x0, x1)) / ((x1 - x0) / 2.0);
+        mid + (end - mid) * u * u
     };
-    // Stem: capsule from just above the ring's top down to a little short of the centre.
-    let stem_top = c - RADIUS - HALF_STROKE + HALF_STROKE; // cap centre aligned with ring top
-    let stem_bottom = c - 2.5;
-    let on_stem = dx.abs() <= HALF_STROKE && y >= stem_top && y <= stem_bottom
-        || dist(x, y, c, stem_top) <= HALF_STROKE
-        || dist(x, y, c, stem_bottom) <= HALF_STROKE;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a handful of teeth
+    let n = ((x1 - x0) / tooth).round().max(1.0) as u16;
+    let step = (x1 - x0) / f32::from(n);
+    let mut pts = vec![(x0, edge(bottom, x0)), (x0, edge(top, x0))];
+    for i in 0..n {
+        let a = x0 + f32::from(i) * step;
+        let peak = a + step / 2.0;
+        pts.push((peak, edge(top, peak) - rise));
+        pts.push((a + step, edge(top, a + step)));
+    }
+    for i in (0..=n).rev() {
+        let x = x0 + f32::from(i) * step;
+        pts.push((x, edge(bottom, x)));
+    }
+    pts
+}
 
-    on_arc || cap(1.0) || cap(-1.0) || on_stem
+/// Even-odd point-in-polygon test; the outline closes back to its first point.
+fn inside(poly: &[Pt], p: Pt) -> bool {
+    let mut odd = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[j]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            odd = !odd;
+        }
+        j = i;
+    }
+    odd
+}
+
+/// Whether the point is within `r` of the polygon's outline.
+fn near(poly: &[Pt], p: Pt, r: f32) -> bool {
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        if segment_distance(p, poly[j], poly[i]) <= r {
+            return true;
+        }
+        j = i;
+    }
+    false
+}
+
+fn segment_distance(p: Pt, a: Pt, b: Pt) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    dist(p.0, p.1, a.0 + t * dx, a.1 + t * dy)
 }
 
 fn dist(x: f32, y: f32, cx: f32, cy: f32) -> f32 {
@@ -175,13 +414,21 @@ mod tests {
     }
 
     #[test]
-    fn ring_has_a_transparent_centre_and_an_opaque_stem_and_arc() {
-        let px = render(spec(TrayIcon::Ring, false));
+    fn mark_has_a_body_wheels_a_visor_and_grass() {
+        let px = render(spec(TrayIcon::Mark, false));
         assert_eq!(px.len(), (SIZE * SIZE * 4) as usize);
-        assert_eq!(alpha_at(&px, 18, 20), 0, "centre is empty");
-        assert_eq!(alpha_at(&px, 18, 9), 255, "stem");
-        assert_eq!(alpha_at(&px, 18, 30), 255, "bottom of the arc");
-        assert_eq!(alpha_at(&px, 18, 2), 0, "above the glyph");
+        assert_eq!(alpha_at(&px, 14, 11), 255, "top of the body");
+        assert_eq!(alpha_at(&px, 8, 18), 255, "rear wheel");
+        assert_eq!(alpha_at(&px, 7, 13), 0, "gap around the rear wheel");
+        assert_eq!(alpha_at(&px, 23, 15), 0, "visor");
+        assert_eq!(alpha_at(&px, 27, 15), 255, "prompt in the visor");
+        assert_eq!(alpha_at(&px, 18, 25), 255, "lawn");
+        assert_eq!(
+            alpha_at(&px, 14, 22),
+            0,
+            "gap between the body and the lawn"
+        );
+        assert_eq!(alpha_at(&px, 18, 3), 0, "above the glyph");
         assert_eq!(alpha_at(&px, 1, 1), 0, "corner");
     }
 
@@ -193,12 +440,12 @@ mod tests {
     }
 
     #[test]
-    fn attention_badge_knocks_out_the_arc_beneath_it() {
-        let plain = render(spec(TrayIcon::Ring, false));
-        let badged = render(spec(TrayIcon::Ring, true));
-        // (22, 31) is on the arc and inside the badge's moat.
-        assert!(alpha_at(&plain, 22, 31) >= 128);
-        assert_eq!(alpha_at(&badged, 22, 31), 0);
+    fn attention_badge_knocks_out_the_mark_beneath_it() {
+        let plain = render(spec(TrayIcon::Mark, false));
+        let badged = render(spec(TrayIcon::Mark, true));
+        // (23, 25) is on the lawn and inside the badge's moat.
+        assert_eq!(alpha_at(&plain, 23, 25), 255);
+        assert_eq!(alpha_at(&badged, 23, 25), 0);
         assert_eq!(alpha_at(&badged, 29, 29), 255, "badge centre");
     }
 

@@ -19,6 +19,8 @@ pub(crate) enum By {
     Agent,
     Project,
     Model,
+    /// The company behind the model (Anthropic, DeepSeek, Moonshot AI, …)
+    Provider,
     Session,
 }
 
@@ -53,6 +55,7 @@ pub(crate) fn run(
             By::Agent => "AGENT",
             By::Project => "PROJECT",
             By::Model => "MODEL",
+            By::Provider => "PROVIDER",
             By::Session => "SESSION",
         };
         table.set_header([
@@ -151,6 +154,7 @@ fn rows(report: &UsageReport, sessions: &[yardmaster_agents::Session], by: By) -
         By::Agent => groups(&report.agents, "unknown"),
         By::Project => groups(&report.projects, "(no folder)"),
         By::Model => groups(&report.models, "(not recorded)"),
+        By::Provider => groups(&report.providers, "(unknown)"),
         By::Session => report
             .sessions
             .iter()
@@ -280,7 +284,7 @@ pub fn limits(json: bool) -> anyhow::Result<()> {
             None => println!("Codex: no limits found (no recent rollout under ~/.codex/sessions)."),
         }
     }
-    println!("Gemini CLI, OpenCode, Cursor, and Copilot CLI keep no limits on disk.");
+    println!("Gemini CLI, OpenCode, Cursor, Antigravity, Pi, Qwen Code, Kimi Code, and Copilot CLI keep no limits on disk.");
     Ok(())
 }
 

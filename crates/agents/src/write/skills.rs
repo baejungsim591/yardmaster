@@ -6,7 +6,7 @@
 //! | Codex | `<codex>/skills/<name>` (`$CODEX_HOME` or `~/.codex`) |
 //! | Cursor | `~/.cursor/skills/<name>` |
 //! | Gemini CLI | `~/.gemini/skills/<name>` |
-//! | OpenCode | none: it reads `~/.agents/skills` itself |
+//! | OpenCode, Pi, Qwen Code, Kimi Code | none: each reads `~/.agents/skills` itself |
 //!
 //! A link is absolute (`~/.claude/skills/x -> /Users/me/.agents/skills/x`), the shape
 //! `npx skills` makes. It is created only where nothing exists: a real folder, a file,
@@ -211,6 +211,14 @@ fn dedup_agents(agents: &[Agent]) -> Vec<Agent> {
     out
 }
 
+/// Agents that load `~/.agents/skills` without a link.
+fn reads_canonical(agent: &Agent) -> bool {
+    matches!(
+        agent,
+        Agent::OpenCode | Agent::Pi | Agent::QwenCode | Agent::KimiCode
+    )
+}
+
 /// The agent's own folder, for the agents that get links.
 fn host_root(roots: &ConfigRoots, agent: &Agent) -> Option<PathBuf> {
     match agent {
@@ -238,10 +246,10 @@ fn host_link(
     name: &str,
 ) -> std::result::Result<(PathBuf, PathBuf), Planned> {
     let Some(root) = host_root(roots, agent) else {
-        let (kind, why) = if *agent == Agent::OpenCode {
+        let (kind, why) = if reads_canonical(agent) {
             (
                 PlanKind::Skip,
-                "OpenCode reads ~/.agents/skills itself".to_owned(),
+                format!("{} reads ~/.agents/skills itself", agent.label()),
             )
         } else {
             (
@@ -328,8 +336,11 @@ fn unlink_step(
     name: &str,
     canonical_dir: &Path,
 ) -> (Planned, Option<LinkOp>) {
-    if *agent == Agent::OpenCode {
-        let why = "OpenCode reads ~/.agents/skills itself; there is no link to remove";
+    if reads_canonical(agent) {
+        let why = format!(
+            "{} reads ~/.agents/skills itself; there is no link to remove",
+            agent.label()
+        );
         return (Planned::new(agent, name, PlanKind::Refuse, why), None);
     }
     let (root, link) = match host_link(roots, agent, name) {

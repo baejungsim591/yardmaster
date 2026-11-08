@@ -415,6 +415,7 @@ mod tests {
             claude_cache: Some(cache),
             codex: Some(codex),
             gemini: None,
+            ..Roots::default()
         };
         let mut session = Session::new(Agent::ClaudeCode, "s".into(), PathBuf::from("/x"));
         session.cwd = Some(PathBuf::from("/w/app"));

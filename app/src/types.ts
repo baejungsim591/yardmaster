@@ -195,7 +195,7 @@ export type Theme = "system" | "light" | "dark";
 export type Accent = "amber" | "blue" | "green" | "violet" | "rose" | "teal" | "graphite";
 export type TextSize = "small" | "medium" | "large";
 export type TextWeight = "light" | "regular" | "bold";
-export type TrayIcon = "ring" | "dot";
+export type TrayIcon = "mark" | "dot";
 export type TrayCount = "off" | "all" | "dev";
 
 /** What a menu-bar slot shows (`yardmaster_core::MenuModule`). */
@@ -603,8 +603,8 @@ export interface PruneRequest {
   older_than_days?: number;
   /** Which group to look at; sessions when absent. */
   what?: "sessions" | "caches" | "worktrees" | "all";
-  /** OpenCode keeps sessions in a database, which clean-up leaves alone. */
-  agent?: "claude-code" | "codex" | "gemini-cli";
+  /** OpenCode, Antigravity, and Kimi Code cannot be cleaned up. */
+  agent?: "claude-code" | "codex" | "gemini-cli" | "cursor" | "pi" | "qwen-code";
   ids?: string[];
 }
 
@@ -660,7 +660,7 @@ export interface ArchivePayload {
 export interface UsageRequest {
   /** Local days, today included; 0 is everything on disk. */
   days: number;
-  agent?: "claude-code" | "codex" | "gemini-cli" | "open-code";
+  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "open-code" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
 }
 
 /** Mirrors `usage_view::UsagePayload`. Tokens only; no prices. */
@@ -678,6 +678,8 @@ export interface UsagePayload {
   agents: UsageShare[];
   projects: UsageShare[];
   models: UsageShare[];
+  /** Per model provider (DeepSeek, Moonshot AI, …), labelled by Rust. */
+  providers: UsageShare[];
   sessions: UsageShare[];
   /** Claude Code and Codex first, then every other agent with sessions; only the one asked for. */
   limits: UsageLimits[];
@@ -776,7 +778,7 @@ export type ConfigScope = "user" | "project" | "local";
 
 /** Mirrors `config_view::ConfigRequest` (command `get_agent_config`). */
 export interface AgentConfigRequest {
-  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "open-code";
+  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "open-code" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
 }
 
 /** Mirrors `config_view::ConfigPayload`. */
@@ -1119,7 +1121,7 @@ export interface WriteResultRow {
 
 /** Mirrors `hygiene_view::SecretsRequest` (command `scan_secrets`). */
 export interface SecretsRequest {
-  agent?: "claude-code" | "codex" | "gemini-cli" | "open-code";
+  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "open-code" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
 }
 
 /** Mirrors `hygiene_view::SecretsPayload`. */

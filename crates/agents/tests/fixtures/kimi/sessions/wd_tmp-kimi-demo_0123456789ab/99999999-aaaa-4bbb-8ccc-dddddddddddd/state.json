@@ -1,0 +1,1 @@
+{"id":"99999999-aaaa-4bbb-8ccc-dddddddddddd","version":1,"title":"Rename the store module","titleKind":"generated","lastPrompt":"also update the imports","createdAt":1793779200000,"updatedAt":1793779320000,"archived":false,"cwd":"/tmp/kimi-demo","agents":{"main":{"type":"main"},"agent-0":{"type":"sub","parentAgentId":"main"}}}

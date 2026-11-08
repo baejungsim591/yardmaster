@@ -17,8 +17,19 @@
 //! - **Gemini CLI** keeps no per-process file either. Its newest session file in the
 //!   project folder for the process's working directory is read ([`crate::gemini`]):
 //!   the id from the first line, the title and state from the last records.
-//! - **Everything else** (Copilot CLI, Aider, …) is found by process signature only;
-//!   the state is unknown.
+//! - **Qwen Code** registers each live session in `~/.qwen/sessions/<pid>.json`
+//!   (only `sessionId` and `startedAt` are read; the record's IPC token never is);
+//!   the transcript follows from the id and the working directory, the state from its
+//!   last records ([`crate::qwen`]). Without a record, the newest transcript of the
+//!   process's folder is used.
+//! - **Pi**, **Kimi Code**, and the **Cursor** CLI (`cursor-agent`) keep no
+//!   per-process file: the newest session of the process's working directory written
+//!   since the process started is read ([`crate::pi`], [`crate::kimi`],
+//!   [`crate::cursor`]). Kimi Code records a pending approval, so it can show as
+//!   waiting; Cursor records no times, so its state is only working or idle. A chat
+//!   in the Cursor editor or in Antigravity has no process of its own and is not live.
+//! - **Everything else** (Copilot CLI, Aider, Antigravity's `agy`, …) is found by
+//!   process signature only; the state is unknown.
 //!
 //! Footprint = the root process plus its descendants, plus any tree the session
 //! started that has since been reparented ([`crate::leftovers`]): count, resident
@@ -150,6 +161,13 @@ pub struct LiveScanner {
     codex_root: Option<PathBuf>,
     opencode_root: Option<PathBuf>,
     gemini_root: Option<PathBuf>,
+    cursor_root: Option<PathBuf>,
+    /// Pi's session directory.
+    pi_root: Option<PathBuf>,
+    /// Qwen Code's directory (registry) and where it writes transcripts.
+    qwen_root: Option<PathBuf>,
+    qwen_runtime: Option<PathBuf>,
+    kimi_root: Option<PathBuf>,
     /// Codex thread id → rollout path, rebuilt when an id is missing.
     rollouts: HashMap<String, PathBuf>,
     /// Extra protected names from user configuration.
@@ -169,6 +187,11 @@ impl LiveScanner {
         Self::with_roots(paths::claude_root(), paths::codex_root())
             .with_opencode_root(paths::opencode_root())
             .with_gemini_root(paths::gemini_root())
+            .with_root(&Agent::Cursor, paths::cursor_root())
+            .with_root(&Agent::Pi, paths::pi_sessions_root())
+            .with_root(&Agent::QwenCode, paths::qwen_root())
+            .with_qwen_runtime(paths::qwen_runtime_root())
+            .with_root(&Agent::KimiCode, paths::kimi_root())
     }
 
     /// Scanner reading the given vendor directories (tests).
@@ -180,6 +203,11 @@ impl LiveScanner {
             codex_root,
             opencode_root: None,
             gemini_root: None,
+            cursor_root: None,
+            pi_root: None,
+            qwen_root: None,
+            qwen_runtime: None,
+            kimi_root: None,
             rollouts: HashMap::new(),
             protected: Vec::new(),
         }
@@ -196,6 +224,35 @@ impl LiveScanner {
     #[must_use]
     pub fn with_gemini_root(mut self, root: Option<PathBuf>) -> Self {
         self.gemini_root = root;
+        self
+    }
+
+    /// Read `agent`'s session files from this directory (`None`: do not): Cursor's
+    /// `~/.cursor`, Pi's session directory, Qwen Code's `~/.qwen` (also where it writes
+    /// transcripts unless [`LiveScanner::with_qwen_runtime`] says otherwise), Kimi
+    /// Code's `~/.kimi-code`, Gemini CLI's `~/.gemini`, OpenCode's data directory.
+    /// Other agents have no files to read and are ignored.
+    #[must_use]
+    pub fn with_root(mut self, agent: &Agent, root: Option<PathBuf>) -> Self {
+        match agent {
+            Agent::Codex => self.codex_root = root,
+            Agent::ClaudeCode => self.claude_root = root,
+            Agent::OpenCode => self.opencode_root = root,
+            Agent::GeminiCli => self.gemini_root = root,
+            Agent::Cursor => self.cursor_root = root,
+            Agent::Pi => self.pi_root = root,
+            Agent::QwenCode => self.qwen_root = root,
+            Agent::KimiCode => self.kimi_root = root,
+            _ => {}
+        }
+        self
+    }
+
+    /// Where Qwen Code writes transcripts (`QWEN_RUNTIME_DIR`), when not its own
+    /// directory.
+    #[must_use]
+    pub fn with_qwen_runtime(mut self, root: Option<PathBuf>) -> Self {
+        self.qwen_runtime = root;
         self
     }
 
@@ -223,8 +280,8 @@ impl LiveScanner {
                 self.codex_details(&mut table, &mut s);
             } else if s.agent == Agent::OpenCode {
                 self.opencode_details(&mut s);
-            } else if s.agent == Agent::GeminiCli {
-                self.gemini_details(&mut s);
+            } else {
+                self.file_details(&table, &mut s);
             }
             sessions.push(s);
         }
@@ -329,13 +386,46 @@ impl LiveScanner {
         }
     }
 
-    /// Session id, title, and state from the newest session file of the process's
-    /// project; nothing when there is none.
-    fn gemini_details(&self, s: &mut LiveSession) {
-        let (Some(root), Some(cwd)) = (&self.gemini_root, s.cwd.as_deref()) else {
+    /// Session id, title, and state from the vendor's session files (Gemini CLI, the
+    /// Cursor CLI, Pi, Qwen Code, Kimi Code); nothing when there is none.
+    fn file_details(&self, table: &ProcessTable, s: &mut LiveSession) {
+        let Some(cwd) = s.cwd.as_deref() else {
             return;
         };
-        if let Some(found) = crate::gemini::newest_in(root, cwd, s.started_at_ms) {
+        let started = s.started_at_ms;
+        let found = match s.agent {
+            Agent::GeminiCli => self
+                .gemini_root
+                .as_deref()
+                .and_then(|r| crate::gemini::newest_in(r, cwd, started)),
+            Agent::Cursor => {
+                // Only the CLI runs as an agent process; the editor never gets here.
+                let cli = table.get(s.pid).is_some_and(|f| {
+                    matches!(signature(f), Some((Agent::Cursor, Confidence::Agent)))
+                });
+                if cli {
+                    s.entrypoint = Some("cli".into());
+                }
+                self.cursor_root
+                    .as_deref()
+                    .filter(|_| cli)
+                    .and_then(|r| crate::cursor::newest_in(r, cwd, started))
+            }
+            Agent::Pi => self
+                .pi_root
+                .as_deref()
+                .and_then(|r| crate::pi::newest_in(r, cwd, started)),
+            Agent::QwenCode => self.qwen_root.as_deref().and_then(|r| {
+                let runtime = self.qwen_runtime.as_deref().unwrap_or(r);
+                crate::qwen::live_for(r, runtime, s.pid, cwd, started)
+            }),
+            Agent::KimiCode => self
+                .kimi_root
+                .as_deref()
+                .and_then(|r| crate::kimi::newest_in(r, cwd, started)),
+            _ => None,
+        };
+        if let Some(found) = found {
             s.session_id = Some(found.id);
             s.title = found.title;
             s.status = found.status;
@@ -551,6 +641,73 @@ pub fn footprint(table: &ProcessTable, roots: &[u32], ports: Option<&Snapshot>) 
             .map(|(n, _)| n.to_owned())
             .collect(),
     }
+}
+
+/* --- Session files ---------------------------------------------------------------- */
+
+/// The session a running agent process works on, as far as its files tell.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LiveFound {
+    pub id: String,
+    pub title: Option<String>,
+    pub status: LiveStatus,
+    pub since_ms: Option<u64>,
+    pub transcript: PathBuf,
+}
+
+/// Bytes read from each end of a live session's file.
+pub(crate) const PROBE_BYTES: u64 = 64 * 1024;
+
+/// A session file written up to this long before its process started still counts
+/// (clock skew; a resumed session keeps its file).
+pub(crate) const FILE_SLACK_MS: u64 = 60_000;
+
+/// The most recently written of `files` that changed since `started_ms` (less
+/// [`FILE_SLACK_MS`]).
+pub(crate) fn newest_since(
+    files: impl IntoIterator<Item = PathBuf>,
+    started_ms: Option<u64>,
+) -> Option<PathBuf> {
+    let mut best: Option<(u64, PathBuf)> = None;
+    for file in files {
+        let Some(modified) = crate::fsutil::modified_ms(&file) else {
+            continue;
+        };
+        if started_ms.is_some_and(|s| modified.saturating_add(FILE_SLACK_MS) < s) {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(m, _)| modified > *m) {
+            best = Some((modified, file));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// The first and last [`PROBE_BYTES`] of a file (the same bytes twice when it is
+/// short), so a long session costs the same as a short one. The first piece of a
+/// tail is usually a partial line; parsers skip it as unparsable.
+pub(crate) fn file_ends(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut head = Vec::new();
+    (&mut file).take(PROBE_BYTES).read_to_end(&mut head).ok()?;
+    if len <= PROBE_BYTES {
+        return Some((head.clone(), head));
+    }
+    file.seek(SeekFrom::Start(len - PROBE_BYTES)).ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    Some((head, tail))
+}
+
+/// JSON objects of `bytes`' lines, last line first; lines that do not parse (the
+/// partial first line of a tail) are skipped.
+pub(crate) fn objects_rev(bytes: &[u8]) -> impl Iterator<Item = serde_json::Value> + '_ {
+    bytes
+        .split(|b| *b == b'\n')
+        .rev()
+        .filter_map(|l| serde_json::from_slice::<serde_json::Value>(l.trim_ascii()).ok())
+        .filter(serde_json::Value::is_object)
 }
 
 /* --- Codex ---------------------------------------------------------------------- */

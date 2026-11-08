@@ -239,7 +239,7 @@ const config: Config = {
     text_weight: "regular",
     window_width: 400,
     window_height: 520,
-    tray_icon: "ring",
+    tray_icon: "mark",
     tray_count: "all",
     menu_bar: null,
     tray_pulse: true,
@@ -288,10 +288,27 @@ function toggleIn(list: string[], k: string): boolean {
 
 const MB = 1024 * 1024;
 
-const SESSION_LABELS = { "claude-code": "Claude Code", codex: "Codex", "gemini-cli": "Gemini CLI" } as const;
+const SESSION_LABELS = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  "gemini-cli": "Gemini CLI",
+  "qwen-code": "Qwen Code",
+  pi: "Pi",
+  "kimi-code": "Kimi Code",
+} as const;
+
+/** The command that reopens a session, per agent. */
+const RESUME: Record<keyof typeof SESSION_LABELS, string> = {
+  "claude-code": "claude --resume",
+  codex: "codex resume",
+  "gemini-cli": "gemini --resume",
+  "qwen-code": "qwen --resume",
+  pi: "pi --session",
+  "kimi-code": "kimi --session",
+};
 
 function session(p: {
-  agent: "claude-code" | "codex" | "gemini-cli";
+  agent: keyof typeof SESSION_LABELS;
   id: string;
   title: string | null;
   prompt?: string;
@@ -332,7 +349,7 @@ function session(p: {
       tags,
       resume: p.subagent
         ? null
-        : `${p.cwd ? `cd ${p.cwd} && ` : ""}${p.agent === "codex" ? `codex resume ${p.id}` : p.agent === "gemini-cli" ? `gemini --resume ${p.id}` : `claude --resume ${p.id}`}`,
+        : `${p.cwd ? `cd ${p.cwd} && ` : ""}${RESUME[p.agent]} ${p.id}`,
     },
     session: {
       agent: p.agent,
@@ -341,7 +358,7 @@ function session(p: {
       first_prompt: p.prompt ?? null,
       cwd: p.cwd,
       git_branch: "main",
-      agent_version: p.agent === "codex" ? "0.150.0" : p.agent === "gemini-cli" ? "0.40.0" : "2.1.200",
+      agent_version: p.agent === "codex" ? "0.150.0" : p.agent === "gemini-cli" ? "0.40.0" : p.agent === "claude-code" ? "2.1.200" : null,
       models: p.models,
       started_at: null,
       last_activity_at: new Date(modified).toISOString(),
@@ -354,7 +371,7 @@ function session(p: {
       paths: [
         p.agent === "gemini-cli"
           ? `/Users/me/.gemini/tmp/${project}/chats/session-2026-10-30T09-00-${p.id.slice(0, 8)}.jsonl`
-          : `/Users/me/.${p.agent === "codex" ? "codex" : "claude"}/${p.id}.jsonl`,
+          : `/Users/me/.${p.agent === "codex" ? "codex" : p.agent === "qwen-code" ? "qwen" : p.agent === "pi" ? "pi/agent" : "claude"}/${p.id}.jsonl`,
       ],
       bytes: Math.round(p.mb * MB),
       skipped_lines: 0,
@@ -370,6 +387,8 @@ let sessionRows: SessionRow[] = [
   session({ agent: "claude-code", id: "33333333-3333-4333-8333-333333333333", title: null, prompt: "why does the rate limiter reset on deploy?", cwd: "/Users/me/code/api", hoursAgo: 30, mb: 0.002, turns: 0, tokens: 0, models: [] }),
   session({ agent: "codex", id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", title: null, cwd: "/Users/me/code/api", hoursAgo: 50, mb: 0.1, turns: 1, tokens: 15_300, models: ["gpt-5.5-codex"], subagent: true }),
   session({ agent: "gemini-cli", id: "33333333-bbbb-4333-8333-333333333333", title: "Add dark mode toggle", cwd: "/Users/me/code/mobile", hoursAgo: 80, mb: 0.3, turns: 5, tokens: 620_000, models: ["gemini-3-pro-preview", "gemini-3-flash-preview"] }),
+  session({ agent: "qwen-code", id: "55555555-aaaa-4555-8555-555555555555", title: "Port the parser to Rust", prompt: "port the markdown parser to Rust and keep the tests", cwd: "/Users/me/code/docs-site", hoursAgo: 12, mb: 0.9, turns: 14, tokens: 2_300_000, models: ["qwen3-coder-plus"] }),
+  session({ agent: "pi", id: "66666666-aaaa-4666-8666-666666666666", title: "Trim the bundle size", prompt: "find what makes the bundle 2 MB", cwd: "/Users/me/code/storefront", hoursAgo: 20, mb: 0.4, turns: 8, tokens: 900_000, models: ["deepseek-v4-pro"] }),
   session({ agent: "codex", id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", title: "Generate App Store screenshots", cwd: "/Users/me/code/mobile", hoursAgo: 1200, mb: 28.4, turns: 6, tokens: 10_800_000, models: ["gpt-5.5-codex"], archived: true }),
   session({ agent: "codex", id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", title: "Migrate build to pnpm", prompt: "move the build from npm to pnpm workspaces", cwd: null, hoursAgo: 9000, mb: 3.2, turns: 2, tokens: 0, models: [], archived: true }),
 ];
@@ -783,6 +802,14 @@ function usagePayload(request: UsageRequest): UsagePayload {
         ["claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", null, [claude * 0.05, 0, 0], "4 sessions"],
         ["gpt-5.5", "gpt-5.5", null, [0, codex, 0], "3 sessions"],
         ["gemini-3-pro-preview", "gemini-3-pro-preview", null, [0, 0, gemini], "2 sessions"],
+      ],
+      total,
+    ),
+    providers: shareRows(
+      [
+        ["Anthropic", "Anthropic", null, [claude, 0, 0], "20 sessions"],
+        ["OpenAI", "OpenAI", null, [0, codex, 0], "3 sessions"],
+        ["Google", "Google", null, [0, 0, gemini], "2 sessions"],
       ],
       total,
     ),

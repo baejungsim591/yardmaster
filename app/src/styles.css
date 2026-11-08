@@ -70,11 +70,17 @@
   --level-warn: oklch(64% 0.15 75);
   --level-over: oklch(52% 0.2 25);
   /* One colour per vendor, in this order; only for dots, tile strokes, and chart
-     series, always beside the vendor's name (CVD 7.4 between Claude and Codex). */
+     series, always beside the vendor's name (CVD 7.4 between Claude and Codex; the
+     newer five are told apart by hue and the name beside them, not by CVD margin). */
   --vendor-claude: oklch(60% 0.14 40);
   --vendor-codex: oklch(58% 0.11 165);
   --vendor-gemini: oklch(50% 0.16 265);
   --vendor-opencode: oklch(64% 0.19 330);
+  --vendor-cursor: oklch(58% 0.1 215);
+  --vendor-antigravity: oklch(52% 0.17 295);
+  --vendor-pi: oklch(62% 0.12 95);
+  --vendor-qwen: oklch(60% 0.14 125);
+  --vendor-kimi: oklch(56% 0.17 5);
 }
 
 :root[data-theme="dark"] {
@@ -112,6 +118,11 @@
   --vendor-codex: oklch(64% 0.12 165);
   --vendor-gemini: oklch(65% 0.16 265);
   --vendor-opencode: oklch(65% 0.14 330);
+  --vendor-cursor: oklch(66% 0.1 215);
+  --vendor-antigravity: oklch(66% 0.16 295);
+  --vendor-pi: oklch(70% 0.12 95);
+  --vendor-qwen: oklch(68% 0.14 125);
+  --vendor-kimi: oklch(64% 0.17 5);
 }
 
 /* Accent presets: hue and chroma only; lightness stays per scheme. */
@@ -227,6 +238,11 @@
   --color-vendor-codex: var(--vendor-codex);
   --color-vendor-gemini: var(--vendor-gemini);
   --color-vendor-opencode: var(--vendor-opencode);
+  --color-vendor-cursor: var(--vendor-cursor);
+  --color-vendor-antigravity: var(--vendor-antigravity);
+  --color-vendor-pi: var(--vendor-pi);
+  --color-vendor-qwen: var(--vendor-qwen);
+  --color-vendor-kimi: var(--vendor-kimi);
 
   --radius-panel: 12px;
   --radius-row: 8px;

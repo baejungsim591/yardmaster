@@ -571,7 +571,7 @@ mod tests {
         Frame {
             slots,
             readings,
-            icon: TrayIcon::Ring,
+            icon: TrayIcon::Mark,
             attention: false,
             mark_alpha: 1.0,
         }
@@ -651,7 +651,7 @@ mod tests {
         let (_, w) = render(&frame(slots.clone(), Readings::default()));
         assert!(w <= MAX_WIDTH, "{w}");
         assert!(w > MAX_WIDTH / 2);
-        let p = preview(slots, Readings::default(), TrayIcon::Ring);
+        let p = preview(slots, Readings::default(), TrayIcon::Mark);
         assert!(p.shown > 1 && p.shown < all.len(), "{}", p.shown);
         assert_eq!(p.width, w);
     }
@@ -665,7 +665,7 @@ mod tests {
         assert_eq!(w, glyph::SIZE);
         assert!((f64::from(MARK_WIDTH) - f64::from(glyph::SIZE)).abs() < f64::EPSILON);
         let mark = glyph::render(Spec {
-            icon: TrayIcon::Ring,
+            icon: TrayIcon::Mark,
             attention: false,
             alpha: 1.0,
             rgb: [0, 0, 0],

@@ -35,7 +35,7 @@ pub enum FindingCode {
     FullAccess,
     /// Codex's `approval_policy` is `never`.
     NeverAsk,
-    /// A Gemini MCP server has `trust: true` (no tool-call confirmations).
+    /// A Gemini CLI or Qwen Code MCP server has `trust: true` (no tool-call confirmations).
     TrustedMcp,
     /// Claude Code's `enableAllProjectMcpServers` is on.
     AllProjectMcp,
@@ -171,14 +171,14 @@ fn permissions(inv: &Inventory, out: &mut Vec<Finding>) {
                     "Codex runs commands with full access to the file system and network (sandbox_mode is danger-full-access)".into(),
                 );
             }
-            (Agent::GeminiCli, setting)
+            (Agent::GeminiCli | Agent::QwenCode, setting)
                 if values.iter().any(|v| v == "true") && trusted_mcp_name(setting).is_some() =>
             {
                 let name = trusted_mcp_name(setting).unwrap_or_default();
                 push(
                     Severity::Warn,
                     FindingCode::TrustedMcp,
-                    format!("Gemini CLI runs every tool of the MCP server {name} without confirmation (trust is true)"),
+                    format!("{} runs every tool of the MCP server {name} without confirmation (trust is true)", p.agent.label()),
                 );
             }
             (Agent::OpenCode, setting) if allows_every_shell_command(setting, &values) => {

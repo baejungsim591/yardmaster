@@ -272,28 +272,46 @@ pub fn classify(tool: &str) -> ActionKind {
 fn classify_lowercase(tool: &str) -> ActionKind {
     match tool {
         // `exec` is the name Codex used for its shell tool in some versions;
-        // `run_shell_command`, `write_file`, `replace`, and the like are Gemini CLI's.
+        // `run_shell_command`, `write_file`, `replace`, and the like are Gemini CLI's
+        // (and Qwen Code's); `run_command`, `view_file`, `write_to_file`, and
+        // `replace_file_content` Antigravity's; `strreplace` Cursor's; `readfile`,
+        // `strreplacefile`, `searchweb`, and `fetchurl` Kimi Code's.
         "bash" | "shell" | "exec" | "exec_command" | "local_shell_call" | "container.exec"
-        | "run_shell_command" => ActionKind::Command,
-        "write" | "write_file" => ActionKind::Write,
+        | "run_shell_command" | "run_command" => ActionKind::Command,
+        "write" | "write_file" | "writefile" | "write_to_file" => ActionKind::Write,
         // `patch` and `list` are OpenCode's.
-        "apply_patch" | "patch" | "edit" | "multiedit" | "notebookedit" | "replace" => {
-            ActionKind::Edit
-        }
-        "read" | "read_file" | "read_many_files" | "view_image" => ActionKind::Read,
+        "apply_patch"
+        | "patch"
+        | "edit"
+        | "multiedit"
+        | "notebookedit"
+        | "editnotebook"
+        | "replace"
+        | "strreplace"
+        | "strreplacefile"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "delete"
+        | "delete_file" => ActionKind::Edit,
+        "read" | "read_file" | "readfile" | "read_many_files" | "view_image" | "view_file"
+        | "view_file_outline" => ActionKind::Read,
         "glob"
         | "grep"
         | "ls"
+        | "find"
         | "list"
         | "grep_files"
         | "list_dir"
         | "grep_search"
         | "search_file_content"
-        | "list_directory" => ActionKind::Search,
-        "webfetch" | "websearch" | "web_search" | "fetch" | "web_fetch" | "google_web_search" => {
-            ActionKind::Fetch
+        | "list_directory"
+        | "find_by_name"
+        | "codebase_search" => ActionKind::Search,
+        "webfetch" | "websearch" | "web_search" | "fetch" | "web_fetch" | "google_web_search"
+        | "searchweb" | "fetchurl" | "search_web" | "read_url_content" => ActionKind::Fetch,
+        "agent" | "task" | "spawn_agent" | "send_input" | "invoke_agent" | "browser_subagent" => {
+            ActionKind::Subagent
         }
-        "agent" | "task" | "spawn_agent" | "send_input" | "invoke_agent" => ActionKind::Subagent,
         _ => ActionKind::Other,
     }
 }
@@ -686,7 +704,16 @@ pub fn outside_project(path: &str, cwd: Option<&str>) -> bool {
     // The agent's own folders (memory, session files, skills) are where it is meant
     // to write; they are not a surprise.
     if let Some(home) = crate::paths::home() {
-        let own = [".claude", ".codex", ".gemini", ".cursor", ".agents"];
+        let own = [
+            ".claude",
+            ".codex",
+            ".gemini",
+            ".cursor",
+            ".agents",
+            ".pi",
+            ".qwen",
+            ".kimi-code",
+        ];
         let normalised = path.replace('\\', "/");
         if own.iter().any(|d| {
             let dir = home.join(d).to_string_lossy().replace('\\', "/");

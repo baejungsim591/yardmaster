@@ -1,0 +1,2 @@
+{"role":"user","message":{"content":[{"type":"text","text":"find every caller of fetchJson"}]}}
+{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Grep","input":{"pattern":"fetchJson","path":"/tmp/cursor-demo"}}]}}

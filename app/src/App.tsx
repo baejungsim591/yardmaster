@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AgentsSection, agentsMatching, EndedSection, endedMatching } from "./components/AgentsSection";
 import { ContextMenu } from "./components/ContextMenu";
 import { EmptyState } from "./components/EmptyState";
@@ -7,7 +7,7 @@ import { LimitsPanel } from "./components/LimitsPanel";
 import { Icon } from "./components/icons";
 import { PortRowItem } from "./components/PortRow";
 import { Settings } from "./components/Settings";
-import { Button, SkeletonRows, TabBar } from "./components/ui";
+import { Button, SectionLabel, SkeletonRows, TabBar } from "./components/ui";
 import { useAppearance } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
@@ -84,10 +84,12 @@ interface PortsViewProps {
   mode: "popover" | "window";
   /** Window mode: open the window's Settings tab (gear button, ⌘,). */
   onOpenSettings?: () => void;
+  /** Window mode: the summary row above the sessions and ports columns. */
+  summary?: ReactNode;
 }
 
 /** Port list, filter, detail, and footer. Shared by the popover and the main window. */
-export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProps) {
+export function PortsView({ ports, config, mode, onOpenSettings, summary }: PortsViewProps) {
   const { rows, takenAtMs, error, ready, anchor, navigate, clearNavigate, agents, limits } = ports;
   const settings = config.config.app;
   const popover = mode === "popover";
@@ -118,9 +120,6 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
   }, [rows, showAll, query, command]);
   const hiddenCount = rows.length - rows.filter(isShown).length;
   const pinnedCount = visible.filter((r) => r.display.pinned).length;
-  // Same filter as AgentsSection, so the "Listening" header appears exactly when the
-  // agent list above it does (main window only; the popover has a Sessions tab).
-  const agentsShown = !popover && !command && agentsMatching(agents, query) > 0;
   const sessionsShown = agentsMatching(agents, query) + endedMatching(agents, query);
   const live = agents?.rows.length ?? 0;
   const waiting = agents?.waiting ?? 0;
@@ -299,6 +298,57 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
   let pinnedHeaderShown = false;
   let restHeaderShown = false;
   const arrowX = popover ? anchor.arrow_x : null;
+  const emptyHint = query
+    ? "Try a port number, project, branch, or agent name."
+    : hiddenCount > 0
+      ? `${hiddenCount} system or hidden port${hiddenCount === 1 ? " is" : "s are"} tucked away. Use the eye to show them.`
+      : "Start a dev server and it shows up here within a couple of seconds.";
+
+  const portsList = !ready ? (
+    <SkeletonRows />
+  ) : visible.length === 0 && !popover ? (
+    // The window's ports column sits beside the sessions: a quiet line, not a hero.
+    <>
+      <SectionLabel>Listening</SectionLabel>
+      <p className="px-2.5 pt-1 text-meta text-ink-3 [text-wrap:pretty]">
+        {query ? "No ports match." : `Nothing listening. ${emptyHint}`}
+      </p>
+    </>
+  ) : visible.length === 0 ? (
+    <EmptyState title={query ? "No matches" : "Nothing listening"} hint={emptyHint} />
+  ) : (
+    <ul ref={listRef} className="flex flex-col gap-px pt-0.5">
+      {visible.map((row) => {
+        const id = rowId(row.key);
+        let header: string | null = null;
+        if (pinnedCount > 0 && row.display.pinned && !pinnedHeaderShown) {
+          pinnedHeaderShown = true;
+          header = "Pinned";
+        } else if ((pinnedCount > 0 || !popover) && !row.display.pinned && !restHeaderShown) {
+          restHeaderShown = true;
+          header = "Listening";
+        }
+        return (
+          <PortRowItem
+            key={id}
+            row={row}
+            header={header}
+            selected={selected === id}
+            expanded={expanded === id}
+            openers={openers}
+            settings={settings}
+            onSelect={() => setSelected(id)}
+            onToggle={() => {
+              setSelected(id);
+              setExpanded((x) => (x === id ? null : id));
+            }}
+            onContextMenu={(x, y) => setMenu({ x, y, row })}
+            onFlash={setFlash}
+          />
+        );
+      })}
+    </ul>
+  );
 
   return (
     <div className={`relative h-full ${popover ? "pt-2" : ""}`}>
@@ -356,83 +406,63 @@ export function PortsView({ ports, config, mode, onOpenSettings }: PortsViewProp
               </Notice>
             )}
 
-            <main className="scroll flex-1 overflow-y-auto px-1.5 pb-1.5">
-              {!onPorts ? (
-                tab === "limits" ? (
-                  <LimitsPanel limits={limits} />
-                ) : !agents ? (
-                  <SkeletonRows />
-                ) : sessionsShown === 0 ? (
-                  <EmptyState
-                    title={query ? "No matches" : "No agent sessions"}
-                    hint={
-                      query
-                        ? "Try a title, project, or agent name."
-                        : "Start Claude Code, Codex, Gemini CLI, or OpenCode and it shows up here."
-                    }
-                  />
-                ) : (
-                  <>
-                    <AgentsSection agents={agents} query={query} />
-                    <EndedSection agents={agents} query={query} />
-                  </>
-                )
-              ) : (
-                <>
-                {!command && !popover && <AgentsSection agents={agents} query={query} />}
-                {!ready ? (
-                  <SkeletonRows />
-                ) : visible.length === 0 && agentsShown ? (
-                  <p className="px-2.5 pt-3 text-meta text-ink-3">
-                    {query ? "No ports match." : "Nothing listening."}
-                  </p>
-                ) : visible.length === 0 ? (
-                  <EmptyState
-                    title={query ? "No matches" : "Nothing listening"}
-                    hint={
-                      query
-                        ? "Try a port number, project, branch, or agent name."
-                        : hiddenCount > 0
-                          ? `${hiddenCount} system or hidden port${hiddenCount === 1 ? " is" : "s are"} tucked away. Use the eye to show them.`
-                          : "Start a dev server and it shows up here within a couple of seconds."
-                    }
-                  />
-                ) : (
-                  <ul ref={listRef} className="flex flex-col gap-px pt-0.5">
-                    {visible.map((row) => {
-                      const id = rowId(row.key);
-                      let header: string | null = null;
-                      if (pinnedCount > 0 && row.display.pinned && !pinnedHeaderShown) {
-                        pinnedHeaderShown = true;
-                        header = "Pinned";
-                      } else if ((pinnedCount > 0 || agentsShown) && !row.display.pinned && !restHeaderShown) {
-                        restHeaderShown = true;
-                        header = "Listening";
+            {popover ? (
+              <main className="scroll flex-1 overflow-y-auto px-1.5 pb-1.5">
+                {!onPorts ? (
+                  tab === "limits" ? (
+                    <LimitsPanel limits={limits} />
+                  ) : !agents ? (
+                    <SkeletonRows />
+                  ) : sessionsShown === 0 ? (
+                    <EmptyState
+                      title={query ? "No matches" : "No agent sessions"}
+                      hint={
+                        query
+                          ? "Try a title, project, or agent name."
+                          : "Start a coding agent and it shows up here."
                       }
-                      return (
-                        <PortRowItem
-                          key={id}
-                          row={row}
-                          header={header}
-                          selected={selected === id}
-                          expanded={expanded === id}
-                          openers={openers}
-                          settings={settings}
-                          onSelect={() => setSelected(id)}
-                          onToggle={() => {
-                            setSelected(id);
-                            setExpanded((x) => (x === id ? null : id));
-                          }}
-                          onContextMenu={(x, y) => setMenu({ x, y, row })}
-                          onFlash={setFlash}
-                        />
-                      );
-                    })}
-                  </ul>
+                    />
+                  ) : (
+                    <>
+                      <AgentsSection agents={agents} query={query} />
+                      <EndedSection agents={agents} query={query} />
+                    </>
+                  )
+                ) : (
+                  portsList
                 )}
-                </>
-              )}
-            </main>
+              </main>
+            ) : (
+              // Window: the summary row, then sessions and ports side by side from
+              // `lg` (each column scrolls on its own), stacked in one scroll below it.
+              <main className="scroll flex-1 overflow-y-auto px-3 pb-1.5 lg:flex lg:flex-col lg:overflow-hidden">
+                {summary && <div className="pt-0.5 pb-2 lg:shrink-0">{summary}</div>}
+                <div className="lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-2 lg:gap-4">
+                  <div className="scroll lg:min-h-0 lg:overflow-y-auto" aria-label="Agent sessions" role="region">
+                    {!agents ? (
+                      <SkeletonRows count={2} />
+                    ) : sessionsShown === 0 ? (
+                      <>
+                        <SectionLabel>Agents</SectionLabel>
+                        <p className="px-2.5 pt-1 pb-3 text-meta text-ink-3">
+                          {query
+                            ? "No sessions match."
+                            : "No agent running. Start a coding agent and it shows up here."}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <AgentsSection agents={agents} query={query} />
+                        <EndedSection agents={agents} query={query} />
+                      </>
+                    )}
+                  </div>
+                  <div className="scroll lg:min-h-0 lg:overflow-y-auto" aria-label="Listening ports" role="region">
+                    {portsList}
+                  </div>
+                </div>
+              </main>
+            )}
 
             <footer className="flex h-8 items-center gap-2 border-t border-line px-3 text-fine text-ink-3">
               {!onPorts ? (

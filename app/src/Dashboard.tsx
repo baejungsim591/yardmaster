@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { APP_NAME, isShown, PortsView } from "./App";
-import { Icon } from "./components/icons";
+import { Icon, Mark } from "./components/icons";
 import { Settings } from "./components/Settings";
 import { useAppearance } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
 import { useSessions } from "./hooks/useSessions";
-import { getAgentConfig, onDashboardTab, takeDashboardTab } from "./lib/ipc";
-import type { DashboardTab } from "./types";
+import { NowSummary } from "./components/NowSummary";
+import { getAgentConfig, getUsage, onDashboardTab, takeDashboardTab } from "./lib/ipc";
+import type { DashboardTab, UsagePayload } from "./types";
 import { ConfigView } from "./views/ConfigView";
 import { HistoryView } from "./views/HistoryView";
 import { HygieneView } from "./views/HygieneView";
@@ -35,10 +36,12 @@ export function Dashboard() {
   useAppearance(config.config.app);
   const sessions = useSessions();
   const [tab, setTab] = useState<DashboardTab>("now");
-  /** Warnings among the agents' config findings, for the nav badge. */
   /** Session key (`agent:id`) History should select when it opens; cleared once done. */
   const [historyFocus, setHistoryFocus] = useState<string | null>(null);
+  /** Warnings among the agents' config findings, for the nav badge. */
   const [configWarnings, setConfigWarnings] = useState(0);
+  /** Today's tokens over the window's one scan, for the Now summary. */
+  const [today, setToday] = useState<UsagePayload | null>(null);
   /** Kept views opened so far; the shown one counts from its first render. */
   const [opened, setOpened] = useState<ReadonlySet<DashboardTab>>(() => new Set());
   const mounted = (t: KeptTab) => t === tab || opened.has(t);
@@ -98,6 +101,21 @@ export function Dashboard() {
     };
   }, [sessions.data]);
 
+  useEffect(() => {
+    if (!sessions.data) return;
+    let cancelled = false;
+    getUsage({ days: 1 })
+      .then((u) => {
+        if (!cancelled) setToday(u);
+      })
+      .catch(() => {
+        if (!cancelled) setToday(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessions.data]);
+
   const openSettings = useCallback(() => setTab("settings"), []);
   const shownPorts = ports.rows.filter(isShown).length;
   const storage = sessions.data?.storage;
@@ -106,8 +124,8 @@ export function Dashboard() {
     <div className="flex h-full bg-surface text-ink">
       <aside className="flex w-[188px] shrink-0 flex-col gap-0.5 border-r border-line bg-wash px-2 pt-3 pb-2">
         <div className="flex items-center gap-1.5 px-2 pb-3">
-          <span className="text-accent" aria-hidden>
-            <Icon.Power />
+          <span className="text-ink" aria-hidden>
+            <Mark accent />
           </span>
           <span className="text-title font-semibold tracking-[-0.01em]">{APP_NAME}</span>
         </div>
@@ -160,7 +178,23 @@ export function Dashboard() {
       </aside>
 
       <section className="flex min-w-0 flex-1 flex-col">
-        {tab === "now" && <PortsView ports={ports} config={config} mode="window" onOpenSettings={openSettings} />}
+        {tab === "now" && (
+          <PortsView
+            ports={ports}
+            config={config}
+            mode="window"
+            onOpenSettings={openSettings}
+            summary={
+              <NowSummary
+                agents={ports.agents}
+                limits={ports.limits}
+                today={today}
+                storage={storage ?? null}
+                onOpen={setTab}
+              />
+            }
+          />
+        )}
         {mounted("reclaim") && (
           <Kept shown={tab === "reclaim"}>
             <ReclaimView sessions={sessions} />

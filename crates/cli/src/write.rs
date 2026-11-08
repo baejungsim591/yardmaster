@@ -28,6 +28,12 @@ pub(crate) enum WriteAgent {
     Opencode,
     Cursor,
     Gemini,
+    #[value(alias = "qwen-code")]
+    Qwen,
+    Pi,
+    #[value(alias = "kimi-code")]
+    Kimi,
+    Antigravity,
 }
 
 impl WriteAgent {
@@ -38,6 +44,10 @@ impl WriteAgent {
             Self::Opencode => Agent::OpenCode,
             Self::Cursor => Agent::Cursor,
             Self::Gemini => Agent::GeminiCli,
+            Self::Qwen => Agent::QwenCode,
+            Self::Pi => Agent::Pi,
+            Self::Kimi => Agent::KimiCode,
+            Self::Antigravity => Agent::Antigravity,
         }
     }
 }
@@ -526,6 +536,10 @@ mod tests {
         assert_eq!(WriteAgent::Opencode.agent(), Agent::OpenCode);
         assert_eq!(WriteAgent::Cursor.agent(), Agent::Cursor);
         assert_eq!(WriteAgent::Gemini.agent(), Agent::GeminiCli);
+        assert_eq!(WriteAgent::Qwen.agent(), Agent::QwenCode);
+        assert_eq!(WriteAgent::Pi.agent(), Agent::Pi);
+        assert_eq!(WriteAgent::Kimi.agent(), Agent::KimiCode);
+        assert_eq!(WriteAgent::Antigravity.agent(), Agent::Antigravity);
         assert_eq!(
             agents(&[WriteAgent::Gemini, WriteAgent::Claude]),
             vec![Agent::GeminiCli, Agent::ClaudeCode]

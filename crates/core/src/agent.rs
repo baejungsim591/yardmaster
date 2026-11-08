@@ -34,6 +34,12 @@ pub enum Agent {
     Warp,
     /// The Claude desktop app (hosts Claude Code sessions; not itself an agent CLI).
     ClaudeDesktop,
+    /// Google Antigravity (the agent IDE and its `agy` CLI).
+    Antigravity,
+    /// Pi (`pi-coding-agent`).
+    Pi,
+    QwenCode,
+    KimiCode,
     Other(String),
 }
 
@@ -57,6 +63,10 @@ impl Agent {
             Self::Crush => "Crush".into(),
             Self::Warp => "Warp".into(),
             Self::ClaudeDesktop => "Claude Desktop".into(),
+            Self::Antigravity => "Antigravity".into(),
+            Self::Pi => "Pi".into(),
+            Self::QwenCode => "Qwen Code".into(),
+            Self::KimiCode => "Kimi Code".into(),
             Self::Other(name) => name.clone(),
         }
     }
@@ -159,6 +169,22 @@ const AGENT_EXECUTABLES: &[(&str, Agent)] = &[
     ("aider", Agent::Aider),
     ("crush", Agent::Crush),
     ("amp", Agent::Amp),
+    ("pi", Agent::Pi),
+    ("qwen", Agent::QwenCode),
+    ("kimi", Agent::KimiCode),
+    ("agy", Agent::Antigravity),
+    ("cursor-agent", Agent::Cursor),
+];
+
+/// Lower-cased script path fragments of agents installed as packages (the script a
+/// `node` launcher runs). Checked before the basename, which may be a generic
+/// `index.js` or `cli.js`.
+const AGENT_SCRIPTS: &[(&str, Agent)] = &[
+    ("/@anthropic-ai/claude-code/", Agent::ClaudeCode),
+    ("/cursor-agent/", Agent::Cursor),
+    ("/pi-coding-agent/", Agent::Pi),
+    ("/@qwen-code/qwen-code/", Agent::QwenCode),
+    ("/kimi-code/", Agent::KimiCode),
 ];
 
 /// Interpreters that may be running an agent script.
@@ -167,6 +193,7 @@ const INTERPRETERS: &[&str] = &["node", "bun", "deno", "ruby"];
 /// Lower-cased executable path fragments of editor app bundles.
 const EDITOR_BUNDLES: &[(&str, Agent)] = &[
     ("/cursor.app/", Agent::Cursor),
+    ("/antigravity.app/", Agent::Antigravity),
     ("/visual studio code.app/", Agent::VsCode),
     ("/windsurf.app/", Agent::Windsurf),
     ("/zed.app/", Agent::Zed),
@@ -272,10 +299,10 @@ fn from_markers(markers: &BTreeMap<&'static str, &str>) -> Option<AgentOwner> {
         return Some(owner(Agent::Other("Auggie".into()), Confidence::Agent));
     }
     if get("QWEN_CODE") == Some("1") {
-        return Some(owner(Agent::Other("Qwen Code".into()), Confidence::Agent));
+        return Some(owner(Agent::QwenCode, Confidence::Agent));
     }
     if get("PI_CODING_AGENT") == Some("true") {
-        return Some(owner(Agent::Other("Pi".into()), Confidence::Agent));
+        return Some(owner(Agent::Pi, Confidence::Agent));
     }
     if let Some(workspace) = get("CONDUCTOR_WORKSPACE_NAME") {
         let mut o = owner(Agent::Conductor, Confidence::Agent);
@@ -348,8 +375,8 @@ pub fn signature(facts: &ProcessFacts) -> Option<(Agent, Confidence)> {
     if INTERPRETERS.contains(&exe) || exe.starts_with("python") {
         for arg in facts.cmdline.iter().skip(1) {
             let lower = arg.replace('\\', "/").to_ascii_lowercase();
-            if lower.contains("/@anthropic-ai/claude-code/") {
-                return Some((Agent::ClaudeCode, Confidence::Agent));
+            if let Some((_, agent)) = AGENT_SCRIPTS.iter().find(|(f, _)| lower.contains(f)) {
+                return Some((agent.clone(), Confidence::Agent));
             }
             if !lower.contains('/') {
                 continue;
@@ -591,6 +618,49 @@ mod tests {
         assert_eq!(owner.agent, Agent::ClaudeCode);
         assert_eq!(owner.evidence, Evidence::Ancestry);
         assert_eq!(owner.session_pid, Some(9));
+    }
+
+    #[test]
+    fn new_agent_clis_are_recognised() {
+        let cases: [(&str, &[&str], Agent); 7] = [
+            ("pi", &["pi"], Agent::Pi),
+            ("qwen", &["qwen"], Agent::QwenCode),
+            ("kimi", &["kimi"], Agent::KimiCode),
+            ("agy", &["agy"], Agent::Antigravity),
+            ("cursor-agent", &["cursor-agent"], Agent::Cursor),
+            (
+                "node",
+                &["node", "/opt/lib/node_modules/@qwen-code/qwen-code/cli.js"],
+                Agent::QwenCode,
+            ),
+            (
+                "node",
+                &[
+                    "node",
+                    "/opt/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+                ],
+                Agent::Pi,
+            ),
+        ];
+        for (name, cmd, agent) in cases {
+            let f = facts(5, Some(1), name, cmd, &[]);
+            assert_eq!(
+                signature(&f),
+                Some((agent, Confidence::Agent)),
+                "{name} {cmd:?}"
+            );
+        }
+        // The Antigravity and Cursor editors host terminals; they are not sessions.
+        let mut editor = facts(6, Some(1), "Antigravity", &["Antigravity"], &[]);
+        editor.exe = Some(PathBuf::from(
+            "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+        ));
+        assert_eq!(
+            signature(&editor),
+            Some((Agent::Antigravity, Confidence::EditorTerminal))
+        );
+        // A program that merely contains an agent's name is not that agent.
+        assert_eq!(signature(&facts(7, Some(1), "pip", &["pip"], &[])), None);
     }
 
     #[test]

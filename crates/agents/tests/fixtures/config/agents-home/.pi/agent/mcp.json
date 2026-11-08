@@ -1,0 +1,1 @@
+{ "mcpServers": { "pi-files": { "command": "npx", "args": ["-y", "fake-files-server"], "env": { "PI_API_KEY": "pi-fake-value-1111" } } } }

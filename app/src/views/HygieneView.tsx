@@ -20,6 +20,10 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
   { value: "codex", label: "Codex" },
   { value: "gemini-cli", label: "Gemini CLI" },
   { value: "open-code", label: "OpenCode" },
+  { value: "antigravity", label: "Antigravity" },
+  { value: "pi", label: "Pi" },
+  { value: "qwen-code", label: "Qwen Code" },
+  { value: "kimi-code", label: "Kimi Code" },
 ];
 
 /** Rows shown in the audit session picker. */

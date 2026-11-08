@@ -13,7 +13,7 @@ import {
   type RelayStatus,
   type SlotStyle,
 } from "../types";
-import { Icon } from "./icons";
+import { Icon, Mark } from "./icons";
 import { Button, Field, IconButton, Kbd, Segmented, Slider, Stepper, Swatches, Switch } from "./ui";
 
 interface Props {
@@ -516,7 +516,7 @@ function MenuBar({ settings, save }: { settings: AppSettings; save: Save }) {
             value={settings.tray_icon}
             onChange={(v) => void save({ tray_icon: v })}
             options={[
-              { value: "ring", label: <Labelled icon={<Icon.Power />}>Ring</Labelled> },
+              { value: "mark", label: <Labelled icon={<Mark size={16} />}>Mark</Labelled> },
               { value: "dot", label: <Labelled icon={<DotGlyph />}>Dot</Labelled> },
             ]}
           />

@@ -1,0 +1,7 @@
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Saturday</timestamp>\n<user_query>\nadd a retry to the fetch helper\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"I'll look at the helper first."},{"type":"tool_use","name":"Read","input":{"path":"/tmp/cursor-demo/src/fetch.ts"}}]}}
+{"role":"assistant","message":{"content":[{"type":"tool_use","name":"StrReplace","input":{"path":"/tmp/cursor-demo/src/fetch.ts","old_string":"a","new_string":"b"}},{"type":"text","text":"Retry added with three attempts."}]}}
+{"type":"turn_ended","status":"success"}
+{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\nnow run the tests\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Shell","input":{"command":"npm test","working_directory":"/tmp/cursor-demo"}}]}}
+{"type":"turn_ended","status":"success"}

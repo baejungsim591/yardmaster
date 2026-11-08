@@ -1,5 +1,7 @@
 //! Gemini CLI: `settings.json` in `~/.gemini` and in `<project>/.gemini`: MCP servers,
-//! hooks, and the settings that loosen confirmation or sandboxing.
+//! hooks, and the settings that loosen confirmation or sandboxing. The same reader
+//! serves Qwen Code (see `qwen`). Antigravity's files under `~/.gemini/antigravity`
+//! belong to `antigravity`, never to this module.
 
 use std::path::{Path, PathBuf};
 
@@ -19,11 +21,18 @@ pub fn known_projects(_roots: &ConfigRoots) -> Vec<PathBuf> {
 /// Read this agent's files into the inventory.
 pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventory) {
     if let Some(root) = &roots.gemini {
-        read_settings(&root.join("settings.json"), Scope::User, None, inv);
+        read_settings(
+            &root.join("settings.json"),
+            &Agent::GeminiCli,
+            Scope::User,
+            None,
+            inv,
+        );
     }
     for project in projects {
         read_settings(
             &project.join(".gemini").join("settings.json"),
+            &Agent::GeminiCli,
             Scope::Project,
             Some(project),
             inv,
@@ -31,8 +40,16 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
     }
 }
 
-fn read_settings(path: &Path, scope: Scope, project: Option<&Path>, inv: &mut Inventory) {
-    let place = Place::new(Agent::GeminiCli, scope, project, path.to_path_buf());
+/// One Gemini-format `settings.json` (also Qwen Code's, a fork with the same keys),
+/// attributed to `agent`.
+pub(super) fn read_settings(
+    path: &Path,
+    agent: &Agent,
+    scope: Scope,
+    project: Option<&Path>,
+    inv: &mut Inventory,
+) {
+    let place = Place::new(agent.clone(), scope, project, path.to_path_buf());
     let json = match common::read_json(path) {
         Ok(None) => return,
         Ok(Some(json)) => json,
@@ -49,6 +66,7 @@ fn read_settings(path: &Path, scope: Scope, project: Option<&Path>, inv: &mut In
             if entry.get("trust").and_then(Value::as_bool) == Some(true) {
                 push(
                     inv,
+                    agent,
                     &place,
                     format!("mcpServers.{name}.trust"),
                     vec!["true".into()],
@@ -78,14 +96,14 @@ fn read_settings(path: &Path, scope: Scope, project: Option<&Path>, inv: &mut In
     ];
     for (setting, values) in rows {
         if let Some(values) = values {
-            push(inv, &place, setting.to_owned(), values);
+            push(inv, agent, &place, setting.to_owned(), values);
         }
     }
 }
 
-fn push(inv: &mut Inventory, place: &Place, setting: String, values: Vec<String>) {
+fn push(inv: &mut Inventory, agent: &Agent, place: &Place, setting: String, values: Vec<String>) {
     inv.permissions.push(Permission {
-        agent: Agent::GeminiCli,
+        agent: agent.clone(),
         scope: place.scope,
         project: place.project.clone(),
         source: place.source.clone(),

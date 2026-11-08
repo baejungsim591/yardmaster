@@ -881,7 +881,7 @@ mod tests {
         assert_eq!(view.headline, "2 added, 1 removed");
         assert_eq!(view.warning, None);
         assert_eq!(view.backup, "~/Library/rule-backups");
-        assert_eq!(view.readers, "Loaded by Claude Code.");
+        assert_eq!(view.readers, "Loaded by Claude Code and Pi.");
         assert!(view
             .diff
             .iter()

@@ -211,7 +211,7 @@ export function HistoryView({
             title={rows.length === 0 ? "No agent sessions found" : "No matches"}
             hint={
               rows.length === 0
-                ? "Claude Code keeps sessions in ~/.claude, Codex in ~/.codex, Gemini CLI in ~/.gemini, and OpenCode in ~/.local/share/opencode. Nothing is there yet."
+                ? "Yardmaster reads the folders each agent keeps on disk (~/.claude, ~/.codex, …). Nothing is there yet."
                 : query.trim().length < SEARCH_MIN
                   ? "Try a project name, a model, or part of a session id."
                   : content.status === "searching"

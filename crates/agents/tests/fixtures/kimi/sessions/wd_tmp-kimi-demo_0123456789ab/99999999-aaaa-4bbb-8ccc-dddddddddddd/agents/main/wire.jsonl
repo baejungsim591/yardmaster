@@ -1,0 +1,13 @@
+{"type":"metadata","protocol_version":"1.5","min_protocol_version":"1.5","created_at":1793779200000}
+{"type":"config.update","agentId":"main","modelAlias":"kimi","environmentDisclosure":{"cwd":"/tmp/kimi-demo"},"time":1793779200100}
+{"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":"rename the store module to cache"}],"origin":"user","promptId":"p1","turnId":1,"time":1793779201000}
+{"type":"llm.request","agentId":"main","kind":"loop","provider":"moonshot","model":"kimi-k2.5","toolSelect":true,"time":1793779201100}
+{"type":"context.append_message","agentId":"main","message":{"role":"assistant","content":[{"type":"think","think":"…"},{"type":"text","text":"Moving the file first."}],"toolCalls":[{"type":"function","id":"c1","name":"Shell","arguments":"{\"command\":\"git mv src/store.ts src/cache.ts\"}"}],"usage":{"inputOther":800,"output":50,"inputCacheRead":0,"inputCacheCreation":0}},"time":1793779204000}
+{"type":"usage.record","agentId":"main","model":"kimi-k2.5","usage":{"inputOther":800,"output":50,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1793779204001}
+{"type":"context.append_message","agentId":"main","message":{"role":"tool","content":[{"type":"text","text":"ok"}],"toolCalls":[],"toolCallId":"c1"},"time":1793779205000}
+{"type":"context.append_message","agentId":"main","message":{"role":"assistant","content":[{"type":"text","text":"Renamed to cache.ts."}],"toolCalls":[],"usage":{"inputOther":60,"output":20,"inputCacheRead":800,"inputCacheCreation":0}},"time":1793779208000}
+{"type":"turn.ended","agentId":"main","turnId":1,"reason":"completed","time":1793779208100}
+{"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":"also update the imports"}],"origin":"user","promptId":"p2","turnId":2,"time":1793779300000}
+{"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":"/compact"}],"origin":"plugin_command","promptId":"p3","turnId":3,"time":1793779310000}
+{"type":"subagent.completed","subagentId":"agent-0","resultSummary":"done","usage":{"inputOther":500,"output":40,"inputCacheRead":0,"inputCacheCreation":0}, "time":1793779318000}
+{"type":"turn.ended","agentId":"main","turnId":2,"reason":"completed","time":1793779320000}

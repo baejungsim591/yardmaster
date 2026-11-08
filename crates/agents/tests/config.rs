@@ -731,3 +731,160 @@ fn findings_sort_warnings_first_and_json_round_trips() {
         "OpenCode env and header values never leave the file"
     );
 }
+
+fn agents_inventory() -> Inventory {
+    inventory(
+        &ConfigRoots::under(fixture("config/agents-home")),
+        &[fixture("config/agents-project")],
+    )
+}
+
+#[test]
+fn pi_qwen_kimi_antigravity_mcp_from_fixture() {
+    let inv = agents_inventory();
+
+    let pi = server(&inv, &Agent::Pi, "pi-files");
+    assert_eq!(pi.scope, Scope::User);
+    assert_eq!(pi.env_keys, vec!["PI_API_KEY"]);
+    assert!(pi.has_secrets);
+    assert_eq!(server(&inv, &Agent::Pi, "pi-project").scope, Scope::Project);
+
+    let remote = server(&inv, &Agent::QwenCode, "qwen-remote");
+    assert!(matches!(remote.transport, Transport::Sse { .. }));
+    assert!(remote.has_secrets);
+    assert!(matches!(
+        server(&inv, &Agent::QwenCode, "qwen-http").transport,
+        Transport::Http { .. }
+    ));
+    assert_eq!(
+        server(&inv, &Agent::QwenCode, "qwen-project").scope,
+        Scope::Project
+    );
+    assert!(has_finding(&inv, &Agent::QwenCode, FindingCode::TrustedMcp));
+    assert!(!has_finding(
+        &inv,
+        &Agent::GeminiCli,
+        FindingCode::TrustedMcp
+    ));
+
+    assert!(matches!(
+        server(&inv, &Agent::KimiCode, "kimi-stream").transport,
+        Transport::Sse { .. }
+    ));
+    assert!(server(&inv, &Agent::KimiCode, "kimi-local").has_secrets);
+    assert_eq!(
+        server(&inv, &Agent::KimiCode, "kimi-project").scope,
+        Scope::Project
+    );
+
+    let agy = server(&inv, &Agent::Antigravity, "agy-docs");
+    assert_eq!(agy.env_keys, vec!["AGY_KEY"]);
+    assert_eq!(
+        server(&inv, &Agent::Antigravity, "agy-workspace").scope,
+        Scope::Project
+    );
+
+    // ~/.gemini is shared: neither agent picks up the other's servers.
+    assert!(inv
+        .mcp
+        .iter()
+        .filter(|s| s.agent == Agent::GeminiCli)
+        .all(|s| s.name == "gemini-only"));
+    assert_eq!(
+        inv.mcp
+            .iter()
+            .filter(|s| s.agent == Agent::Antigravity)
+            .count(),
+        2
+    );
+
+    let text = serde_json::to_value(&inv).unwrap().to_string();
+    for value in ["fake-value", "fake-token"] {
+        assert!(!text.contains(value), "{value} leaked");
+    }
+}
+
+#[test]
+fn pi_qwen_kimi_rules_and_drift_from_fixture() {
+    use yardmaster_agents::config::{DriftState, RuleKind};
+    let inv = agents_inventory();
+    let project = fixture("config/agents-project");
+
+    let user: Vec<_> = inv
+        .rules
+        .iter()
+        .filter(|r| r.scope == Scope::User)
+        .collect();
+    let readers = |kind: RuleKind, name: &str| {
+        user.iter()
+            .find(|r| r.kind == kind && r.path.to_string_lossy().contains(name))
+            .unwrap_or_else(|| panic!("no {name}"))
+            .readers
+            .clone()
+    };
+    assert_eq!(readers(RuleKind::AgentsMd, ".pi/agent"), vec![Agent::Pi]);
+    assert_eq!(
+        readers(RuleKind::AgentsMd, ".kimi-code"),
+        vec![Agent::KimiCode]
+    );
+    assert_eq!(readers(RuleKind::QwenMd, ".qwen"), vec![Agent::QwenCode]);
+
+    let agents_md = inv
+        .rules
+        .iter()
+        .find(|r| r.project.as_deref() == Some(project.as_path()) && r.kind == RuleKind::AgentsMd)
+        .unwrap();
+    for agent in [Agent::Pi, Agent::QwenCode, Agent::KimiCode] {
+        assert!(agents_md.readers.contains(&agent), "{agent:?}");
+    }
+    let claude_md = inv
+        .rules
+        .iter()
+        .find(|r| r.project.as_deref() == Some(project.as_path()) && r.kind == RuleKind::ClaudeMd)
+        .unwrap();
+    assert!(claude_md.readers.contains(&Agent::Pi));
+
+    let drift: Vec<_> = inv
+        .drift
+        .iter()
+        .filter(|d| d.project.as_deref() == Some(project.as_path()))
+        .collect();
+    assert_eq!(drift.len(), 2);
+    let state_of = |left: &str| {
+        drift
+            .iter()
+            .find(|d| d.left.file_name().unwrap() == left)
+            .unwrap()
+            .state
+    };
+    assert_eq!(state_of("CLAUDE.md"), DriftState::Different);
+    assert_eq!(state_of("QWEN.md"), DriftState::Same);
+}
+
+#[test]
+fn pi_qwen_kimi_skills_from_fixture() {
+    use yardmaster_agents::config::SkillLink;
+    let inv = agents_inventory();
+    let hosts: Vec<Agent> = inv.skill_hosts.iter().map(|h| h.agent.clone()).collect();
+    assert_eq!(hosts, vec![Agent::KimiCode, Agent::Pi, Agent::QwenCode]);
+
+    for (name, agent) in [
+        ("pi-own", Agent::Pi),
+        ("qwen-own", Agent::QwenCode),
+        ("kimi-own", Agent::KimiCode),
+    ] {
+        let skill = inv.skills.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(skill.installs.len(), 1, "{name}");
+        assert_eq!(skill.installs[0].agent, agent);
+        assert_eq!(skill.installs[0].link, SkillLink::Native);
+    }
+    let shared = inv.skills.iter().find(|s| s.name == "shared").unwrap();
+    let mut agents: Vec<Agent> = shared.installs.iter().map(|i| i.agent.clone()).collect();
+    agents.sort_by_key(Agent::label);
+    assert_eq!(
+        agents,
+        vec![Agent::KimiCode, Agent::Pi, Agent::QwenCode],
+        "sorted by label"
+    );
+    assert!(shared.installs.iter().all(|i| i.link == SkillLink::Link));
+}

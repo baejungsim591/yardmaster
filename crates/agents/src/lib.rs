@@ -23,11 +23,13 @@
 //! }
 //! ```
 
+pub mod antigravity;
 pub mod caches;
 pub mod checkout;
 pub mod claude;
 pub mod codex;
 pub mod config;
+pub mod cursor;
 pub mod error;
 pub mod export;
 pub mod focus;
@@ -36,14 +38,17 @@ pub mod gemini;
 pub mod health;
 pub mod hygiene;
 mod jsonl;
+pub mod kimi;
 pub mod leftovers;
 pub mod live;
 pub mod model;
 pub mod opencode;
 mod opencode_live;
 pub mod paths;
+pub mod pi;
 pub mod prune;
 pub mod quota;
+pub mod qwen;
 pub mod search;
 pub mod stop;
 pub mod terminal;
@@ -52,18 +57,22 @@ pub mod usage;
 pub mod worktrees;
 pub mod write;
 
+pub use antigravity::Antigravity;
 pub use checkout::Worktree;
 pub use claude::ClaudeCode;
 pub use codex::Codex;
 pub use config::{inventory, inventory_for, ConfigRoots, Inventory};
+pub use cursor::Cursor;
 pub use error::{Error, Result};
 pub use export::{resume_command, session_markdown, ExportOptions};
 pub use focus::{focus_session, FocusError, Focused};
 pub use gemini::GeminiCli;
+pub use kimi::KimiCode;
 pub use leftovers::{Leftover, LeftoverReason};
 pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
 pub use model::{RateLimits, RateWindow, Scan, Session, TokenTotals, UsageSlot};
 pub use opencode::OpenCode;
+pub use pi::Pi;
 pub use prune::{
     kinds_label, plan_prune, prune_safely, Archive, Batch, Group, ItemKind, PrunePlan,
     PruneRefusal, PruneReport, Roots, Scope, Selection,
@@ -72,6 +81,7 @@ pub use quota::{
     alerts as quota_alerts, all_limits, claude_limits, claude_limits_path, codex_limits,
     relay_claude, AgentLimits, QuotaAlert, RELAY_MAX_BYTES,
 };
+pub use qwen::QwenCode;
 pub use search::{search, SearchHit, SearchOptions, SearchResult, Snippet};
 pub use stop::{end_session, stop_leftover, sweep, EndRefused};
 pub use terminal::{Terminal, TerminalKind};
@@ -102,9 +112,9 @@ pub trait Vendor {
 }
 
 /// Adapters for every supported vendor at their default locations (honouring
-/// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, and `XDG_DATA_HOME`). Empty when
-/// no home directory
-/// is known.
+/// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `XDG_DATA_HOME`,
+/// `PI_CODING_AGENT_DIR`, `QWEN_HOME`, `QWEN_RUNTIME_DIR`, and `KIMI_CODE_HOME`). Empty
+/// when no home directory is known.
 #[must_use]
 pub fn vendors() -> Vec<Box<dyn Vendor>> {
     let mut out: Vec<Box<dyn Vendor>> = Vec::new();
@@ -119,6 +129,21 @@ pub fn vendors() -> Vec<Box<dyn Vendor>> {
     }
     if let Some(root) = paths::opencode_root() {
         out.push(Box::new(OpenCode::at(root)));
+    }
+    if let Some(root) = paths::cursor_root() {
+        out.push(Box::new(Cursor::at(root)));
+    }
+    if let Some(root) = paths::antigravity_root() {
+        out.push(Box::new(Antigravity::at(root)));
+    }
+    if let Some(root) = paths::pi_sessions_root() {
+        out.push(Box::new(Pi::at(root)));
+    }
+    if let Some(root) = paths::qwen_runtime_root() {
+        out.push(Box::new(QwenCode::at(root)));
+    }
+    if let Some(root) = paths::kimi_root() {
+        out.push(Box::new(KimiCode::at(root)));
     }
     out
 }

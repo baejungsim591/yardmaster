@@ -47,6 +47,9 @@ pub struct UsageReport {
     pub projects: Vec<GroupUsage>,
     /// Per model, largest first; an empty key is "model not recorded".
     pub models: Vec<GroupUsage>,
+    /// Per model provider ([`provider_of`]), largest first; an empty key is "provider
+    /// not known". DeepSeek, Kimi, or Qwen used through any agent land here.
+    pub providers: Vec<GroupUsage>,
     /// Per session, largest first.
     pub sessions: Vec<SessionUsage>,
     /// The newest Codex rate-limit snapshot, whatever its age (`at_ms` says when).
@@ -91,8 +94,49 @@ pub struct AgentTokens {
     pub tokens: TokenTotals,
 }
 
-/// Fixed order for charts and legends: Claude Code, Codex, Gemini CLI, OpenCode, then
-/// every other agent by label. A colour follows the agent, never its rank.
+/// The company behind a model, from its id: `claude-…` is Anthropic, `deepseek-…`
+/// DeepSeek, `kimi-…` Moonshot AI, `qwen…` Alibaba (Qwen), and so on. Router prefixes
+/// (`openrouter/deepseek/deepseek-v4`, `us.anthropic.claude-…`) are looked through.
+/// `None` when the id names no known family.
+#[must_use]
+pub fn provider_of(model: &str) -> Option<&'static str> {
+    let id = model.trim().to_ascii_lowercase();
+    let id = id.rsplit('/').next().unwrap_or(&id);
+    let has = |words: &[&str]| words.iter().any(|w| id.contains(w));
+    let o_series = ["o1", "o3", "o4"].iter().any(|p| {
+        id.strip_prefix(p)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    });
+    let provider = if has(&["claude"]) {
+        "Anthropic"
+    } else if has(&["gpt", "codex", "davinci"]) || o_series {
+        "OpenAI"
+    } else if has(&["gemini", "gemma"]) {
+        "Google"
+    } else if has(&["deepseek"]) {
+        "DeepSeek"
+    } else if has(&["kimi", "moonshot"]) {
+        "Moonshot AI"
+    } else if has(&["qwen", "qwq"]) {
+        "Alibaba (Qwen)"
+    } else if has(&["glm", "zhipu"]) {
+        "Zhipu AI (GLM)"
+    } else if has(&["minimax", "abab"]) {
+        "MiniMax"
+    } else if has(&["grok"]) {
+        "xAI"
+    } else if has(&["mistral", "codestral", "devstral", "magistral"]) {
+        "Mistral AI"
+    } else if id.starts_with("llama") || has(&["-llama", "codellama"]) {
+        "Meta"
+    } else {
+        return None;
+    };
+    Some(provider)
+}
+
+/// Fixed order for charts and legends: Claude Code, Codex, Gemini CLI, OpenCode,
+/// Cursor, Antigravity, Pi, Qwen Code, Kimi Code, then every other agent by label. A colour follows the agent, never its rank.
 #[must_use]
 pub fn vendor_order(a: &Agent, b: &Agent) -> std::cmp::Ordering {
     fn rank(a: &Agent) -> u8 {
@@ -101,7 +145,12 @@ pub fn vendor_order(a: &Agent, b: &Agent) -> std::cmp::Ordering {
             Agent::Codex => 1,
             Agent::GeminiCli => 2,
             Agent::OpenCode => 3,
-            _ => 4,
+            Agent::Cursor => 4,
+            Agent::Antigravity => 5,
+            Agent::Pi => 6,
+            Agent::QwenCode => 7,
+            Agent::KimiCode => 8,
+            _ => 9,
         }
     }
     rank(a)
@@ -171,6 +220,7 @@ pub fn usage_in<Tz: TimeZone>(
     let mut agents: Groups = HashMap::new();
     let mut projects: Groups = HashMap::new();
     let mut models: Groups = HashMap::new();
+    let mut providers: Groups = HashMap::new();
     let mut per_session = Vec::new();
     let mut rate_limits: Option<&RateLimits> = None;
 
@@ -200,6 +250,17 @@ pub fn usage_in<Tz: TimeZone>(
             add(
                 &mut models,
                 slot.model.clone().unwrap_or_default(),
+                &s.agent,
+                &slot.tokens,
+                index,
+            );
+            add(
+                &mut providers,
+                slot.model
+                    .as_deref()
+                    .and_then(provider_of)
+                    .unwrap_or_default()
+                    .to_owned(),
                 &s.agent,
                 &slot.tokens,
                 index,
@@ -243,22 +304,27 @@ pub fn usage_in<Tz: TimeZone>(
         to: today.to_string(),
         total,
         session_count: per_session.len(),
-        days: days
-            .into_iter()
-            .map(|(date, acc)| DayUsage {
-                date: date.to_string(),
-                weekday: date.format("%a").to_string(),
-                tokens: acc.tokens,
-                sessions: acc.sessions.len(),
-                agents: acc.per_agent(),
-            })
-            .collect(),
+        days: day_list(days),
         agents: ranked(agents),
         projects: ranked(projects),
         models: ranked(models),
+        providers: ranked(providers),
         sessions: per_session,
         rate_limits: rate_limits.cloned(),
     }
+}
+
+/// The days in order, as reported.
+fn day_list(days: BTreeMap<NaiveDate, Acc>) -> Vec<DayUsage> {
+    days.into_iter()
+        .map(|(date, acc)| DayUsage {
+            date: date.to_string(),
+            weekday: date.format("%a").to_string(),
+            tokens: acc.tokens,
+            sessions: acc.sessions.len(),
+            agents: acc.per_agent(),
+        })
+        .collect()
 }
 
 /// An empty entry for every day from `first` to `today` without use, so the chart has
@@ -593,5 +659,28 @@ mod tests {
         let plus3 = FixedOffset::east_opt(3 * 3600).unwrap();
         assert_eq!(day_start_ms(&plus3, "1970-01-02"), Some(21 * HOUR));
         assert_eq!(day_start_ms(&plus3, "not a date"), None);
+    }
+
+    #[test]
+    fn providers_from_model_ids() {
+        for (model, provider) in [
+            ("claude-opus-4-5", Some("Anthropic")),
+            ("us.anthropic.claude-sonnet-4", Some("Anthropic")),
+            ("gpt-5.1-codex", Some("OpenAI")),
+            ("o3", Some("OpenAI")),
+            ("o4-mini", Some("OpenAI")),
+            ("gemini-3-pro", Some("Google")),
+            ("deepseek-v4", Some("DeepSeek")),
+            ("openrouter/deepseek/deepseek-chat", Some("DeepSeek")),
+            ("kimi-k2.5", Some("Moonshot AI")),
+            ("qwen3-coder-plus", Some("Alibaba (Qwen)")),
+            ("glm-4.6", Some("Zhipu AI (GLM)")),
+            ("MiniMax-M2", Some("MiniMax")),
+            ("<synthetic>", None),
+            ("ollama", None),
+            ("", None),
+        ] {
+            assert_eq!(provider_of(model), provider, "{model}");
+        }
     }
 }

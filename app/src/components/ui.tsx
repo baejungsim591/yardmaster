@@ -470,6 +470,11 @@ const VENDOR_COLOR: Record<string, string> = {
   codex: "var(--vendor-codex)",
   "gemini-cli": "var(--vendor-gemini)",
   "open-code": "var(--vendor-opencode)",
+  cursor: "var(--vendor-cursor)",
+  antigravity: "var(--vendor-antigravity)",
+  pi: "var(--vendor-pi)",
+  "qwen-code": "var(--vendor-qwen)",
+  "kimi-code": "var(--vendor-kimi)",
 };
 
 /** The vendor's data colour, or a neutral for agents without one. Never for text. */
@@ -746,24 +751,45 @@ export function BarChart({
 /**
  * Summary card: a sentence-case label, one figure, a detail line, and an optional
  * graphic (rings, a meter) under them. One row of these per view, never nested.
+ * With `onOpen` the whole card is a button that leads to the view behind the figure.
  */
 export function StatCard({
   label,
   value,
   detail,
   children,
+  onOpen,
+  openTitle,
+  className = "",
 }: {
   label: string;
   value?: string | undefined;
   detail?: ReactNode;
   children?: ReactNode;
+  onOpen?: () => void;
+  /** Tooltip of the button: `Open Usage (⌘4)`. */
+  openTitle?: string;
+  /** Grid placement only (`col-span-2`). */
+  className?: string;
 }) {
-  return (
-    <section className="flex min-w-0 flex-col gap-1 rounded-row bg-wash px-3 py-2.5">
+  const body = (
+    <>
       <span className="truncate text-meta text-ink-3">{label}</span>
-      {value && <span className="truncate font-mono text-figure font-semibold tracking-[-0.02em] text-ink">{value}</span>}
+      {value && <span className="tnum truncate font-mono text-figure font-semibold tracking-[-0.02em] text-ink">{value}</span>}
       {detail && <span className="text-meta text-ink-3">{detail}</span>}
-      {children && <div className="mt-1">{children}</div>}
-    </section>
+      {children && <div className="mt-1 min-w-0">{children}</div>}
+    </>
+  );
+  const shape = `flex min-w-0 flex-col gap-1 rounded-row bg-wash px-3 py-2.5 text-left ${className}`;
+  if (!onOpen) return <section className={shape}>{body}</section>;
+  return (
+    <button
+      type="button"
+      title={openTitle}
+      onClick={onOpen}
+      className={`${shape} transition-colors duration-150 ease-out-quick hover:bg-wash-2`}
+    >
+      {body}
+    </button>
   );
 }

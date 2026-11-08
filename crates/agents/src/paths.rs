@@ -1,8 +1,11 @@
 //! Default data directories per vendor.
 //!
-//! Claude Code, Codex, and Gemini CLI document an override variable:
-//! `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `GEMINI_CLI_HOME`; OpenCode follows
-//! `XDG_DATA_HOME` / `XDG_CONFIG_HOME`. An empty value is treated as unset.
+//! Claude Code, Codex, Gemini CLI, Pi, Qwen Code, and Kimi Code document an override
+//! variable: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`,
+//! `PI_CODING_AGENT_DIR` (and `PI_CODING_AGENT_SESSION_DIR`), `QWEN_HOME` (and
+//! `QWEN_RUNTIME_DIR`), and `KIMI_CODE_HOME`; OpenCode follows `XDG_DATA_HOME` /
+//! `XDG_CONFIG_HOME`. Cursor and Antigravity document none. An empty value is treated
+//! as unset.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -79,6 +82,82 @@ pub fn claude_cache_root() -> Option<PathBuf> {
             .or_else(|| home().map(|h| h.join(".cache")))
             .map(|d| d.join(NAME))
     }
+}
+
+/// Cursor's per-user agent directory: `~/.cursor` (agent transcripts in `projects/`,
+/// `mcp.json`, rules, skills). Shared by the editor and the `cursor-agent` CLI.
+#[must_use]
+pub fn cursor_root() -> Option<PathBuf> {
+    home().map(|h| h.join(".cursor"))
+}
+
+/// The Cursor editor's VS Code user folder, whose `workspaceStorage/*/workspace.json`
+/// names the folders Cursor opened: `~/Library/Application Support/Cursor/User` on
+/// macOS, `%APPDATA%\Cursor\User` on Windows, `$XDG_CONFIG_HOME/Cursor/User` (default
+/// `~/.config/…`) elsewhere.
+#[must_use]
+pub fn cursor_user_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        home().map(|h| h.join("Library/Application Support/Cursor/User"))
+    } else if cfg!(windows) {
+        non_empty("APPDATA").map(|d| PathBuf::from(d).join("Cursor").join("User"))
+    } else {
+        non_empty("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".config")))
+            .map(|d| d.join("Cursor").join("User"))
+    }
+}
+
+/// Antigravity's data directory: `~/.gemini/antigravity` (inside Gemini CLI's folder,
+/// but not moved by `GEMINI_CLI_HOME`).
+#[must_use]
+pub fn antigravity_root() -> Option<PathBuf> {
+    home().map(|h| h.join(".gemini").join("antigravity"))
+}
+
+/// Pi's agent directory: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent` (`mcp.json`,
+/// `AGENTS.md`, skills, and by default the sessions).
+#[must_use]
+pub fn pi_root() -> Option<PathBuf> {
+    non_empty("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".pi").join("agent")))
+}
+
+/// Pi's session directory: `$PI_CODING_AGENT_SESSION_DIR`, else `sessions` in
+/// [`pi_root`].
+#[must_use]
+pub fn pi_sessions_root() -> Option<PathBuf> {
+    non_empty("PI_CODING_AGENT_SESSION_DIR")
+        .map(PathBuf::from)
+        .or_else(|| pi_root().map(|r| r.join("sessions")))
+}
+
+/// Qwen Code's directory: `$QWEN_HOME`, else `~/.qwen` (settings, skills, and the
+/// live-session registry in `sessions/`).
+#[must_use]
+pub fn qwen_root() -> Option<PathBuf> {
+    non_empty("QWEN_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".qwen")))
+}
+
+/// Where Qwen Code writes transcripts (`projects/<folder>/chats/`):
+/// `$QWEN_RUNTIME_DIR`, else [`qwen_root`].
+#[must_use]
+pub fn qwen_runtime_root() -> Option<PathBuf> {
+    non_empty("QWEN_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .or_else(qwen_root)
+}
+
+/// Kimi Code's directory: `$KIMI_CODE_HOME`, else `~/.kimi-code`.
+#[must_use]
+pub fn kimi_root() -> Option<PathBuf> {
+    non_empty("KIMI_CODE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".kimi-code")))
 }
 
 fn non_empty(key: &str) -> Option<OsString> {

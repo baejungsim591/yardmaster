@@ -1,6 +1,7 @@
 //! Adapters against hand-written fixture trees in `tests/fixtures/`. The fixtures mirror
-//! the shapes of real Claude Code 2.1, Codex 0.35–0.153, and Gemini CLI files but contain no real
-//! transcript content: never copy a real transcript in here, they carry secrets.
+//! the shapes of real Claude Code 2.1, Codex 0.35–0.153, Gemini CLI, Cursor, Antigravity,
+//! Pi, Qwen Code, and Kimi Code files but contain no real transcript content: never copy
+//! a real transcript in here, they carry secrets.
 
 // Integration-test helpers are not under `cfg(test)`, so clippy's tests exemption misses
 // them; tests may panic on unexpected states (CLAUDE.md).
@@ -11,8 +12,8 @@ use std::path::{Path, PathBuf};
 use yardmaster_agents::export::ExportOptions;
 use yardmaster_agents::usage::{rfc3339_ms, usage_in};
 use yardmaster_agents::{
-    resume_command, search, session_markdown, ClaudeCode, Codex, GeminiCli, SearchOptions, Session,
-    TokenTotals, UsageOptions, Vendor,
+    resume_command, search, session_markdown, Antigravity, ClaudeCode, Codex, Cursor, GeminiCli,
+    KimiCode, Pi, QwenCode, SearchOptions, Session, TokenTotals, UsageOptions, Vendor,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -370,6 +371,287 @@ fn missing_roots_are_empty_not_errors() {
         .unwrap()
         .sessions
         .is_empty());
+    let vendors: [Box<dyn Vendor>; 5] = [
+        Box::new(Cursor::at(&nowhere).with_user_dir(None)),
+        Box::new(Antigravity::at(&nowhere)),
+        Box::new(Pi::at(&nowhere)),
+        Box::new(QwenCode::at(&nowhere)),
+        Box::new(KimiCode::at(&nowhere)),
+    ];
+    for v in vendors {
+        assert!(v.sessions().unwrap().sessions.is_empty(), "{:?}", v.agent());
+    }
+}
+
+/// Every entry of a session as `text` or `tool: detail`.
+fn shown(s: &Session) -> Vec<String> {
+    yardmaster_agents::transcript::read_file(&s.agent, &s.paths[0])
+        .unwrap()
+        .iter()
+        .map(|e| match e {
+            yardmaster_agents::Entry::Message { text, .. } => text.clone(),
+            yardmaster_agents::Entry::Tool { name, detail, .. } => {
+                format!("{name}: {}", detail.as_deref().unwrap_or(""))
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn cursor_sessions_from_fixture() {
+    let root = fixture("cursor/dot-cursor");
+    let scan = Cursor::at(&root)
+        .with_user_dir(Some(fixture("cursor/user")))
+        .sessions()
+        .unwrap();
+    assert_eq!(scan.sessions.len(), 1, "the subagent folds into its parent");
+    let s = &scan.sessions[0];
+    let id = "44444444-aaaa-4bbb-8ccc-dddddddddddd";
+    assert_eq!(s.id, id);
+    assert_eq!(s.cwd.as_deref(), Some(Path::new("/tmp/cursor-demo")));
+    assert_eq!(
+        s.first_prompt.as_deref(),
+        Some("add a retry to the fetch helper")
+    );
+    assert_eq!(s.turns, 2);
+    assert_eq!(s.subagents, 1);
+    assert_eq!(s.tokens.total(), 0, "Cursor records no tokens");
+    let dir = root
+        .join("projects/tmp-cursor-demo/agent-transcripts")
+        .join(id);
+    assert_eq!(
+        s.paths,
+        vec![dir.join(format!("{id}.jsonl")), dir.join("subagents")]
+    );
+    assert_eq!(s.bytes, s.paths.iter().map(|p| walk(p)).sum::<u64>());
+    assert_eq!(resume_command(s), None);
+    assert_eq!(
+        shown(s),
+        vec![
+            "add a retry to the fetch helper",
+            "I'll look at the helper first.",
+            "Read: /tmp/cursor-demo/src/fetch.ts",
+            "StrReplace: /tmp/cursor-demo/src/fetch.ts",
+            "Retry added with three attempts.",
+            "now run the tests",
+            "Shell: npm test",
+        ]
+    );
+    let hits = search(&scan.sessions, "three attempts", SearchOptions::default());
+    assert_eq!(hits.hits.len(), 1);
+}
+
+#[test]
+fn antigravity_sessions_from_fixture() {
+    let tmp = std::env::temp_dir().join(format!("ym-agy-fixture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy_dir(&fixture("antigravity"), &tmp);
+    let id = "66666666-aaaa-4bbb-8ccc-dddddddddddd";
+    {
+        let db = rusqlite::Connection::open(tmp.join("conversation_summaries.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, \
+             workspace_uris TEXT, parent_conversation_id TEXT, other TEXT);",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 'Health check route', \
+             '[\"file:///tmp/agy-demo\"]', NULL, 'not read')",
+            [id],
+        )
+        .unwrap();
+    }
+    let scan = Antigravity::at(&tmp).sessions().unwrap();
+    assert_eq!(scan.sessions.len(), 1);
+    let s = &scan.sessions[0];
+    assert_eq!(s.id, id);
+    assert_eq!(s.title.as_deref(), Some("Health check route"));
+    assert_eq!(s.cwd.as_deref(), Some(Path::new("/tmp/agy-demo")));
+    assert_eq!(s.first_prompt.as_deref(), Some("add a health check route"));
+    assert_eq!(s.turns, 1);
+    assert_eq!(
+        s.tokens,
+        TokenTotals {
+            input: 145,
+            cache_read: 12_300,
+            cache_write: 0,
+            output: 47,
+            reasoning: 0,
+        }
+    );
+    assert_eq!(slot_sum(s), s.tokens);
+    assert_eq!(s.started_at.as_deref(), Some("2026-11-06T10:00:00Z"));
+    assert_eq!(resume_command(s), None);
+    assert_eq!(
+        shown(s),
+        vec![
+            "add a health check route",
+            "Starting with the router.",
+            "view_file: /tmp/agy-demo/src/router.rs",
+            "run_command: cargo test",
+            "The health check route is in place.",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pi_sessions_from_fixture() {
+    let root = fixture("pi/sessions");
+    let scan = Pi::at(&root).sessions().unwrap();
+    assert_eq!(scan.sessions.len(), 1);
+    let s = &scan.sessions[0];
+    assert_eq!(s.id, "77777777-aaaa-4bbb-8ccc-dddddddddddd");
+    assert_eq!(s.title.as_deref(), Some("Tabs in the parser"));
+    assert_eq!(s.cwd.as_deref(), Some(Path::new("/tmp/pi-demo")));
+    assert_eq!(
+        s.first_prompt.as_deref(),
+        Some("make the parser accept tabs")
+    );
+    assert_eq!(s.turns, 2);
+    assert_eq!(s.models, vec!["deepseek-v4", "kimi-k2.5"]);
+    assert_eq!(
+        s.tokens,
+        TokenTotals {
+            input: 2470,
+            cache_read: 2400,
+            cache_write: 0,
+            output: 185,
+            reasoning: 20,
+        },
+        "replies and the compaction summary"
+    );
+    assert_eq!(slot_sum(s), s.tokens);
+    assert_eq!(s.skipped_lines, 1, "the half-written last line");
+    assert_eq!(s.started_at.as_deref(), Some("2026-11-05T08:00:00.000Z"));
+    assert_eq!(
+        resume_command(s).as_deref(),
+        Some("cd /tmp/pi-demo && pi --session 77777777-aaaa-4bbb-8ccc-dddddddddddd")
+    );
+    assert_eq!(
+        shown(s),
+        vec![
+            "make the parser accept tabs",
+            "Checking the tokenizer.",
+            "read: src/lex.rs",
+            "edit: src/lex.rs",
+            "Tabs are whitespace now.",
+            "and newlines?",
+            "Newlines were already handled.",
+        ]
+    );
+}
+
+#[test]
+fn qwen_sessions_from_fixture() {
+    let root = fixture("qwen");
+    let scan = QwenCode::at(&root).sessions().unwrap();
+    assert_eq!(scan.sessions.len(), 1);
+    let s = &scan.sessions[0];
+    let id = "88888888-aaaa-4bbb-8ccc-dddddddddddd";
+    assert_eq!(s.id, id);
+    assert_eq!(s.title.as_deref(), Some("Cache config lookups"));
+    assert_eq!(s.cwd.as_deref(), Some(Path::new("/tmp/qwen-demo")));
+    assert_eq!(s.git_branch.as_deref(), Some("feature/cache"));
+    assert_eq!(s.agent_version.as_deref(), Some("0.9.1"));
+    assert_eq!(s.first_prompt.as_deref(), Some("cache the config lookups"));
+    assert_eq!(s.turns, 1, "a slash command is not a turn");
+    assert_eq!(s.models, vec!["qwen3-coder-plus"]);
+    assert_eq!(
+        s.tokens,
+        TokenTotals {
+            input: 600,
+            cache_read: 5500,
+            cache_write: 0,
+            output: 115,
+            reasoning: 15,
+        }
+    );
+    assert_eq!(slot_sum(s), s.tokens);
+    let chats = root.join("projects/-tmp-qwen-demo/chats");
+    assert_eq!(
+        s.paths,
+        vec![
+            chats.join(format!("{id}.jsonl")),
+            chats.join(format!("{id}.runtime.json"))
+        ]
+    );
+    assert_eq!(s.bytes, s.paths.iter().map(|p| walk(p)).sum::<u64>());
+    assert_eq!(
+        resume_command(s).as_deref(),
+        Some("cd /tmp/qwen-demo && qwen --resume 88888888-aaaa-4bbb-8ccc-dddddddddddd")
+    );
+    assert_eq!(
+        shown(s),
+        vec![
+            "cache the config lookups",
+            "Reading the loader.",
+            "read_file: /tmp/qwen-demo/src/config.ts",
+            "edit: /tmp/qwen-demo/src/config.ts",
+            "Lookups are memoised now.",
+        ]
+    );
+}
+
+#[test]
+fn kimi_sessions_from_fixture() {
+    let root = fixture("kimi");
+    let scan = KimiCode::at(&root).sessions().unwrap();
+    assert_eq!(scan.sessions.len(), 1);
+    let s = &scan.sessions[0];
+    assert_eq!(s.id, "99999999-aaaa-4bbb-8ccc-dddddddddddd");
+    assert_eq!(s.title.as_deref(), Some("Rename the store module"));
+    assert_eq!(s.cwd.as_deref(), Some(Path::new("/tmp/kimi-demo")));
+    assert_eq!(
+        s.first_prompt.as_deref(),
+        Some("rename the store module to cache")
+    );
+    assert_eq!(s.turns, 2, "a plugin command is not a typed prompt");
+    assert_eq!(s.subagents, 1);
+    assert_eq!(s.models, vec!["kimi-k2.5", "kimi-k2.5-turbo"]);
+    assert_eq!(
+        s.tokens,
+        TokenTotals {
+            input: 1360,
+            cache_read: 800,
+            cache_write: 0,
+            output: 110,
+            reasoning: 0,
+        },
+        "reply usage in the main wire, usage records in the subagent's, nothing twice"
+    );
+    assert_eq!(slot_sum(s), s.tokens);
+    let dir =
+        root.join("sessions/wd_tmp-kimi-demo_0123456789ab/99999999-aaaa-4bbb-8ccc-dddddddddddd");
+    assert_eq!(s.paths[0], dir.join("agents/main/wire.jsonl"));
+    assert_eq!(s.bytes, walk(&dir));
+    assert_eq!(
+        resume_command(s).as_deref(),
+        Some("cd /tmp/kimi-demo && kimi --session 99999999-aaaa-4bbb-8ccc-dddddddddddd")
+    );
+    assert_eq!(
+        shown(s),
+        vec![
+            "rename the store module to cache",
+            "Moving the file first.",
+            "Shell: git mv src/store.ts src/cache.ts",
+            "Renamed to cache.ts.",
+            "also update the imports",
+        ]
+    );
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
 }
 
 fn walk(path: &Path) -> u64 {

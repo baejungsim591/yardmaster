@@ -1,0 +1,1 @@
+{ "mcpServers": { "kimi-stream": { "url": "https://example.test/sse", "transport": "sse" }, "kimi-local": { "command": "node", "args": ["server.js"], "env": { "KIMI_TOKEN": "kimi-fake-value-3333" } } } }
