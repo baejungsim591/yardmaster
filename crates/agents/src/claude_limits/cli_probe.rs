@@ -17,7 +17,9 @@
 //! The child is Yardmaster's own and is ended by handle (`Child::kill`), never by pid.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(unix, test))]
+use std::time::Instant;
 
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 
@@ -141,6 +143,7 @@ pub(crate) fn parse_screen(screen: &str, now_ms: u64) -> Result<RateLimits, Prob
     })
 }
 
+#[cfg(any(unix, test))]
 /// True once the panel is drawn far enough to parse.
 pub(crate) fn screen_complete(screen: &str) -> bool {
     let norm = normalize(screen);
@@ -205,6 +208,7 @@ fn reset_text(line: &str) -> Option<String> {
     Some(line[at..].trim().to_owned())
 }
 
+#[cfg(any(unix, test))]
 /// The last `max` bytes of `text`, cut at a character boundary.
 fn tail(text: &str, max: usize) -> &str {
     let mut start = text.len().saturating_sub(max);
@@ -309,6 +313,7 @@ fn parse_time(text: &str) -> Option<NaiveTime> {
     NaiveTime::from_hms_opt(hour, minute, 0)
 }
 
+#[cfg(any(unix, test))]
 /// Terminal output as plain lines: escape sequences dropped, cursor moves turned into
 /// line breaks (or spaces, for a move right), so the labels and numbers the panel
 /// draws end up on lines of their own.
@@ -360,11 +365,13 @@ pub(crate) fn screen_text(raw: &[u8]) -> String {
     out
 }
 
+#[cfg(any(unix, test))]
 /// Count of cursor-position queries (`ESC[6n`) in the output so far.
 fn cursor_queries(raw: &[u8]) -> usize {
     raw.windows(4).filter(|w| w == b"\x1b[6n").count()
 }
 
+#[cfg(any(unix, test))]
 /// What the driver wants next.
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
@@ -376,6 +383,7 @@ enum Next {
     Done(Result<(), ProbeError>),
 }
 
+#[cfg(any(unix, test))]
 /// The keystrokes of one `/usage` capture, decided from the screen so far.
 struct Driver {
     started: Instant,
@@ -388,6 +396,7 @@ struct Driver {
     done_at: Option<Instant>,
 }
 
+#[cfg(any(unix, test))]
 impl Driver {
     fn new(started: Instant, timeout: Duration) -> Self {
         Self {

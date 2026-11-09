@@ -161,6 +161,7 @@ pub(crate) fn from_keychain(wait: Duration, now_ms: u64) -> Result<Option<OAuthT
     Ok(best)
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// Which of several sign-ins to use: one with plan limits (a subscription plan and the
 /// `user:profile` scope) beats an API-billing one, then an unexpired one beats an
 /// expired one, then the later expiry wins.
@@ -185,8 +186,10 @@ fn keychain_services() -> Result<Vec<String>, String> {
     Ok(services)
 }
 
+#[cfg(any(target_os = "macos", test))]
 const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 
+#[cfg(any(target_os = "macos", test))]
 /// `Claude Code-credentials` and `Claude Code-credentials-<8 hex>` in `dump-keychain`
 /// output, plain first.
 pub(crate) fn service_names(dump: &str) -> Vec<String> {
