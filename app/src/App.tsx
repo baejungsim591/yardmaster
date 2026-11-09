@@ -5,6 +5,7 @@ import { EmptyState } from "./components/EmptyState";
 import { Header } from "./components/Header";
 import { LimitsPanel } from "./components/LimitsPanel";
 import { Icon } from "./components/icons";
+import { TokensPanel } from "./components/TokensPanel";
 import { PortRowItem } from "./components/PortRow";
 import { Settings } from "./components/Settings";
 import { Button, SectionLabel, SkeletonRows, TabBar } from "./components/ui";
@@ -56,9 +57,11 @@ export function isShown(row: PortRow): boolean {
 /** `kill 3000`, `open 5173`, `copy 8080`, `pin 3000`, `hide 5000` typed into the filter. */
 const COMMAND = /^(kill|stop|open|copy|pin|hide)\s+(\d{1,5})$/i;
 
-/** The popover's tabs, in ⌘1/⌘2/⌘3 order. */
-type PopoverTab = "limits" | "sessions" | "ports";
-const POPOVER_TABS: PopoverTab[] = ["limits", "sessions", "ports"];
+/** The popover's tabs, in ⌘1 to ⌘4 order. */
+type PopoverTab = "limits" | "sessions" | "ports" | "tokens";
+const POPOVER_TABS: PopoverTab[] = ["limits", "sessions", "ports", "tokens"];
+/** Tabs with no list to filter: the search field is hidden there. */
+const NO_SEARCH: PopoverTab[] = ["limits", "tokens"];
 
 interface Menu {
   x: number;
@@ -247,13 +250,13 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
       }
       if (mod && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        if (popover && tab === "limits") setTab("ports");
+        if (popover && NO_SEARCH.includes(tab)) setTab("ports");
         requestAnimationFrame(() =>
           (document.querySelector('input[type="search"]') as HTMLInputElement | null)?.focus(),
         );
         return;
       }
-      const tabIndex = popover && mod && !e.shiftKey ? ["1", "2", "3"].indexOf(e.key) : -1;
+      const tabIndex = popover && mod && !e.shiftKey ? ["1", "2", "3", "4"].indexOf(e.key) : -1;
       const nextTab = POPOVER_TABS[tabIndex];
       if (nextTab) {
         e.preventDefault();
@@ -370,11 +373,12 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
                   { value: "limits", label: "Limits", title: "Plan limits per tool (⌘1)" },
                   { value: "sessions", label: "Sessions", count: live, title: "Agent sessions (⌘2)" },
                   { value: "ports", label: "Ports", count: rows.filter((r) => showAll || isShown(r)).length, title: "Listening ports (⌘3)" },
+                  { value: "tokens", label: "Tokens", title: "Tokens used today (⌘4)" },
                 ]}
               />
             ) : undefined
           }
-          search={!popover || tab !== "limits" || view === "settings"}
+          search={!popover || !NO_SEARCH.includes(tab) || view === "settings"}
           placeholder={popover && tab === "sessions" ? "Filter sessions, or type  kill 3000" : undefined}
           query={query}
           onQuery={(q) => {
@@ -411,6 +415,8 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
                 {!onPorts ? (
                   tab === "limits" ? (
                     <LimitsPanel limits={limits} />
+                  ) : tab === "tokens" ? (
+                    <TokensPanel />
                   ) : !agents ? (
                     <SkeletonRows />
                   ) : sessionsShown === 0 ? (
