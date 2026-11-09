@@ -215,6 +215,11 @@ time. Rules:
 
 ## Workflow expectations
 
+- **v0.2 is gated.** Work on v0.2 ("the yard": tunnels, containers, databases,
+  simulators, dev-disk cleanup; see `notes/yard-expansion-2026-11-09.md`) starts only
+  when the maintainer explicitly says so. When asked for "the next task" without a
+  version, ask first whether they mean v0.1 work (dogfood fixes, release prep) or v0.2;
+  never pick v0.2 on your own, and never delegate v0.2 work to a subagent unasked.
 - Before implementing, read `docs/architecture.md` and the relevant module.
 - Show a short plan for anything touching more than two files, then implement fully
   (no placeholders, no TODO-driven stubs).
