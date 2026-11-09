@@ -113,15 +113,46 @@ impl SlotSink {
     }
 }
 
-/// A Codex rate-limit snapshot, as last reported in a rollout.
+/// A plan-limit snapshot: Codex's as last reported in a rollout, Claude Code's as last
+/// read from one of [`LimitSource`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RateLimits {
-    /// When Codex reported it, milliseconds since the Unix epoch.
+    /// When it was reported, milliseconds since the Unix epoch.
     pub at_ms: u64,
-    /// `plus`, `pro`, `free`, … when reported.
+    /// `plus`, `pro`, `Max 5x`, … when reported.
     pub plan: Option<String>,
     /// The limit windows, shortest first.
     pub windows: Vec<RateWindow>,
+    /// Where Claude Code's reading came from; `None` for Codex (its own files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<LimitSource>,
+}
+
+/// Where a Claude Code limits reading came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitSource {
+    /// Claude Code's statusLine command handed it over (`limits relay`).
+    Relay,
+    /// Anthropic's OAuth usage endpoint, with Claude Code's sign-in.
+    Oauth,
+    /// claude.ai's usage endpoint, with the user's session cookie.
+    Web,
+    /// Claude Code's `/usage` screen. Percentages and reset times only.
+    Cli,
+}
+
+impl LimitSource {
+    /// `Status line`, `OAuth`, `Web`, `CLI`.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Relay => "Status line",
+            Self::Oauth => "OAuth",
+            Self::Web => "Web",
+            Self::Cli => "CLI",
+        }
+    }
 }
 
 /// One rate-limit window.
@@ -133,6 +164,10 @@ pub struct RateWindow {
     pub window_minutes: Option<u64>,
     /// When the window resets, milliseconds since the Unix epoch, when reported.
     pub resets_at_ms: Option<u64>,
+    /// The models a weekly window is limited to (`Sonnet`, `Opus`); `None` for a window
+    /// over every model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl RateWindow {

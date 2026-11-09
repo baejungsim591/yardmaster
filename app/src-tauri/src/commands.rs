@@ -395,7 +395,60 @@ pub async fn list_sessions(app: AppHandle) -> Result<SessionsPayload, String> {
 pub fn limits_relay() -> Result<crate::relay::RelayStatus, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let data = yardmaster_core::config::data_dir();
-    Ok(crate::relay::status(&exe, data.as_deref(), now_ms()))
+    let claude = yardmaster_agents::ConfigRoots::detect().and_then(|r| r.claude);
+    Ok(crate::relay::status(
+        &exe,
+        data.as_deref(),
+        claude.as_deref(),
+        now_ms(),
+    ))
+}
+
+/// The dry run of setting up (or, with `undo`, removing) the status line relay in
+/// Claude Code's `settings.json`. Writes nothing; keeps the plan so `apply_write` runs
+/// exactly what was shown.
+///
+/// # Errors
+///
+/// Returns a message when Claude Code's folder or the app's own path is unknown,
+/// `settings.json` is a link, too large, or unreadable, no backup folder is known, or
+/// the task fails.
+#[tauri::command]
+pub async fn plan_statusline(
+    pending: State<'_, PendingWrite>,
+    undo: bool,
+) -> Result<WritePreview, String> {
+    let (plan, backups) = tauri::async_runtime::spawn_blocking(move || {
+        let backups = rule_backups()?;
+        let claude = yardmaster_agents::ConfigRoots::detect()
+            .and_then(|r| r.claude)
+            .ok_or_else(|| "Claude Code's folder is not known".to_owned())?;
+        let plan = if undo {
+            yardmaster_agents::write::plan_statusline_unrelay(&claude)
+        } else {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            yardmaster_agents::write::plan_statusline_relay(&claude, &exe)
+        }
+        .map_err(|e| e.to_string())?;
+        Ok::<_, String>((plan, backups))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let plan_id = write_view::next_plan_id();
+    let shown = write_view::statusline_preview(
+        plan_id,
+        &plan,
+        &backups,
+        yardmaster_agents::paths::home().as_deref(),
+    );
+    pending.store(
+        plan_id,
+        WritePlan::StatusLine {
+            plan: Box::new(plan),
+            backups,
+        },
+    )?;
+    Ok(shown)
 }
 
 /// Tokens agents used in a period, from the sessions of the last `list_sessions`.
@@ -412,6 +465,7 @@ pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePay
         let claude = yardmaster_core::config::data_dir()
             .as_deref()
             .and_then(yardmaster_agents::claude_limits);
+        let display = usage_view::Display::of(&app.state::<Arc<Shared>>().config().app);
         usage_view::payload(
             &report,
             &sessions,
@@ -419,6 +473,7 @@ pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePay
             now_ms(),
             home.as_deref(),
             claude.as_ref(),
+            display,
         )
     })
     .await
@@ -580,6 +635,36 @@ pub fn get_agents(shared: SharedState<'_>) -> AgentsPayload {
 #[tauri::command]
 pub fn get_limits(shared: SharedState<'_>) -> Vec<crate::usage_view::Limits> {
     shared.limits()
+}
+
+/// What the Claude limits worker last did and which sources it can use.
+#[tauri::command]
+pub fn claude_limits_status(shared: SharedState<'_>) -> crate::claude_fetch::ClaudeFetchStatus {
+    shared.claude_fetch().status()
+}
+
+/// Read Claude Code's limits now from the chosen source. A click: it may read the
+/// Keychain (when Settings allow it on click) and run the CLI regardless of its floor.
+/// Returns at once; the result comes with the next limits event.
+#[tauri::command]
+pub fn refresh_claude_limits(shared: SharedState<'_>) {
+    shared.claude_fetch().request(true);
+}
+
+/// Save a pasted claude.ai session key for the Web source, or remove it with `None`.
+/// The key is never sent back.
+///
+/// # Errors
+///
+/// Returns a message when the text holds no session key or the file cannot be written.
+#[tauri::command]
+pub fn set_claude_session_key(shared: SharedState<'_>, key: Option<String>) -> Result<(), String> {
+    let dir = yardmaster_core::config::data_dir()
+        .ok_or_else(|| "No data folder to keep the key in.".to_owned())?;
+    yardmaster_agents::claude_limits::save_session_key(&dir, key.as_deref())
+        .map_err(|e| e.to_string())?;
+    shared.claude_fetch().request(false);
+    Ok(())
 }
 
 fn agent_stop_options(shared: &Shared, force: bool) -> KillOptions {

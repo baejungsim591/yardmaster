@@ -345,7 +345,7 @@ fn lines_only_in(here: &[u8], there: &[u8]) -> usize {
 
 /// A line diff of `old` and `new` in hunks with [`CONTEXT`] lines of context, and the
 /// number of added and removed lines.
-fn diff_lines(old: &str, new: &str) -> (Vec<DiffLine>, usize, usize) {
+pub(super) fn diff_lines(old: &str, new: &str) -> (Vec<DiffLine>, usize, usize) {
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
     let ops = align(&a, &b);
@@ -547,7 +547,11 @@ fn write(plan: &RuleEditPlan, backups: &Path) -> Applied {
 
 /// Copy `bytes` (the current content of `path`) into `backups`, named by the time and
 /// the path, and read the copy back.
-fn back_up(path: &Path, bytes: &[u8], backups: &Path) -> std::result::Result<PathBuf, String> {
+pub(super) fn back_up(
+    path: &Path,
+    bytes: &[u8],
+    backups: &Path,
+) -> std::result::Result<PathBuf, String> {
     fs::create_dir_all(backups).map_err(|e| format!("{}: {e}", backups.display()))?;
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -582,7 +586,7 @@ fn back_up(path: &Path, bytes: &[u8], backups: &Path) -> std::result::Result<Pat
 }
 
 /// Create `tmp` (it must not exist) with `bytes` and the permissions of `like`.
-fn write_new(tmp: &Path, bytes: &[u8], like: &Path) -> std::io::Result<()> {
+pub(super) fn write_new(tmp: &Path, bytes: &[u8], like: &Path) -> std::io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)

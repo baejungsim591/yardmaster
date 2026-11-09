@@ -27,6 +27,7 @@ pub mod antigravity;
 pub mod caches;
 pub mod checkout;
 pub mod claude;
+pub mod claude_limits;
 pub mod codex;
 pub mod config;
 pub mod cursor;
@@ -71,7 +72,7 @@ pub use gemini::GeminiCli;
 pub use kimi::KimiCode;
 pub use leftovers::{Leftover, LeftoverReason};
 pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
-pub use model::{RateLimits, RateWindow, Scan, Session, TokenTotals, UsageSlot};
+pub use model::{LimitSource, RateLimits, RateWindow, Scan, Session, TokenTotals, UsageSlot};
 pub use opencode::OpenCode;
 pub use pi::Pi;
 pub use prune::{

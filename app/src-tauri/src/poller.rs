@@ -25,6 +25,7 @@ use yardmaster_agents::{AgentLimits, LiveScanner};
 use yardmaster_core::{Agent, Config, Discovery, MenuModule, PortEntry, Snapshot};
 
 use crate::agents_view::{self, AgentsPayload};
+use crate::claude_fetch::ClaudeFetch;
 use crate::tray;
 use crate::usage_view::{self, Limits};
 use crate::view::{self, Diff, PortRow, RowKey, SnapshotPayload};
@@ -91,6 +92,8 @@ pub struct Shared {
     last_anchor: Mutex<Option<Rect>>,
     quota: Mutex<Vec<AgentLimits>>,
     tokens_today: Mutex<Option<u64>>,
+    claude_fetch: ClaudeFetch,
+    limits_dirty: AtomicBool,
 }
 
 impl Default for Shared {
@@ -122,6 +125,8 @@ impl Shared {
             last_anchor: Mutex::new(None),
             quota: Mutex::new(Vec::new()),
             tokens_today: Mutex::new(None),
+            claude_fetch: ClaudeFetch::default(),
+            limits_dirty: AtomicBool::new(false),
         }
     }
 
@@ -159,7 +164,25 @@ impl Shared {
             .iter()
             .map(|r| r.live.agent.clone())
             .collect();
-        usage_view::live_limits(&self.quota(), &running, now_ms())
+        let config = self.config();
+        usage_view::live_limits(
+            &self.quota(),
+            &running,
+            now_ms(),
+            usage_view::Display::of(&config.app),
+            Some(&self.claude_fetch.status()),
+        )
+    }
+
+    /// The Claude limits worker's wake-up and status.
+    pub fn claude_fetch(&self) -> &ClaudeFetch {
+        &self.claude_fetch
+    }
+
+    /// Re-read the limits and emit them on the next tick (a fetch finished or started).
+    pub fn limits_changed(&self) {
+        self.limits_dirty.store(true, Ordering::Relaxed);
+        self.request_scan();
     }
 
     fn set_quota(&self, limits: Vec<AgentLimits>) {
@@ -487,7 +510,7 @@ fn run(app: &AppHandle, shared: &Shared) {
                     &mut last_quota,
                     &mut last_quota_check,
                     config.app.notify_quota,
-                    full,
+                    full || shared.limits_dirty.swap(false, Ordering::Relaxed),
                 );
                 if full || quota_read || agents_changed {
                     emit(app, EVENT_LIMITS, &shared.limits());
@@ -804,13 +827,16 @@ mod tests {
                         used_percent: p,
                         window_minutes: Some(300),
                         resets_at_ms,
+                        scope: None,
                     },
                     RateWindow {
                         used_percent: 10.0,
                         window_minutes: Some(10080),
                         resets_at_ms: None,
+                        scope: None,
                     },
                 ],
+                source: None,
             },
         }
     }

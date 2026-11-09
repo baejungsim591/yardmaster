@@ -779,6 +779,7 @@ mod tests {
             used_percent,
             window_minutes: Some(window_minutes),
             resets_at_ms: None,
+            scope: None,
         };
         let codex = AgentLimits {
             agent: Agent::Codex,
@@ -786,9 +787,16 @@ mod tests {
                 at_ms: 0,
                 plan: Some("plus".into()),
                 windows: vec![window(44.2, 300), window(12.0, 10_080)],
+                source: None,
             },
         };
-        let all = crate::usage_view::live_limits(&[codex], &[], 0);
+        let all = crate::usage_view::live_limits(
+            &[codex],
+            &[],
+            0,
+            crate::usage_view::Display::default(),
+            None,
+        );
         let lines: Vec<String> = all.iter().map(limit_line).collect();
         assert_eq!(
             lines,

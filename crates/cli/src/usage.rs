@@ -320,13 +320,16 @@ mod tests {
                     used_percent: 13.4,
                     window_minutes: Some(300),
                     resets_at_ms: Some(5_000),
+                    scope: None,
                 },
                 RateWindow {
                     used_percent: 12.0,
                     window_minutes: Some(10080),
                     resets_at_ms: Some(9_000_000_000),
+                    scope: None,
                 },
             ],
+            source: None,
         }
     }
 

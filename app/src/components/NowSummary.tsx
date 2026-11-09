@@ -119,8 +119,8 @@ function LimitsCard({ limits, onOpen }: { limits: UsageLimits[] | null; onOpen: 
                   <Ring
                     key={w.label}
                     label={`${l.title} ${w.label} limit`}
-                    percent={w.percent}
-                    value={`${w.percent}%`}
+                    percent={w.fill}
+                    value={`${w.fill}%`}
                     caption={w.label}
                     detail={w.reset}
                     level={w.level}

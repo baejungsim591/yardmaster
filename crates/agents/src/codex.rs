@@ -502,6 +502,7 @@ pub(crate) fn parse_rate_limits(raw: &str, at_ms: u64) -> Option<RateLimits> {
                 used_percent: w.used_percent?.clamp(0.0, 100.0),
                 window_minutes: w.window_minutes,
                 resets_at_ms: w.resets_at.map(|s| s.saturating_mul(1000)),
+                scope: None,
             })
         })
         .collect();
@@ -513,6 +514,7 @@ pub(crate) fn parse_rate_limits(raw: &str, at_ms: u64) -> Option<RateLimits> {
         at_ms,
         plan: limits.plan_type.filter(|p| !p.is_empty()),
         windows,
+        source: None,
     })
 }
 

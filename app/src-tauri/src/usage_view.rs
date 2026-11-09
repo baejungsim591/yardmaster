@@ -13,10 +13,13 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::usage::{local_format, window_label};
 use yardmaster_agents::{
-    vendor_order, AgentLimits, AgentTokens, GroupUsage, RateLimits, Session, TokenTotals,
-    UsageOptions, UsageReport,
+    vendor_order, AgentLimits, AgentTokens, GroupUsage, LimitSource, RateLimits, Session,
+    TokenTotals, UsageOptions, UsageReport,
 };
+use yardmaster_core::config::{AppSettings, LimitsShow, ResetStyle};
 use yardmaster_core::Agent;
+
+use crate::claude_fetch::ClaudeFetchStatus;
 
 use crate::sessions::{self, count_label, percent, project_label, tilde};
 
@@ -157,6 +160,45 @@ pub struct Limits {
     pub windows: Vec<Meter>,
     /// Why there is no reading: `Keeps no limit data on disk`, or how to get one.
     pub missing: Option<String>,
+    /// Where Claude Code's reading came from: `OAuth`, `CLI`, `Web`, `Status line`.
+    pub source: Option<String>,
+    /// A note on what the source leaves out (the CLI screen has no plan name).
+    pub detail: Option<String>,
+    /// Claude Code only: what the limits worker last did and can use.
+    pub fetch: Option<ClaudeFetchStatus>,
+}
+
+/// How the settings ask limits to read (Settings → Limits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Display {
+    /// Show what is left rather than what is used.
+    pub left: bool,
+    /// Reset times as a clock time rather than a countdown.
+    pub clock: bool,
+    /// Add a pace line under each window.
+    pub pace: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self {
+            left: false,
+            clock: false,
+            pace: true,
+        }
+    }
+}
+
+impl Display {
+    /// The display the app settings ask for.
+    #[must_use]
+    pub fn of(app: &AppSettings) -> Self {
+        Self {
+            left: app.limits_show == LimitsShow::Left,
+            clock: app.reset_style == ResetStyle::Clock,
+            pace: app.show_pace,
+        }
+    }
 }
 
 /// One rate-limit window.
@@ -164,18 +206,36 @@ pub struct Limits {
 pub struct Meter {
     /// `5-hour`, `Weekly`.
     pub label: String,
-    /// `43% used`.
+    /// `43% used`, or `57% left` when the settings show what is left.
     pub used: String,
-    /// 0–100.
+    /// Percent used, 0–100 (the level follows it).
     pub percent: u8,
-    /// `Resets 16:00`, `Resets Thu 22 Oct`; once past, `Reset at 16:00` / `Reset Thu 22 Oct`.
+    /// How full to draw the bar or ring: used, or left, as `used` reads.
+    pub fill: u8,
+    /// `Resets in 2h 13m` or `Resets 16:00` / `Resets Thu 22 Oct`, as the settings ask;
+    /// once past, `Reset at 16:00` / `Reset Thu 22 Oct`.
     pub reset: String,
+    /// How use compares with an even spread over the window, when worth saying.
+    pub pace: Option<Pace>,
     /// True when the window has reset since the snapshot; `used` is then 0 %.
     pub reset_since: bool,
     /// How close to the limit, for the colour of the ring or bar.
     pub level: Level,
     /// `Near limit` or `At limit`, so the level never rests on colour alone.
     pub level_label: Option<String>,
+}
+
+/// Use against an even spread over the window: `12% in deficit · Runs out in 1h 20m`.
+/// The idea (expected use from elapsed time, a projected run-out) follows CodexBar's
+/// usage pace (MIT, steipete/CodexBar), adapted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Pace {
+    /// `On pace`, `12% in deficit`, `8% in reserve`.
+    pub label: String,
+    /// `Lasts until reset`, `Runs out in 1h 20m`.
+    pub detail: String,
+    /// True when use runs ahead of the even spread.
+    pub deficit: bool,
 }
 
 /// A limit window's level: under 75 %, 75–89 %, 90 % and up.
@@ -230,6 +290,7 @@ pub fn payload(
     now_ms: u64,
     home: Option<&Path>,
     claude: Option<&RateLimits>,
+    display: Display,
 ) -> UsagePayload {
     let days = request.days;
     let total = report.total.total();
@@ -321,6 +382,7 @@ pub fn payload(
             claude,
             report.rate_limits.as_ref(),
             now_ms,
+            display,
         ),
     }
 }
@@ -363,6 +425,7 @@ fn all_limits(
     claude: Option<&RateLimits>,
     codex: Option<&RateLimits>,
     now_ms: u64,
+    display: Display,
 ) -> Vec<Limits> {
     let mut agents: Vec<Agent> = vec![Agent::ClaudeCode, Agent::Codex];
     for s in sessions {
@@ -380,7 +443,7 @@ fn all_limits(
                 _ => None,
             };
             if let Some(r) = reading {
-                return Some(limits(&agent, r, now_ms));
+                return Some(limits(&agent, r, now_ms, display));
             }
             if !sessions.iter().any(|s| s.agent == agent) {
                 return None;
@@ -393,7 +456,13 @@ fn all_limits(
 /// The popover's Limits tab and the tray menu: Claude Code and Codex always (their
 /// reading, or why there is none), then every other agent running now, in vendor order.
 #[must_use]
-pub fn live_limits(readings: &[AgentLimits], running: &[Agent], now_ms: u64) -> Vec<Limits> {
+pub fn live_limits(
+    readings: &[AgentLimits],
+    running: &[Agent],
+    now_ms: u64,
+    display: Display,
+    claude: Option<&ClaudeFetchStatus>,
+) -> Vec<Limits> {
     let mut agents: Vec<Agent> = vec![Agent::ClaudeCode, Agent::Codex];
     let mut others: Vec<Agent> = running
         .iter()
@@ -405,9 +474,20 @@ pub fn live_limits(readings: &[AgentLimits], running: &[Agent], now_ms: u64) -> 
     agents.extend(others);
     agents
         .into_iter()
-        .map(|agent| match readings.iter().find(|r| r.agent == agent) {
-            Some(r) => limits(&agent, &r.limits, now_ms),
-            None => without_reading(agent),
+        .map(|agent| {
+            let mut l = match readings.iter().find(|r| r.agent == agent) {
+                Some(r) => limits(&agent, &r.limits, now_ms, display),
+                None => without_reading(agent),
+            };
+            if l.agent == Agent::ClaudeCode {
+                if let Some(status) = claude {
+                    if l.windows.is_empty() {
+                        l.missing = Some(claude_missing(status).to_owned());
+                    }
+                    l.fetch = Some(status.clone());
+                }
+            }
+            l
         })
         .collect()
 }
@@ -416,7 +496,7 @@ pub fn live_limits(readings: &[AgentLimits], running: &[Agent], now_ms: u64) -> 
 fn without_reading(agent: Agent) -> Limits {
     let missing = match agent {
         Agent::ClaudeCode => {
-            "No reading yet. Claude Code hands its limits only to the statusLine; add the relay line from Settings."
+            "No reading yet. Claude Code shows its limits only to its status line."
         }
         Agent::Codex => "No reading yet. Codex records its limits while you use it.",
         _ => "Keeps no limit data on disk.",
@@ -429,6 +509,20 @@ fn without_reading(agent: Agent) -> Limits {
         stale: None,
         windows: Vec::new(),
         missing: Some(missing.to_owned()),
+        source: None,
+        detail: None,
+        fetch: None,
+    }
+}
+
+/// Why Claude Code has no reading, given what the limits worker can use.
+fn claude_missing(status: &ClaudeFetchStatus) -> &'static str {
+    use yardmaster_core::config::ClaudeLimitsSource as S;
+    match status.source {
+        _ if status.refreshing => "Reading Claude Code's limits…",
+        S::Off => "No reading yet. Claude Code shows its limits only to its status line.",
+        _ if status.needs_click => "Click Refresh to read Claude Code's sign-in.",
+        _ => "No reading yet.",
     }
 }
 
@@ -612,13 +706,16 @@ fn kind_parts(t: &TokenTotals) -> Vec<Part> {
     .collect()
 }
 
-fn limits(agent: &Agent, r: &RateLimits, now_ms: u64) -> Limits {
+fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limits {
     const DAY_MS: u64 = 24 * 3_600_000;
     let name = agent.label();
     let title = match r.plan.as_deref().filter(|p| !p.is_empty()) {
         Some(plan) => format!("{name} · {} plan", capitalize(plan)),
         None => name.clone(),
     };
+    let detail = (r.source == Some(LimitSource::Cli)).then(|| {
+        "Limited detail: read from Claude Code's /usage screen, without the plan.".to_owned()
+    });
     let stale = match agent {
         Agent::ClaudeCode => "Claude Code reports this only while a session is open.".to_owned(),
         _ => format!("{name} records this only while you use it."),
@@ -630,6 +727,9 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64) -> Limits {
         at_ms: Some(r.at_ms),
         stale: (now_ms.saturating_sub(r.at_ms) > DAY_MS).then_some(stale),
         missing: None,
+        source: r.source.map(|s| s.label().to_owned()),
+        detail,
+        fetch: None,
         windows: r
             .windows
             .iter()
@@ -640,6 +740,7 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64) -> Limits {
                         format!("Reset at {}", local_format(at, "%H:%M"))
                     }
                     Some(at) if reset_since => format!("Reset {}", local_format(at, "%a %-d %b")),
+                    Some(at) if !display.clock => format!("Resets in {}", countdown(at - now_ms)),
                     Some(at) if at - now_ms < DAY_MS => {
                         format!("Resets {}", local_format(at, "%H:%M"))
                     }
@@ -653,11 +754,26 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64) -> Limits {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let percent = used.round() as u8;
                 let level = Level::of(percent);
+                let mut label = capitalize(&window_label(w.window_minutes));
+                if let Some(scope) = &w.scope {
+                    label = format!("{label} · {scope}");
+                }
+                let (shown, fill) = if display.left {
+                    (format!("{:.0}% left", 100.0 - used), 100 - percent)
+                } else {
+                    (format!("{used:.0}% used"), percent)
+                };
                 Meter {
-                    label: capitalize(&window_label(w.window_minutes)),
-                    used: format!("{used:.0}% used"),
+                    label,
+                    used: shown,
                     percent,
+                    fill,
                     reset,
+                    pace: if display.pace && !reset_since {
+                        pace(used, w.window_minutes, w.resets_at_ms, now_ms)
+                    } else {
+                        None
+                    },
                     reset_since,
                     level,
                     level_label: level.label(),
@@ -665,6 +781,68 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64) -> Limits {
             })
             .collect(),
     }
+}
+
+/// `45m`, `2h 13m`, `3d 4h`.
+fn countdown(ms: u64) -> String {
+    let minutes = ms.div_ceil(60_000);
+    let (days, hours, mins) = (minutes / 1440, minutes % 1440 / 60, minutes % 60);
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{mins}m")
+    }
+}
+
+/// Use against an even spread: how far ahead or behind, and whether it lasts to the
+/// reset at the current rate. `None` without a window length and reset time, or this
+/// early in a window (under 3 % of it gone), where any use looks like a deficit.
+#[allow(clippy::cast_precision_loss)] // window lengths in ms are far below 2^52
+fn pace(
+    used: f64,
+    window_minutes: Option<u64>,
+    resets_at_ms: Option<u64>,
+    now_ms: u64,
+) -> Option<Pace> {
+    let window_ms = window_minutes? * 60_000;
+    let reset = resets_at_ms?;
+    let left_ms = reset.checked_sub(now_ms)?;
+    let elapsed_ms = window_ms.checked_sub(left_ms)?;
+    let expected = elapsed_ms as f64 / window_ms as f64 * 100.0;
+    if expected < 3.0 || window_ms == 0 {
+        return None;
+    }
+    let delta = used - expected;
+    let label = if delta.abs() < 2.0 {
+        "On pace".to_owned()
+    } else if delta > 0.0 {
+        format!("{delta:.0}% in deficit")
+    } else {
+        format!("{:.0}% in reserve", -delta)
+    };
+    let detail = if used >= 100.0 {
+        "Limit reached".to_owned()
+    } else if used <= 0.0 {
+        "Lasts until reset".to_owned()
+    } else {
+        let rate = used / elapsed_ms as f64;
+        let to_full = (100.0 - used) / rate;
+        if to_full >= left_ms as f64 {
+            "Lasts until reset".to_owned()
+        } else {
+            // Positive and below `left_ms`, which fits in a u64.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let ms = to_full as u64;
+            format!("Runs out in {}", countdown(ms))
+        }
+    };
+    Some(Pace {
+        label,
+        detail,
+        deficit: delta >= 2.0,
+    })
 }
 
 fn sessions_label(n: usize) -> String {
@@ -744,13 +922,15 @@ mod tests {
                 used_percent: 13.4,
                 window_minutes: Some(300),
                 resets_at_ms: None,
+                scope: None,
             }],
+            source: None,
         };
         let sessions = [
             Session::new(Agent::GeminiCli, "g".into(), PathBuf::from("g")),
             Session::new(Agent::Codex, "c".into(), PathBuf::from("c")),
         ];
-        let all = all_limits(&sessions, None, Some(&claude), None, 0);
+        let all = all_limits(&sessions, None, Some(&claude), None, 0, Display::default());
         let names: Vec<_> = all.iter().map(|l| l.title.as_str()).collect();
         assert_eq!(names, ["Claude Code", "Codex", "Gemini CLI"]);
         assert_eq!(all[0].windows[0].used, "13% used");
@@ -766,10 +946,19 @@ mod tests {
             Some("Keeps no limit data on disk.")
         );
         // No Claude sessions and no reading: not listed; a filter keeps one tool.
-        assert!(all_limits(&sessions, None, None, None, 0)
-            .iter()
-            .all(|l| l.agent != Agent::ClaudeCode));
-        let only = all_limits(&sessions, Some(&Agent::GeminiCli), Some(&claude), None, 0);
+        assert!(
+            all_limits(&sessions, None, None, None, 0, Display::default())
+                .iter()
+                .all(|l| l.agent != Agent::ClaudeCode)
+        );
+        let only = all_limits(
+            &sessions,
+            Some(&Agent::GeminiCli),
+            Some(&claude),
+            None,
+            0,
+            Display::default(),
+        );
         assert_eq!(only.len(), 1);
         assert_eq!(only[0].agent, Agent::GeminiCli);
     }
@@ -785,7 +974,9 @@ mod tests {
                     used_percent: 44.0,
                     window_minutes: Some(300),
                     resets_at_ms: None,
+                    scope: None,
                 }],
+                source: None,
             },
         };
         let running = [
@@ -794,7 +985,7 @@ mod tests {
             Agent::ClaudeCode,
             Agent::OpenCode,
         ];
-        let all = live_limits(&[codex], &running, 10);
+        let all = live_limits(&[codex], &running, 10, Display::default(), None);
         let agents: Vec<_> = all.iter().map(|l| l.agent.clone()).collect();
         assert_eq!(
             agents,
@@ -814,7 +1005,7 @@ mod tests {
             all[3].missing.as_deref(),
             Some("Keeps no limit data on disk.")
         );
-        assert_eq!(live_limits(&[], &[], 0).len(), 2);
+        assert_eq!(live_limits(&[], &[], 0, Display::default(), None).len(), 2);
     }
 
     fn report() -> UsageReport {
@@ -876,7 +1067,15 @@ mod tests {
         let mut s = Session::new(Agent::Codex, "abc".into(), PathBuf::from("abc"));
         s.first_prompt = Some("fix the build".into());
         let home = PathBuf::from("/home/me");
-        let p = payload(&report(), &[s], &request(2), 0, Some(&home), None);
+        let p = payload(
+            &report(),
+            &[s],
+            &request(2),
+            0,
+            Some(&home),
+            None,
+            Display::default(),
+        );
         assert_eq!(p.total, "3.0k");
         assert_eq!(p.summary, "tokens in 2 sessions · 30 Sep – 1 Oct");
         assert_eq!(p.chart_title, "Per day");
@@ -894,11 +1093,27 @@ mod tests {
         assert_eq!(p.sessions[0].key, "codex:abc");
         assert_eq!(p.sessions[0].note, "Codex");
 
-        let today = payload(&report(), &[], &request(1), 0, None, None);
+        let today = payload(
+            &report(),
+            &[],
+            &request(1),
+            0,
+            None,
+            None,
+            Display::default(),
+        );
         assert!(today.bars.is_empty());
         assert_eq!(today.summary, "tokens in 2 sessions · today");
 
-        let all = payload(&report(), &[], &request(0), 0, None, None);
+        let all = payload(
+            &report(),
+            &[],
+            &request(0),
+            0,
+            None,
+            None,
+            Display::default(),
+        );
         assert_eq!(all.chart_title, "Per month");
         assert_eq!(
             all.bars
@@ -915,7 +1130,7 @@ mod tests {
         let mut r = report();
         r.total.cache_read = 1_000;
         r.days[1].tokens.cache_read = 1_000;
-        let p = payload(&r, &[], &request(2), 0, None, None);
+        let p = payload(&r, &[], &request(2), 0, None, None, Display::default());
         assert_eq!(p.chart_agents.len(), 1);
         assert_eq!(p.chart_agents[0].label, "Codex");
         assert_eq!(p.chart_agents[0].agent, Some(Agent::Codex));
@@ -934,7 +1149,7 @@ mod tests {
         assert_eq!(p.sessions[0].agent, Some(Agent::Codex));
         assert_eq!(p.sessions[0].parts[0].tokens, 2_000);
         // Months merge each agent's days into one part.
-        let all = payload(&r, &[], &request(0), 0, None, None);
+        let all = payload(&r, &[], &request(0), 0, None, None, Display::default());
         assert_eq!(all.bars[1].agents.len(), 1);
         assert_eq!(all.bars[1].agents[0].tokens, 3_000);
     }
@@ -951,15 +1166,18 @@ mod tests {
                     used_percent: 42.6,
                     window_minutes: Some(300),
                     resets_at_ms: Some(now - HOUR),
+                    scope: None,
                 },
                 RateWindow {
                     used_percent: 120.0,
                     window_minutes: Some(10_080),
                     resets_at_ms: None,
+                    scope: None,
                 },
             ],
+            source: None,
         };
-        let l = limits(&Agent::Codex, &r, now);
+        let l = limits(&Agent::Codex, &r, now, Display::default());
         assert_eq!(l.title, "Codex · Plus plan");
         assert!(l.as_of.starts_with("As of "));
         assert!(l.stale.is_some());
@@ -976,7 +1194,12 @@ mod tests {
         assert_eq!(l.windows[1].level, Level::Over);
         assert_eq!(l.windows[1].level_label.as_deref(), Some("At limit"));
 
-        let fresh = limits(&Agent::Codex, &RateLimits { at_ms: now, ..r }, now);
+        let fresh = limits(
+            &Agent::Codex,
+            &RateLimits { at_ms: now, ..r },
+            now,
+            Display::default(),
+        );
         assert!(fresh.stale.is_none());
     }
 
@@ -996,5 +1219,63 @@ mod tests {
         assert_eq!(short_date("2026-12-25"), "25 Dec");
         assert_eq!(month_name("2026-13"), "");
         assert_eq!(capitalize("weekly"), "Weekly");
+    }
+
+    #[test]
+    fn pace_compares_use_with_an_even_spread() {
+        const H: u64 = 3_600_000;
+        // Five-hour window, 2.5 h gone (50 % expected).
+        let p = pace(70.0, Some(300), Some(10 * H), 10 * H - 150 * 60_000).unwrap();
+        assert_eq!(p.label, "20% in deficit");
+        assert!(p.deficit);
+        assert!(p.detail.starts_with("Runs out in"), "{}", p.detail);
+        let p = pace(30.0, Some(300), Some(10 * H), 10 * H - 150 * 60_000).unwrap();
+        assert_eq!(
+            (p.label.as_str(), p.detail.as_str()),
+            ("20% in reserve", "Lasts until reset")
+        );
+        assert!(!p.deficit);
+        assert_eq!(
+            pace(51.0, Some(300), Some(10 * H), 10 * H - 150 * 60_000)
+                .unwrap()
+                .label,
+            "On pace"
+        );
+        // Too early in the window, or no reset time: nothing to say.
+        assert!(pace(5.0, Some(300), Some(10 * H), 10 * H - 299 * 60_000).is_none());
+        assert!(pace(5.0, Some(300), None, 0).is_none());
+        assert_eq!(countdown(45 * 60_000), "45m");
+        assert_eq!(countdown(2 * H + 13 * 60_000), "2h 13m");
+        assert_eq!(countdown(76 * H), "3d 4h");
+    }
+
+    #[test]
+    fn left_and_scope_follow_the_settings() {
+        let r = RateLimits {
+            at_ms: 0,
+            plan: None,
+            windows: vec![RateWindow {
+                used_percent: 40.0,
+                window_minutes: Some(10_080),
+                resets_at_ms: Some(2 * 3_600_000),
+                scope: Some("Sonnet".into()),
+            }],
+            source: Some(LimitSource::Cli),
+        };
+        let shown = Display {
+            left: true,
+            clock: false,
+            pace: false,
+        };
+        let l = limits(&Agent::ClaudeCode, &r, 0, shown);
+        let m = &l.windows[0];
+        assert_eq!(
+            (m.label.as_str(), m.used.as_str(), m.fill, m.percent),
+            ("Weekly · Sonnet", "60% left", 60, 40)
+        );
+        assert_eq!(m.reset, "Resets in 2h 0m");
+        assert!(m.pace.is_none());
+        assert_eq!(l.source.as_deref(), Some("CLI"));
+        assert!(l.detail.is_some());
     }
 }

@@ -24,6 +24,12 @@ export const defaultSettings: AppSettings = {
   colored_agent_icons: true,
   assistant: "claude",
   search_engine: "duckduckgo",
+  claude_limits_source: "auto",
+  keychain_access: "on_click",
+  limits_refresh: "five_minutes",
+  limits_show: "used",
+  reset_style: "countdown",
+  show_pace: true,
 };
 
 const empty: ConfigPayload = {

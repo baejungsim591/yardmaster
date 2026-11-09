@@ -55,6 +55,7 @@ import type {
   UsagePart,
   UsagePayload,
   RelayStatus,
+  ClaudeFetchStatus,
   UsageRequest,
   UsageShare,
   WritePreview,
@@ -248,6 +249,12 @@ const config: Config = {
     colored_agent_icons: true,
     assistant: "claude",
     search_engine: "duckduckgo",
+  claude_limits_source: "auto",
+  keychain_access: "on_click",
+  limits_refresh: "five_minutes",
+  limits_show: "used",
+  reset_style: "countdown",
+  show_pace: true,
   },
 };
 let autostart = false;
@@ -829,21 +836,124 @@ function usagePayload(request: UsageRequest): UsagePayload {
   };
 }
 
+/**
+ * Claude Code's status line in the mock: `?noclaude` starts without the relay (the
+ * setup card shows); "Set up" installs it, and the reading arrives a little later.
+ */
+const MOCK_EXE = "'/Applications/Yardmaster.app/Contents/MacOS/yardmaster-app'";
+let pushLimits: ((l: UsageLimits[]) => void) | undefined;
+const mockRelay = { installed: !new URLSearchParams(window.location.search).has("noclaude"), reading: true };
+mockRelay.reading = mockRelay.installed;
+const MOCK_SETTINGS = '{\n  "model": "opus",\n  "permissions": {\n    "allow": ["Bash(pnpm test)"]\n  }\n}\n';
+const MOCK_SETTINGS_RELAYED = MOCK_SETTINGS.replace(
+  "\n  }\n}\n",
+  `\n  },\n  "statusLine": {\n    "type": "command",\n    "command": ${JSON.stringify(`${MOCK_EXE} limits relay --print`)}\n  }\n}\n`,
+);
+
+function statuslinePreview(undo: boolean): WritePreview {
+  const before = mockRelay.installed ? MOCK_SETTINGS_RELAYED : MOCK_SETTINGS;
+  const after = undo ? MOCK_SETTINGS : MOCK_SETTINGS_RELAYED;
+  const file = "~/.claude/settings.json";
+  const nothing = before === after;
+  const step: MockStep = nothing
+    ? {
+        agent: "Claude Code",
+        item: "statusLine",
+        kind: "skip",
+        detail: undo ? "the status line does not use Yardmaster" : "the status line already hands its input to Yardmaster",
+      }
+    : {
+        agent: "Claude Code",
+        item: "statusLine",
+        kind: "write",
+        detail: `${undo ? "remove the status line Yardmaster added" : "add a status line that shows the limits"}; ${file} is backed up first`,
+        run: () => {
+          mockRelay.installed = !undo;
+          mockRelay.reading = false;
+          setTimeout(() => pushLimits?.(limitsFixture()), 0);
+          if (!undo)
+            setTimeout(() => {
+              mockRelay.reading = true;
+              pushLimits?.(limitsFixture());
+            }, 8_000);
+          return `written; backup at ${RULE_BACKUPS}`;
+        },
+      };
+  const title = undo ? "Undo the limits setup" : "Show Claude Code's limits";
+  const shown = keepPlan(nothing ? "Claude Code's status line" : title, [step]);
+  if (nothing) return shown;
+  const { diff, added, removed } = lineDiff(before, after);
+  return {
+    ...shown,
+    extra: {
+      type: "rule_edit",
+      apply: undo ? "Undo" : "Set up",
+      file,
+      project: null,
+      readers: "Loaded by Claude Code.",
+      change: "status_line",
+      headline: undo ? "Removes the status line Yardmaster added" : "Adds a status line that hands its input to Yardmaster and shows the limits",
+      warning: null,
+      backup: RULE_BACKUPS,
+      added,
+      removed,
+      diff,
+    },
+  };
+}
+
+let mockSessionKey = false;
+let mockRefreshing = false;
+
+function mockFetchStatus(): ClaudeFetchStatus {
+  return {
+    source: config.app.claude_limits_source,
+    refreshing: mockRefreshing,
+    error: null,
+    attempts: [{ source: "oauth", error: null }],
+    needs_click: false,
+    checked_ms: Date.now() - 2 * 60_000,
+    session_key_saved: mockSessionKey,
+    cli_found: true,
+    credentials_file: false,
+    keychain: true,
+    token_held: true,
+  };
+}
+
 /** Every tool's last reading, as `usage_view` labels it; Gemini CLI keeps none. */
 function limitsFixture(): UsageLimits[] {
-  return [
-    {
-      agent: "claude-code",
+  const claude: UsageLimits = mockRelay.reading
+    ? {
+        agent: "claude-code",
       title: "Claude Code",
       as_of: "As of 14:23",
       at_ms: Date.now() - 2 * 60_000,
       stale: null,
+      source: "OAuth",
+      detail: null,
+      fetch: mockFetchStatus(),
       windows: [
-        { label: "5-hour", used: "13% used", percent: 13, reset: "Resets 16:00", reset_since: false, level: "ok" as const, level_label: null },
-        { label: "Weekly", used: "82% used", percent: 82, reset: "Resets Thu 5 Nov", reset_since: false, level: "near" as const, level_label: "Near limit" },
+        { label: "5-hour", used: "13% used", percent: 13, fill: 13, pace: null, reset: "Resets in 2h 13m", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "Weekly", used: "82% used", percent: 82, fill: 82, pace: { label: "12% in deficit", detail: "Runs out in 1d 20h", deficit: true }, reset: "Resets Thu 5 Nov", reset_since: false, level: "near" as const, level_label: "Near limit" },
+        { label: "Weekly · Sonnet", used: "18% used", percent: 18, fill: 18, pace: { label: "6% in reserve", detail: "Lasts until reset", deficit: false }, reset: "Resets Thu 5 Nov", reset_since: false, level: "ok" as const, level_label: null },
       ],
       missing: null,
-    },
+    }
+    : {
+        agent: "claude-code",
+        title: "Claude Code",
+        as_of: "",
+        at_ms: null,
+        stale: null,
+        windows: [],
+        source: null,
+        detail: null,
+        fetch: mockFetchStatus(),
+        missing: "No reading yet. Claude Code shows its limits only to its status line.",
+      };
+  return [
+    claude,
     {
       agent: "codex",
       title: "Codex · Plus plan",
@@ -851,10 +961,13 @@ function limitsFixture(): UsageLimits[] {
       at_ms: Date.now() - 39 * 86_400_000,
       stale: "Codex records this only while you use it.",
       windows: [
-        { label: "5-hour", used: "0% used", percent: 0, reset: "Reset at 22:53", reset_since: true, level: "ok" as const, level_label: null },
-        { label: "Weekly", used: "43% used", percent: 43, reset: "Resets Thu 8 Oct", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "5-hour", used: "0% used", percent: 0, fill: 0, pace: null, reset: "Reset at 22:53", reset_since: true, level: "ok" as const, level_label: null },
+        { label: "Weekly", used: "43% used", percent: 43, fill: 43, pace: null, reset: "Resets Thu 8 Oct", reset_since: false, level: "ok" as const, level_label: null },
       ],
       missing: null,
+      source: null,
+      detail: null,
+      fetch: null,
     },
     {
       agent: "gemini-cli",
@@ -864,6 +977,9 @@ function limitsFixture(): UsageLimits[] {
       stale: null,
       windows: [],
       missing: "Keeps no limit data on disk.",
+      source: null,
+      detail: null,
+      fetch: null,
     },
   ];
 }
@@ -1909,6 +2025,7 @@ export const mockBackend = {
     onConfig = handlers.onConfig;
     onSnapshot = handlers.onSnapshot;
     onAgents = handlers.onAgents;
+    pushLimits = handlers.onLimits;
     setTimeout(() => handlers.onAnchor({ arrow_x: 312 }), 50);
     // The Codex session finishes its turn after a while, like a real one would.
     setTimeout(() => {
@@ -2135,17 +2252,40 @@ export const mockBackend = {
   getUsage(request: UsageRequest): Promise<UsagePayload> {
     return later(usagePayload(request), 250);
   },
+  planStatusline(undo: boolean): Promise<WritePreview> {
+    return later(statuslinePreview(undo), 300);
+  },
   limitsRelay(): Promise<RelayStatus> {
-    const exe = "'/Applications/Yardmaster.app/Contents/MacOS/yardmaster-app'";
+    const exe = MOCK_EXE;
     return later(
       {
         script_line: `printf '%s' "$input" | ${exe} limits relay || true`,
         command: `${exe} limits relay --print`,
-        last: "Last reading 14:23 · 5h 13% · 7d 82%",
-        connected: true,
+        last: mockRelay.reading ? "Last reading 14:23 · 5h 13% · 7d 82%" : "No reading yet",
+        connected: mockRelay.reading,
+        installed: mockRelay.installed,
       },
       120,
     );
+  },
+  claudeLimitsStatus(): Promise<ClaudeFetchStatus> {
+    return later(mockFetchStatus(), 120);
+  },
+  refreshClaudeLimits(): Promise<void> {
+    mockRefreshing = true;
+    pushLimits?.(limitsFixture());
+    setTimeout(() => {
+      mockRefreshing = false;
+      pushLimits?.(limitsFixture());
+    }, 1200);
+    return Promise.resolve();
+  },
+  setClaudeSessionKey(key: string | null): Promise<void> {
+    if (key !== null && !key.startsWith("sk-ant-sid")) {
+      return later(undefined, 200).then(() => Promise.reject("That does not look like a claude.ai session key."));
+    }
+    mockSessionKey = key !== null;
+    return later(undefined, 200);
   },
   listSessions(): Promise<SessionsPayload> {
     const payload: SessionsPayload = {

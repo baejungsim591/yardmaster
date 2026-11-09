@@ -127,7 +127,13 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   Configuration changes run the vendor's own CLI (`claude mcp add`, `codex mcp add`,
   `gemini mcp add`, `opencode mcp add`); Yardmaster never edits `~/.claude.json`,
   `config.toml`, `settings.json`, `opencode.json`, or any other vendor config itself, and refuses agents without such
-  a command. Skills are shared only as symlinks into `~/.agents/skills`: never copied,
+  a command. The one exception is Claude Code's `statusLine.command` in
+  `~/.claude/settings.json` (`write::statusline`), changed only when the user clicks
+  "Set up" or "Undo setup": a dry run with a diff, a text edit of that one value (every
+  other byte kept, the result must parse to the expected JSON), a backup in
+  `data_dir()/rule-backups`, an atomic rename, and a read-back; the user's own command is
+  kept inside a wrapper and restored byte for byte on undo; a relay added by hand is
+  never removed. Skills are shared only as symlinks into `~/.agents/skills`: never copied,
   never replacing a real folder, and unlinking removes only a link that points into
   that folder. Transcripts are never edited. Nothing with environment values, headers,
   or a credential-shaped argument or URL is copied, so no secret reaches a command
@@ -140,19 +146,45 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   `data_dir()/rule-backups`, an atomic rename, and a read-back. The MCP server has no
   write tools and no health check. Never run a write-capable vendor CLI
   against the real configuration while developing or testing (a shell alias can
-  redirect `CLAUDE_CONFIG_DIR`): tests use fake binaries and temporary homes. Never
-  call vendor usage/OAuth endpoints. Claude Code's plan limits come only through
-  `limits relay`, a line the user adds to their own statusLine script; it keeps the
-  window numbers and nothing else, and Yardmaster never edits the statusLine setting. Transcripts contain secrets: test fixtures are
+  redirect `CLAUDE_CONFIG_DIR`): tests use fake binaries and temporary homes. Transcripts contain secrets: test fixtures are
   hand-written (`crates/agents/tests/fixtures/`), never copied from a real machine.
+- **Claude Code limits policy** (`yardmaster-agents::claude_limits`, the fallback
+  CodexBar uses, MIT, ideas only). Sources, picked in Settings: Auto (OAuth, then CLI,
+  then Web), OAuth, CLI, Web, or Off (status line only). Every source writes the same
+  `data_dir()/limits/claude.json` with its `source`; the statusLine relay (`limits
+  relay`, by hand or the one-click setup above) keeps working beside them and keeps
+  the window numbers and nothing else. No other vendor usage endpoint is called.
+  - OAuth: GET `api.anthropic.com/api/oauth/usage` with Claude Code's own sign-in,
+    read from its credentials file or, on macOS, the Keychain through
+    `/usr/bin/security` (Never / On click (default) / Always; in the background "On
+    click" never reads it). The token is held in memory only, never written, logged,
+    or refreshed (a refresh would rotate Claude Code's own token); an expired one asks
+    the user to run `claude`. HTTP goes through the system `curl` with `-q`, the URL
+    and headers on stdin as a config (never on argv), `https` only, no redirects. A
+    429 holds OAuth for its `Retry-After` (1–60 min, 5 min when absent).
+  - CLI: runs `claude` under `script` in its own folder `data_dir()/claude-probe`
+    with no tools, `--strict-mcp-config`, hooks off, types `/usage`, reads the
+    screen, and ends its own child by handle. At most every 15 minutes in the
+    background; a click always runs it. No `script` on Windows: reported, not faked.
+    When the default profile shows the API-billing panel (no plan limits) and
+    `CLAUDE_CONFIG_DIR` is unset, it tries once more with `CLAUDE_CONFIG_DIR` set to
+    the Claude folder (only when `.claude.json` is there) and remembers which worked.
+    Among several Keychain sign-ins, one with a plan and `user:profile` wins.
+  - Web: a claude.ai `sessionKey` the user pastes, stored in
+    `data_dir()/secrets/claude-session-key` (0600, atomic), sent only to `claude.ai`,
+    never returned to the UI, never read from a browser's cookie store.
+  - Background fetches follow the user's refresh setting and are skipped while the
+    relay's reading is fresh. Tests use fake backends; never point them at the real
+    Keychain, credentials, or network.
 - **Secret values never leave the scanner.** `yardmaster-agents::hygiene` reports a
   credential as a kind, a key name, a fingerprint, and a preview with the value masked;
   no client, log, test, or report may carry the value itself. Purging or redacting a
   transcript on disk is not implemented and needs its own policy first (transcripts
   are vendor files).
 - **No telemetry, no network calls** except features the user explicitly triggers
-  (an MCP health check of a remote server, fetching a skill from GitHub; later an
-  update check), each documented. A health check starts only on a click or command,
+  or chooses in Settings (an MCP health check of a remote server, fetching a skill
+  from GitHub, the Claude Code limits source above; later an update check), each
+  documented. A health check starts only on a click or command,
   hands a server's environment values to that child alone (never to a log, a report,
   or a command line), sends no credentials to a remote server, and stops within 10 s.
 - Keep the core crate free of Tauri, tokio-heavy, or UI dependencies.

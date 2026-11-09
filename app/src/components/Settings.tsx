@@ -1,11 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import { autostartEnabled, copyText, limitsRelay, menuBarPreview, setAutostart, updateSettings } from "../lib/ipc";
+import { StatusLineSetup } from "./StatusLineSetup";
+import {
+  autostartEnabled,
+  claudeLimitsStatus,
+  copyText,
+  limitsRelay,
+  menuBarPreview,
+  setAutostart,
+  setClaudeSessionKey,
+  updateSettings,
+} from "../lib/ipc";
 import {
   PANEL_OPACITY,
   WINDOW_HEIGHT,
   WINDOW_WIDTH,
   type Accent,
   type AppSettings,
+  type ClaudeFetchStatus,
+  type LimitsSource,
   type ConfigPayload,
   type MenuBarPreview,
   type MenuModule,
@@ -154,6 +166,8 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
         />
       </Section>
 
+      <LimitsSettings settings={settings} save={save} />
+
       <ClaudeLimits />
 
       <Section title="List">
@@ -204,9 +218,168 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
   );
 }
 
+const SOURCE_HINTS: Record<LimitsSource, string> = {
+  auto: "Tries OAuth, then the CLI, then the web session.",
+  oauth: "Uses Claude Code's sign-in to ask Anthropic for your usage.",
+  cli: "Runs `claude` in the background and reads /usage. Limited detail.",
+  web: "Uses a claude.ai session key you paste below.",
+  off: "Only the status line hands over limits.",
+};
+
+/** Where Claude Code's limits come from and how the limits are shown. Rust fetches; this only picks. */
+function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save }) {
+  const [status, setStatus] = useState<ClaudeFetchStatus | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+
+  const load = () => {
+    claudeLimitsStatus()
+      .then(setStatus)
+      .catch((e: unknown) => setStatusError(String(e)));
+  };
+  useEffect(load, []);
+
+  const source = settings.claude_limits_source;
+  return (
+    <Section title="Limits">
+      <Field label="Claude Code source" hint={SOURCE_HINTS[source]} stack>
+        <Segmented
+          label="Claude Code limits source"
+          value={source}
+          onChange={(v) => void save({ claude_limits_source: v }).then(load)}
+          options={[
+            { value: "auto", label: "Auto", title: "Recommended" },
+            { value: "oauth", label: "OAuth" },
+            { value: "cli", label: "CLI" },
+            { value: "web", label: "Web" },
+            { value: "off", label: "Status line only" },
+          ]}
+        />
+      </Field>
+      {status?.keychain && (
+        <Field label="Keychain access" hint="Whether Yardmaster may read Claude Code's sign-in from the macOS Keychain." stack>
+          <Segmented
+            label="Keychain access"
+            value={settings.keychain_access}
+            onChange={(v) => void save({ keychain_access: v })}
+            options={[
+              { value: "never", label: "Never" },
+              { value: "on_click", label: "On click" },
+              { value: "always", label: "Always" },
+            ]}
+          />
+        </Field>
+      )}
+      <Field label="Refresh" stack>
+        <Segmented
+          label="Limits refresh"
+          value={settings.limits_refresh}
+          onChange={(v) => void save({ limits_refresh: v })}
+          options={[
+            { value: "manual", label: "Manual" },
+            { value: "one_minute", label: "1 min" },
+            { value: "two_minutes", label: "2 min" },
+            { value: "five_minutes", label: "5 min" },
+            { value: "fifteen_minutes", label: "15 min" },
+            { value: "thirty_minutes", label: "30 min" },
+          ]}
+        />
+      </Field>
+      <Field label="Show">
+        <Segmented
+          label="Show limits as"
+          value={settings.limits_show}
+          onChange={(v) => void save({ limits_show: v })}
+          options={[
+            { value: "used", label: "Used" },
+            { value: "left", label: "Left" },
+          ]}
+        />
+      </Field>
+      <Field label="Reset time">
+        <Segmented
+          label="Reset time style"
+          value={settings.reset_style}
+          onChange={(v) => void save({ reset_style: v })}
+          options={[
+            { value: "countdown", label: "Countdown" },
+            { value: "clock", label: "Clock" },
+          ]}
+        />
+      </Field>
+      <Switch
+        label="Pace line"
+        hint="Under each window: whether you are ahead of or behind an even pace."
+        checked={settings.show_pace}
+        onChange={(v) => void save({ show_pace: v })}
+      />
+      {(source === "web" || source === "auto") && <SessionKey status={status} onSaved={load} />}
+      {status && (
+        <p className="text-fine leading-snug text-ink-3">
+          claude command: {status.cli_found ? "found" : "not found"}
+          {" · "}Sign-in: {status.credentials_file ? "file" : status.keychain ? "Keychain" : "none found"}
+        </p>
+      )}
+      {statusError && <Problem>{statusError}</Problem>}
+    </Section>
+  );
+}
+
+/** The claude.ai session key: held in the field only until Save, never shown again. */
+function SessionKey({ status, onSaved }: { status: ClaudeFetchStatus | null; onSaved: () => void }) {
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = (key: string | null) => {
+    setError(null);
+    setBusy(true);
+    setClaudeSessionKey(key)
+      .then(() => {
+        setValue("");
+        onSaved();
+      })
+      .catch((e: unknown) => setError(String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <Field label="claude.ai session key" hint={status?.session_key_saved ? "Saved" : "Not set"} stack>
+      <div className="flex items-center gap-2">
+        <input
+          type="password"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" && value.trim() !== "") submit(value.trim());
+          }}
+          placeholder="sessionKey"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label="claude.ai session key"
+          className="h-7 min-w-0 flex-1 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+        />
+        <Button variant="tint" disabled={busy || value.trim() === ""} onClick={() => submit(value.trim())}>
+          Save
+        </Button>
+        {status?.session_key_saved && (
+          <Button disabled={busy} onClick={() => submit(null)}>
+            Remove
+          </Button>
+        )}
+      </div>
+      <p className="text-fine leading-snug text-ink-3">
+        In claude.ai, open the browser&rsquo;s developer tools &rarr; Application &rarr; Cookies &rarr; sessionKey.
+        Stored only on this Mac, readable by you alone.
+      </p>
+      {error && <Problem>{error}</Problem>}
+    </Field>
+  );
+}
+
 /**
- * Claude Code hands its plan limits only to the statusLine command, so the user adds one
- * line to their own statusLine script; Yardmaster never edits Claude Code's settings.
+ * Claude Code hands its plan limits only to the statusLine command: the user adds one
+ * line to their own statusLine script, or lets "Set up" add it (`StatusLineSetup`).
  */
 function ClaudeLimits() {
   const [relay, setRelay] = useState<RelayStatus | null>(null);
@@ -227,7 +400,7 @@ function ClaudeLimits() {
 
   return (
     <Section
-      title="Claude Code limits"
+      title="Claude Code status line"
       trailing={
         relay && (
           <span className={`text-fine ${relay.connected ? "text-ink-2" : "text-ink-3"}`}>{relay.last}</span>
@@ -249,6 +422,7 @@ function ClaudeLimits() {
           <Snippet text={relay.command} copied={copied === "command"} onCopy={() => copy("command", relay.command)} />
         </>
       )}
+      <StatusLineSetup withCopy={false} />
       {error && <Problem>{error}</Problem>}
     </Section>
   );

@@ -251,7 +251,25 @@ export interface AppSettings {
   tray_attention: boolean;
   assistant: Assistant;
   search_engine: SearchEngine;
+  claude_limits_source: LimitsSource;
+  keychain_access: KeychainAccess;
+  limits_refresh: LimitsRefresh;
+  limits_show: LimitsShow;
+  reset_style: ResetStyle;
+  show_pace: boolean;
 }
+
+export type LimitsSource = "auto" | "oauth" | "web" | "cli" | "off";
+export type KeychainAccess = "never" | "on_click" | "always";
+export type LimitsRefresh =
+  | "manual"
+  | "one_minute"
+  | "two_minutes"
+  | "five_minutes"
+  | "fifteen_minutes"
+  | "thirty_minutes";
+export type LimitsShow = "used" | "left";
+export type ResetStyle = "countdown" | "clock";
 
 export const WINDOW_WIDTH = { min: 340, max: 560, default: 400 } as const;
 export const WINDOW_HEIGHT = { min: 360, max: 900, default: 520 } as const;
@@ -771,6 +789,44 @@ export interface UsageLimits {
   windows: UsageMeter[];
   /** Why there is no reading; never a made-up 0 %. */
   missing: string | null;
+  /** Where the reading came from: `OAuth`, `CLI`, `Web`, `Status line`. */
+  source: string | null;
+  /** Caveat about the reading, e.g. limited detail. */
+  detail: string | null;
+  /** Fetch state; only on the Claude Code entry from `get_limits`. */
+  fetch: ClaudeFetchStatus | null;
+}
+
+/** Mirrors `claude_fetch::Attempt`. */
+export interface LimitsAttempt {
+  source: "relay" | "oauth" | "web" | "cli";
+  error: string | null;
+}
+
+/** Mirrors `claude_fetch::ClaudeFetchStatus` (command `claude_limits_status`). */
+export interface ClaudeFetchStatus {
+  source: LimitsSource;
+  refreshing: boolean;
+  error: string | null;
+  attempts: LimitsAttempt[];
+  /** The Keychain is read only on a click; the button reads "Read sign-in". */
+  needs_click: boolean;
+  checked_ms: number | null;
+  session_key_saved: boolean;
+  cli_found: boolean;
+  credentials_file: boolean;
+  /** The macOS Keychain applies (show the Keychain setting only then). */
+  keychain: boolean;
+  token_held: boolean;
+}
+
+/** Mirrors `usage_view::Pace`. */
+export interface Pace {
+  /** `12% in deficit`. */
+  label: string;
+  /** `Runs out in 1h 20m`. */
+  detail: string;
+  deficit: boolean;
 }
 
 /** Mirrors `relay::RelayStatus` (command `limits_relay`). */
@@ -782,12 +838,18 @@ export interface RelayStatus {
   /** `Last reading 14:23 · 5h 13% · 7d 12%` or `No reading yet`. */
   last: string;
   connected: boolean;
+  /** Claude Code's status line already hands its input to a relay. */
+  installed: boolean;
 }
 
 export interface UsageMeter {
   label: string;
   used: string;
+  /** Colour only; draw with `fill`. */
   percent: number;
+  /** 0–100: how full to draw the bar or ring (used or left, matching `used`). */
+  fill: number;
+  pace: Pace | null;
   reset: string;
   reset_since: boolean;
   /** Mirrors `usage_view::Level`: under 75 %, 75–89 %, 90 % and up. */
@@ -1032,7 +1094,7 @@ export interface RuleEditView {
   project: string | null;
   /** `Loaded by Claude Code.` */
   readers: string;
-  change: "edit" | "drift_fix";
+  change: "edit" | "drift_fix" | "status_line";
   /** `CLAUDE.md becomes @AGENTS.md`, `3 added, 1 removed`, `No changes`. */
   headline: string;
   /** A drift fix that stops some lines loading. */

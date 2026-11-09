@@ -153,6 +153,98 @@ pub enum SlotStyle {
     Ring,
 }
 
+/// Where Yardmaster reads Claude Code's plan limits from. Every source writes the same
+/// reading; the statusLine relay is accepted whatever this says. The order and the
+/// sources follow CodexBar (steipete/CodexBar, MIT): Auto tries OAuth, then the CLI,
+/// then the web session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClaudeLimitsSource {
+    /// OAuth, then the CLI, then the web session; the first that answers wins.
+    #[default]
+    Auto,
+    /// Anthropic's usage endpoint with Claude Code's own sign-in.
+    Oauth,
+    /// claude.ai's usage endpoint with a session cookie the user pasted.
+    Web,
+    /// Claude Code's `/usage` screen, read from a terminal Yardmaster opens.
+    Cli,
+    /// No active source: only the statusLine relay.
+    Off,
+}
+
+/// When Yardmaster may read Claude Code's sign-in from the macOS Keychain. Reading it
+/// can show a system prompt; elsewhere the sign-in is a file and this is not asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeychainAccess {
+    /// Never: OAuth works only where the sign-in is a file.
+    Never,
+    /// Only when the user clicks Refresh (or picks a source); the token is then kept in
+    /// memory until the app quits.
+    #[default]
+    OnClick,
+    /// Whenever a reading is due.
+    Always,
+}
+
+/// How often Claude Code's limits are fetched from an active source. The CLI source
+/// runs at most every 15 minutes in the background whatever this says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitsRefresh {
+    /// Only on Refresh.
+    Manual,
+    /// Every minute.
+    OneMinute,
+    /// Every two minutes.
+    TwoMinutes,
+    /// Every five minutes.
+    #[default]
+    FiveMinutes,
+    /// Every fifteen minutes.
+    FifteenMinutes,
+    /// Every thirty minutes.
+    ThirtyMinutes,
+}
+
+impl LimitsRefresh {
+    /// The interval in seconds, `None` for [`LimitsRefresh::Manual`].
+    #[must_use]
+    pub fn seconds(self) -> Option<u64> {
+        match self {
+            Self::Manual => None,
+            Self::OneMinute => Some(60),
+            Self::TwoMinutes => Some(120),
+            Self::FiveMinutes => Some(300),
+            Self::FifteenMinutes => Some(900),
+            Self::ThirtyMinutes => Some(1800),
+        }
+    }
+}
+
+/// Whether a limit meter shows what is used or what is left.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitsShow {
+    /// `43% used`, the bar fills as it is used.
+    #[default]
+    Used,
+    /// `57% left`, the bar empties as it is used.
+    Left,
+}
+
+/// How a limit's reset time is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResetStyle {
+    /// `Resets in 2h 13m`.
+    #[default]
+    Countdown,
+    /// `Resets 16:00`, `Resets Thu 22 Oct`.
+    Clock,
+}
+
 /// One slot of the menu-bar item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MenuSlot {
@@ -288,6 +380,18 @@ pub struct AppSettings {
     pub assistant: Assistant,
     /// Search engine for "Search the web".
     pub search_engine: SearchEngine,
+    /// Where Claude Code's plan limits come from.
+    pub claude_limits_source: ClaudeLimitsSource,
+    /// When the macOS Keychain may be read for Claude Code's sign-in.
+    pub keychain_access: KeychainAccess,
+    /// How often an active limits source is asked.
+    pub limits_refresh: LimitsRefresh,
+    /// Used or left on the limit meters.
+    pub limits_show: LimitsShow,
+    /// Countdown or clock time for resets.
+    pub reset_style: ResetStyle,
+    /// Show whether a window is used faster or slower than its time passes.
+    pub show_pace: bool,
 }
 
 impl Default for AppSettings {
@@ -314,6 +418,12 @@ impl Default for AppSettings {
             colored_agent_icons: true,
             assistant: Assistant::Claude,
             search_engine: SearchEngine::DuckDuckGo,
+            claude_limits_source: ClaudeLimitsSource::Auto,
+            keychain_access: KeychainAccess::OnClick,
+            limits_refresh: LimitsRefresh::FiveMinutes,
+            limits_show: LimitsShow::Used,
+            reset_style: ResetStyle::Countdown,
+            show_pace: true,
         }
     }
 }

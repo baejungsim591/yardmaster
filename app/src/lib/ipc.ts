@@ -49,6 +49,7 @@ import type {
   UsageLimits,
   UsagePayload,
   RelayStatus,
+  ClaudeFetchStatus,
   UsageRequest,
   WritePreview,
   WriteResult,
@@ -128,6 +129,14 @@ interface Backend {
   getUsage(request: UsageRequest): Promise<UsagePayload>;
   /** The statusLine relay line for Claude Code's limits and whether a reading arrived. */
   limitsRelay(): Promise<RelayStatus>;
+  /** How Claude Code's limits are fetched: source, attempts, what is available on this Mac. */
+  claudeLimitsStatus(): Promise<ClaudeFetchStatus>;
+  /** Fetch Claude Code's limits now; the result arrives through the limits event. */
+  refreshClaudeLimits(): Promise<void>;
+  /** Save (or with null remove) the claude.ai session key. Rejects with a message on a bad key; never returns the key. */
+  setClaudeSessionKey(key: string | null): Promise<void>;
+  /** Dry run of setting up (or with `undo`, removing) the relay in Claude Code's status line; nothing changes until `applyWrite`. */
+  planStatusline(undo: boolean): Promise<WritePreview>;
   /** What each agent loads from disk: MCP servers, skills, rules, hooks, permissions. */
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload>;
   /** Scan every transcript and config file for credentials (read-only; previews are masked). */
@@ -221,6 +230,10 @@ const tauriBackend: Backend = {
   exportSession: (key, redact) => invoke<ExportResult>("export_session", { key, redact }),
   getUsage: (request) => invoke<UsagePayload>("get_usage", { request }),
   limitsRelay: () => invoke<RelayStatus>("limits_relay"),
+  claudeLimitsStatus: () => invoke<ClaudeFetchStatus>("claude_limits_status"),
+  refreshClaudeLimits: () => invoke<void>("refresh_claude_limits"),
+  setClaudeSessionKey: (key) => invoke<void>("set_claude_session_key", { key }),
+  planStatusline: (undo) => invoke<WritePreview>("plan_statusline", { undo }),
   getAgentConfig: (request) => invoke<AgentConfigPayload>("get_agent_config", { request }),
   scanSecrets: (request) => invoke<SecretsPayload>("scan_secrets", { request }),
   auditSession: (key) => invoke<AuditPayload>("audit_session", { key }),
@@ -283,6 +296,10 @@ export const {
   exportSession,
   getUsage,
   limitsRelay,
+  claudeLimitsStatus,
+  refreshClaudeLimits,
+  setClaudeSessionKey,
+  planStatusline,
   getAgentConfig,
   scanSecrets,
   auditSession,

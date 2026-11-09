@@ -11,9 +11,9 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::write::{
-    apply_mcp_copy, apply_rule_edit, apply_skill_install, apply_skill_links, Applied, DiffLine,
-    DiffTag, McpCopyPlan, Outcome, PlanKind, Planned, RuleChange, RuleEditPlan, SkillInstallPlan,
-    SkillLinkPlan, WriteReport,
+    apply_mcp_copy, apply_rule_edit, apply_skill_install, apply_skill_links, apply_statusline,
+    Applied, DiffLine, DiffTag, McpCopyPlan, Outcome, PlanKind, Planned, RuleChange, RuleEditPlan,
+    SkillInstallPlan, SkillLinkPlan, StatusLineChange, StatusLinePlan, WriteReport,
 };
 use yardmaster_core::Agent;
 
@@ -47,6 +47,14 @@ pub enum WritePlan {
         /// Where the current bytes are copied before the file is replaced.
         backups: PathBuf,
     },
+    /// Set up or undo Claude Code's status line relay (`statusLine.command` in its
+    /// `settings.json`); the backup folder was resolved when it was planned.
+    StatusLine {
+        /// The reviewed change.
+        plan: Box<StatusLinePlan>,
+        /// Where the current file is copied before it is replaced.
+        backups: PathBuf,
+    },
 }
 
 impl WritePlan {
@@ -59,6 +67,7 @@ impl WritePlan {
             Self::Skills(plan) => apply_skill_links(plan),
             Self::SkillInstall(plan) => apply_skill_install(plan),
             Self::Rule { plan, backups } => apply_rule_edit(plan, backups),
+            Self::StatusLine { plan, backups } => apply_statusline(plan, backups),
         }
     }
 }
@@ -418,6 +427,63 @@ pub fn rule_preview(
         removed: plan.removed,
         diff: plan.diff.iter().map(diff_row).collect(),
     }));
+    shown
+}
+
+/// A status line change as the view shows it: the rule-edit diff view, with its own
+/// title, button, and headline.
+#[must_use]
+pub fn statusline_preview(
+    plan_id: u64,
+    plan: &StatusLinePlan,
+    backups: &Path,
+    home: Option<&Path>,
+) -> WritePreview {
+    let (title, apply, headline) = match &plan.change {
+        Some(StatusLineChange::Add) => (
+            "Show Claude Code's limits",
+            "Set up",
+            "Adds a status line that hands its input to Yardmaster and shows the limits".to_owned(),
+        ),
+        Some(StatusLineChange::Wrap { command }) => (
+            "Show Claude Code's limits",
+            "Set up",
+            format!(
+                "Your status line ({command}) keeps running; its input goes to Yardmaster first"
+            ),
+        ),
+        Some(StatusLineChange::Unwrap { command }) => (
+            "Undo the limits setup",
+            "Undo",
+            format!("Your status line goes back to {command}"),
+        ),
+        Some(StatusLineChange::Remove) => (
+            "Undo the limits setup",
+            "Undo",
+            "Removes the status line Yardmaster added".to_owned(),
+        ),
+        None => (
+            "Claude Code's status line",
+            "Nothing to do",
+            plan.step.detail.clone(),
+        ),
+    };
+    let mut shown = preview(plan_id, title, std::slice::from_ref(&plan.step));
+    if plan.change.is_some() {
+        shown.extra = Some(PreviewExtra::RuleEdit(RuleEditView {
+            apply: apply.to_owned(),
+            file: tilde(&plan.path, home),
+            project: None,
+            readers: readers_label(&[Agent::ClaudeCode]),
+            change: "status_line",
+            headline,
+            warning: None,
+            backup: tilde(backups, home),
+            added: plan.added,
+            removed: plan.removed,
+            diff: plan.diff.iter().map(diff_row).collect(),
+        }));
+    }
     shown
 }
 

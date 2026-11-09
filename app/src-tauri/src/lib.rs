@@ -13,6 +13,7 @@ use tauri_plugin_autostart::MacosLauncher;
 
 pub mod agents_view;
 pub mod app_icon;
+pub mod claude_fetch;
 pub mod commands;
 pub mod config_view;
 pub mod dashboard;
@@ -81,12 +82,16 @@ pub fn run() {
             commands::get_usage,
             commands::vendor_archives,
             commands::limits_relay,
+            commands::plan_statusline,
             commands::get_agent_config,
             commands::scan_secrets,
             commands::audit_session,
             commands::export_session,
             commands::get_agents,
             commands::get_limits,
+            commands::claude_limits_status,
+            commands::refresh_claude_limits,
+            commands::set_claude_session_key,
             commands::end_agent_session,
             commands::focus_session,
             commands::stop_leftovers,
@@ -115,6 +120,7 @@ pub fn run() {
                 eprintln!("yardmaster: {e}");
             }
             poller::spawn(app.handle().clone(), Arc::clone(&shared));
+            claude_fetch::spawn(Arc::clone(&shared));
             Ok(())
         })
         .on_window_event(|window, event| {

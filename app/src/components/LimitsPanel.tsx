@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
+import { refreshClaudeLimits } from "../lib/ipc";
 import type { UsageLimits } from "../types";
-import { Meter, SectionLabel, SkeletonRows, VendorDot } from "./ui";
+import { AgentTile } from "./icons";
+import { StatusLineSetup } from "./StatusLineSetup";
+import { Button, Meter, SectionLabel, SkeletonRows } from "./ui";
 
 /** `just now`, `2m ago`, `3h ago`, `39d ago`. */
 function ago(atMs: number, nowMs: number): string {
@@ -43,11 +46,24 @@ export function LimitsPanel({ limits }: { limits: UsageLimits[] | null }) {
 
 function ToolLimits({ limits, now }: { limits: UsageLimits; now: number }) {
   const agent = typeof limits.agent === "string" ? limits.agent : limits.agent.other;
+  const noReading = limits.at_ms === null && limits.windows.length === 0;
+  const fetch = limits.fetch;
+  const [error, setError] = useState<string | null>(null);
+  const refresh = () => {
+    setError(null);
+    refreshClaudeLimits().catch((e: unknown) => setError(String(e)));
+  };
+  const via =
+    limits.source !== null && limits.at_ms !== null ? `via ${limits.source} · updated ${ago(limits.at_ms, now)}` : null;
   return (
     <section aria-label={`${limits.title} limits`}>
       <SectionLabel
         trailing={
-          limits.at_ms !== null ? (
+          fetch ? (
+            <Button size="sm" onClick={refresh} disabled={fetch.refreshing}>
+              {fetch.refreshing ? "Refreshing…" : fetch.needs_click ? "Read sign-in" : "Refresh"}
+            </Button>
+          ) : limits.at_ms !== null ? (
             <span className="tnum text-fine text-ink-3" title={limits.as_of}>
               Updated {ago(limits.at_ms, now)}
             </span>
@@ -57,23 +73,44 @@ function ToolLimits({ limits, now }: { limits: UsageLimits; now: number }) {
         }
       >
         <span className="inline-flex items-center gap-1.5">
-          <VendorDot agent={agent} />
+          <AgentTile agent={agent} label={limits.title} />
           {limits.title}
         </span>
       </SectionLabel>
       <div className="flex flex-col gap-2.5 px-2.5 pt-0.5 pb-1.5">
+        {via && (
+          <p className="tnum text-fine text-ink-3" title={limits.as_of}>
+            {via}
+          </p>
+        )}
+        {fetch?.needs_click && (
+          <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">
+            Yardmaster reads Claude Code&rsquo;s sign-in from the Keychain only when you click. macOS may ask once.
+          </p>
+        )}
+        {limits.detail && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.detail}</p>}
+        {(fetch?.error ?? error) && (
+          <p className="text-meta leading-snug text-danger [text-wrap:pretty]">{fetch?.error ?? error}</p>
+        )}
         {limits.missing && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.missing}</p>}
+        {noReading && agent === "claude-code" && (!fetch || fetch.source === "off") && <StatusLineSetup withCopy />}
         {limits.windows.map((w) => (
-          <Meter
-            key={w.label}
-            label={`${w.label} limit`}
-            value={`${w.percent}%`}
-            percent={w.percent}
-            note={w.reset}
-            level={w.level}
-            levelLabel={w.level_label}
-            dim={w.reset_since}
-          />
+          <div key={w.label} className="flex flex-col gap-1">
+            <Meter
+              label={`${w.label} limit`}
+              value={`${w.fill}%`}
+              percent={w.fill}
+              note={w.reset}
+              level={w.level}
+              levelLabel={w.level_label}
+              dim={w.reset_since}
+            />
+            {w.pace && (
+              <p className={`text-fine ${w.pace.deficit ? "text-level-warn" : "text-ink-3"}`}>
+                {w.pace.label} · {w.pace.detail}
+              </p>
+            )}
+          </div>
         ))}
         {limits.stale && <p className="text-fine text-ink-3">{limits.stale}</p>}
       </div>

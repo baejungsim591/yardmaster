@@ -57,6 +57,13 @@ pub enum Error {
     /// A rule file cannot be changed (not one Yardmaster edits, a link, not text).
     #[error("{0}")]
     RuleFile(String),
+    /// Claude Code's `settings.json` cannot be changed for the status line (a link, too
+    /// large, unreadable, or no Claude Code folder).
+    #[error("{0}")]
+    Settings(String),
+    /// A value the user typed is not what was asked for (a session key).
+    #[error("{0}")]
+    Invalid(String),
 }
 
 /// Convenience alias used throughout the crate.

@@ -10,6 +10,10 @@
 //! - **Skills are shared only as symbolic links into `~/.agents/skills`**. A link is
 //!   created where nothing exists and removed only when it is a link into that folder;
 //!   a real folder is never replaced, copied over, or removed.
+//! - **One vendor setting is edited directly**: Claude Code's `statusLine.command` in
+//!   its user `settings.json` ([`statusline`]), because Claude Code has no command
+//!   for it and hands its plan limits only to that command. Only that one value (or
+//!   member) changes, with a diff preview, a backup, and an undo.
 //! - **Transcripts are never edited.**
 //!
 //! Every change is a dry run first ([`mcp::plan_mcp_copy`], [`skills::plan_skill_links`],
@@ -29,6 +33,7 @@ pub mod install;
 pub mod mcp;
 pub mod rules;
 pub mod skills;
+pub mod statusline;
 
 pub use install::{
     apply_skill_install, parse_skill_source, plan_skill_install, SkillFile, SkillInstallPlan,
@@ -40,6 +45,10 @@ pub use rules::{
     RuleChange, RuleEditPlan,
 };
 pub use skills::{apply_skill_links, plan_skill_links, plan_skill_unlinks, SkillLinkPlan};
+pub use statusline::{
+    apply_statusline, plan_statusline_relay, plan_statusline_unrelay, relay_command,
+    statusline_relayed, StatusLineChange, StatusLinePlan,
+};
 
 /// What a dry run will do for one agent and one item (a server or a skill).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

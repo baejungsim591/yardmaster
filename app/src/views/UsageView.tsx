@@ -238,8 +238,8 @@ function Limits({ limits }: { limits: UsageLimits }) {
             <Ring
               key={w.label}
               label={`${limits.title} ${w.label} limit`}
-              percent={w.percent}
-              value={`${w.percent}%`}
+              percent={w.fill}
+              value={`${w.fill}%`}
               caption={w.label}
               detail={w.reset}
               level={w.level}

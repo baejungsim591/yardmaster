@@ -22,7 +22,7 @@ use serde_json::value::RawValue;
 use crate::fsutil::{files_with_ext, modified_ms, subdirs};
 use yardmaster_core::Agent;
 
-use crate::model::{RateLimits, RateWindow};
+use crate::model::{LimitSource, RateLimits, RateWindow};
 use crate::usage::{rfc3339_ms, window_label};
 
 /// Bytes read from the end of the rollout.
@@ -182,12 +182,13 @@ pub fn relay_claude(
         return Ok(None);
     };
     let path = claude_limits_path(data_dir);
-    write_atomically(&path, &limits).map_err(|source| crate::Error::Io { path, source })?;
+    write_limits(&path, &limits).map_err(|source| crate::Error::Io { path, source })?;
     Ok(Some(limits))
 }
 
-/// Claude Code's last relayed reading under `data_dir`, checked again on the way in
-/// (finite percentages clamped to 0–100, known window lengths only). `None` when no
+/// Claude Code's last reading under `data_dir` (from the relay or an active source,
+/// see [`crate::claude_limits`]), checked again on the way in (finite percentages
+/// clamped to 0–100, known window lengths and scopes only, a short plan name). `None` when no
 /// reading has arrived or the file is not one the relay wrote.
 #[must_use]
 pub fn claude_limits(data_dir: &Path) -> Option<RateLimits> {
@@ -206,13 +207,23 @@ pub fn claude_limits(data_dir: &Path) -> Option<RateLimits> {
         })
         .map(|w| RateWindow {
             used_percent: w.used_percent.clamp(0.0, 100.0),
+            scope: w.scope.filter(|s| matches!(s.as_str(), "Sonnet" | "Opus")),
             ..w
         })
         .collect();
+    // Only the plan names Yardmaster itself writes.
+    let plan = stored.plan.filter(|p| {
+        matches!(
+            p.as_str(),
+            "Free" | "Pro" | "Max" | "Max 5x" | "Max 20x" | "Team" | "Enterprise"
+        )
+    });
     (!windows.is_empty()).then_some(RateLimits {
         at_ms: stored.at_ms,
-        plan: None,
+        plan,
         windows,
+        // A reading from before sources were recorded came from the relay.
+        source: Some(stored.source.unwrap_or(LimitSource::Relay)),
     })
 }
 
@@ -262,6 +273,7 @@ fn claude_limits_from_status(input: &[u8], now_ms: u64) -> Option<RateLimits> {
                 used_percent: used.clamp(0.0, 100.0),
                 window_minutes: Some(minutes),
                 resets_at_ms: w.resets_at.and_then(seconds_to_ms),
+                scope: None,
             })
         })
         .collect();
@@ -269,6 +281,7 @@ fn claude_limits_from_status(input: &[u8], now_ms: u64) -> Option<RateLimits> {
         at_ms: now_ms,
         plan: None,
         windows,
+        source: Some(LimitSource::Relay),
     })
 }
 
@@ -283,7 +296,8 @@ fn seconds_to_ms(seconds: f64) -> Option<u64> {
     Some((seconds * 1000.0).round() as u64)
 }
 
-fn write_atomically(path: &Path, limits: &RateLimits) -> std::io::Result<()> {
+/// Store a reading atomically (a temp file in the same folder, then a rename).
+pub(crate) fn write_limits(path: &Path, limits: &RateLimits) -> std::io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("no parent directory"))?;
@@ -392,13 +406,16 @@ mod tests {
                     used_percent: five,
                     window_minutes: Some(300),
                     resets_at_ms: five_reset,
+                    scope: None,
                 },
                 RateWindow {
                     used_percent: week,
                     window_minutes: Some(10080),
                     resets_at_ms: Some(2_000_000),
+                    scope: None,
                 },
             ],
+            source: None,
         }
     }
 
@@ -548,6 +565,7 @@ mod tests {
         std::fs::write(&path, r#"{"at_ms":7,"plan":"secret","windows":[{"used_percent":250.0,"window_minutes":300,"resets_at_ms":null},{"used_percent":5.0,"window_minutes":17,"resets_at_ms":null}]}"#).unwrap();
         let got = claude_limits(&dir).unwrap();
         assert_eq!(got.plan, None);
+        assert_eq!(got.source, Some(LimitSource::Relay));
         assert_eq!(got.windows.len(), 1);
         assert!((got.windows[0].used_percent - 100.0).abs() < f64::EPSILON);
         std::fs::write(&path, "garbage").unwrap();

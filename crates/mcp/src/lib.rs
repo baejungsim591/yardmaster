@@ -1752,6 +1752,7 @@ mod tests {
             used_percent: 40.0,
             window_minutes: Some(300),
             resets_at_ms: Some(resets_at_ms),
+            scope: None,
         };
         let report = UsageReport {
             from: Some("2026-10-01".into()),
@@ -1768,12 +1769,14 @@ mod tests {
                 at_ms: 1_000,
                 plan: Some("plus".into()),
                 windows: vec![window(5_000), window(50_000)],
+                source: None,
             }),
         };
         let claude = RateLimits {
             at_ms: 2_000,
             plan: None,
             windows: vec![window(50_000)],
+            source: None,
         };
         let out = usage_output(&report, Some(&claude), 10_000);
         assert_eq!(out.claude_limits.unwrap().windows[0].window, "5-hour");

@@ -632,7 +632,9 @@ mod tests {
                 used_percent: used,
                 window_minutes: Some(300),
                 resets_at_ms: None,
+                scope: None,
             }],
+            source: None,
         };
         let mut a = session(Agent::Codex, "a", "/w", &[]);
         a.rate_limits = Some(limits(5, 10.0));

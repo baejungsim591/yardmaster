@@ -1,0 +1,216 @@
+//! Claude Code's plan limits from the source the user picked (Settings → Limits): one
+//! worker thread that owns the [`ClaudeLimitsFetcher`] (its in-memory token, 429 hold
+//! and CLI throttle), wakes on the chosen cadence or on Refresh, and never blocks the
+//! poll loop. The reading lands in the same file the status-line relay writes; the
+//! poll loop picks it up and emits the limits.
+//!
+//! The source order and the on-click Keychain read follow CodexBar (MIT,
+//! steipete/CodexBar), adapted; see `notes/reference-study-codexbar-claude.md`.
+
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use yardmaster_agents::claude_limits::{
+    claude_command_found, has_credentials_file, has_session_key, Attempt, ClaudeLimitsFetcher,
+    FetchRequest,
+};
+use yardmaster_agents::LimitSource;
+use yardmaster_core::config::{ClaudeLimitsSource, KeychainAccess};
+
+use crate::poller::{now_ms, Shared};
+
+/// What the Claude limits worker last did, and what it can use. Sent with Claude
+/// Code's limits and to Settings; it never carries a token or a key.
+// Independent flags the UI reads one by one; an enum would not fit them.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ClaudeFetchStatus {
+    /// The source setting in force.
+    pub source: ClaudeLimitsSource,
+    /// True while a fetch runs.
+    pub refreshing: bool,
+    /// Why the last fetch gave no reading.
+    pub error: Option<String>,
+    /// Each source the last fetch tried.
+    pub attempts: Vec<Attempt>,
+    /// True when OAuth waits for a click to read the Keychain.
+    pub needs_click: bool,
+    /// When the last fetch finished, milliseconds since the Unix epoch.
+    pub checked_ms: Option<u64>,
+    /// A claude.ai session key is saved (Web source).
+    pub session_key_saved: bool,
+    /// The `claude` command was found (CLI source).
+    pub cli_found: bool,
+    /// Claude Code keeps its sign-in in a file Yardmaster can read without asking.
+    pub credentials_file: bool,
+    /// The sign-in lives in the macOS Keychain, so the Keychain setting applies.
+    pub keychain: bool,
+    /// An OAuth token is held in memory (read after a click).
+    pub token_held: bool,
+}
+
+/// Wakes the worker: `Some(true)` for a user's Refresh, `Some(false)` after a setting
+/// changed.
+#[derive(Debug, Default)]
+pub struct ClaudeFetch {
+    status: Mutex<ClaudeFetchStatus>,
+    wake: Mutex<Option<bool>>,
+    signal: Condvar,
+}
+
+impl ClaudeFetch {
+    /// The latest status.
+    pub fn status(&self) -> ClaudeFetchStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Fetch now. `user_action` marks a click (it may read the Keychain and runs the
+    /// CLI regardless of its 15-minute floor).
+    pub fn request(&self, user_action: bool) {
+        let mut wake = self.wake.lock().unwrap_or_else(PoisonError::into_inner);
+        *wake = Some(wake.unwrap_or(false) || user_action);
+        self.signal.notify_one();
+    }
+
+    fn wait(&self, timeout: Duration) -> Option<bool> {
+        let wake = self.wake.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut wake, _) = self
+            .signal
+            .wait_timeout_while(wake, timeout, |w| w.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        wake.take()
+    }
+
+    fn update(&self, f: impl FnOnce(&mut ClaudeFetchStatus)) {
+        f(&mut self.status.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+}
+
+/// How often the worker checks whether a fetch is due.
+const TICK: Duration = Duration::from_secs(5);
+
+/// Start the worker. Returns immediately.
+pub fn spawn(shared: Arc<Shared>) {
+    let builder = thread::Builder::new().name("yardmaster-claude-limits".into());
+    if let Err(e) = builder.spawn(move || run(&shared)) {
+        eprintln!("yardmaster: could not start the Claude limits worker: {e}");
+    }
+}
+
+fn run(shared: &Shared) {
+    let fetch = shared.claude_fetch();
+    let mut fetcher = ClaudeLimitsFetcher::new();
+    let mut last: Option<Instant> = None;
+    let mut setting: Option<(ClaudeLimitsSource, KeychainAccess)> = None;
+    loop {
+        let app = shared.config().app;
+        let now_setting = (app.claude_limits_source, app.keychain_access);
+        if setting != Some(now_setting) {
+            // A new source or Keychain policy starts from nothing held.
+            fetcher.forget_token();
+            if setting.is_some() {
+                last = None;
+            }
+            setting = Some(now_setting);
+        }
+        refresh_setup(fetch, &fetcher, app.claude_limits_source);
+        let wake = fetch.wait(TICK);
+        let user_action = wake == Some(true);
+        let due = wake.is_some()
+            || app
+                .limits_refresh
+                .seconds()
+                .is_some_and(|s| last.is_none_or(|t| t.elapsed() >= Duration::from_secs(s)));
+        if !due {
+            continue;
+        }
+        last = Some(Instant::now());
+        if app.claude_limits_source == ClaudeLimitsSource::Off {
+            fetch.update(|s| {
+                s.error = None;
+                s.attempts.clear();
+                s.needs_click = false;
+            });
+            shared.limits_changed();
+            continue;
+        }
+        let Some(data_dir) = yardmaster_core::config::data_dir() else {
+            fetch.update(|s| s.error = Some("No data folder to keep the reading in.".to_owned()));
+            shared.limits_changed();
+            continue;
+        };
+        if !user_action && relay_is_fresh(&data_dir, app.limits_refresh.seconds()) {
+            continue;
+        }
+        fetch.update(|s| s.refreshing = true);
+        shared.limits_changed();
+        let report = fetcher.fetch(&FetchRequest {
+            source: app.claude_limits_source,
+            keychain: app.keychain_access,
+            user_action,
+            data_dir,
+            claude_root: yardmaster_agents::paths::claude_root(),
+            home: yardmaster_agents::paths::home(),
+            config_dir_set: std::env::var_os("CLAUDE_CONFIG_DIR").is_some(),
+            now_ms: now_ms(),
+        });
+        fetch.update(|s| {
+            s.refreshing = false;
+            s.error = report.error();
+            s.needs_click = report.needs_click;
+            s.attempts = report.attempts;
+            s.checked_ms = Some(now_ms());
+            s.token_held = fetcher.has_token();
+        });
+        shared.limits_changed();
+    }
+}
+
+/// What each source could use right now, for Settings and the hints.
+fn refresh_setup(fetch: &ClaudeFetch, fetcher: &ClaudeLimitsFetcher, source: ClaudeLimitsSource) {
+    let data_dir = yardmaster_core::config::data_dir();
+    let home = yardmaster_agents::paths::home();
+    let credentials_file = yardmaster_agents::paths::claude_root()
+        .as_deref()
+        .is_some_and(has_credentials_file);
+    fetch.update(|s| {
+        s.source = source;
+        s.session_key_saved = data_dir.as_deref().is_some_and(has_session_key);
+        s.cli_found = home.as_deref().is_some_and(claude_command_found);
+        s.credentials_file = credentials_file;
+        s.keychain = cfg!(target_os = "macos") && !credentials_file;
+        s.token_held = fetcher.has_token();
+    });
+}
+
+/// True when the status line handed over a reading within the refresh interval: no
+/// need to ask anyone else in the background.
+fn relay_is_fresh(data_dir: &std::path::Path, interval_secs: Option<u64>) -> bool {
+    let Some(secs) = interval_secs else {
+        return false;
+    };
+    yardmaster_agents::claude_limits(data_dir).is_some_and(|r| {
+        r.source.unwrap_or(LimitSource::Relay) == LimitSource::Relay
+            && now_ms().saturating_sub(r.at_ms) < secs * 1000
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_outranks_a_settings_wake() {
+        let f = ClaudeFetch::default();
+        f.request(false);
+        f.request(true);
+        f.request(false);
+        assert_eq!(f.wait(Duration::from_millis(1)), Some(true));
+        assert_eq!(f.wait(Duration::from_millis(1)), None);
+    }
+}

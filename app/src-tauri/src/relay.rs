@@ -2,7 +2,8 @@
 //! command: Claude Code hands them to that command on stdin and writes them nowhere.
 //! The app binary therefore doubles as the relay (`<app> limits relay`), so a user
 //! without the CLI can pipe the statusLine input to it. Yardmaster never edits Claude
-//! Code's settings: Settings shows the line to add and whether a reading has arrived.
+//! Code's settings here: Settings shows the line to add and whether a reading has
+//! arrived; the one-click setup goes through `yardmaster_agents::write::statusline`.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -51,16 +52,24 @@ pub struct RelayStatus {
     pub last: String,
     /// Whether any reading has arrived.
     pub connected: bool,
+    /// Whether Claude Code's status line already hands its input to a relay.
+    pub installed: bool,
 }
 
 /// The relay lines for this app binary and the state of the last reading.
 #[must_use]
-pub fn status(exe: &Path, data_dir: Option<&Path>, now_ms: u64) -> RelayStatus {
+pub fn status(
+    exe: &Path,
+    data_dir: Option<&Path>,
+    claude_dir: Option<&Path>,
+    now_ms: u64,
+) -> RelayStatus {
+    let command = yardmaster_agents::write::relay_command(&exe.to_string_lossy());
     let exe = shell_quote(&exe.to_string_lossy());
     let reading = data_dir.and_then(yardmaster_agents::claude_limits);
     RelayStatus {
         script_line: format!("printf '%s' \"$input\" | {exe} limits relay || true"),
-        command: format!("{exe} limits relay --print"),
+        command,
         last: reading.as_ref().map_or_else(
             || "No reading yet".to_owned(),
             |r| {
@@ -77,6 +86,7 @@ pub fn status(exe: &Path, data_dir: Option<&Path>, now_ms: u64) -> RelayStatus {
             },
         ),
         connected: reading.is_some(),
+        installed: claude_dir.is_some_and(yardmaster_agents::write::statusline_relayed),
     }
 }
 
@@ -104,7 +114,7 @@ mod tests {
 
     #[test]
     fn status_quotes_the_path() {
-        let s = status(Path::new("/Apps/It's Here/app"), None, 0);
+        let s = status(Path::new("/Apps/It's Here/app"), None, None, 0);
         assert_eq!(
             s.script_line,
             r#"printf '%s' "$input" | '/Apps/It'\''s Here/app' limits relay || true"#
