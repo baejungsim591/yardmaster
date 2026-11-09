@@ -195,9 +195,12 @@ pub struct AgentDisplay {
 /// Build the payload from a scan.
 #[must_use]
 pub fn payload(scan: &LiveScan, home: Option<&Path>) -> AgentsPayload {
-    let rows: Vec<AgentRow> = scan
-        .sessions
-        .iter()
+    let mut ordered: Vec<&LiveSession> = scan.sessions.iter().collect();
+    // Stable sort: sessions that need attention first, then newest activity first;
+    // ties keep the scan's order so rows do not jump between polls.
+    ordered.sort_by_key(|s| (!is_active(s.status), std::cmp::Reverse(activity_ms(s))));
+    let rows: Vec<AgentRow> = ordered
+        .into_iter()
         .map(|s| row(s, scan.taken_at_ms, home))
         .collect();
     let waiting = scan.waiting();
@@ -217,6 +220,16 @@ pub fn payload(scan: &LiveScan, home: Option<&Path>) -> AgentsPayload {
         leftovers,
         ended: Vec::new(),
     }
+}
+
+/// Working and waiting sessions rank above idle and unknown ones.
+fn is_active(status: LiveStatus) -> bool {
+    matches!(status, LiveStatus::Working | LiveStatus::Waiting)
+}
+
+/// Last known activity: when the current status began, else when the session started.
+fn activity_ms(s: &LiveSession) -> u64 {
+    s.status_since_ms.or(s.started_at_ms).unwrap_or(0)
 }
 
 fn leftover_summary(leftovers: &[Leftover]) -> String {
@@ -740,6 +753,26 @@ mod tests {
     }
 
     #[test]
+    fn rows_put_active_sessions_first_then_newest() {
+        let mut idle_new = live(1, LiveStatus::Idle, "cli");
+        idle_new.status_since_ms = Some(9_000);
+        let mut idle_old = live(2, LiveStatus::Idle, "cli");
+        idle_old.status_since_ms = Some(2_000);
+        let mut working_old = live(3, LiveStatus::Working, "cli");
+        working_old.status_since_ms = Some(1_000);
+        let mut waiting_new = live(4, LiveStatus::Waiting, "cli");
+        waiting_new.status_since_ms = Some(5_000);
+        let mut tie_a = live(5, LiveStatus::Idle, "cli");
+        tie_a.status_since_ms = Some(2_000);
+        let r = rows(
+            vec![idle_old, idle_new, working_old, waiting_new, tie_a],
+            10_000,
+        );
+        let pids: Vec<&str> = r.iter().map(|x| x.key.as_str()).collect();
+        assert_eq!(pids, ["4:s4", "3:s3", "1:s1", "2:s2", "5:s5"]);
+    }
+
+    #[test]
     fn labels() {
         let p = payload(
             &LiveScan {
@@ -787,7 +820,7 @@ mod tests {
         let titles: Vec<&str> = n.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(
             titles,
-            vec!["Claude Code finished", "Claude Code needs you"]
+            vec!["Claude Code needs you", "Claude Code finished"]
         );
         assert_eq!(n[0].body, "Fix the build · web");
         assert!(notifications(&prev, &next, &settings, true).is_empty());

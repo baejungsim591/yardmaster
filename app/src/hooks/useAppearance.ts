@@ -18,7 +18,9 @@ export function useAppearance(s: AppSettings) {
     root.dataset.accent = s.accent;
     root.dataset.text = s.text_size;
     root.dataset.weight = s.text_weight;
+    if (s.colored_agent_icons) delete root.dataset.agentIcons;
+    else root.dataset.agentIcons = "mono";
     root.style.setProperty("--panel-alpha", String(s.panel_opacity / 100));
     return () => media.removeEventListener("change", applyTheme);
-  }, [s.theme, s.accent, s.text_size, s.text_weight, s.panel_opacity]);
+  }, [s.theme, s.accent, s.text_size, s.text_weight, s.panel_opacity, s.colored_agent_icons]);
 }

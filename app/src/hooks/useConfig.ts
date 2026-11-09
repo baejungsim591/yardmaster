@@ -4,8 +4,8 @@ import type { AppSettings, ConfigPayload } from "../types";
 
 export const defaultSettings: AppSettings = {
   shortcut: "Alt+Shift+P",
-  notify_new_ports: true,
-  notify_orphans: true,
+  notify_new_ports: false,
+  notify_orphans: false,
   notify_agents: true,
   notify_quota: true,
   show_hidden: false,
@@ -21,6 +21,7 @@ export const defaultSettings: AppSettings = {
   menu_bar: null,
   tray_pulse: true,
   tray_attention: true,
+  colored_agent_icons: true,
   assistant: "claude",
   search_engine: "duckduckgo",
 };

@@ -325,7 +325,7 @@ function Detail({
       </div>
       {folder.length > 0 && (
         <div className="mt-1 flex flex-wrap items-center gap-1">
-          <span className="small-caps pr-1 text-ui text-ink-3">folder</span>
+          <span className="pr-1 text-ui text-ink-3">folder</span>
           {folder.map((a) => (
             <Button key={a.id} size="sm" icon={a.icon} onClick={a.onSelect} title={a.label}>
               {short[a.id] ?? a.label.replace(/^Open in /, "")}
@@ -334,7 +334,7 @@ function Detail({
         </div>
       )}
       <div className="mt-1 flex flex-wrap items-center gap-1">
-        <span className="small-caps pr-1 text-ui text-ink-3">explain</span>
+        <span className="pr-1 text-ui text-ink-3">explain</span>
         {explain.map((a) => (
           <Button key={a.id} size="sm" icon={a.icon} onClick={a.onSelect} title={a.label}>
             {short[a.id] ?? a.label}
@@ -372,7 +372,7 @@ function cfg_reveal_label(): string {
 }
 
 function Dt({ children }: { children: React.ReactNode }) {
-  return <dt className="small-caps pt-px text-ui text-ink-3">{children}</dt>;
+  return <dt className="pt-px text-ui text-ink-3">{children}</dt>;
 }
 
 function Dd({

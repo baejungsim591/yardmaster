@@ -391,5 +391,5 @@ function Snippet({ snippet }: { snippet: SnippetLine }) {
 }
 
 function Term({ children }: { children: React.ReactNode }) {
-  return <span className="small-caps pt-px text-ui text-ink-3">{children}</span>;
+  return <span className="pt-px text-ui text-ink-3">{children}</span>;
 }

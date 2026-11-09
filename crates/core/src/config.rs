@@ -242,9 +242,10 @@ pub const DEFAULT_PANEL_OPACITY: u8 = 95;
 pub struct AppSettings {
     /// Global shortcut that toggles the popover; `None` disables it.
     pub shortcut: Option<String>,
-    /// Notify when a new dev port appears while the popover is hidden.
+    /// Notify when a new dev port appears while the popover is hidden. Off by default.
     pub notify_new_ports: bool,
-    /// Notify when a listener becomes an orphan (agent session ended, cwd deleted).
+    /// Notify when a listener becomes an orphan (agent session ended, cwd deleted). Off
+    /// by default; the glyph's attention dot (`tray_attention`) still marks it.
     pub notify_orphans: bool,
     /// Notify when an agent session finishes its turn or starts waiting for the user.
     pub notify_agents: bool,
@@ -281,6 +282,8 @@ pub struct AppSettings {
     /// Mark the glyph with a dot while a server is orphaned or reachable from the LAN, an
     /// agent session is waiting for the user, or an ended session left processes running.
     pub tray_attention: bool,
+    /// Draw agent icons in each vendor's colour; `false` draws them in the ink colour.
+    pub colored_agent_icons: bool,
     /// Assistant for "Ask about this port".
     pub assistant: Assistant,
     /// Search engine for "Search the web".
@@ -291,8 +294,8 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             shortcut: Some(DEFAULT_SHORTCUT.to_string()),
-            notify_new_ports: true,
-            notify_orphans: true,
+            notify_new_ports: false,
+            notify_orphans: false,
             notify_agents: true,
             notify_quota: true,
             show_hidden: false,
@@ -308,6 +311,7 @@ impl Default for AppSettings {
             menu_bar: None,
             tray_pulse: true,
             tray_attention: true,
+            colored_agent_icons: true,
             assistant: Assistant::Claude,
             search_engine: SearchEngine::DuckDuckGo,
         }
@@ -632,7 +636,9 @@ mod tests {
         fs::write(&path, br#"{"labels":{"tcp:80":"nginx"}}"#).expect("write");
         let partial = Config::load_from(&path).expect("load partial");
         assert_eq!(partial.label(Protocol::Tcp, 80), Some("nginx"));
-        assert!(partial.app.notify_new_ports);
+        assert!(!partial.app.notify_new_ports);
+        assert!(partial.app.tray_attention);
+        assert!(partial.app.colored_agent_icons);
     }
 
     #[test]

@@ -229,6 +229,8 @@ export interface AppSettings {
   notify_orphans: boolean;
   notify_agents: boolean;
   notify_quota: boolean;
+  /** Agent icons in vendor colours; `false` draws them in ink. */
+  colored_agent_icons: boolean;
   show_hidden: boolean;
   theme: Theme;
   accent: Accent;

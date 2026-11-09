@@ -300,11 +300,6 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.small-caps {
-  font-variant-caps: all-small-caps;
-  letter-spacing: 0.06em;
-}
-
 /* Thin, unobtrusive scrollbar. */
 .scroll {
   scrollbar-width: thin;
@@ -398,6 +393,30 @@ input.stepper {
   animation: shimmer 900ms ease-in-out infinite alternate;
 }
 
+/* Agent tiles: the glyph wears the vendor colour unless the setting asks for mono. */
+:root:not([data-agent-icons="mono"]) .agent-tile {
+  color: var(--agent-color);
+}
+:root:not([data-agent-icons="mono"]) .agent-tile[data-muted] {
+  opacity: 0.6;
+}
+
+/* A working session: a soft ring breathes around its dot. */
+@keyframes working-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+.working-pulse {
+  animation: working-pulse 1.6s ease-in-out infinite;
+}
+
 /* Tray preview in Settings: the glyph fades out and back like the real pulse. */
 @keyframes tray-pulse {
   0%,
@@ -415,6 +434,7 @@ input.stepper {
 @media (prefers-reduced-motion: reduce) {
   .rise,
   .shimmer,
+  .working-pulse,
   .tray-pulse {
     animation: none;
   }

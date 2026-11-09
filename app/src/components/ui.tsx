@@ -428,7 +428,7 @@ export function Kbd({ children }: { children: ReactNode }) {
 export function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) {
   return (
     <div className="flex items-baseline justify-between px-2.5 pt-3 pb-1">
-      <span className="small-caps text-ui font-semibold text-ink-3">{children}</span>
+      <h3 className="text-meta font-semibold text-ink">{children}</h3>
       {trailing}
     </div>
   );

@@ -245,6 +245,7 @@ const config: Config = {
     menu_bar: null,
     tray_pulse: true,
     tray_attention: true,
+    colored_agent_icons: true,
     assistant: "claude",
     search_engine: "duckduckgo",
   },

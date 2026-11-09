@@ -900,6 +900,22 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(1));
     }
 
+    /// Port notifications are off by default; these tests turn them on.
+    fn ports_on() -> AppSettings {
+        AppSettings {
+            notify_new_ports: true,
+            notify_orphans: true,
+            ..AppSettings::default()
+        }
+    }
+
+    #[test]
+    fn port_notifications_are_off_by_default_and_the_badge_on() {
+        let settings = AppSettings::default();
+        assert!(!settings.notify_new_ports && !settings.notify_orphans);
+        assert!(settings.tray_attention && settings.notify_agents);
+    }
+
     #[test]
     fn new_ports_notify_only_while_hidden() {
         let added = row(&entry(3000, 1));
@@ -908,7 +924,7 @@ mod tests {
             removed: vec![],
             updated: vec![],
         };
-        let settings = AppSettings::default();
+        let settings = ports_on();
         assert_eq!(notifications(&[], &diff, &settings, false).len(), 1);
         assert!(notifications(&[], &diff, &settings, true).is_empty());
         let muted = AppSettings {
@@ -925,7 +941,7 @@ mod tests {
             removed: vec![],
             updated: vec![],
         };
-        let n = notifications(&[], &diff, &AppSettings::default(), false);
+        let n = notifications(&[], &diff, &ports_on(), false);
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].title, "5 new ports");
     }
@@ -941,7 +957,7 @@ mod tests {
             removed: vec![],
             updated: vec![after.clone()],
         };
-        let n = notifications(&[before], &diff, &AppSettings::default(), true);
+        let n = notifications(&[before], &diff, &ports_on(), true);
         assert_eq!(n.len(), 1);
         assert!(n[0].body.contains("agent session ended"));
         // Already orphaned before: no repeat.

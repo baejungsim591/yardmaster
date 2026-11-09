@@ -1,5 +1,6 @@
-import { useId } from "react";
+import { useId, type CSSProperties } from "react";
 import * as si from "simple-icons";
+import { vendorColor } from "./ui";
 
 /*
   Icon set: 16px, 1.5px strokes, round joins, hand-drawn so every glyph shares one
@@ -358,7 +359,9 @@ export function AgentTile({ agent, label, muted = false }: { agent: string; labe
   const glyph = agentGlyphs[agent];
   return (
     <span
-      className={`grid h-6 w-6 shrink-0 place-items-center rounded-control bg-tile ${muted ? "text-ink-3" : "text-ink-2"}`}
+      data-muted={muted || undefined}
+      className={`agent-tile grid h-6 w-6 shrink-0 place-items-center rounded-control bg-tile ${muted ? "text-ink-3" : "text-ink-2"}`}
+      style={{ "--agent-color": vendorColor(agent) } as CSSProperties}
       title={label}
       aria-hidden
     >

@@ -61,7 +61,7 @@ never use a literal pixel size.
 | Port | `text-port` `font-port` mono | 15 / 600 | tracking −0.02em |
 | Title | `text-title` `font-title` | 13 / 500 | tracking −0.01em, truncates, keeps ≥38 % of the row |
 | Body (inputs, setting labels) | `text-body` | 12.5 | |
-| UI (buttons, `dt`, menu items, section labels) | `text-ui` | 12 | section labels small-caps, +0.06em |
+| UI (buttons, `dt`, menu items, section labels) | `text-ui` | 12 | section labels sentence case, semibold, `ink-2`, no tracking |
 | Meta | `text-meta` | 12 | `ink-3`; `runtime · framework · ⎇ branch · uptime` |
 | Fine print, small buttons | `text-fine` | 11.5 | |
 | Badge, kbd | `text-badge` | 11 | |
@@ -104,14 +104,14 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
 - **Popover tabs**: under the brand row, `TabBar` (text tabs, the active one in `ink`
   with a 2 px accent rule, counts in muted mono; no pills): Limits · Sessions *n* ·
   Ports *n*, ⌘1–⌘3. The filter field shows on Sessions and Ports only; the eye only on
-  Ports; the header drops its count badge. *Limits*: per tool a small-caps label with
+  Ports; the header drops its count badge. *Limits*: per tool a section label with
   the `VendorDot` and "Updated 2m ago" (or "No local data") right, then a `Meter` per
   window: `5-hour limit` left, `13% · Resets 16:00` right, a 4 px bar, the level's words
   under it only at 75 % and up; a tool without a reading shows its reason in `ink-3`,
   never a 0 % bar. *Sessions*: Agents, Left behind, then "Finished today" (muted tile,
   title in `ink-2`, "Ended 14:32" right, no actions). The footer on Limits and Sessions
   reads `3 running · 1 waiting · 2 finished` with Refresh (Limits) and Quit.
-- **Agents section** (Now, popover and window): small-caps "Agents" label with an
+- **Agents section** (Now, popover and window): "Agents" section label with an
   accent "1 waiting" readout; rows reuse the port row rhythm: `AgentTile` (simple-icons
   brand mark, CC0, or a prompt glyph) · title · status · meta line (`agent · project ·
   5 processes · 520 MB`) · mono ports right. Status: *waiting* is the one accent badge
@@ -120,7 +120,7 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   where it runs, pid and child names, detached trees, session id, and an "End session"
   action (or "Runs inside Claude Desktop; end it there."). When agents are listed the
   port list gets its "Listening" label.
-- **Left behind** (below Agents): small-caps label with a `2 left behind · 210 MB`
+- **Left behind** (below Agents): section label with a `2 left behind · 210 MB`
   readout; rows use a muted `AgentTile`, the redacted command in mono `ink-2`, the state
   in `ink-3` text (never a badge), and the usual meta line and ports. A row expands into
   one explaining sentence, folder, pid, and Stop. "Stop all N" (small danger button)
@@ -155,7 +155,7 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   archive" (accent, not danger: nothing is lost yet). Changing a control drops the
   preview instead of running a stale one. The result is a `live` check line, or
   `accent-ink` when part of it failed.
-- **Archive** (below the sizes): small-caps label with the total and a small danger
+- **Archive** (below the sizes): section label with the total and a small danger
   "Empty archive"; one row per batch ("2 sessions and 1 worktree" · "archived 3 days ago · agents ·
   projects" · mono size · Restore · Delete). Delete and Empty open a wash confirm strip
   whose sentence says it cannot be undone, with Cancel focused and the danger action

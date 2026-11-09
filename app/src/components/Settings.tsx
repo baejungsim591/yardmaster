@@ -332,6 +332,15 @@ function Appearance({ settings, save }: { settings: AppSettings; save: Save }) {
         </Field>
       </Section>
 
+      <Section title="Agents">
+        <Switch
+          label="Colour agent icons"
+          hint="Each agent's mark in its own colour. Off draws them in the text colour."
+          checked={settings.colored_agent_icons}
+          onChange={(v) => void save({ colored_agent_icons: v })}
+        />
+      </Section>
+
       <Section
         title="Window"
         trailing={
@@ -542,10 +551,8 @@ function ModuleName({ module }: { module: MenuModule }) {
   const m = MODULES[module];
   return (
     <div className="min-w-0 flex-1">
-      <div className="truncate text-ui text-ink">{m.name}</div>
-      <div className="truncate text-fine text-ink-3" title={m.hint}>
-        {m.hint}
-      </div>
+      <div className="text-ui text-ink">{m.name}</div>
+      <div className="text-fine leading-snug text-ink-3 [text-wrap:pretty]">{m.hint}</div>
     </div>
   );
 }
@@ -609,7 +616,7 @@ function SlotList({ slots, shown, onChange }: { slots: MenuSlot[]; shown: number
               if (el) rows.current.set(s.module, el);
               else rows.current.delete(s.module);
             }}
-            className={`flex items-center gap-2 rounded-row px-1 py-1.5 ${dragging === s.module ? "bg-wash-2" : "hover:bg-wash"} ${fits ? "" : "opacity-55"}`}
+            className={`grid grid-cols-[20px_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-row px-1 py-1.5 ${dragging === s.module ? "bg-wash-2" : "hover:bg-wash"} ${fits ? "" : "opacity-55"}`}
           >
             <button
               type="button"
@@ -632,23 +639,25 @@ function SlotList({ slots, shown, onChange }: { slots: MenuSlot[]; shown: number
             >
               <GripGlyph />
             </button>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-ui text-ink">{m.name}</div>
-              <div className="truncate text-fine text-ink-3" title={m.hint}>
+            <div className="min-w-0 pt-0.5">
+              <div className="text-ui text-ink">{m.name}</div>
+              <div className="text-fine leading-snug text-ink-3 [text-wrap:pretty]">
                 {fits ? m.hint : "Does not fit in 150 pt"}
               </div>
             </div>
-            {m.styles.length > 1 && (
-              <Segmented<SlotStyle>
-                label={`${m.name} style`}
-                value={m.styles.includes(s.style) ? s.style : "stacked"}
-                onChange={(style) => onChange(slots.map((x) => (x.module === s.module ? { ...x, style } : x)))}
-                options={m.styles.map((v) => ({ value: v, label: STYLE_NAMES[v], title: STYLE_TITLES[v] }))}
-              />
-            )}
             <IconButton label={`Move ${m.name} to the panel only`} onClick={() => onChange(slots.filter((x) => x.module !== s.module))}>
               <Icon.Close />
             </IconButton>
+            {m.styles.length > 1 && (
+              <div className="col-start-2 col-end-4">
+                <Segmented<SlotStyle>
+                  label={`${m.name} style`}
+                  value={m.styles.includes(s.style) ? s.style : "stacked"}
+                  onChange={(style) => onChange(slots.map((x) => (x.module === s.module ? { ...x, style } : x)))}
+                  options={m.styles.map((v) => ({ value: v, label: STYLE_NAMES[v], title: STYLE_TITLES[v] }))}
+                />
+              </div>
+            )}
           </li>
         );
       })}
@@ -763,7 +772,7 @@ function Section({ title, trailing, children }: { title: string; trailing?: Reac
   return (
     <section className="border-t border-line py-3 first:border-t-0">
       <div className="mb-1.5 flex items-center justify-between">
-        <h3 className="small-caps text-ui font-semibold text-ink-3">{title}</h3>
+        <h3 className="text-ui font-semibold text-ink-2">{title}</h3>
         {trailing}
       </div>
       <div className="flex flex-col gap-1.5">{children}</div>

@@ -128,7 +128,9 @@ function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onTo
         <AgentTile agent={agentId(row.live.agent)} label={d.agent} muted={idle} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
-            <span className={`truncate text-title font-title ${idle ? "text-ink-2" : "text-ink"}`}>{d.title}</span>
+            <span className={`truncate text-title font-title ${idle ? "text-ink-2 opacity-60" : "text-ink"}`}>
+              {d.title}
+            </span>
             <Status row={row} />
           </span>
           <span className="block truncate text-meta text-ink-3">{meta}</span>
@@ -440,7 +442,7 @@ function Status({ row }: { row: AgentRow }) {
     case "working":
       return (
         <span className="inline-flex items-center gap-1 text-fine text-ink-2" title={title}>
-          <span className="shimmer h-1.5 w-1.5 rounded-full bg-ink-2" aria-hidden />
+          <span className="working-pulse h-1.5 w-1.5 rounded-full bg-accent" aria-hidden />
           {d.status_label}
         </span>
       );
@@ -457,5 +459,5 @@ function Status({ row }: { row: AgentRow }) {
 }
 
 function Term({ children }: { children: React.ReactNode }) {
-  return <dt className="small-caps pt-px text-ui text-ink-3">{children}</dt>;
+  return <dt className="pt-px text-ui text-ink-3">{children}</dt>;
 }

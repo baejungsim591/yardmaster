@@ -393,7 +393,7 @@ function McpList({
   return (
     <div className="pt-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
-        <span className="small-caps text-ui font-semibold text-ink-3">{rows.length} servers</span>
+        <span className="text-ui font-semibold text-ink-2">{rows.length} servers</span>
         <Button
           size="sm"
           disabled={pending.length === 0}
@@ -594,7 +594,7 @@ function Skills({
       {add}
       <div className="grid items-end gap-3 px-2.5 pt-2 pb-1" style={grid}>
         <span className="flex items-center gap-2">
-          <span className="small-caps text-ui font-semibold text-ink-3">{config.skills.length} skills</span>
+          <span className="text-ui font-semibold text-ink-2">{config.skills.length} skills</span>
           {config.skills.some(linkable) && (
             <Button
               size="sm"
