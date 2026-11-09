@@ -11,6 +11,7 @@ import type {
   AgentsPayload,
   AnchorPayload,
   ArchivePayload,
+  VendorArchivesPayload,
   AgentConfigPayload,
   AgentConfigRequest,
   AuditPayload,
@@ -147,6 +148,8 @@ interface Backend {
   runPrune(planId: number): Promise<ReclaimResult>;
   /** Archived batches, newest first. */
   getArchive(): Promise<ArchivePayload>;
+  /** Chats the agents archived themselves (read-only). */
+  vendorArchives(): Promise<VendorArchivesPayload>;
   /** Move a batch back where it came from (never overwrites). */
   restoreArchive(id: string): Promise<ReclaimResult>;
   /** Delete batches for good: the given ones, or all when `ids` is null. */
@@ -227,6 +230,7 @@ const tauriBackend: Backend = {
   previewPrune: (request) => invoke<PrunePreview>("preview_prune", { request }),
   runPrune: (planId) => invoke<ReclaimResult>("run_prune", { planId }),
   getArchive: () => invoke<ArchivePayload>("get_archive"),
+  vendorArchives: () => invoke<VendorArchivesPayload>("vendor_archives"),
   restoreArchive: (id) => invoke<ReclaimResult>("restore_archive", { id }),
   emptyArchive: (ids) => invoke<ReclaimResult>("empty_archive", { ids }),
   planMcpCopy: (request) => invoke<WritePreview>("plan_mcp_copy", { request }),
@@ -288,6 +292,7 @@ export const {
   previewPrune,
   runPrune,
   getArchive,
+  vendorArchives,
   restoreArchive,
   emptyArchive,
   planMcpCopy,

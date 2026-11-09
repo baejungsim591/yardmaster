@@ -64,6 +64,9 @@ pub struct SecretGroupRow {
     pub hits: Vec<SecretHitRow>,
     /// Places beyond the cap.
     pub more: u32,
+    /// Every chat (`agent:id`) with a hit in this group, listed or not, each once:
+    /// what "archive the chats" acts on. Hits outside a session have no key here.
+    pub session_keys: Vec<String>,
 }
 
 /// One occurrence of a credential.
@@ -213,7 +216,22 @@ fn group_row(group: &SecretGroup, sessions: &[Session], home: Option<&Path>) -> 
             .map(|(i, h)| hit_row(&group.fingerprint, i, h, sessions, home))
             .collect(),
         more: clamp(group.hits.len().saturating_sub(HITS_PER_GROUP)),
+        session_keys: chat_keys(group, sessions),
     }
+}
+
+/// Distinct session keys of `group`'s hits, in first-seen order.
+fn chat_keys(group: &SecretGroup, sessions: &[Session]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for hit in &group.hits {
+        if let Some(session) = hit.location.session.and_then(|i| sessions.get(i)) {
+            let key = session_key(session);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
 }
 
 fn hit_row(

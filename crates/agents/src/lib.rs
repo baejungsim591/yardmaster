@@ -54,6 +54,7 @@ pub mod stop;
 pub mod terminal;
 pub mod transcript;
 pub mod usage;
+pub mod vendor_archive;
 pub mod worktrees;
 pub mod write;
 
@@ -89,6 +90,7 @@ pub use transcript::{Entry, Speaker};
 pub use usage::{
     usage, vendor_order, AgentTokens, DayUsage, GroupUsage, SessionUsage, UsageOptions, UsageReport,
 };
+pub use vendor_archive::{vendor_archives, VendorArchive};
 
 use yardmaster_core::Agent;
 

@@ -13,6 +13,7 @@ import type {
   UsageLimits,
   AppSettings,
   ArchivePayload,
+  VendorArchivesPayload,
   BatchRow,
   Config,
   ConfigPayload,
@@ -894,7 +895,7 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
     session_label: session?.label ?? null,
     preview,
   });
-  const all: SecretsPayload["groups"] = [
+  const listed: Omit<SecretsPayload["groups"][number], "session_keys">[] = [
     {
       key: "9f3a1c:known token",
       kind: "known token",
@@ -956,6 +957,10 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
       ],
     },
   ];
+  const all: SecretsPayload["groups"] = listed.map((g) => ({
+    ...g,
+    session_keys: [...new Set(g.hits.flatMap((h) => (h.session_key ? [h.session_key] : [])))],
+  }));
   const folder = request.agent === "codex" ? "/.codex/" : request.agent === "gemini-cli" ? "/.gemini/" : request.agent === "open-code" ? "/opencode/" : null;
   const groups = folder ? all.filter((g) => g.hits.some((h) => h.file.includes(folder))) : all;
   const places = groups.reduce((n, g) => n + g.places, 0);
@@ -2005,6 +2010,17 @@ export const mockBackend = {
   },
   getArchive(): Promise<ArchivePayload> {
     return later(archivePayload(), 200);
+  },
+  vendorArchives(): Promise<VendorArchivesPayload> {
+    return later(
+      {
+        groups: [
+          { agent: "codex", label: "Codex", sessions: 14, bytes: 48_200_000, size: "48.2 MB", dir: "~/.codex/archived_sessions", detail: "Archived in Codex · newest 3 days ago" },
+          { agent: "open-code", label: "OpenCode", sessions: 2, bytes: 310_000, size: "310 KB", dir: "~/.local/share/opencode", detail: "Archived in OpenCode · newest 2 weeks ago" },
+        ],
+      },
+      200,
+    );
   },
   restoreArchive(id: string): Promise<ReclaimResult> {
     const batch = archiveBatches.find((b) => b.id === id);

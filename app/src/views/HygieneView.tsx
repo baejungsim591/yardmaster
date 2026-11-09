@@ -2,8 +2,17 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "../components/icons";
 import { Button, SectionLabel, Segmented, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
-import { auditSession, scanSecrets } from "../lib/ipc";
-import type { ActionRow, AuditPayload, SecretGroupRow, SecretsPayload, SecretsRequest, SessionRow } from "../types";
+import { auditSession, previewPrune, runPrune, scanSecrets } from "../lib/ipc";
+import type {
+  ActionRow,
+  AuditPayload,
+  PrunePreview,
+  ReclaimResult,
+  SecretGroupRow,
+  SecretsPayload,
+  SecretsRequest,
+  SessionRow,
+} from "../types";
 import { ViewHeader } from "./ViewHeader";
 
 type Section = "secrets" | "audit";
@@ -30,7 +39,8 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
 const PICKER_ROWS = 50;
 
 /**
- * What agents leaked and what they did. Read-only: nothing is changed or deleted.
+ * What agents leaked and what they did. Transcripts are never edited; a chat that holds a
+ * credential can be moved, whole, into the Reclaim archive (dry run first).
  * Every label is made in Rust (`hygiene_view.rs`).
  */
 export function HygieneView({ sessions, onOpenHistory }: { sessions: SessionsState; onOpenHistory: (key: string) => void }) {
@@ -39,7 +49,7 @@ export function HygieneView({ sessions, onOpenHistory }: { sessions: SessionsSta
 
   return (
     <div className="flex h-full flex-col">
-      <ViewHeader title="Hygiene" subtitle="What your agents leaked and what they did. Read-only: nothing is changed or deleted." />
+      <ViewHeader title="Hygiene" subtitle="What your agents leaked and what they did. Nothing is edited; a chat can be moved to the archive." />
       <div className="flex flex-wrap items-center gap-2 px-5 pb-2">
         <Segmented label="Section" value={section} options={SECTIONS} onChange={setSection} />
         {section === "secrets" && <Segmented label="Agent" value={agent} options={AGENTS} onChange={setAgent} />}
@@ -65,8 +75,40 @@ type ScanState =
 
 function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: (key: string) => void }) {
   const [state, setState] = useState<ScanState>({ status: "idle" });
+  const [preview, setPreview] = useState<PrunePreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ReclaimResult | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
 
-  const scan = () => {
+  /** Dry run for these chats; nothing moves until the user confirms. */
+  const review = (ids: string[]) => {
+    setBusy(true);
+    setResult(null);
+    setFailure(null);
+    previewPrune({ what: "sessions", ids })
+      .then(setPreview)
+      .catch((e: unknown) => setFailure(String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  const move = (plan: PrunePreview) => {
+    setBusy(true);
+    runPrune(plan.plan_id)
+      .then((r) => {
+        setResult(r);
+        setPreview(null);
+        scan(true);
+      })
+      .catch((e: unknown) => setFailure(String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  const scan = (keepResult = false) => {
+    if (!keepResult) {
+      setResult(null);
+      setPreview(null);
+      setFailure(null);
+    }
     setState({ status: "scanning" });
     const request: SecretsRequest = agent === "all" ? {} : { agent };
     scanSecrets(request)
@@ -99,6 +141,7 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
   }
 
   const { payload } = state;
+  const chats = chatIds(payload);
   const stale = state.agent !== agent;
   return (
     <div className={`transition-opacity duration-150 ${stale ? "opacity-60" : ""}`}>
@@ -107,16 +150,39 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
           <div className="text-title font-medium text-ink">{payload.summary}</div>
           <div className="tnum text-meta text-ink-3">{payload.detail}</div>
         </div>
-        <Button size="sm" onClick={scan} title={stale ? "Scan again for the selected agent" : "Scan again"}>
+        {chats.ids.length > 0 && (
+          <Button
+            size="sm"
+            disabled={busy || preview !== null}
+            onClick={() => review(chats.ids)}
+            title="Dry run first; nothing moves until you confirm"
+          >
+            Archive all {chats.ids.length} chats with findings
+          </Button>
+        )}
+        <Button size="sm" onClick={() => scan()} title={stale ? "Scan again for the selected agent" : "Scan again"}>
           {stale ? "Scan again for this agent" : "Scan again"}
         </Button>
       </div>
+      {chats.skipped > 0 && chats.ids.length > 0 && (
+        <p className="px-2.5 text-fine text-ink-3">
+          {count(chats.skipped, "place")} in config files or outside a chat stay as they are; only whole chats can be archived.
+        </p>
+      )}
+      {preview && <ArchiveReview preview={preview} busy={busy} onCancel={() => setPreview(null)} onMove={move} />}
+      {result && (
+        <p className="rise mx-1 mt-1 rounded-control bg-wash px-2 py-1.5 text-meta text-ink [text-wrap:pretty]">
+          {result.message}
+          {result.result !== "nothing" && " The archive still holds the chat until you empty it in Reclaim, under Archive."}
+        </p>
+      )}
+      {failure && <p className="mx-1 mt-1 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{failure}</p>}
       {payload.groups.length === 0 ? (
         <p className="px-2.5 pt-4 text-meta text-ink-3">Nothing that looks like a credential was found.</p>
       ) : (
         <ul className="flex flex-col gap-px pt-1">
           {payload.groups.map((g) => (
-            <GroupRow key={g.key} group={g} onOpenHistory={onOpenHistory} />
+            <GroupRow key={g.key} group={g} onOpenHistory={onOpenHistory} busy={busy || preview !== null} onArchive={(id) => review([id])} />
           ))}
         </ul>
       )}
@@ -132,12 +198,105 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
   );
 }
 
+/**
+ * A finding's chat: `SecretHitRow.session_key` is `agent:id`; the id after the first colon is
+ * what `PruneRequest.ids` takes. Hits without a key (config files) are not chats.
+ */
+function sessionId(key: string | null): string | null {
+  if (!key) return null;
+  const i = key.indexOf(":");
+  return i >= 0 && i < key.length - 1 ? key.slice(i + 1) : null;
+}
+
+/**
+ * Distinct chat ids across every group (`session_keys` covers hits beyond the listed
+ * ones), and how many listed hits are not in a chat.
+ */
+function chatIds(payload: SecretsPayload): { ids: string[]; skipped: number } {
+  const ids = new Set<string>();
+  let skipped = 0;
+  for (const g of payload.groups) {
+    for (const key of g.session_keys) {
+      const id = sessionId(key);
+      if (id) ids.add(id);
+    }
+    for (const h of g.hits) if (!h.session_key) skipped += 1;
+  }
+  return { ids: [...ids], skipped };
+}
+
+function ArchiveReview({
+  preview,
+  busy,
+  onCancel,
+  onMove,
+}: {
+  preview: PrunePreview;
+  busy: boolean;
+  onCancel: () => void;
+  onMove: (preview: PrunePreview) => void;
+}) {
+  const empty = preview.count === 0;
+  return (
+    <div className="rise mx-1 mt-1 rounded-control bg-wash px-2 py-2 text-meta">
+      <p className="px-0.5 text-ink [text-wrap:pretty]">{preview.summary}</p>
+      {preview.refused && <p className="mt-0.5 px-0.5 text-ink-3 [text-wrap:pretty]">{preview.refused}</p>}
+      {!empty && (
+        <ul className="scroll mt-2 flex max-h-40 flex-col gap-px overflow-y-auto">
+          {preview.items.map((item) => (
+            <li key={item.key} className="grid grid-cols-[minmax(0,1fr)_64px] items-center gap-3 rounded-row px-1.5 py-1">
+              <div className="min-w-0">
+                <div className="truncate text-ui text-ink" title={item.title}>
+                  {item.title}
+                </div>
+                <div className="truncate text-fine text-ink-3">{item.detail}</div>
+              </div>
+              <span className="tnum text-right font-mono text-fine text-ink-2">{item.size}</span>
+            </li>
+          ))}
+          {preview.more > 0 && <li className="px-1.5 py-1 text-fine text-ink-3">and {preview.more} more</li>}
+        </ul>
+      )}
+      {!empty && (
+        <p className="mt-2 px-0.5 text-fine text-ink-3 [text-wrap:pretty]">
+          The chat moves whole into the archive; the credential inside stays there until you empty the archive in Reclaim.
+          Restore any time from the same place.
+        </p>
+      )}
+      <div className="mt-2 flex items-center justify-end gap-1.5">
+        {busy ? (
+          <span className="text-ink-2">Working…</span>
+        ) : (
+          <>
+            <Button onClick={onCancel}>{empty ? "OK" : "Cancel"}</Button>
+            {!empty && (
+              <Button variant="accent" onClick={() => onMove(preview)} autoFocus>
+                Move {preview.size} to the archive
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** `1 place`, `3 places`. */
 function count(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
-function GroupRow({ group, onOpenHistory }: { group: SecretGroupRow; onOpenHistory: (key: string) => void }) {
+function GroupRow({
+  group,
+  onOpenHistory,
+  busy,
+  onArchive,
+}: {
+  group: SecretGroupRow;
+  onOpenHistory: (key: string) => void;
+  busy: boolean;
+  onArchive: (id: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <li className="rounded-row hover:bg-wash">
@@ -173,7 +332,17 @@ function GroupRow({ group, onOpenHistory }: { group: SecretGroupRow; onOpenHisto
                   {h.file}:{h.line}
                 </span>
                 {h.session_key && (
-                  <span className="ml-auto shrink-0">
+                  <span className="ml-auto flex shrink-0 gap-1.5">
+                    {sessionId(h.session_key) && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => onArchive(sessionId(h.session_key) ?? "")}
+                        title="Dry run first; the whole chat moves to the archive"
+                      >
+                        Archive this chat
+                      </Button>
+                    )}
                     <Button size="sm" onClick={() => onOpenHistory(h.session_key ?? "")} title={h.session_label ?? "Open the session list"}>
                       Open in History
                     </Button>
@@ -328,7 +497,7 @@ function AuditDetail({ audit }: { audit: AuditPayload }) {
 
       <details className="group pt-3">
         <summary className="flex cursor-pointer list-none items-baseline justify-between px-2.5 pb-1">
-          <span className="small-caps text-ui font-semibold text-ink-3">All actions</span>
+          <span className="text-ui font-semibold text-ink-2">All actions</span>
           <span className="tnum font-mono text-fine text-ink-3">{audit.actions.length}</span>
         </summary>
         <ul className="flex flex-col gap-px">

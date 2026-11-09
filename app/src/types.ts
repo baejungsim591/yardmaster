@@ -646,6 +646,31 @@ export interface BatchRow {
   bytes: number;
 }
 
+/**
+ * Mirrors `vendor_archive_view::VendorArchivesPayload` (command `vendor_archives`):
+ * chats an agent archived itself (Codex `archived_sessions/`, OpenCode's archived
+ * sessions). Read-only; Yardmaster never moves or deletes them.
+ */
+export interface VendorArchivesPayload {
+  /** One group per agent with archived chats, largest first; empty when none. */
+  groups: VendorArchiveGroup[];
+}
+
+export interface VendorArchiveGroup {
+  /** Serde id of the agent (`codex`, `open-code`). */
+  agent: string;
+  /** `Codex`. */
+  label: string;
+  sessions: number;
+  bytes: number;
+  /** `12.3 MB`. */
+  size: string;
+  /** Where they live, home shortened: `~/.codex/archived_sessions`. */
+  dir: string;
+  /** `Archived in Codex · newest 3 days ago`. */
+  detail: string;
+}
+
 export interface ArchivePayload {
   bytes: number;
   total: string;
@@ -1150,6 +1175,8 @@ export interface SecretGroupRow {
   /** The first places, capped; `more` counts the rest. */
   hits: SecretHitRow[];
   more: number;
+  /** Every chat (`agent:id`) with a hit in this group, listed or not, each once. */
+  session_keys: string[];
 }
 
 /** Mirrors `hygiene_view::SecretHitRow`. */

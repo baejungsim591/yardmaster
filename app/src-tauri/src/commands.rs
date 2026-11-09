@@ -34,6 +34,7 @@ use crate::reclaim::{
 };
 use crate::sessions::{self, SessionsPayload};
 use crate::usage_view::{self, UsagePayload, UsageRequest};
+use crate::vendor_archive_view::{self, VendorArchivesPayload};
 use crate::view::{self, RowKey, SnapshotPayload};
 use crate::write_view::{
     self, McpCopyRequest, PendingWrite, RuleDocument, RuleEditRequest, RulePathRequest,
@@ -788,6 +789,25 @@ pub async fn get_archive() -> Result<ArchivePayload, String> {
             now_ms() / 1000,
             home.as_deref(),
         )
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Chats the agents archived themselves (Codex `archived_sessions/`, OpenCode's
+/// archived sessions), counted read-only.
+///
+/// # Errors
+///
+/// Returns a message when the blocking task fails to run.
+#[tauri::command]
+pub async fn vendor_archives() -> Result<VendorArchivesPayload, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let roots = yardmaster_agents::Roots::default_locations();
+        let opencode = yardmaster_agents::paths::opencode_root();
+        let found = yardmaster_agents::vendor_archives(&roots, opencode.as_deref());
+        let home = yardmaster_agents::paths::home();
+        vendor_archive_view::payload(&found, now_ms() / 1000, home.as_deref())
     })
     .await
     .map_err(|e| e.to_string())

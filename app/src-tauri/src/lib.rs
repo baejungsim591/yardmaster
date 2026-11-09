@@ -30,6 +30,7 @@ pub mod sessions;
 pub mod shortcut;
 pub mod tray;
 pub mod usage_view;
+pub mod vendor_archive_view;
 pub mod view;
 pub mod write_view;
 
@@ -78,6 +79,7 @@ pub fn run() {
             commands::list_sessions,
             commands::search_sessions,
             commands::get_usage,
+            commands::vendor_archives,
             commands::limits_relay,
             commands::get_agent_config,
             commands::scan_secrets,
