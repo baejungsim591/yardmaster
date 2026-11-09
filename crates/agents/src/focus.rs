@@ -17,7 +17,9 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::live::LiveSession;
-use crate::terminal::{Terminal, TerminalKind};
+use crate::terminal::Terminal;
+#[cfg(target_os = "macos")]
+use crate::terminal::TerminalKind;
 
 /// What was brought to the front.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -137,6 +139,7 @@ fn focus_platform(session: &LiveSession, terminal: &Terminal) -> Result<Focused,
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn exact(what: &str) -> Focused {
     Focused {
         what: what.to_owned(),
@@ -176,6 +179,7 @@ fn run(program: &str, args: &[&str]) -> Result<String, FocusError> {
 }
 
 /// Letters, digits, `-`, `_`, `.`, `:`, `/`: safe inside an AppleScript string.
+#[cfg(any(target_os = "macos", test))]
 fn is_plain(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
@@ -201,11 +205,13 @@ fn app_bundle_of(pid: u32) -> Option<String> {
     bundle_in_path(out.trim())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn bundle_in_path(exe: &str) -> Option<String> {
     let end = exe.find(".app/")?;
     Some(exe[..end + 4].to_owned())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn iterm_script(uuid: &str) -> String {
     format!(
         r#"tell application "iTerm2"
@@ -227,6 +233,7 @@ return "missing""#
     )
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn terminal_script(tty: &str) -> String {
     format!(
         r#"tell application "Terminal"
