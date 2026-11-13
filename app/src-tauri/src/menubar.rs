@@ -741,6 +741,7 @@ mod tests {
                 plan: None,
                 windows: vec![window(10_080, 41.6, 9_000), window(300, 77.0, 500)],
                 source: None,
+                resets: None,
             },
         }];
         let mut r = Readings::default();

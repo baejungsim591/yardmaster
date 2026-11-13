@@ -257,9 +257,15 @@ export interface AppSettings {
   limits_show: LimitsShow;
   reset_style: ResetStyle;
   show_pace: boolean;
+  /** Where Cursor's usage comes from; "off" asks cursor.com nothing. */
+  cursor_limits_source: CursorLimitsSource;
+  /** Ask chatgpt.com for Codex's free limit resets. */
+  codex_resets: boolean;
 }
 
 export type LimitsSource = "auto" | "oauth" | "web" | "cli" | "off";
+/** Mirrors `yardmaster_core::CursorLimitsSource`. */
+export type CursorLimitsSource = "off" | "app" | "cookie";
 export type KeychainAccess = "never" | "on_click" | "always";
 export type LimitsRefresh =
   | "manual"
@@ -795,6 +801,35 @@ export interface UsageLimits {
   detail: string | null;
   /** Fetch state; only on the Claude Code entry from `get_limits`. */
   fetch: ClaudeFetchStatus | null;
+  /** When the tool was last used (ms since the epoch); null when unknown. */
+  last_used_ms: number | null;
+  /** Unused for a week or more: show one line, meters on click. Decided in Rust. */
+  collapsed: boolean;
+  /** Free limit resets on hand: `2 free resets · expire Thu 20 Nov`. */
+  resets: string | null;
+  /** Cursor, and Codex while its reset credits are on: that optional fetch's state. */
+  side: SideFetch | null;
+}
+
+/** Mirrors `vendor_fetch::SideFetch`. */
+export interface SideFetch {
+  /** Settings turn it on. */
+  enabled: boolean;
+  refreshing: boolean;
+  error: string | null;
+  checked_ms: number | null;
+}
+
+/** Mirrors `vendor_fetch::VendorFetchStatus` (command `vendor_limits_status`). */
+export interface VendorFetchStatus {
+  cursor_source: CursorLimitsSource;
+  /** Cursor's state database exists, so the App source can look for its sign-in. */
+  cursor_app_found: boolean;
+  cursor_cookie_saved: boolean;
+  cursor: SideFetch;
+  /** Codex keeps a ChatGPT sign-in file. */
+  codex_signed_in: boolean;
+  codex_resets: SideFetch;
 }
 
 /** Mirrors `claude_fetch::Attempt`. */

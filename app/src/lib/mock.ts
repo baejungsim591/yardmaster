@@ -56,6 +56,8 @@ import type {
   UsagePayload,
   RelayStatus,
   ClaudeFetchStatus,
+  SideFetch,
+  VendorFetchStatus,
   UsageRequest,
   UsageShare,
   WritePreview,
@@ -255,6 +257,8 @@ const config: Config = {
   limits_show: "used",
   reset_style: "countdown",
   show_pace: true,
+  cursor_limits_source: "off",
+  codex_resets: false,
   },
 };
 let autostart = false;
@@ -904,6 +908,22 @@ function statuslinePreview(undo: boolean): WritePreview {
 
 let mockSessionKey = false;
 let mockRefreshing = false;
+let mockCursorCookie = false;
+
+function mockSide(enabled: boolean): SideFetch {
+  return { enabled, refreshing: false, error: null, checked_ms: enabled ? Date.now() - 60_000 : null };
+}
+
+function mockVendorStatus(): VendorFetchStatus {
+  return {
+    cursor_source: config.app.cursor_limits_source,
+    cursor_app_found: true,
+    cursor_cookie_saved: mockCursorCookie,
+    cursor: mockSide(config.app.cursor_limits_source !== "off"),
+    codex_signed_in: true,
+    codex_resets: mockSide(config.app.codex_resets),
+  };
+}
 
 function mockFetchStatus(): ClaudeFetchStatus {
   return {
@@ -936,9 +956,14 @@ function limitsFixture(): UsageLimits[] {
       windows: [
         { label: "5-hour", used: "13% used", percent: 13, fill: 13, pace: null, reset: "Resets in 2h 13m", reset_since: false, level: "ok" as const, level_label: null },
         { label: "Weekly", used: "82% used", percent: 82, fill: 82, pace: { label: "12% in deficit", detail: "Runs out in 1d 20h", deficit: true }, reset: "Resets Thu 5 Nov", reset_since: false, level: "near" as const, level_label: "Near limit" },
+        { label: "Weekly · Fable", used: "41% used", percent: 41, fill: 41, pace: null, reset: "Resets Thu 5 Nov", reset_since: false, level: "ok" as const, level_label: null },
         { label: "Weekly · Sonnet", used: "18% used", percent: 18, fill: 18, pace: { label: "6% in reserve", detail: "Lasts until reset", deficit: false }, reset: "Resets Thu 5 Nov", reset_since: false, level: "ok" as const, level_label: null },
       ],
       missing: null,
+      last_used_ms: Date.now() - 2 * 60_000,
+      collapsed: false,
+      resets: "2 free resets · 1 expires Thu 20 Nov",
+      side: null,
     }
     : {
         agent: "claude-code",
@@ -951,9 +976,68 @@ function limitsFixture(): UsageLimits[] {
         detail: null,
         fetch: mockFetchStatus(),
         missing: "No reading yet. Claude Code shows its limits only to its status line.",
+        last_used_ms: null,
+        collapsed: false,
+        resets: null,
+        side: null,
+      };
+  const cursorOn = config.app.cursor_limits_source !== "off";
+  const cursor: UsageLimits = cursorOn
+    ? {
+        agent: "cursor",
+        title: "Cursor · Pro plan",
+        as_of: "As of 14:24",
+        at_ms: Date.now() - 60_000,
+        stale: null,
+        windows: [
+          { label: "Monthly", used: "37% used", percent: 37, fill: 37, pace: null, reset: "Resets Mon 1 Dec", reset_since: false, level: "ok" as const, level_label: null },
+          { label: "Monthly · Auto", used: "22% used", percent: 22, fill: 22, pace: null, reset: "Resets Mon 1 Dec", reset_since: false, level: "ok" as const, level_label: null },
+          { label: "Monthly · API", used: "64% used", percent: 64, fill: 64, pace: null, reset: "Resets Mon 1 Dec", reset_since: false, level: "ok" as const, level_label: null },
+        ],
+        missing: null,
+        source: config.app.cursor_limits_source === "cookie" ? "cookie" : "Cursor app",
+        detail: null,
+        fetch: null,
+        last_used_ms: null,
+        collapsed: false,
+        resets: null,
+        side: mockSide(true),
+      }
+    : {
+        agent: "cursor",
+        title: "Cursor",
+        as_of: "",
+        at_ms: null,
+        stale: null,
+        windows: [],
+        missing: "Cursor keeps its usage on cursor.com. Turn this on to ask it with Cursor's own sign-in.",
+        source: null,
+        detail: null,
+        fetch: null,
+        last_used_ms: null,
+        collapsed: false,
+        resets: null,
+        side: mockSide(false),
       };
   return [
     claude,
+    {
+      agent: "gemini-cli",
+      title: "Gemini CLI",
+      as_of: "",
+      at_ms: null,
+      stale: null,
+      windows: [],
+      missing: "Keeps no limit data on disk.",
+      source: null,
+      detail: null,
+      fetch: null,
+      last_used_ms: Date.now() - 3_600_000,
+      collapsed: false,
+      resets: null,
+      side: null,
+    },
+    cursor,
     {
       agent: "codex",
       title: "Codex · Plus plan",
@@ -968,18 +1052,10 @@ function limitsFixture(): UsageLimits[] {
       source: null,
       detail: null,
       fetch: null,
-    },
-    {
-      agent: "gemini-cli",
-      title: "Gemini CLI",
-      as_of: "",
-      at_ms: null,
-      stale: null,
-      windows: [],
-      missing: "Keeps no limit data on disk.",
-      source: null,
-      detail: null,
-      fetch: null,
+      last_used_ms: Date.now() - 39 * 86_400_000,
+      collapsed: true,
+      resets: config.app.codex_resets ? "1 free reset · expires Fri 28 Nov" : null,
+      side: config.app.codex_resets ? mockSide(true) : null,
     },
   ];
 }
@@ -1949,6 +2025,7 @@ export const mockBackend = {
     }
     config.app = settings;
     applyConfig();
+    setTimeout(() => pushLimits?.(limitsFixture()), 0);
     return Promise.resolve();
   },
   autostartEnabled(): Promise<boolean> {
@@ -2285,6 +2362,20 @@ export const mockBackend = {
       return later(undefined, 200).then(() => Promise.reject("That does not look like a claude.ai session key."));
     }
     mockSessionKey = key !== null;
+    return later(undefined, 200);
+  },
+  vendorLimitsStatus(): Promise<VendorFetchStatus> {
+    return later(mockVendorStatus(), 80);
+  },
+  refreshVendorLimits(): Promise<void> {
+    setTimeout(() => pushLimits?.(limitsFixture()), 600);
+    return later(undefined, 40);
+  },
+  setCursorCookie(cookie: string | null): Promise<void> {
+    if (cookie !== null && !cookie.includes("%3A%3A") && !cookie.includes("::")) {
+      return later(undefined, 200).then(() => Promise.reject("That does not look like a WorkosCursorSessionToken cookie."));
+    }
+    mockCursorCookie = cookie !== null;
     return later(undefined, 200);
   },
   listSessions(): Promise<SessionsPayload> {

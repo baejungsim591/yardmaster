@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { StatusLineSetup } from "./StatusLineSetup";
 import {
   autostartEnabled,
@@ -8,7 +8,9 @@ import {
   menuBarPreview,
   setAutostart,
   setClaudeSessionKey,
+  setCursorCookie,
   updateSettings,
+  vendorLimitsStatus,
 } from "../lib/ipc";
 import {
   PANEL_OPACITY,
@@ -17,6 +19,7 @@ import {
   type Accent,
   type AppSettings,
   type ClaudeFetchStatus,
+  type CursorLimitsSource,
   type LimitsSource,
   type ConfigPayload,
   type MenuBarPreview,
@@ -24,6 +27,7 @@ import {
   type MenuSlot,
   type RelayStatus,
   type SlotStyle,
+  type VendorFetchStatus,
 } from "../types";
 import { Icon, Mark } from "./icons";
 import { Button, Field, IconButton, Kbd, Segmented, Slider, Stepper, Swatches, Switch } from "./ui";
@@ -312,7 +316,18 @@ function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save 
         checked={settings.show_pace}
         onChange={(v) => void save({ show_pace: v })}
       />
-      {(source === "web" || source === "auto") && <SessionKey status={status} onSaved={load} />}
+      {(source === "web" || source === "auto") && (
+        <PastedSecret
+          label="claude.ai session key"
+          placeholder="sessionKey"
+          saved={status?.session_key_saved === true}
+          store={setClaudeSessionKey}
+          onSaved={load}
+        >
+          In claude.ai, open the browser&rsquo;s developer tools &rarr; Application &rarr; Cookies &rarr; sessionKey.
+          Stored only on this computer, readable by you alone.
+        </PastedSecret>
+      )}
       {status && (
         <p className="text-fine leading-snug text-ink-3">
           claude command: {status.cli_found ? "found" : "not found"}
@@ -320,20 +335,100 @@ function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save 
         </p>
       )}
       {statusError && <Problem>{statusError}</Problem>}
+      <OtherVendorLimits settings={settings} save={save} />
     </Section>
   );
 }
 
-/** The claude.ai session key: held in the field only until Save, never shown again. */
-function SessionKey({ status, onSaved }: { status: ClaudeFetchStatus | null; onSaved: () => void }) {
+const CURSOR_HINTS: Record<CursorLimitsSource, string> = {
+  off: "Nothing is asked. Cursor keeps its usage on cursor.com, not on disk.",
+  app: "Asks cursor.com with the sign-in the Cursor app keeps on this computer.",
+  cookie: "Asks cursor.com with a cookie you paste below.",
+};
+
+/**
+ * Cursor's plan usage and Codex's free limit resets: both live only on the vendor's
+ * site, so both are off until picked here. Rust fetches (`vendor_fetch`); this only picks.
+ */
+function OtherVendorLimits({ settings, save }: { settings: AppSettings; save: Save }) {
+  const [status, setStatus] = useState<VendorFetchStatus | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const load = () => {
+    vendorLimitsStatus()
+      .then(setStatus)
+      .catch((e: unknown) => setStatusError(String(e)));
+  };
+  useEffect(load, []);
+
+  const cursor = settings.cursor_limits_source;
+  return (
+    <>
+      <Field label="Cursor source" hint={CURSOR_HINTS[cursor]} stack>
+        <Segmented
+          label="Cursor limits source"
+          value={cursor}
+          onChange={(v) => void save({ cursor_limits_source: v }).then(load)}
+          options={[
+            { value: "off", label: "Off" },
+            { value: "app", label: "Cursor app" },
+            { value: "cookie", label: "Cookie" },
+          ]}
+        />
+      </Field>
+      {cursor === "app" && status && !status.cursor_app_found && (
+        <p className="text-fine leading-snug text-ink-3">Cursor&rsquo;s app data was not found on this computer.</p>
+      )}
+      {cursor === "cookie" && (
+        <PastedSecret
+          label="cursor.com cookie"
+          placeholder="WorkosCursorSessionToken"
+          saved={status?.cursor_cookie_saved === true}
+          store={setCursorCookie}
+          onSaved={load}
+        >
+          In cursor.com, open the browser&rsquo;s developer tools &rarr; Application &rarr; Cookies &rarr;
+          WorkosCursorSessionToken. Sent only to cursor.com, stored only on this computer, readable by you alone.
+        </PastedSecret>
+      )}
+      <Switch
+        label="Codex free resets"
+        hint={
+          status && !status.codex_signed_in
+            ? "Codex has no ChatGPT sign-in on this computer."
+            : "Asks chatgpt.com, with Codex's own sign-in, how many free limit resets you have and when they expire."
+        }
+        checked={settings.codex_resets}
+        onChange={(v) => void save({ codex_resets: v }).then(load)}
+      />
+      {statusError && <Problem>{statusError}</Problem>}
+    </>
+  );
+}
+
+/** A pasted session secret: held in the field only until Save, never shown again. */
+function PastedSecret({
+  label,
+  placeholder,
+  saved,
+  store,
+  onSaved,
+  children,
+}: {
+  label: string;
+  placeholder: string;
+  saved: boolean;
+  store: (value: string | null) => Promise<void>;
+  onSaved: () => void;
+  children: ReactNode;
+}) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const submit = (key: string | null) => {
+  const submit = (next: string | null) => {
     setError(null);
     setBusy(true);
-    setClaudeSessionKey(key)
+    store(next)
       .then(() => {
         setValue("");
         onSaved();
@@ -343,7 +438,7 @@ function SessionKey({ status, onSaved }: { status: ClaudeFetchStatus | null; onS
   };
 
   return (
-    <Field label="claude.ai session key" hint={status?.session_key_saved ? "Saved" : "Not set"} stack>
+    <Field label={label} hint={saved ? "Saved" : "Not set"} stack>
       <div className="flex items-center gap-2">
         <input
           type="password"
@@ -353,25 +448,22 @@ function SessionKey({ status, onSaved }: { status: ClaudeFetchStatus | null; onS
             e.stopPropagation();
             if (e.key === "Enter" && value.trim() !== "") submit(value.trim());
           }}
-          placeholder="sessionKey"
+          placeholder={placeholder}
           autoComplete="off"
           spellCheck={false}
-          aria-label="claude.ai session key"
+          aria-label={label}
           className="h-7 min-w-0 flex-1 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
         />
         <Button variant="tint" disabled={busy || value.trim() === ""} onClick={() => submit(value.trim())}>
           Save
         </Button>
-        {status?.session_key_saved && (
+        {saved && (
           <Button disabled={busy} onClick={() => submit(null)}>
             Remove
           </Button>
         )}
       </div>
-      <p className="text-fine leading-snug text-ink-3">
-        In claude.ai, open the browser&rsquo;s developer tools &rarr; Application &rarr; Cookies &rarr; sessionKey.
-        Stored only on this Mac, readable by you alone.
-      </p>
+      <p className="text-fine leading-snug text-ink-3">{children}</p>
       {error && <Problem>{error}</Problem>}
     </Field>
   );

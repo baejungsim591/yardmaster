@@ -788,6 +788,7 @@ mod tests {
                 plan: Some("plus".into()),
                 windows: vec![window(44.2, 300), window(12.0, 10_080)],
                 source: None,
+                resets: None,
             },
         };
         let all = crate::usage_view::live_limits(
@@ -795,6 +796,7 @@ mod tests {
             &[],
             0,
             crate::usage_view::Display::default(),
+            None,
             None,
         );
         let lines: Vec<String> = all.iter().map(limit_line).collect();

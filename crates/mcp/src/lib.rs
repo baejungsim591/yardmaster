@@ -1770,6 +1770,7 @@ mod tests {
                 plan: Some("plus".into()),
                 windows: vec![window(5_000), window(50_000)],
                 source: None,
+                resets: None,
             }),
         };
         let claude = RateLimits {
@@ -1777,6 +1778,7 @@ mod tests {
             plan: None,
             windows: vec![window(50_000)],
             source: None,
+            resets: None,
         };
         let out = usage_output(&report, Some(&claude), 10_000);
         assert_eq!(out.claude_limits.unwrap().windows[0].window, "5-hour");

@@ -32,8 +32,29 @@ pub mod shortcut;
 pub mod tray;
 pub mod usage_view;
 pub mod vendor_archive_view;
+pub mod vendor_fetch;
 pub mod view;
 pub mod write_view;
+
+/// The tray, window size, shortcut, and the background threads, once Tauri is up.
+fn setup(
+    app: &mut tauri::App,
+    shared: &Arc<poller::Shared>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+    let settings = shared.config().app;
+    tray::build(app.handle(), &settings)?;
+    tray::apply_size(app.handle(), settings.window_width, settings.window_height);
+    if let Err(e) = shortcut::apply(app.handle(), settings.shortcut.as_deref()) {
+        eprintln!("yardmaster: {e}");
+    }
+    poller::spawn(app.handle().clone(), Arc::clone(shared));
+    claude_fetch::spawn(Arc::clone(shared));
+    vendor_fetch::spawn(Arc::clone(shared));
+    Ok(())
+}
 
 /// Build and run the app. Blocks until quit.
 pub fn run() {
@@ -92,6 +113,9 @@ pub fn run() {
             commands::claude_limits_status,
             commands::refresh_claude_limits,
             commands::set_claude_session_key,
+            commands::vendor_limits_status,
+            commands::refresh_vendor_limits,
+            commands::set_cursor_cookie,
             commands::end_agent_session,
             commands::focus_session,
             commands::stop_leftovers,
@@ -109,20 +133,7 @@ pub fn run() {
             commands::plan_drift_fix,
             commands::apply_write,
         ])
-        .setup(move |app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-
-            let settings = shared.config().app;
-            tray::build(app.handle(), &settings)?;
-            tray::apply_size(app.handle(), settings.window_width, settings.window_height);
-            if let Err(e) = shortcut::apply(app.handle(), settings.shortcut.as_deref()) {
-                eprintln!("yardmaster: {e}");
-            }
-            poller::spawn(app.handle().clone(), Arc::clone(&shared));
-            claude_fetch::spawn(Arc::clone(&shared));
-            Ok(())
-        })
+        .setup(move |app| setup(app, &shared))
         .on_window_event(|window, event| {
             if dashboard::on_window_event(window, event) {
                 return;

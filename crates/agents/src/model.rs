@@ -126,6 +126,44 @@ pub struct RateLimits {
     /// Where Claude Code's reading came from; `None` for Codex (its own files).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<LimitSource>,
+    /// Limit resets the vendor granted and the user has not spent, when it reports
+    /// them (Claude's OAuth and web answers, ChatGPT's reset credits for Codex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<ResetCredits>,
+}
+
+/// Free limit resets on hand: "Reset for free" in Claude's settings, reset credits in
+/// ChatGPT's. Counts and dates only; a grant's or credit's id is a redemption handle
+/// and is never read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetCredits {
+    /// Resets that can be used now.
+    pub available: u32,
+    /// When the soonest of them expires, milliseconds since the Unix epoch; `None`
+    /// when none expires.
+    pub next_expiry_ms: Option<u64>,
+    /// How many expire at that soonest time.
+    pub expiring: u32,
+}
+
+impl ResetCredits {
+    /// The inventory from each available reset's expiry (`None`: never expires), or
+    /// `None` when there are none.
+    #[must_use]
+    pub fn from_expiries(expiries: &[Option<u64>]) -> Option<Self> {
+        if expiries.is_empty() {
+            return None;
+        }
+        let next = expiries.iter().flatten().min().copied();
+        let expiring = next.map_or(0, |n| {
+            u32::try_from(expiries.iter().filter(|e| **e == Some(n)).count()).unwrap_or(u32::MAX)
+        });
+        Some(Self {
+            available: u32::try_from(expiries.len()).unwrap_or(u32::MAX),
+            next_expiry_ms: next,
+            expiring,
+        })
+    }
 }
 
 /// Where a Claude Code limits reading came from.
@@ -136,7 +174,7 @@ pub enum LimitSource {
     Relay,
     /// Anthropic's OAuth usage endpoint, with Claude Code's sign-in.
     Oauth,
-    /// claude.ai's usage endpoint, with the user's session cookie.
+    /// claude.ai's (or cursor.com's) usage endpoint, with the user's session cookie.
     Web,
     /// Claude Code's `/usage` screen. Percentages and reset times only.
     Cli,

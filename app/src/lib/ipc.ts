@@ -51,6 +51,7 @@ import type {
   RelayStatus,
   ClaudeFetchStatus,
   UsageRequest,
+  VendorFetchStatus,
   WritePreview,
   WriteResult,
 } from "../types";
@@ -135,6 +136,12 @@ interface Backend {
   refreshClaudeLimits(): Promise<void>;
   /** Save (or with null remove) the claude.ai session key. Rejects with a message on a bad key; never returns the key. */
   setClaudeSessionKey(key: string | null): Promise<void>;
+  /** What the Cursor and Codex reset-credits fetches last did and can use. */
+  vendorLimitsStatus(): Promise<VendorFetchStatus>;
+  /** Ask cursor.com and chatgpt.com now (whichever Settings turn on); results arrive through the limits event. */
+  refreshVendorLimits(): Promise<void>;
+  /** Save (or with null remove) a cursor.com session cookie. Rejects with a message on a bad cookie; never returns it. */
+  setCursorCookie(cookie: string | null): Promise<void>;
   /** Dry run of setting up (or with `undo`, removing) the relay in Claude Code's status line; nothing changes until `applyWrite`. */
   planStatusline(undo: boolean): Promise<WritePreview>;
   /** What each agent loads from disk: MCP servers, skills, rules, hooks, permissions. */
@@ -233,6 +240,9 @@ const tauriBackend: Backend = {
   claudeLimitsStatus: () => invoke<ClaudeFetchStatus>("claude_limits_status"),
   refreshClaudeLimits: () => invoke<void>("refresh_claude_limits"),
   setClaudeSessionKey: (key) => invoke<void>("set_claude_session_key", { key }),
+  vendorLimitsStatus: () => invoke<VendorFetchStatus>("vendor_limits_status"),
+  refreshVendorLimits: () => invoke<void>("refresh_vendor_limits"),
+  setCursorCookie: (cookie) => invoke<void>("set_cursor_cookie", { cookie }),
   planStatusline: (undo) => invoke<WritePreview>("plan_statusline", { undo }),
   getAgentConfig: (request) => invoke<AgentConfigPayload>("get_agent_config", { request }),
   scanSecrets: (request) => invoke<SecretsPayload>("scan_secrets", { request }),
@@ -299,6 +309,9 @@ export const {
   claudeLimitsStatus,
   refreshClaudeLimits,
   setClaudeSessionKey,
+  vendorLimitsStatus,
+  refreshVendorLimits,
+  setCursorCookie,
   planStatusline,
   getAgentConfig,
   scanSecrets,

@@ -8,7 +8,18 @@
 //!
 //! Both answer the same JSON: `five_hour`, `seven_day`, `seven_day_sonnet`,
 //! `seven_day_opus`, each `{utilization, resets_at}` (used percent, ISO-8601), `null`
-//! on plans without that window. Nothing else in the answer is kept.
+//! on plans without that window. Two more parts are read, as CodexBar reads them
+//! (`ClaudeScopedWeeklyLimitMapper.swift`, `ClaudeRateLimitResetCredits.swift`):
+//!
+//! - `limits`: a list of entries; one with `group: "weekly"`, `kind: "weekly_scoped"`
+//!   is a weekly limit of its own for one model (`scope.model.display_name`, "Fable"),
+//!   shown under the weekly window.
+//! - `cedar_ember`, sent when the URL asks `?cedar_ember=1`: the free limit resets
+//!   ("Reset for free" in Claude's settings), `{eligible, grants: [{resets_left,
+//!   starts_at, ends_at, paused, …}]}`. Only counts and dates are read; a grant's id is
+//!   a redemption handle and is never touched.
+//!
+//! Nothing else in the answer is kept.
 
 use std::time::Duration;
 
@@ -16,9 +27,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::http::{Http, Request, Response};
-use crate::model::{RateLimits, RateWindow};
+use crate::model::{RateLimits, RateWindow, ResetCredits};
 
-const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1";
 const WEB_BASE: &str = "https://claude.ai/api";
 const OAUTH_TIMEOUT: Duration = Duration::from_secs(30);
 const WEB_TIMEOUT: Duration = Duration::from_secs(15);
@@ -103,7 +114,9 @@ pub(crate) fn web_usage(
     let org = pick_organization(&orgs.body).ok_or_else(|| {
         ApiError::Other("claude.ai listed no organization for this session.".to_owned())
     })?;
-    let usage = get(&format!("{WEB_BASE}/organizations/{org}/usage"))?;
+    let usage = get(&format!(
+        "{WEB_BASE}/organizations/{org}/usage?cedar_ember=1"
+    ))?;
     if usage.status != 200 {
         return Err(web_error(&usage));
     }
@@ -176,15 +189,24 @@ pub(crate) fn parse_usage(json: &[u8], now_ms: u64) -> Result<RateLimits, ApiErr
     };
     let weekly =
         window("seven_day", WEEK, None).or_else(|| window("seven_day_oauth_apps", WEEK, None));
-    let windows: Vec<RateWindow> = [
-        window("five_hour", FIVE_HOURS, None),
-        weekly,
+    let mut windows: Vec<RateWindow> = [window("five_hour", FIVE_HOURS, None), weekly]
+        .into_iter()
+        .flatten()
+        .collect();
+    // A model's own weekly limit sits right under the weekly window; the flat Sonnet
+    // and Opus fields follow unless the list already named that model.
+    windows.extend(scoped_weekly(&value));
+    for w in [
         window("seven_day_sonnet", WEEK, Some("Sonnet")),
         window("seven_day_opus", WEEK, Some("Opus")),
     ]
     .into_iter()
     .flatten()
-    .collect();
+    {
+        if !windows.iter().any(|have| have.scope == w.scope) {
+            windows.push(w);
+        }
+    }
     if windows.is_empty() {
         return Err(ApiError::Other(
             "This account reports no plan limits (a Free plan or an API key).".to_owned(),
@@ -195,7 +217,127 @@ pub(crate) fn parse_usage(json: &[u8], now_ms: u64) -> Result<RateLimits, ApiErr
         plan: None,
         windows,
         source: None,
+        resets: value
+            .get("cedar_ember")
+            .and_then(|block| reset_credits(block, now_ms)),
     })
+}
+
+/// The longest model name kept as a window's scope.
+const SCOPE_MAX: usize = 24;
+
+/// A model name fit to show and store: short, letters, digits, spaces, `.` and `-`.
+pub(crate) fn scope_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= SCOPE_MAX
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-'))
+}
+
+/// The per-model weekly limits in the `limits` list, read entry by entry so one odd
+/// entry does not hide the others. An entry scoped to every model repeats the weekly
+/// window and is skipped; each model counts once.
+fn scoped_weekly(value: &Value) -> Vec<RateWindow> {
+    let Some(entries) = value.get("limits").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out: Vec<RateWindow> = Vec::new();
+    for entry in entries {
+        let text = |key: &str| entry.get(key).and_then(Value::as_str);
+        if text("group") != Some("weekly") || text("kind") != Some("weekly_scoped") {
+            continue;
+        }
+        let model = entry.get("scope").and_then(|s| s.get("model"));
+        let name = model
+            .and_then(|m| m.get("display_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let id = model
+            .and_then(|m| m.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let all_models = name.eq_ignore_ascii_case("all models")
+            || id == "all-models"
+            || id.ends_with("-all-models")
+            || id.ends_with("_all_models");
+        if all_models || !scope_ok(name) {
+            continue;
+        }
+        let Some(used) = entry
+            .get("percent")
+            .and_then(Value::as_f64)
+            .filter(|p| p.is_finite())
+        else {
+            continue;
+        };
+        if out.iter().any(|w| w.scope.as_deref() == Some(name)) {
+            continue;
+        }
+        out.push(RateWindow {
+            used_percent: used.clamp(0.0, 100.0),
+            window_minutes: Some(WEEK),
+            resets_at_ms: text("resets_at").and_then(iso_ms),
+            scope: Some(name.to_owned()),
+        });
+    }
+    out
+}
+
+/// The most resets one answer may hold; more reads as a malformed answer.
+const MAX_RESETS: usize = 50;
+/// The most grants looked at.
+const MAX_GRANTS: usize = 200;
+
+/// The resets on hand in a `cedar_ember` block at `now_ms`: from grants that are not
+/// paused, have resets left, have started, and have not ended. `None` when the account
+/// is not eligible, has none, or the block is malformed.
+fn reset_credits(block: &Value, now_ms: u64) -> Option<ResetCredits> {
+    if block.get("eligible").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let grants = block.get("grants")?.as_array()?;
+    if grants.len() > MAX_GRANTS {
+        return None;
+    }
+    let mut expiries: Vec<Option<u64>> = Vec::new();
+    for grant in grants {
+        // A grant whose pause state is unknown is left out rather than counted.
+        let Some(paused) = grant.get("paused").and_then(Value::as_bool) else {
+            continue;
+        };
+        let Some(left) = grant
+            .get("resets_left")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+        else {
+            continue;
+        };
+        // An absent or null bound is open; one that cannot be read drops the grant.
+        let bound = |key: &str| -> Result<Option<u64>, ()> {
+            match grant.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => v.as_str().and_then(iso_ms).map(Some).ok_or(()),
+            }
+        };
+        let (Ok(starts), Ok(ends)) = (bound("starts_at"), bound("ends_at")) else {
+            continue;
+        };
+        let live = !paused
+            && left > 0
+            && starts.is_none_or(|s| s <= now_ms)
+            && ends.is_none_or(|e| e > now_ms);
+        if !live {
+            continue;
+        }
+        if expiries.len() + left > MAX_RESETS {
+            return None;
+        }
+        expiries.extend(std::iter::repeat_n(ends, left));
+    }
+    ResetCredits::from_expiries(&expiries)
 }
 
 /// An ISO-8601 time (`2026-11-09T15:00:00.123+00:00`) in Unix milliseconds.
@@ -265,6 +407,86 @@ mod tests {
         assert_eq!(r.windows[2].scope.as_deref(), Some("Sonnet"));
         assert!((r.windows[2].used_percent - 100.0).abs() < 1e-9);
         assert_eq!(r.windows[2].resets_at_ms, None);
+    }
+
+    /// Shaped like the answer CodexBar documents; values made up.
+    const WITH_EXTRAS: &str = r#"{
+        "five_hour": {"utilization": 3, "resets_at": "2026-11-09T15:00:00+00:00"},
+        "seven_day": {"utilization": 13, "resets_at": "2026-11-12T09:00:00+00:00"},
+        "seven_day_opus": {"utilization": 9, "resets_at": null},
+        "limits": [
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 27.5,
+             "resets_at": "2026-11-12T09:00:00+00:00",
+             "scope": {"model": {"id": "claude-fable", "display_name": "Fable"}}},
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 13,
+             "scope": {"model": {"id": "weekly-all-models", "display_name": "All models"}}},
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 99,
+             "scope": {"model": {"id": "x", "display_name": "Fable"}}},
+            {"kind": "weekly_scoped", "group": "weekly", "percent": "n/a",
+             "scope": {"model": {"display_name": "Opus"}}},
+            {"kind": "session", "group": "five_hour", "percent": 3},
+            "not an object"
+        ],
+        "cedar_ember": {"eligible": true, "grants": [
+            {"id": "g1", "resets_left": 2, "resets_total": 2, "paused": false,
+             "starts_at": "2026-11-01T00:00:00Z", "ends_at": "2027-03-08T00:00:00Z"},
+            {"id": "g2", "resets_left": 1, "paused": false, "ends_at": "2026-12-01T00:00:00Z"},
+            {"id": "g3", "resets_left": 1, "paused": true, "ends_at": null},
+            {"id": "g4", "resets_left": 1, "paused": false, "ends_at": "2026-11-01T00:00:00Z"},
+            {"id": "g5", "resets_left": 1, "ends_at": null},
+            {"id": "g6", "resets_left": 1, "paused": false, "ends_at": "soon"},
+            {"id": "g7", "resets_left": 1, "paused": false, "starts_at": "2027-01-01T00:00:00Z"}
+        ]}
+    }"#;
+
+    #[test]
+    fn a_models_own_weekly_limit_follows_the_weekly_window() {
+        let now = iso_ms("2026-11-09T12:00:00Z").unwrap();
+        let r = parse_usage(WITH_EXTRAS.as_bytes(), now).unwrap();
+        let scopes: Vec<Option<&str>> = r.windows.iter().map(|w| w.scope.as_deref()).collect();
+        assert_eq!(scopes, [None, None, Some("Fable"), Some("Opus")]);
+        let fable = &r.windows[2];
+        assert_eq!(fable.window_minutes, Some(WEEK));
+        assert!((fable.used_percent - 27.5).abs() < 1e-9);
+        assert_eq!(fable.resets_at_ms, iso_ms("2026-11-12T09:00:00Z"));
+        // The flat Opus field still counts when the list has no readable Opus entry.
+        assert!((r.windows[3].used_percent - 9.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn live_reset_grants_are_counted_with_the_soonest_expiry() {
+        let now = iso_ms("2026-11-09T12:00:00Z").unwrap();
+        let r = parse_usage(WITH_EXTRAS.as_bytes(), now).unwrap();
+        // g1 (two) and g2 count; paused, expired, unknown-pause, unreadable and
+        // not-yet-started grants do not.
+        let resets = r.resets.unwrap();
+        assert_eq!(resets.available, 3);
+        assert_eq!(resets.next_expiry_ms, iso_ms("2026-12-01T00:00:00Z"));
+        assert_eq!(resets.expiring, 1);
+    }
+
+    #[test]
+    fn no_resets_unless_eligible_and_sane() {
+        let parse = |block: &str| {
+            let json = format!(r#"{{"five_hour": {{"utilization": 1}}, "cedar_ember": {block}}}"#);
+            parse_usage(json.as_bytes(), 0).unwrap().resets
+        };
+        assert_eq!(
+            parse(r#"{"eligible": false, "grants": [{"resets_left": 1, "paused": false}]}"#),
+            None
+        );
+        assert_eq!(parse(r#"{"eligible": true, "grants": []}"#), None);
+        assert_eq!(
+            parse(r#"{"eligible": true, "grants": [{"resets_left": 51, "paused": false}]}"#),
+            None
+        );
+        let open = parse(r#"{"eligible": true, "grants": [{"resets_left": 1, "paused": false}]}"#)
+            .unwrap();
+        assert_eq!(
+            (open.available, open.next_expiry_ms, open.expiring),
+            (1, None, 0)
+        );
+        assert_eq!(parse_usage(USAGE.as_bytes(), 0).unwrap().resets, None);
     }
 
     #[test]
@@ -337,7 +559,7 @@ mod tests {
         assert_eq!(seen[0].0, "https://claude.ai/api/organizations");
         assert_eq!(
             seen[1].0,
-            "https://claude.ai/api/organizations/22222222-aaaa-bbbb-cccc-000000000002/usage"
+            "https://claude.ai/api/organizations/22222222-aaaa-bbbb-cccc-000000000002/usage?cedar_ember=1"
         );
         assert!(seen[1]
             .1

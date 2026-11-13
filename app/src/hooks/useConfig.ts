@@ -30,6 +30,8 @@ export const defaultSettings: AppSettings = {
   limits_show: "used",
   reset_style: "countdown",
   show_pace: true,
+  cursor_limits_source: "off",
+  codex_resets: false,
 };
 
 const empty: ConfigPayload = {

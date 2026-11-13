@@ -89,9 +89,16 @@ pub(crate) fn parse_screen(screen: &str, now_ms: u64) -> Result<RateLimits, Prob
     }
     // The panel is redrawn as it loads: read from the last "Current session" on.
     let start = norm.iter().rposition(|l| l.contains("currentsession"));
-    let labels: [(&[&str], u64, Option<&str>); 4] = [
+    // "Current week (Fable only)" is CodexBar's name for Fable's own weekly limit; the
+    // screen's wording for it is not confirmed, so both forms are accepted.
+    let labels: [(&[&str], u64, Option<&str>); 5] = [
         (&["currentsession"], FIVE_HOURS, None),
         (&["currentweekallmodels"], WEEK, None),
+        (
+            &["currentweekfableonly", "currentweekfable"],
+            WEEK,
+            Some("Fable"),
+        ),
         (
             &["currentweeksonnetonly", "currentweeksonnet"],
             WEEK,
@@ -140,6 +147,7 @@ pub(crate) fn parse_screen(screen: &str, now_ms: u64) -> Result<RateLimits, Prob
         plan: None,
         windows,
         source: None,
+        resets: None,
     })
 }
 

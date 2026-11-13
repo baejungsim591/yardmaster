@@ -515,6 +515,7 @@ pub(crate) fn parse_rate_limits(raw: &str, at_ms: u64) -> Option<RateLimits> {
         plan: limits.plan_type.filter(|p| !p.is_empty()),
         windows,
         source: None,
+        resets: None,
     })
 }
 

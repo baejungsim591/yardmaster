@@ -225,12 +225,31 @@ pub(crate) fn limits_line(agent: &str, limits: &RateLimits, now_ms: u64) -> Stri
                 Some(at) => (w.used_percent, format!(", resets {}", when(at, now_ms))),
                 None => (w.used_percent, String::new()),
             };
-            format!("{} {used:.0}% used{reset}", window_label(w.window_minutes))
+            let scope = w
+                .scope
+                .as_deref()
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default();
+            format!(
+                "{}{scope} {used:.0}% used{reset}",
+                window_label(w.window_minutes)
+            )
         })
         .collect::<Vec<_>>()
         .join(" · ");
+    let resets = limits
+        .resets
+        .as_ref()
+        .map(|r| {
+            let expiry = r
+                .next_expiry_ms
+                .map(|at| format!(", soonest expires {}", when(at, now_ms)))
+                .unwrap_or_default();
+            format!(" · {} free reset(s){expiry}", r.available)
+        })
+        .unwrap_or_default();
     format!(
-        "{agent} limits ({plan}as of {}): {windows}",
+        "{agent} limits ({plan}as of {}): {windows}{resets}",
         local_format(limits.at_ms, "%a %-d %b %H:%M")
     )
 }
@@ -284,7 +303,11 @@ pub fn limits(json: bool) -> anyhow::Result<()> {
             None => println!("Codex: no limits found (no recent rollout under ~/.codex/sessions)."),
         }
     }
-    println!("Gemini CLI, OpenCode, Cursor, Antigravity, Pi, Qwen Code, Kimi Code, and Copilot CLI keep no limits on disk.");
+    if let Some(cursor) = all.iter().find(|l| l.agent == Agent::Cursor) {
+        // Asked of cursor.com only when the app's Settings turn it on.
+        println!("{}", limits_line("Cursor", &cursor.limits, now));
+    }
+    println!("Gemini CLI, OpenCode, Antigravity, Pi, Qwen Code, Kimi Code, and Copilot CLI keep no limits on disk.");
     Ok(())
 }
 
@@ -330,6 +353,7 @@ mod tests {
                 },
             ],
             source: None,
+            resets: None,
         }
     }
 

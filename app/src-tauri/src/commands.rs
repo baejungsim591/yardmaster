@@ -667,6 +667,35 @@ pub fn set_claude_session_key(shared: SharedState<'_>, key: Option<String>) -> R
     Ok(())
 }
 
+/// What the Cursor and Codex reset-credits worker last did and can use.
+#[tauri::command]
+pub fn vendor_limits_status(shared: SharedState<'_>) -> crate::vendor_fetch::VendorFetchStatus {
+    shared.vendor_fetch().status()
+}
+
+/// Ask cursor.com and chatgpt.com now, for whichever Settings turn on. Returns at
+/// once; the result comes with the next limits event.
+#[tauri::command]
+pub fn refresh_vendor_limits(shared: SharedState<'_>) {
+    shared.vendor_fetch().request(true);
+}
+
+/// Save a pasted cursor.com cookie for Cursor's Cookie source, or remove it with
+/// `None`. The cookie is never sent back.
+///
+/// # Errors
+///
+/// Returns a message when the text holds no cookie or the file cannot be written.
+#[tauri::command]
+pub fn set_cursor_cookie(shared: SharedState<'_>, cookie: Option<String>) -> Result<(), String> {
+    let dir = yardmaster_core::config::data_dir()
+        .ok_or_else(|| "No data folder to keep the cookie in.".to_owned())?;
+    yardmaster_agents::cursor_limits::save_cookie(&dir, cookie.as_deref())
+        .map_err(|e| e.to_string())?;
+    shared.vendor_fetch().request(false);
+    Ok(())
+}
+
 fn agent_stop_options(shared: &Shared, force: bool) -> KillOptions {
     KillOptions {
         grace: Duration::from_secs(3),

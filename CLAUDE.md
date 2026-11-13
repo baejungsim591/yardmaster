@@ -153,8 +153,10 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   then Web), OAuth, CLI, Web, or Off (status line only). Every source writes the same
   `data_dir()/limits/claude.json` with its `source`; the statusLine relay (`limits
   relay`, by hand or the one-click setup above) keeps working beside them and keeps
-  the window numbers and nothing else. No other vendor usage endpoint is called.
-  - OAuth: GET `api.anthropic.com/api/oauth/usage` with Claude Code's own sign-in,
+  the window numbers and nothing else. The only other vendor usage endpoints are the
+  Cursor and Codex ones below.
+  - OAuth: GET `api.anthropic.com/api/oauth/usage?cedar_ember=1` (also returns the
+    free limit resets and each model's weekly limit, e.g. Fable) with Claude Code's own sign-in,
     read from its credentials file or, on macOS, the Keychain through
     `/usr/bin/security` (Never / On click (default) / Always; in the background "On
     click" never reads it). The token is held in memory only, never written, logged,
@@ -173,9 +175,28 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   - Web: a claude.ai `sessionKey` the user pastes, stored in
     `data_dir()/secrets/claude-session-key` (0600, atomic), sent only to `claude.ai`,
     never returned to the UI, never read from a browser's cookie store.
-  - Background fetches follow the user's refresh setting and are skipped while the
-    relay's reading is fresh. Tests use fake backends; never point them at the real
-    Keychain, credentials, or network.
+  - Background fetches follow the user's refresh setting. While the relay's reading
+    is fresh they still run at most every 15 minutes (the relay has no plan or
+    resets). A CLI reading keeps the previous plan, and its resets when under 24 h
+    old. Any successful read clears the "Read sign-in" prompt. Tests use fake
+    backends; never point them at the real Keychain, credentials, or network.
+- **Cursor limits and Codex reset credits** (`yardmaster-agents::cursor_limits`,
+  `codex_resets`, run by the app's `vendor_fetch` thread; CodexBar, MIT, ideas only).
+  Both off by default, turned on in Settings → Limits (or Turn on in the popover).
+  - Cursor: GET `cursor.com/api/usage-summary` with a `WorkosCursorSessionToken`
+    cookie built from the token Cursor keeps in its own `state.vscdb` (read-only,
+    never refreshed or written back) or from a cookie the user pastes, stored in
+    `data_dir()/secrets/cursor-session-cookie` (0600, atomic), sent only to
+    `cursor.com`, never returned to the UI, never read from a browser.
+  - Codex: GET `chatgpt.com/backend-api/wham/rate-limit-reset-credits` with the
+    access token and account id from Codex's `auth.json` (never refreshed or
+    written back; an expired one asks the user to run `codex`).
+  - Same HTTP rules as the Claude OAuth source (system `curl`, stdin config,
+    `https` only, no redirects, 429 hold). Background fetches follow the refresh
+    setting, at most every 5 min (Cursor) and 30 min (resets), none under Manual.
+    Stored readings hold percentages, counts, and dates only, never dollar amounts
+    or a token; turning a source off removes its reading. Tests use temporary
+    files and fake backends.
 - **Secret values never leave the scanner.** `yardmaster-agents::hygiene` reports a
   credential as a kind, a key name, a fingerprint, and a preview with the value masked;
   no client, log, test, or report may carry the value itself. Purging or redacting a
@@ -183,7 +204,8 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   are vendor files).
 - **No telemetry, no network calls** except features the user explicitly triggers
   or chooses in Settings (an MCP health check of a remote server, fetching a skill
-  from GitHub, the Claude Code limits source above; later an update check), each
+  from GitHub, the Claude Code limits source, Cursor limits, and Codex reset credits
+  above; later an update check), each
   documented. A health check starts only on a click or command,
   hands a server's environment values to that child alone (never to a log, a report,
   or a command line), sends no credentials to a remote server, and stops within 10 s.

@@ -29,8 +29,10 @@ pub mod checkout;
 pub mod claude;
 pub mod claude_limits;
 pub mod codex;
+pub mod codex_resets;
 pub mod config;
 pub mod cursor;
+pub mod cursor_limits;
 pub mod error;
 pub mod export;
 pub mod focus;
@@ -72,7 +74,9 @@ pub use gemini::GeminiCli;
 pub use kimi::KimiCode;
 pub use leftovers::{Leftover, LeftoverReason};
 pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
-pub use model::{LimitSource, RateLimits, RateWindow, Scan, Session, TokenTotals, UsageSlot};
+pub use model::{
+    LimitSource, RateLimits, RateWindow, ResetCredits, Scan, Session, TokenTotals, UsageSlot,
+};
 pub use opencode::OpenCode;
 pub use pi::Pi;
 pub use prune::{

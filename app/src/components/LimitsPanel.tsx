@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { refreshClaudeLimits } from "../lib/ipc";
-import type { UsageLimits } from "../types";
+import { refreshClaudeLimits, refreshVendorLimits, updateSettings } from "../lib/ipc";
+import type { AppSettings, UsageLimits } from "../types";
 import { AgentTile } from "./icons";
 import { StatusLineSetup } from "./StatusLineSetup";
 import { Button, Meter, SectionLabel, SkeletonRows } from "./ui";
@@ -32,27 +32,94 @@ function useNow(): number {
  * A tool without a reading says so and why; it never shows a made-up 0 %. Rows come
  * from Rust (`usage_view::live_limits`); this only renders them.
  */
-export function LimitsPanel({ limits }: { limits: UsageLimits[] | null }) {
+export function LimitsPanel({ limits, settings }: { limits: UsageLimits[] | null; settings: AppSettings }) {
   const now = useNow();
   if (!limits) return <SkeletonRows count={3} />;
   return (
     <div className="flex flex-col gap-1">
       {limits.map((l) => (
-        <ToolLimits key={typeof l.agent === "string" ? l.agent : l.agent.other} limits={l} now={now} />
+        <ToolLimits key={typeof l.agent === "string" ? l.agent : l.agent.other} limits={l} now={now} settings={settings} />
       ))}
     </div>
   );
 }
 
-function ToolLimits({ limits, now }: { limits: UsageLimits; now: number }) {
+/** One line for a tool unused for a while; a click opens its meters. */
+function ToolLimits({ limits, now, settings }: { limits: UsageLimits; now: number; settings: AppSettings }) {
+  const [open, setOpen] = useState(false);
+  if (limits.side && !limits.side.enabled && limits.windows.length === 0) {
+    return <SideOff limits={limits} settings={settings} />;
+  }
+  if (limits.collapsed && !open) {
+    const agent = typeof limits.agent === "string" ? limits.agent : limits.agent.other;
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-expanded={false}
+        aria-label={`${limits.title} limits, collapsed`}
+        className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-wash"
+      >
+        <span className="inline-flex items-center gap-1.5 text-meta text-ink-2">
+          <AgentTile agent={agent} label={limits.title} />
+          {limits.title}
+        </span>
+        <span className="tnum text-fine text-ink-3">
+          {limits.last_used_ms !== null ? `last used ${ago(limits.last_used_ms, now)}` : "not used lately"}
+        </span>
+      </button>
+    );
+  }
+  return <ToolLimitsOpen limits={limits} now={now} />;
+}
+
+/**
+ * Cursor before Settings turn its fetch on: one quiet line. Its usage lives on
+ * cursor.com, so nothing is asked until the user clicks Turn on (or picks a source in
+ * Settings → Limits).
+ */
+function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSettings }) {
+  const agent = typeof limits.agent === "string" ? limits.agent : limits.agent.other;
+  const [problem, setProblem] = useState<string | null>(null);
+  const turnOn = () => {
+    setProblem(null);
+    updateSettings({ ...settings, cursor_limits_source: "app" }).catch((e: unknown) => setProblem(String(e)));
+  };
+  return (
+    <div className="flex flex-col gap-1 px-2.5 py-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-meta text-ink-2">
+          <AgentTile agent={agent} label={limits.title} />
+          {limits.title}
+        </span>
+        <Button size="sm" onClick={turnOn} title="Ask cursor.com with Cursor's own sign-in">
+          Turn on
+        </Button>
+      </div>
+      {limits.missing && <p className="text-fine leading-snug text-ink-3 [text-wrap:pretty]">{limits.missing}</p>}
+      {problem && <p className="text-fine leading-snug text-danger">{problem}</p>}
+    </div>
+  );
+}
+
+function ToolLimitsOpen({ limits, now }: { limits: UsageLimits; now: number }) {
   const agent = typeof limits.agent === "string" ? limits.agent : limits.agent.other;
   const noReading = limits.at_ms === null && limits.windows.length === 0;
   const fetch = limits.fetch;
+  const side = limits.side;
   const [error, setError] = useState<string | null>(null);
   const refresh = () => {
     setError(null);
     refreshClaudeLimits().catch((e: unknown) => setError(String(e)));
   };
+  const refreshSide = () => {
+    setError(null);
+    refreshVendorLimits().catch((e: unknown) => setError(String(e)));
+  };
+  // "Read sign-in" only while there is nothing to show: once any source has read the
+  // limits, a click is an ordinary refresh.
+  const askClick = fetch?.needs_click === true && limits.windows.length === 0;
+  const fetchError = fetch?.error ?? side?.error ?? error;
   const via =
     limits.source !== null && limits.at_ms !== null ? `via ${limits.source} · updated ${ago(limits.at_ms, now)}` : null;
   return (
@@ -61,7 +128,11 @@ function ToolLimits({ limits, now }: { limits: UsageLimits; now: number }) {
         trailing={
           fetch ? (
             <Button size="sm" onClick={refresh} disabled={fetch.refreshing}>
-              {fetch.refreshing ? "Refreshing…" : fetch.needs_click ? "Read sign-in" : "Refresh"}
+              {fetch.refreshing ? "Refreshing…" : askClick ? "Read sign-in" : "Refresh"}
+            </Button>
+          ) : side?.enabled ? (
+            <Button size="sm" onClick={refreshSide} disabled={side.refreshing}>
+              {side.refreshing ? "Refreshing…" : "Refresh"}
             </Button>
           ) : limits.at_ms !== null ? (
             <span className="tnum text-fine text-ink-3" title={limits.as_of}>
@@ -83,15 +154,13 @@ function ToolLimits({ limits, now }: { limits: UsageLimits; now: number }) {
             {via}
           </p>
         )}
-        {fetch?.needs_click && (
+        {askClick && (
           <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">
             Yardmaster reads Claude Code&rsquo;s sign-in from the Keychain only when you click. macOS may ask once.
           </p>
         )}
         {limits.detail && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.detail}</p>}
-        {(fetch?.error ?? error) && (
-          <p className="text-meta leading-snug text-danger [text-wrap:pretty]">{fetch?.error ?? error}</p>
-        )}
+        {fetchError && <p className="text-meta leading-snug text-danger [text-wrap:pretty]">{fetchError}</p>}
         {limits.missing && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.missing}</p>}
         {noReading && agent === "claude-code" && (!fetch || fetch.source === "off") && <StatusLineSetup withCopy />}
         {limits.windows.map((w) => (
@@ -112,6 +181,7 @@ function ToolLimits({ limits, now }: { limits: UsageLimits; now: number }) {
             )}
           </div>
         ))}
+        {limits.resets && <p className="tnum text-fine text-ink-3">{limits.resets}</p>}
         {limits.stale && <p className="text-fine text-ink-3">{limits.stale}</p>}
       </div>
     </section>

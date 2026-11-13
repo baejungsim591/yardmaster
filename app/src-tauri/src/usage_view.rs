@@ -13,13 +13,14 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::usage::{local_format, window_label};
 use yardmaster_agents::{
-    vendor_order, AgentLimits, AgentTokens, GroupUsage, LimitSource, RateLimits, Session,
-    TokenTotals, UsageOptions, UsageReport,
+    vendor_order, AgentLimits, AgentTokens, GroupUsage, LimitSource, RateLimits, ResetCredits,
+    Session, TokenTotals, UsageOptions, UsageReport,
 };
 use yardmaster_core::config::{AppSettings, LimitsShow, ResetStyle};
 use yardmaster_core::Agent;
 
 use crate::claude_fetch::ClaudeFetchStatus;
+use crate::vendor_fetch::{SideFetch, VendorFetchStatus};
 
 use crate::sessions::{self, count_label, percent, project_label, tilde};
 
@@ -166,7 +167,22 @@ pub struct Limits {
     pub detail: Option<String>,
     /// Claude Code only: what the limits worker last did and can use.
     pub fetch: Option<ClaudeFetchStatus>,
+    /// When the tool was last used, milliseconds since the Unix epoch: now while a
+    /// session runs, else the reading's time for a tool that reports only while used
+    /// (Codex). `None` when unknown (Claude Code's reading is fetched, not a use).
+    pub last_used_ms: Option<u64>,
+    /// Not used for [`COLLAPSE_AFTER_DAYS`] days (and not running): the popover shows
+    /// one line instead of the meters.
+    pub collapsed: bool,
+    /// Free limit resets on hand: `2 free resets · expire Thu 20 Nov`.
+    pub resets: Option<String>,
+    /// Cursor, and Codex when its reset credits are on: what that optional fetch last
+    /// did (Settings → Limits).
+    pub side: Option<SideFetch>,
 }
+
+/// A tool unused this long collapses to one line in the Limits tab.
+pub const COLLAPSE_AFTER_DAYS: u64 = 7;
 
 /// How the settings ask limits to read (Settings → Limits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,8 +478,15 @@ pub fn live_limits(
     now_ms: u64,
     display: Display,
     claude: Option<&ClaudeFetchStatus>,
+    vendor: Option<&VendorFetchStatus>,
 ) -> Vec<Limits> {
     let mut agents: Vec<Agent> = vec![Agent::ClaudeCode, Agent::Codex];
+    // Cursor once it can have a reading: one stored, its source on, or the app here.
+    let cursor_known = readings.iter().any(|r| r.agent == Agent::Cursor)
+        || vendor.is_some_and(|v| v.cursor.enabled || v.cursor_app_found);
+    if cursor_known {
+        agents.push(Agent::Cursor);
+    }
     let mut others: Vec<Agent> = running
         .iter()
         .filter(|a| !agents.contains(a))
@@ -472,24 +495,87 @@ pub fn live_limits(
     others.sort_by(vendor_order);
     others.dedup();
     agents.extend(others);
-    agents
+    let mut rows: Vec<Limits> = agents
         .into_iter()
         .map(|agent| {
+            let is_running = running.contains(&agent);
             let mut l = match readings.iter().find(|r| r.agent == agent) {
                 Some(r) => limits(&agent, &r.limits, now_ms, display),
                 None => without_reading(agent),
             };
-            if l.agent == Agent::ClaudeCode {
-                if let Some(status) = claude {
-                    if l.windows.is_empty() {
-                        l.missing = Some(claude_missing(status).to_owned());
+            match l.agent {
+                Agent::ClaudeCode => {
+                    if let Some(status) = claude {
+                        if l.windows.is_empty() {
+                            l.missing = Some(claude_missing(status).to_owned());
+                        }
+                        l.fetch = Some(status.clone());
                     }
-                    l.fetch = Some(status.clone());
                 }
+                Agent::Cursor => {
+                    if let Some(v) = vendor {
+                        if l.windows.is_empty() {
+                            l.missing = Some(cursor_missing(&v.cursor));
+                        }
+                        l.side = Some(v.cursor.clone());
+                    }
+                }
+                Agent::Codex => {
+                    l.side = vendor.map(|v| v.codex_resets.clone()).filter(|s| s.enabled);
+                }
+                _ => {}
             }
+            mark_use(&mut l, is_running, now_ms);
             l
         })
-        .collect()
+        .collect();
+    // Recently used first (unknown, i.e. Claude Code, ahead of them), collapsed last;
+    // the sort is stable, so ties keep the vendor order above.
+    rows.sort_by_key(|l| {
+        (
+            l.collapsed,
+            std::cmp::Reverse(l.last_used_ms.unwrap_or(u64::MAX)),
+        )
+    });
+    rows
+}
+
+/// Why Cursor has no reading, given what its fetch last did.
+fn cursor_missing(side: &SideFetch) -> String {
+    if !side.enabled {
+        "Cursor keeps its usage on cursor.com. Turn this on to ask it with Cursor's own sign-in."
+            .to_owned()
+    } else if side.refreshing {
+        "Reading Cursor's usage…".to_owned()
+    } else if let Some(e) = &side.error {
+        e.clone()
+    } else {
+        "No reading yet.".to_owned()
+    }
+}
+
+/// `3 free resets · 2 expire Thu 20 Nov`; `None` without any, or once the soonest
+/// expiry has passed (the count is stale until the next read).
+fn resets_line(r: &ResetCredits, now_ms: u64) -> Option<String> {
+    if r.available == 0 || r.next_expiry_ms.is_some_and(|e| e <= now_ms) {
+        return None;
+    }
+    let count = if r.available == 1 {
+        "1 free reset".to_owned()
+    } else {
+        format!("{} free resets", r.available)
+    };
+    let Some(at) = r.next_expiry_ms else {
+        return Some(count);
+    };
+    let date = local_format(at, "%a %-d %b");
+    let when = match (r.expiring, r.available) {
+        (1, 1) => format!("expires {date}"),
+        (k, n) if k == n => format!("expire {date}"),
+        (1, _) => format!("1 expires {date}"),
+        (k, _) => format!("{k} expire {date}"),
+    };
+    Some(format!("{count} · {when}"))
 }
 
 /// A tool listed without a reading, with how to get one or that it keeps none.
@@ -499,6 +585,7 @@ fn without_reading(agent: Agent) -> Limits {
             "No reading yet. Claude Code shows its limits only to its status line."
         }
         Agent::Codex => "No reading yet. Codex records its limits while you use it.",
+        Agent::Cursor => "No reading yet.",
         _ => "Keeps no limit data on disk.",
     };
     Limits {
@@ -512,7 +599,25 @@ fn without_reading(agent: Agent) -> Limits {
         source: None,
         detail: None,
         fetch: None,
+        last_used_ms: None,
+        collapsed: false,
+        resets: None,
+        side: None,
     }
+}
+
+/// Fill `last_used_ms` and `collapsed`, given whether a session of the tool runs now.
+fn mark_use(l: &mut Limits, running: bool, now_ms: u64) {
+    l.last_used_ms = if running {
+        Some(now_ms)
+    } else if matches!(l.agent, Agent::ClaudeCode | Agent::Cursor) {
+        None // their readings are fetched on a timer; the time says nothing about use
+    } else {
+        l.at_ms
+    };
+    l.collapsed = l
+        .last_used_ms
+        .is_some_and(|t| now_ms.saturating_sub(t) > COLLAPSE_AFTER_DAYS * 24 * 3_600_000);
 }
 
 /// Why Claude Code has no reading, given what the limits worker can use.
@@ -718,6 +823,7 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
     });
     let stale = match agent {
         Agent::ClaudeCode => "Claude Code reports this only while a session is open.".to_owned(),
+        Agent::Cursor => "cursor.com has not answered since.".to_owned(),
         _ => format!("{name} records this only while you use it."),
     };
     Limits {
@@ -727,9 +833,18 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
         at_ms: Some(r.at_ms),
         stale: (now_ms.saturating_sub(r.at_ms) > DAY_MS).then_some(stale),
         missing: None,
-        source: r.source.map(|s| s.label().to_owned()),
+        source: r.source.map(|s| match (agent, s) {
+            // Cursor's two sources are its app's sign-in and a pasted cookie.
+            (Agent::Cursor, LimitSource::Oauth) => "Cursor app".to_owned(),
+            (Agent::Cursor, LimitSource::Web) => "cookie".to_owned(),
+            _ => s.label().to_owned(),
+        }),
         detail,
         fetch: None,
+        last_used_ms: None,
+        collapsed: false,
+        resets: r.resets.as_ref().and_then(|x| resets_line(x, now_ms)),
+        side: None,
         windows: r
             .windows
             .iter()
@@ -925,6 +1040,7 @@ mod tests {
                 scope: None,
             }],
             source: None,
+            resets: None,
         };
         let sessions = [
             Session::new(Agent::GeminiCli, "g".into(), PathBuf::from("g")),
@@ -964,6 +1080,104 @@ mod tests {
     }
 
     #[test]
+    fn resets_read_as_a_count_and_the_soonest_expiry() {
+        let r = |available, next_expiry_ms, expiring| ResetCredits {
+            available,
+            next_expiry_ms,
+            expiring,
+        };
+        let at = 10 * 86_400_000;
+        let date = local_format(at, "%a %-d %b");
+        assert_eq!(resets_line(&r(2, None, 0), 0).unwrap(), "2 free resets");
+        assert_eq!(
+            resets_line(&r(1, Some(at), 1), 0).unwrap(),
+            format!("1 free reset · expires {date}")
+        );
+        assert_eq!(
+            resets_line(&r(3, Some(at), 2), 0).unwrap(),
+            format!("3 free resets · 2 expire {date}")
+        );
+        assert_eq!(
+            resets_line(&r(2, Some(at), 2), 0).unwrap(),
+            format!("2 free resets · expire {date}")
+        );
+        // Past the soonest expiry the count is stale: nothing is said.
+        assert!(resets_line(&r(2, Some(at), 1), at).is_none());
+    }
+
+    #[test]
+    fn cursor_is_listed_once_it_can_have_a_reading() {
+        let mut vendor = VendorFetchStatus::default();
+        let none = live_limits(&[], &[], 0, Display::default(), None, Some(&vendor));
+        assert!(none.iter().all(|l| l.agent != Agent::Cursor));
+        vendor.cursor_app_found = true;
+        let off = live_limits(&[], &[], 0, Display::default(), None, Some(&vendor));
+        let cursor = off.iter().find(|l| l.agent == Agent::Cursor).unwrap();
+        assert!(cursor.missing.as_deref().unwrap().contains("Turn this on"));
+        assert_eq!(cursor.side.as_ref().map(|s| s.enabled), Some(false));
+        vendor.cursor.enabled = true;
+        vendor.cursor.error = Some("cursor.com answered HTTP 500.".to_owned());
+        let failed = live_limits(&[], &[], 0, Display::default(), None, Some(&vendor));
+        let cursor = failed.iter().find(|l| l.agent == Agent::Cursor).unwrap();
+        assert_eq!(
+            cursor.missing.as_deref(),
+            Some("cursor.com answered HTTP 500.")
+        );
+        // Codex carries its reset fetch only when that is on.
+        let codex = failed.iter().find(|l| l.agent == Agent::Codex).unwrap();
+        assert!(codex.side.is_none());
+    }
+
+    #[test]
+    fn unused_tools_collapse_and_sink() {
+        const DAY: u64 = 24 * 3_600_000;
+        let reading = |agent, at_ms| AgentLimits {
+            agent,
+            limits: RateLimits {
+                at_ms,
+                plan: None,
+                windows: Vec::new(),
+                source: None,
+                resets: None,
+            },
+        };
+        let now = 100 * DAY;
+        let readings = [
+            reading(Agent::Codex, now - 39 * DAY),
+            reading(Agent::GeminiCli, now - DAY),
+        ];
+        let all = live_limits(
+            &readings,
+            &[Agent::GeminiCli],
+            now,
+            Display::default(),
+            None,
+            None,
+        );
+        let order: Vec<_> = all.iter().map(|l| (l.agent.clone(), l.collapsed)).collect();
+        // Claude Code (no use signal) first, then the recent one, the 39-day-old last.
+        assert_eq!(
+            order,
+            [
+                (Agent::ClaudeCode, false),
+                (Agent::GeminiCli, false),
+                (Agent::Codex, true)
+            ]
+        );
+        assert_eq!(all[2].last_used_ms, Some(now - 39 * DAY));
+        // A running session counts as used now, whatever the old reading says.
+        let live = live_limits(
+            &readings,
+            &[Agent::Codex],
+            now,
+            Display::default(),
+            None,
+            None,
+        );
+        assert!(live.iter().all(|l| !l.collapsed));
+    }
+
+    #[test]
     fn live_limits_always_list_claude_and_codex() {
         let codex = AgentLimits {
             agent: Agent::Codex,
@@ -977,6 +1191,7 @@ mod tests {
                     scope: None,
                 }],
                 source: None,
+                resets: None,
             },
         };
         let running = [
@@ -985,27 +1200,30 @@ mod tests {
             Agent::ClaudeCode,
             Agent::OpenCode,
         ];
-        let all = live_limits(&[codex], &running, 10, Display::default(), None);
+        let all = live_limits(&[codex], &running, 10, Display::default(), None, None);
         let agents: Vec<_> = all.iter().map(|l| l.agent.clone()).collect();
         assert_eq!(
             agents,
             [
                 Agent::ClaudeCode,
-                Agent::Codex,
                 Agent::GeminiCli,
-                Agent::OpenCode
+                Agent::OpenCode,
+                Agent::Codex,
             ]
         );
         // No reading: a note and no windows, never a made-up 0 %.
         assert!(all[0].windows.is_empty() && all[0].missing.is_some());
         assert_eq!(all[0].at_ms, None);
-        assert_eq!(all[1].windows[0].percent, 44);
-        assert_eq!(all[1].at_ms, Some(5));
+        assert_eq!(all[3].windows[0].percent, 44);
+        assert_eq!(all[3].at_ms, Some(5));
         assert_eq!(
-            all[3].missing.as_deref(),
+            all[1].missing.as_deref(),
             Some("Keeps no limit data on disk.")
         );
-        assert_eq!(live_limits(&[], &[], 0, Display::default(), None).len(), 2);
+        assert_eq!(
+            live_limits(&[], &[], 0, Display::default(), None, None).len(),
+            2
+        );
     }
 
     fn report() -> UsageReport {
@@ -1176,6 +1394,7 @@ mod tests {
                 },
             ],
             source: None,
+            resets: None,
         };
         let l = limits(&Agent::Codex, &r, now, Display::default());
         assert_eq!(l.title, "Codex · Plus plan");
@@ -1261,6 +1480,7 @@ mod tests {
                 scope: Some("Sonnet".into()),
             }],
             source: Some(LimitSource::Cli),
+            resets: None,
         };
         let shown = Display {
             left: true,

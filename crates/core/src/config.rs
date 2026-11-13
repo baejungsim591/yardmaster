@@ -173,6 +173,20 @@ pub enum ClaudeLimitsSource {
     Off,
 }
 
+/// Where Yardmaster reads Cursor's plan usage from. Cursor keeps no usage on disk, so
+/// a reading means asking `cursor.com`; nothing is asked until the user picks a source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CursorLimitsSource {
+    /// Not asked.
+    #[default]
+    Off,
+    /// The Cursor app's own sign-in (its `state.vscdb`), read when a reading is due.
+    App,
+    /// A `WorkosCursorSessionToken` cookie the user pasted.
+    Cookie,
+}
+
 /// When Yardmaster may read Claude Code's sign-in from the macOS Keychain. Reading it
 /// can show a system prompt; elsewhere the sign-in is a file and this is not asked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +406,11 @@ pub struct AppSettings {
     pub reset_style: ResetStyle,
     /// Show whether a window is used faster or slower than its time passes.
     pub show_pace: bool,
+    /// Where Cursor's plan usage comes from; off until the user picks a source.
+    pub cursor_limits_source: CursorLimitsSource,
+    /// Ask ChatGPT, with Codex's own sign-in, how many limit resets are left. Off by
+    /// default.
+    pub codex_resets: bool,
 }
 
 impl Default for AppSettings {
@@ -424,6 +443,8 @@ impl Default for AppSettings {
             limits_show: LimitsShow::Used,
             reset_style: ResetStyle::Countdown,
             show_pace: true,
+            cursor_limits_source: CursorLimitsSource::Off,
+            codex_resets: false,
         }
     }
 }

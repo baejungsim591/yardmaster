@@ -1,0 +1,901 @@
+//! Cursor's plan usage, asked of cursor.com the way CodexBar does it
+//! (steipete/CodexBar, MIT; `CursorStatusProbe.swift` and `CursorAppAuth.swift`; ideas
+//! only, no code copied). Cursor keeps no usage on disk, so it is asked for, and only
+//! when the user picks a source in Settings (off by default):
+//!
+//! | Source | Credential |
+//! |---|---|
+//! | App | Cursor's own sign-in: `cursorAuth/accessToken` in its `state.vscdb`, read-only |
+//! | Cookie | a `WorkosCursorSessionToken` cookie the user pasted |
+//!
+//! One `GET https://cursor.com/api/usage-summary` with that cookie. The billing cycle
+//! becomes one window (its percentage used, resetting at the cycle's end), with Auto
+//! and API as windows of their own when Cursor splits them. Dollar amounts are not
+//! read (Yardmaster shows no prices).
+//!
+//! Rules (CLAUDE.md, "Cursor limits"): the token and the cookie stay in memory or in
+//! the user's own files, travel only on stdin to `curl` and only to cursor.com, are
+//! never logged, and are never refreshed or written back to Cursor; a 429 holds the
+//! source for `Retry-After` or five minutes.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde::Serialize;
+use serde_json::Value;
+use yardmaster_core::CursorLimitsSource;
+
+use crate::claude_limits::http::{header_ok, Curl, Http, Request, Response};
+use crate::model::{LimitSource, RateLimits, RateWindow};
+use crate::quota::write_limits;
+
+const USAGE_URL: &str = "https://cursor.com/api/usage-summary";
+const TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a 429 holds the source when no `Retry-After` came.
+const RATE_LIMIT_HOLD_MS: u64 = 5 * 60 * 1000;
+/// The longest a `Retry-After` may hold it.
+const RATE_LIMIT_MAX_MS: u64 = 60 * 60 * 1000;
+/// The longest token or cookie accepted.
+const MAX_CREDENTIAL: usize = 8192;
+/// The most a stored reading may weigh when read back.
+const STORED_MAX_BYTES: u64 = 64 * 1024;
+const DAY_MINUTES: u64 = 24 * 60;
+/// A billing cycle is a month; anything outside these lengths is not one.
+const CYCLE_MIN: u64 = 20 * DAY_MINUTES;
+const CYCLE_MAX: u64 = 35 * DAY_MINUTES;
+/// The plan names Yardmaster writes.
+const PLANS: &[&str] = &[
+    "Free",
+    "Trial",
+    "Pro",
+    "Pro+",
+    "Ultra",
+    "Business",
+    "Enterprise",
+];
+/// The scopes Yardmaster writes.
+const SCOPES: &[&str] = &["Auto", "API"];
+
+/// Where Cursor's last reading is kept: `limits/cursor.json` under Yardmaster's data
+/// directory.
+#[must_use]
+pub fn cursor_limits_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("limits").join("cursor.json")
+}
+
+/// Where a pasted cursor.com cookie is kept: `secrets/cursor-session-cookie` under
+/// Yardmaster's data directory, readable by the user only.
+#[must_use]
+pub fn cookie_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("secrets").join("cursor-session-cookie")
+}
+
+/// Cursor's state database under its user folder ([`crate::paths::cursor_user_dir`]).
+#[must_use]
+pub fn state_db_path(user_dir: &Path) -> PathBuf {
+    user_dir.join("globalStorage").join("state.vscdb")
+}
+
+/// True when Cursor's state database exists (it is not opened).
+#[must_use]
+pub fn app_state_found(user_dir: &Path) -> bool {
+    state_db_path(user_dir).is_file()
+}
+
+/// One ask for a reading.
+#[derive(Debug, Clone)]
+pub struct CursorRequest {
+    /// Where the credential comes from.
+    pub source: CursorLimitsSource,
+    /// Yardmaster's data directory (`yardmaster_core::data_dir()`).
+    pub data_dir: PathBuf,
+    /// Cursor's user folder ([`crate::paths::cursor_user_dir`]).
+    pub user_dir: Option<PathBuf>,
+    /// Now, milliseconds since the Unix epoch.
+    pub now_ms: u64,
+}
+
+/// The outcome of [`CursorLimitsFetcher::fetch`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CursorReport {
+    /// The new reading (already stored), when there is one.
+    pub reading: Option<RateLimits>,
+    /// Why there is none, as a sentence.
+    pub error: Option<String>,
+}
+
+impl CursorReport {
+    fn failed(why: impl Into<String>) -> Self {
+        Self {
+            reading: None,
+            error: Some(why.into()),
+        }
+    }
+}
+
+/// Keeps a 429 hold between fetches. Lives as long as the app; holds no credential.
+#[derive(Debug, Default)]
+pub struct CursorLimitsFetcher {
+    hold_until_ms: Option<u64>,
+}
+
+impl CursorLimitsFetcher {
+    /// A fetcher with no hold.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ask cursor.com with the credential `request` names, store the reading, and say
+    /// what happened.
+    pub fn fetch(&mut self, request: &CursorRequest) -> CursorReport {
+        self.fetch_with(&Curl, request)
+    }
+
+    pub(crate) fn fetch_with(&mut self, http: &dyn Http, req: &CursorRequest) -> CursorReport {
+        if let Some(until) = self.hold_until_ms.filter(|u| *u > req.now_ms) {
+            let minutes = (until - req.now_ms).div_ceil(60_000);
+            return CursorReport::failed(format!(
+                "cursor.com asked to slow down; Yardmaster waits {minutes} more min."
+            ));
+        }
+        let (cookie, source) = match req.source {
+            CursorLimitsSource::Off => {
+                return CursorReport::failed("Cursor limits are off. Pick a source in Settings.")
+            }
+            CursorLimitsSource::App => {
+                let Some(user_dir) = req.user_dir.as_deref() else {
+                    return CursorReport::failed("Cursor's folder was not found.");
+                };
+                match app_cookie(&state_db_path(user_dir), req.now_ms) {
+                    Ok(cookie) => (cookie, LimitSource::Oauth),
+                    Err(why) => return CursorReport::failed(why),
+                }
+            }
+            CursorLimitsSource::Cookie => match read_cookie(&req.data_dir) {
+                Some(cookie) => (cookie, LimitSource::Web),
+                None => {
+                    return CursorReport::failed(
+                        "No cursor.com cookie is saved. Paste one in Settings.",
+                    )
+                }
+            },
+        };
+        let response = match http.get(&Request {
+            url: USAGE_URL,
+            headers: vec![
+                ("Cookie", format!("WorkosCursorSessionToken={cookie}")),
+                ("Accept", "application/json".to_owned()),
+            ],
+            timeout: TIMEOUT,
+        }) {
+            Ok(r) => r,
+            Err(why) => return CursorReport::failed(why),
+        };
+        if response.status == 429 {
+            let hold = response
+                .retry_after_secs
+                .map_or(RATE_LIMIT_HOLD_MS, |s| s.saturating_mul(1000))
+                .clamp(60_000, RATE_LIMIT_MAX_MS);
+            self.hold_until_ms = Some(req.now_ms + hold);
+            return CursorReport::failed(format!(
+                "cursor.com asked to slow down; Yardmaster waits {} min.",
+                hold.div_ceil(60_000)
+            ));
+        }
+        if response.status != 200 {
+            return CursorReport::failed(http_error(&response, req.source));
+        }
+        let mut limits = match parse_summary(&response.body, req.now_ms) {
+            Ok(l) => l,
+            Err(why) => return CursorReport::failed(why),
+        };
+        self.hold_until_ms = None;
+        limits.source = Some(source);
+        if let Err(e) = write_limits(&cursor_limits_path(&req.data_dir), &limits) {
+            return CursorReport::failed(format!("could not store the reading ({e})"));
+        }
+        CursorReport {
+            reading: Some(limits),
+            error: None,
+        }
+    }
+}
+
+fn http_error(response: &Response, source: CursorLimitsSource) -> String {
+    let challenge = response.cf_mitigated
+        || String::from_utf8_lossy(&response.body[..response.body.len().min(64 * 1024)])
+            .contains("Just a moment");
+    match response.status {
+        403 if challenge => {
+            "cursor.com asked for a browser check (Cloudflare), often on a VPN. Try again later."
+                .to_owned()
+        }
+        // A redirect is the sign-in page: the credential was not accepted.
+        401 | 403 | 300..=399 => match source {
+            CursorLimitsSource::Cookie => {
+                "cursor.com refused the pasted cookie. Paste a fresh one in Settings.".to_owned()
+            }
+            _ => "cursor.com refused Cursor's sign-in. Open Cursor and sign in again.".to_owned(),
+        },
+        code => format!("cursor.com answered HTTP {code}."),
+    }
+}
+
+/// The cookie value (`<user id>%3A%3A<token>`) built from Cursor's own sign-in in
+/// `db`. The token is checked (a JWT whose subject is a plain user id) and must not
+/// expire within a minute; it is never refreshed.
+fn app_cookie(db: &Path, now_ms: u64) -> Result<String, String> {
+    let token = read_app_token(db)?.ok_or_else(|| {
+        "Cursor holds no sign-in on this machine. Open Cursor and sign in.".to_owned()
+    })?;
+    let claims = jwt_claims(&token)
+        .ok_or_else(|| "Cursor's sign-in is not in a form Yardmaster reads.".to_owned())?;
+    if claims
+        .expires_ms
+        .is_some_and(|exp| exp <= now_ms.saturating_add(60_000))
+    {
+        return Err("Cursor's sign-in has expired. Open Cursor to renew it.".to_owned());
+    }
+    Ok(format!("{}%3A%3A{token}", claims.user_id))
+}
+
+/// `cursorAuth/accessToken` from Cursor's state database, opened read-only. `None`
+/// when the database or the key is absent.
+fn read_app_token(db: &Path) -> Result<Option<String>, String> {
+    if !db.is_file() {
+        return Ok(None);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let unreadable = |e: rusqlite::Error| format!("Could not read Cursor's state database ({e}).");
+    let conn = Connection::open_with_flags(db, flags).map_err(unreadable)?;
+    conn.busy_timeout(Duration::from_millis(500))
+        .and_then(|()| conn.pragma_update(None, "query_only", true))
+        .map_err(unreadable)?;
+    let value: Option<rusqlite::types::Value> = conn
+        .query_row(
+            "SELECT value FROM ItemTable WHERE key = 'cursorAuth/accessToken' LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(unreadable)?;
+    let text = match value {
+        Some(rusqlite::types::Value::Text(t)) => Some(t),
+        Some(rusqlite::types::Value::Blob(b)) => blob_text(&b),
+        _ => None,
+    };
+    Ok(text
+        .map(|t| t.trim().trim_matches('"').to_owned())
+        .filter(|t| !t.is_empty()))
+}
+
+/// A blob as text: UTF-8, or UTF-16LE (which VS Code's storage sometimes writes).
+fn blob_text(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > MAX_CREDENTIAL * 2 {
+        return None;
+    }
+    if !bytes.contains(&0) {
+        return String::from_utf8(bytes.to_vec()).ok();
+    }
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16(&units).ok()
+}
+
+/// What Yardmaster reads from Cursor's token: the user id and the expiry.
+#[derive(Debug, PartialEq, Eq)]
+struct Claims {
+    user_id: String,
+    expires_ms: Option<u64>,
+}
+
+/// The claims of a JWT (`header.payload.signature`, base64url). The user id is the
+/// subject after its last `|` (`auth0|user_01…` → `user_01…`), letters, digits, `.`,
+/// `_`, and `-` only. The signature is not checked: cursor.com does that.
+fn jwt_claims(token: &str) -> Option<Claims> {
+    if token.len() > MAX_CREDENTIAL || !header_ok(token) {
+        return None;
+    }
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 3 || parts.iter().any(|p| !p.bytes().all(base64url_byte)) {
+        return None;
+    }
+    let payload: Value = serde_json::from_slice(&base64url(parts[1])?).ok()?;
+    let subject = payload.get("sub")?.as_str()?;
+    let user_id = subject.rsplit('|').next()?.trim();
+    let id_ok = (1..=128).contains(&user_id.len())
+        && user_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !id_ok {
+        return None;
+    }
+    let expires_ms = payload
+        .get("exp")
+        .and_then(Value::as_u64)
+        .map(|s| s.saturating_mul(1000));
+    Some(Claims {
+        user_id: user_id.to_owned(),
+        expires_ms,
+    })
+}
+
+fn base64url_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+/// Decode unpadded base64url.
+fn base64url(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut bits = 0u32;
+    for b in text.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// A cursor.com cookie as the user may paste it: the bare value, the
+/// `WorkosCursorSessionToken=…` pair, or a whole `Cookie:` header with that pair in
+/// it. Returns the value with `::` written as `%3A%3A`; it must hold a user id and a
+/// JWT.
+fn clean_cookie(input: &str) -> Option<String> {
+    let input = input.trim();
+    let input = input
+        .strip_prefix("Cookie:")
+        .or_else(|| input.strip_prefix("cookie:"))
+        .unwrap_or(input);
+    let value = input
+        .split(';')
+        .map(str::trim)
+        .find_map(|pair| pair.strip_prefix("WorkosCursorSessionToken="))
+        .unwrap_or(input)
+        .trim()
+        .replace("%3a%3a", "%3A%3A")
+        .replace("::", "%3A%3A");
+    let (id, token) = value.split_once("%3A%3A")?;
+    let ok = value.len() <= MAX_CREDENTIAL
+        && (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && token.split('.').count() == 3
+        && token.bytes().all(|b| base64url_byte(b) || b == b'.');
+    ok.then_some(value)
+}
+
+/// Save a pasted cursor.com cookie (or remove it with `None`). The file is readable
+/// by the user only and is written atomically.
+///
+/// # Errors
+///
+/// [`crate::Error::Io`] when the file cannot be written or removed, and
+/// [`crate::Error::Invalid`] when the text holds no `WorkosCursorSessionToken`.
+pub fn save_cookie(data_dir: &Path, input: Option<&str>) -> crate::Result<()> {
+    let path = cookie_path(data_dir);
+    let io = |source| crate::Error::Io {
+        path: path.clone(),
+        source,
+    };
+    let Some(input) = input else {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
+            _ => Ok(()),
+        };
+    };
+    let cookie = clean_cookie(input).ok_or_else(|| {
+        crate::Error::Invalid(
+            "That is not a cursor.com session cookie (WorkosCursorSessionToken=…).".to_owned(),
+        )
+    })?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io(std::io::Error::other("no folder")))?;
+    std::fs::create_dir_all(dir).map_err(io)?;
+    let tmp = dir.join(format!(".cursor-session-cookie.{}.tmp", std::process::id()));
+    crate::claude_limits::write_private(&tmp, cookie.as_bytes()).map_err(io)?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        io(e)
+    })
+}
+
+/// True when a cursor.com cookie is saved (it is not read).
+#[must_use]
+pub fn has_cookie(data_dir: &Path) -> bool {
+    cookie_path(data_dir).is_file()
+}
+
+fn read_cookie(data_dir: &Path) -> Option<String> {
+    let file = std::fs::File::open(cookie_path(data_dir)).ok()?;
+    let mut text = String::new();
+    file.take(MAX_CREDENTIAL as u64 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    clean_cookie(&text)
+}
+
+/// Remove the stored reading (the user turned Cursor's limits off).
+///
+/// # Errors
+///
+/// [`crate::Error::Io`] when the file exists and cannot be removed.
+pub fn forget_reading(data_dir: &Path) -> crate::Result<()> {
+    let path = cursor_limits_path(data_dir);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(crate::Error::Io { path, source: e })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `/api/usage-summary` as limits: the billing cycle's total use, then Auto and API
+/// when reported. Percent fields are already percentages (0.36 is 0.36 %); without
+/// them, `used / limit`, then the personal and the team pool's caps.
+fn parse_summary(json: &[u8], now_ms: u64) -> Result<RateLimits, String> {
+    let v: Value = serde_json::from_slice(json)
+        .map_err(|_| "cursor.com answered with something other than usage.".to_owned())?;
+    let start = v
+        .get("billingCycleStart")
+        .and_then(Value::as_str)
+        .and_then(iso_ms);
+    let end = v
+        .get("billingCycleEnd")
+        .and_then(Value::as_str)
+        .and_then(iso_ms);
+    let window_minutes = match (start, end) {
+        (Some(s), Some(e)) => Some((e.saturating_sub(s) + 30_000) / 60_000)
+            .filter(|m| (CYCLE_MIN..=CYCLE_MAX).contains(m)),
+        _ => None,
+    };
+    let individual = v.get("individualUsage");
+    let plan = individual.and_then(|i| i.get("plan"));
+    let pct = |key: &str| {
+        plan.and_then(|p| p.get(key))
+            .and_then(Value::as_f64)
+            .filter(|p| p.is_finite())
+    };
+    let ratio = |block: Option<&Value>| {
+        let block = block?;
+        let used = block.get("used").and_then(Value::as_f64)?;
+        let limit = block.get("limit").and_then(Value::as_f64)?;
+        (limit > 0.0 && used.is_finite() && limit.is_finite()).then(|| used / limit * 100.0)
+    };
+    let auto = pct("autoPercentUsed");
+    let api = pct("apiPercentUsed");
+    let total = pct("totalPercentUsed")
+        .or_else(|| auto.zip(api).map(|(a, b)| f64::midpoint(a, b)))
+        .or(api)
+        .or(auto)
+        .or_else(|| ratio(plan))
+        .or_else(|| ratio(individual.and_then(|i| i.get("overall"))))
+        .or_else(|| ratio(v.get("teamUsage").and_then(|t| t.get("pooled"))));
+    let total = match total {
+        Some(t) => t,
+        // A plan with nothing used yet may report no numbers at all.
+        None if individual.is_some() || v.get("membershipType").is_some() => 0.0,
+        None => return Err("cursor.com's answer held no usage.".to_owned()),
+    };
+    let window = |used: f64, scope: Option<&str>| RateWindow {
+        used_percent: used.clamp(0.0, 100.0),
+        window_minutes,
+        resets_at_ms: end,
+        scope: scope.map(str::to_owned),
+    };
+    let mut windows = vec![window(total, None)];
+    windows.extend(auto.map(|a| window(a, Some("Auto"))));
+    windows.extend(api.map(|a| window(a, Some("API"))));
+    Ok(RateLimits {
+        at_ms: now_ms,
+        plan: v
+            .get("membershipType")
+            .and_then(Value::as_str)
+            .and_then(plan_name),
+        windows,
+        source: None,
+        resets: None,
+    })
+}
+
+/// `pro_plus` → `Pro+`; unknown names are dropped.
+fn plan_name(membership: &str) -> Option<String> {
+    let name = match membership
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "free" => "Free",
+        "free_trial" | "trial" => "Trial",
+        "pro" => "Pro",
+        "pro_plus" | "proplus" => "Pro+",
+        "ultra" => "Ultra",
+        "business" | "team" => "Business",
+        "enterprise" => "Enterprise",
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+fn iso_ms(text: &str) -> Option<u64> {
+    let t = chrono::DateTime::parse_from_rfc3339(text.trim()).ok()?;
+    u64::try_from(t.timestamp_millis()).ok()
+}
+
+/// Cursor's last reading under `data_dir`, checked again on the way in (finite
+/// percentages clamped to 0–100, a month-long window, known scopes and plan names).
+/// `None` when there is none.
+#[must_use]
+pub fn cursor_limits(data_dir: &Path) -> Option<RateLimits> {
+    let file = std::fs::File::open(cursor_limits_path(data_dir)).ok()?;
+    let mut buf = Vec::new();
+    file.take(STORED_MAX_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > STORED_MAX_BYTES {
+        return None;
+    }
+    let stored: RateLimits = serde_json::from_slice(&buf).ok()?;
+    let windows: Vec<RateWindow> = stored
+        .windows
+        .into_iter()
+        .filter(|w| w.used_percent.is_finite())
+        .filter(|w| {
+            w.window_minutes
+                .is_none_or(|m| (CYCLE_MIN..=CYCLE_MAX).contains(&m))
+        })
+        .filter(|w| w.scope.as_deref().is_none_or(|s| SCOPES.contains(&s)))
+        .map(|w| RateWindow {
+            used_percent: w.used_percent.clamp(0.0, 100.0),
+            ..w
+        })
+        .collect();
+    let source = stored
+        .source
+        .filter(|s| matches!(s, LimitSource::Oauth | LimitSource::Web));
+    (!windows.is_empty() && source.is_some()).then(|| RateLimits {
+        at_ms: stored.at_ms,
+        plan: stored.plan.filter(|p| PLANS.contains(&p.as_str())),
+        windows,
+        source,
+        resets: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    const NOW: u64 = 1_763_000_000_000;
+
+    /// A request as the fake saw it: URL and headers.
+    type Seen = (String, Vec<(&'static str, String)>);
+
+    #[derive(Default)]
+    struct FakeHttp {
+        answers: RefCell<Vec<Response>>,
+        seen: RefCell<Vec<Seen>>,
+    }
+
+    impl Http for FakeHttp {
+        fn get(&self, request: &Request<'_>) -> Result<Response, String> {
+            self.seen
+                .borrow_mut()
+                .push((request.url.to_owned(), request.headers.clone()));
+            let mut answers = self.answers.borrow_mut();
+            if answers.is_empty() {
+                return Err("offline".to_owned());
+            }
+            Ok(answers.remove(0))
+        }
+    }
+
+    fn answer(status: u16, body: &str) -> Response {
+        Response {
+            status,
+            retry_after_secs: None,
+            cf_mitigated: false,
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn b64url(bytes: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |acc, (i, b)| acc | u32::from(*b) << (16 - 8 * i));
+            let chars = chunk.len() + 1;
+            for i in 0..chars {
+                out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            }
+        }
+        out
+    }
+
+    /// A hand-made token (not a real one): a fake header, the claims, a fake
+    /// signature.
+    fn token(sub: &str, exp_s: u64) -> String {
+        let payload = format!(r#"{{"sub":"{sub}","exp":{exp_s}}}"#);
+        format!(
+            "{}.{}.{}",
+            b64url(br#"{"alg":"HS256","typ":"JWT"}"#),
+            b64url(payload.as_bytes()),
+            b64url(b"not-a-signature")
+        )
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ym-cursor-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn state_db(user_dir: &Path, value: Option<rusqlite::types::Value>) {
+        let db = state_db_path(user_dir);
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);",
+        )
+        .unwrap();
+        if let Some(value) = value {
+            conn.execute(
+                "INSERT INTO ItemTable VALUES ('cursorAuth/accessToken', ?1)",
+                [value],
+            )
+            .unwrap();
+        }
+    }
+
+    const SUMMARY: &str = r#"{
+        "billingCycleStart":"2026-10-13T00:00:00.000Z",
+        "billingCycleEnd":"2026-11-13T00:00:00.000Z",
+        "membershipType":"pro_plus",
+        "individualUsage":{"plan":{"used":1200,"limit":6000,"autoPercentUsed":12.5,"apiPercentUsed":0.36,"totalPercentUsed":20.0},
+                           "onDemand":{"used":500,"limit":2000}}
+    }"#;
+
+    #[test]
+    fn jwt_claims_take_the_user_id_after_the_bar() {
+        let t = token("auth0|user_01ABC-def.9", 2_000_000_000);
+        let c = jwt_claims(&t).unwrap();
+        assert_eq!(c.user_id, "user_01ABC-def.9");
+        assert_eq!(c.expires_ms, Some(2_000_000_000_000));
+        // Odd characters in the subject, or something other than a JWT, give nothing.
+        assert!(jwt_claims(&token("auth0|user;evil", 2_000_000_000)).is_none());
+        assert!(jwt_claims("only.two").is_none());
+        assert!(jwt_claims("a.b\".c").is_none());
+        assert_eq!(base64url("aGk").unwrap(), b"hi");
+        assert!(base64url("a=b").is_none());
+    }
+
+    #[test]
+    fn the_summary_becomes_a_monthly_window_with_auto_and_api() {
+        let l = parse_summary(SUMMARY.as_bytes(), NOW).unwrap();
+        assert_eq!(l.plan.as_deref(), Some("Pro+"));
+        assert_eq!(l.windows.len(), 3);
+        let total = &l.windows[0];
+        assert!((total.used_percent - 20.0).abs() < 1e-9);
+        assert_eq!(total.window_minutes, Some(31 * DAY_MINUTES));
+        assert_eq!(total.resets_at_ms, iso_ms("2026-11-13T00:00:00Z"));
+        assert_eq!(total.scope, None);
+        assert_eq!(l.windows[1].scope.as_deref(), Some("Auto"));
+        assert_eq!(l.windows[2].scope.as_deref(), Some("API"));
+        assert!((l.windows[2].used_percent - 0.36).abs() < 1e-9);
+        assert!(l.resets.is_none());
+    }
+
+    #[test]
+    fn without_percentages_the_caps_give_the_share() {
+        let l = parse_summary(
+            br#"{"individualUsage":{"overall":{"used":250,"limit":1000}},"membershipType":"enterprise"}"#,
+            NOW,
+        )
+        .unwrap();
+        assert!((l.windows[0].used_percent - 25.0).abs() < 1e-9);
+        assert_eq!(l.windows[0].window_minutes, None);
+        assert_eq!(l.plan.as_deref(), Some("Enterprise"));
+        let l = parse_summary(br#"{"membershipType":"free","individualUsage":{}}"#, NOW).unwrap();
+        assert!(l.windows[0].used_percent.abs() < 1e-9);
+        assert!(parse_summary(b"{}", NOW).is_err());
+        assert!(parse_summary(b"<html>", NOW).is_err());
+        // Over the limit still shows as full; an unknown plan name is dropped.
+        let l = parse_summary(
+            br#"{"membershipType":"mystery","individualUsage":{"plan":{"totalPercentUsed":140}}}"#,
+            NOW,
+        )
+        .unwrap();
+        assert!((l.windows[0].used_percent - 100.0).abs() < 1e-9);
+        assert_eq!(l.plan, None);
+    }
+
+    #[test]
+    fn the_app_sign_in_is_read_from_cursors_database() {
+        let dir = temp("app");
+        let user = dir.join("User");
+        let t = token("google-oauth2|user_42", NOW / 1000 + 3600);
+        state_db(
+            &user,
+            Some(rusqlite::types::Value::Text(format!("\"{t}\""))),
+        );
+        let data = dir.join("data");
+        let http = FakeHttp::default();
+        http.answers.borrow_mut().push(answer(200, SUMMARY));
+        let mut f = CursorLimitsFetcher::new();
+        let req = CursorRequest {
+            source: CursorLimitsSource::App,
+            data_dir: data.clone(),
+            user_dir: Some(user.clone()),
+            now_ms: NOW,
+        };
+        let report = f.fetch_with(&http, &req);
+        assert_eq!(report.error, None);
+        let reading = report.reading.unwrap();
+        assert_eq!(reading.source, Some(LimitSource::Oauth));
+        let seen = http.seen.borrow();
+        assert_eq!(seen[0].0, USAGE_URL);
+        let cookie = &seen[0].1.iter().find(|(n, _)| *n == "Cookie").unwrap().1;
+        assert_eq!(
+            cookie,
+            &format!("WorkosCursorSessionToken=user_42%3A%3A{t}")
+        );
+        // Stored and read back, the stored file holds no credential.
+        let stored = std::fs::read_to_string(cursor_limits_path(&data)).unwrap();
+        assert!(!stored.contains(&t) && !stored.contains("user_42"));
+        assert_eq!(cursor_limits(&data), Some(reading));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_expired_or_missing_sign_in_sends_nothing() {
+        let dir = temp("expired");
+        let user = dir.join("User");
+        let req = CursorRequest {
+            source: CursorLimitsSource::App,
+            data_dir: dir.join("data"),
+            user_dir: Some(user.clone()),
+            now_ms: NOW,
+        };
+        let http = FakeHttp::default();
+        let mut f = CursorLimitsFetcher::new();
+        let r = f.fetch_with(&http, &req);
+        assert!(r.error.unwrap().contains("no sign-in"));
+        state_db(&user, None);
+        assert!(f
+            .fetch_with(&http, &req)
+            .error
+            .unwrap()
+            .contains("no sign-in"));
+        std::fs::remove_dir_all(&user).unwrap();
+        let t = token("auth0|user_1", NOW / 1000 + 30);
+        // Stored as UTF-16LE, the way some VS Code builds write it.
+        let utf16: Vec<u8> = t.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        state_db(&user, Some(rusqlite::types::Value::Blob(utf16)));
+        assert!(f.fetch_with(&http, &req).error.unwrap().contains("expired"));
+        assert!(http.seen.borrow().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pasted_cookie_is_cleaned_kept_private_and_sent() {
+        let dir = temp("cookie");
+        let t = token("auth0|user_7", NOW / 1000 + 3600);
+        assert!(save_cookie(&dir, Some("hello")).is_err());
+        assert!(!has_cookie(&dir));
+        save_cookie(
+            &dir,
+            Some(&format!(
+                "Cookie: a=b; WorkosCursorSessionToken=user_7::{t}; c=d"
+            )),
+        )
+        .unwrap();
+        assert!(has_cookie(&dir));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(cookie_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(read_cookie(&dir), Some(format!("user_7%3A%3A{t}")));
+        let http = FakeHttp::default();
+        http.answers.borrow_mut().push(answer(401, "{}"));
+        let mut f = CursorLimitsFetcher::new();
+        let req = CursorRequest {
+            source: CursorLimitsSource::Cookie,
+            data_dir: dir.clone(),
+            user_dir: None,
+            now_ms: NOW,
+        };
+        let r = f.fetch_with(&http, &req);
+        assert!(r.error.unwrap().contains("pasted cookie"));
+        assert!(cursor_limits(&dir).is_none());
+        save_cookie(&dir, None).unwrap();
+        assert!(!has_cookie(&dir));
+        assert!(clean_cookie("user_7%3A%3Anot-a-jwt").is_none());
+        assert!(clean_cookie("us\"er%3A%3Aa.b.c").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_429_holds_the_source_and_off_sends_nothing() {
+        let dir = temp("hold");
+        save_cookie(&dir, Some(&format!("user_7%3A%3A{}", token("x|user_7", 0)))).unwrap();
+        let http = FakeHttp::default();
+        http.answers.borrow_mut().push(Response {
+            retry_after_secs: Some(600),
+            ..answer(429, "")
+        });
+        let mut f = CursorLimitsFetcher::new();
+        let mut req = CursorRequest {
+            source: CursorLimitsSource::Cookie,
+            data_dir: dir.clone(),
+            user_dir: None,
+            now_ms: NOW,
+        };
+        assert!(f.fetch_with(&http, &req).error.unwrap().contains("10 min"));
+        req.now_ms += 60_000;
+        assert!(f
+            .fetch_with(&http, &req)
+            .error
+            .unwrap()
+            .contains("9 more min"));
+        assert_eq!(http.seen.borrow().len(), 1);
+        req.source = CursorLimitsSource::Off;
+        req.now_ms += RATE_LIMIT_MAX_MS;
+        assert!(f.fetch_with(&http, &req).error.is_some());
+        assert_eq!(http.seen.borrow().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stored_reading_is_checked_on_the_way_in() {
+        let dir = temp("stored");
+        let mut l = parse_summary(SUMMARY.as_bytes(), NOW).unwrap();
+        // No source: not a reading this module wrote.
+        write_limits(&cursor_limits_path(&dir), &l).unwrap();
+        assert!(cursor_limits(&dir).is_none());
+        l.source = Some(LimitSource::Web);
+        l.windows[1].scope = Some("<script>".to_owned());
+        l.windows[0].window_minutes = Some(300);
+        l.plan = Some("Gold".to_owned());
+        write_limits(&cursor_limits_path(&dir), &l).unwrap();
+        let back = cursor_limits(&dir).unwrap();
+        assert_eq!(back.windows.len(), 1);
+        assert_eq!(back.windows[0].scope.as_deref(), Some("API"));
+        assert_eq!(back.plan, None);
+        forget_reading(&dir).unwrap();
+        assert!(cursor_limits(&dir).is_none());
+        forget_reading(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

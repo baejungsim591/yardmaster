@@ -9,8 +9,11 @@
 //!
 //! Claude Code keeps no limits on disk: it hands them only to the user's statusLine
 //! command. [`relay_claude`] is what that command pipes its input to; it keeps the
-//! numbers under Yardmaster's data directory, where [`claude_limits`] reads them.
-//! Gemini CLI, OpenCode, Cursor, and Copilot keep none anywhere local.
+//! numbers under Yardmaster's data directory, where [`claude_limits`] reads them
+//! (the active sources in [`crate::claude_limits`] write the same file). Cursor keeps
+//! none either; when the user turns it on, [`crate::cursor_limits`] asks cursor.com and
+//! stores the reading beside Claude's. Gemini CLI, OpenCode, and Copilot keep none
+//! anywhere local.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -178,9 +181,19 @@ pub fn relay_claude(
     if buf.len() as u64 > RELAY_MAX_BYTES {
         return Ok(None);
     }
-    let Some(limits) = claude_limits_from_status(&buf, now_ms) else {
+    let Some(mut limits) = claude_limits_from_status(&buf, now_ms) else {
         return Ok(None);
     };
+    // The status line carries the 5-hour and weekly windows only. What an active
+    // source read besides (a model's own weekly limit, the free resets, the plan) is
+    // kept until that source reads again, so the relay does not wipe it.
+    if let Some(previous) = claude_limits(data_dir) {
+        limits
+            .windows
+            .extend(previous.windows.into_iter().filter(|w| w.scope.is_some()));
+        limits.resets = previous.resets;
+        limits.plan = previous.plan;
+    }
     let path = claude_limits_path(data_dir);
     write_limits(&path, &limits).map_err(|source| crate::Error::Io { path, source })?;
     Ok(Some(limits))
@@ -205,12 +218,21 @@ pub fn claude_limits(data_dir: &Path) -> Option<RateLimits> {
         .filter(|w| {
             w.used_percent.is_finite() && matches!(w.window_minutes, Some(FIVE_HOURS | WEEK))
         })
+        // A scope is a model name the sources wrote (`Sonnet`, `Fable`); anything
+        // else drops the window rather than showing an unchecked label.
+        .filter(|w| {
+            w.scope
+                .as_deref()
+                .is_none_or(crate::claude_limits::scope_ok)
+        })
         .map(|w| RateWindow {
             used_percent: w.used_percent.clamp(0.0, 100.0),
-            scope: w.scope.filter(|s| matches!(s.as_str(), "Sonnet" | "Opus")),
             ..w
         })
         .collect();
+    let resets = stored
+        .resets
+        .filter(|r| r.available > 0 && r.expiring <= r.available);
     // Only the plan names Yardmaster itself writes.
     let plan = stored.plan.filter(|p| {
         matches!(
@@ -224,23 +246,36 @@ pub fn claude_limits(data_dir: &Path) -> Option<RateLimits> {
         windows,
         // A reading from before sources were recorded came from the relay.
         source: Some(stored.source.unwrap_or(LimitSource::Relay)),
+        resets,
     })
 }
 
-/// Every tool's plan limits that this machine keeps: Codex from its newest rollout
-/// under `codex_root`, Claude Code from the relay's reading under `data_dir`. Other
-/// tools keep no limits on disk and are absent.
+/// Every tool's plan limits that this machine keeps: Claude Code's last reading
+/// under `data_dir` (relay or active source), Codex from its newest rollout under
+/// `codex_root` with the reset credits last read under `data_dir`, and Cursor's last
+/// reading under `data_dir` (see [`crate::cursor_limits`]). Other tools keep no limits
+/// and are absent.
 #[must_use]
 pub fn all_limits(codex_root: Option<&Path>, data_dir: Option<&Path>) -> Vec<AgentLimits> {
+    let now_ms = crate::live::now_ms();
     let claude = data_dir.and_then(claude_limits).map(|limits| AgentLimits {
         agent: Agent::ClaudeCode,
         limits,
     });
-    let codex = codex_root.and_then(codex_limits).map(|limits| AgentLimits {
-        agent: Agent::Codex,
-        limits,
+    let codex = codex_root.and_then(codex_limits).map(|mut limits| {
+        limits.resets = data_dir.and_then(|d| crate::codex_resets::codex_resets(d, now_ms));
+        AgentLimits {
+            agent: Agent::Codex,
+            limits,
+        }
     });
-    claude.into_iter().chain(codex).collect()
+    let cursor = data_dir
+        .and_then(crate::cursor_limits::cursor_limits)
+        .map(|limits| AgentLimits {
+            agent: Agent::Cursor,
+            limits,
+        });
+    claude.into_iter().chain(codex).chain(cursor).collect()
 }
 
 const FIVE_HOURS: u64 = 300;
@@ -282,6 +317,7 @@ fn claude_limits_from_status(input: &[u8], now_ms: u64) -> Option<RateLimits> {
         plan: None,
         windows,
         source: Some(LimitSource::Relay),
+        resets: None,
     })
 }
 
@@ -303,8 +339,12 @@ pub(crate) fn write_limits(path: &Path, limits: &RateLimits) -> std::io::Result<
         .ok_or_else(|| std::io::Error::other("no parent directory"))?;
     std::fs::create_dir_all(dir)?;
     let json = serde_json::to_vec(limits).map_err(std::io::Error::other)?;
-    // One temp file per process: several Claude Code sessions may relay at once.
-    let tmp = dir.join(format!(".claude.json.{}.tmp", std::process::id()));
+    // One temp file per process and target: several Claude Code sessions may relay at
+    // once, and other tools' readings share the folder.
+    let name = path
+        .file_name()
+        .map_or_else(|| "limits".into(), |n| n.to_string_lossy());
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     std::fs::write(&tmp, json)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
@@ -415,6 +455,7 @@ mod tests {
                     scope: None,
                 },
             ],
+            resets: None,
             source: None,
         }
     }
@@ -541,6 +582,46 @@ mod tests {
         assert_eq!(got.windows.len(), 1);
         assert!((got.windows[0].used_percent - 100.0).abs() < f64::EPSILON);
         assert_eq!(got.windows[0].resets_at_ms, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_relay_keeps_what_an_active_source_read_besides() {
+        let dir = temp_dir("relay-keep");
+        let path = claude_limits_path(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let oauth = RateLimits {
+            at_ms: 10,
+            plan: Some("Max".into()),
+            windows: vec![
+                RateWindow {
+                    used_percent: 50.0,
+                    window_minutes: Some(WEEK),
+                    resets_at_ms: None,
+                    scope: None,
+                },
+                RateWindow {
+                    used_percent: 27.0,
+                    window_minutes: Some(WEEK),
+                    resets_at_ms: None,
+                    scope: Some("Fable".into()),
+                },
+            ],
+            source: Some(LimitSource::Oauth),
+            resets: crate::ResetCredits::from_expiries(&[Some(99), None]),
+        };
+        write_limits(&path, &oauth).unwrap();
+        let got = relay_claude(STATUS.as_bytes(), &dir, 42).unwrap().unwrap();
+        let scopes: Vec<_> = got.windows.iter().map(|w| w.scope.as_deref()).collect();
+        assert_eq!(scopes, [None, None, Some("Fable")]);
+        assert!((got.windows[1].used_percent - 12.0).abs() < f64::EPSILON);
+        assert_eq!(got.plan.as_deref(), Some("Max"));
+        assert_eq!(got.resets.as_ref().map(|r| r.available), Some(2));
+        assert_eq!(got.source, Some(LimitSource::Relay));
+        assert_eq!(claude_limits(&dir), Some(got));
+        // A scope that is not a model name is dropped on the way in.
+        std::fs::write(&path, r#"{"at_ms":7,"windows":[{"used_percent":5.0,"window_minutes":10080,"resets_at_ms":null,"scope":"<script>"}]}"#).unwrap();
+        assert!(claude_limits(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -28,6 +28,7 @@ use crate::agents_view::{self, AgentsPayload};
 use crate::claude_fetch::ClaudeFetch;
 use crate::tray;
 use crate::usage_view::{self, Limits};
+use crate::vendor_fetch::VendorFetch;
 use crate::view::{self, Diff, PortRow, RowKey, SnapshotPayload};
 
 /// Event carrying a full row list.
@@ -93,6 +94,7 @@ pub struct Shared {
     quota: Mutex<Vec<AgentLimits>>,
     tokens_today: Mutex<Option<u64>>,
     claude_fetch: ClaudeFetch,
+    vendor_fetch: VendorFetch,
     limits_dirty: AtomicBool,
 }
 
@@ -126,6 +128,7 @@ impl Shared {
             quota: Mutex::new(Vec::new()),
             tokens_today: Mutex::new(None),
             claude_fetch: ClaudeFetch::default(),
+            vendor_fetch: VendorFetch::default(),
             limits_dirty: AtomicBool::new(false),
         }
     }
@@ -171,12 +174,18 @@ impl Shared {
             now_ms(),
             usage_view::Display::of(&config.app),
             Some(&self.claude_fetch.status()),
+            Some(&self.vendor_fetch.status()),
         )
     }
 
     /// The Claude limits worker's wake-up and status.
     pub fn claude_fetch(&self) -> &ClaudeFetch {
         &self.claude_fetch
+    }
+
+    /// The Cursor and Codex reset-credits worker's wake-up and status.
+    pub fn vendor_fetch(&self) -> &VendorFetch {
+        &self.vendor_fetch
     }
 
     /// Re-read the limits and emit them on the next tick (a fetch finished or started).
@@ -837,6 +846,7 @@ mod tests {
                     },
                 ],
                 source: None,
+                resets: None,
             },
         }
     }

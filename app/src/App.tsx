@@ -414,7 +414,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
               <main className="scroll flex-1 overflow-y-auto px-1.5 pb-1.5">
                 {!onPorts ? (
                   tab === "limits" ? (
-                    <LimitsPanel limits={limits} />
+                    <LimitsPanel limits={limits} settings={settings} />
                   ) : tab === "tokens" ? (
                     <TokensPanel />
                   ) : !agents ? (

@@ -373,6 +373,8 @@ pub fn window_label(minutes: Option<u64>) -> String {
         None | Some(0) => "usage".to_owned(),
         Some(DAY) => "daily".to_owned(),
         Some(m) if m == 7 * DAY => "weekly".to_owned(),
+        // A billing month (Cursor): 28 to 31 days, give or take a few hours.
+        Some(m) if (27 * DAY + 12 * 60..=31 * DAY + 12 * 60).contains(&m) => "monthly".to_owned(),
         Some(m) if m % DAY == 0 => format!("{}-day", m / DAY),
         Some(m) if m % 60 == 0 => format!("{}-hour", m / 60),
         Some(m) => format!("{m}-minute"),
@@ -635,6 +637,7 @@ mod tests {
                 scope: None,
             }],
             source: None,
+            resets: None,
         };
         let mut a = session(Agent::Codex, "a", "/w", &[]);
         a.rate_limits = Some(limits(5, 10.0));
@@ -651,7 +654,9 @@ mod tests {
         assert_eq!(window_label(Some(300)), "5-hour");
         assert_eq!(window_label(Some(1440)), "daily");
         assert_eq!(window_label(Some(10080)), "weekly");
-        assert_eq!(window_label(Some(43200)), "30-day");
+        assert_eq!(window_label(Some(43200)), "monthly");
+        assert_eq!(window_label(Some(31 * 1440)), "monthly");
+        assert_eq!(window_label(Some(14 * 1440)), "14-day");
         assert_eq!(window_label(Some(90)), "90-minute");
         assert_eq!(window_label(None), "usage");
     }

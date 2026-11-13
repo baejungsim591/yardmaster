@@ -91,6 +91,10 @@ impl ClaudeFetch {
     }
 }
 
+/// While the status line keeps the reading fresh, an active source still runs this
+/// often in the background (the CLI's own 15-minute floor matches it).
+const ACTIVE_FLOOR: Duration =
+    Duration::from_millis(yardmaster_agents::claude_limits::CLI_BACKGROUND_MS);
 /// How often the worker checks whether a fetch is due.
 const TICK: Duration = Duration::from_secs(5);
 
@@ -106,6 +110,7 @@ fn run(shared: &Shared) {
     let fetch = shared.claude_fetch();
     let mut fetcher = ClaudeLimitsFetcher::new();
     let mut last: Option<Instant> = None;
+    let mut last_active: Option<Instant> = None;
     let mut setting: Option<(ClaudeLimitsSource, KeychainAccess)> = None;
     loop {
         let app = shared.config().app;
@@ -144,9 +149,15 @@ fn run(shared: &Shared) {
             shared.limits_changed();
             continue;
         };
-        if !user_action && relay_is_fresh(&data_dir, app.limits_refresh.seconds()) {
+        // A fresh status-line reading spares the background a fetch, but not for long:
+        // only an active source reads a model's own weekly limit and the free resets.
+        if !user_action
+            && relay_is_fresh(&data_dir, app.limits_refresh.seconds())
+            && last_active.is_some_and(|t| t.elapsed() < ACTIVE_FLOOR)
+        {
             continue;
         }
+        last_active = Some(Instant::now());
         fetch.update(|s| s.refreshing = true);
         shared.limits_changed();
         let report = fetcher.fetch(&FetchRequest {

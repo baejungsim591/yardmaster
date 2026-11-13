@@ -22,9 +22,10 @@
 //! minutes; the CLI runs in the background at most every 15 minutes.
 
 mod api;
+pub(crate) use api::scope_ok;
 mod cli_probe;
 mod credentials;
-mod http;
+pub(crate) mod http;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -105,7 +106,8 @@ pub struct FetchReport {
     pub reading: Option<RateLimits>,
     /// Each source tried, in order. Empty when none could run.
     pub attempts: Vec<Attempt>,
-    /// True when OAuth needs a click to read the Keychain.
+    /// True when OAuth needs a click to read the Keychain and no other source gave a
+    /// reading.
     pub needs_click: bool,
     /// Why nothing was tried, when nothing was.
     pub idle: Option<String>,
@@ -289,6 +291,7 @@ impl ClaudeLimitsFetcher {
                     if limits.plan.is_none() {
                         limits.plan = self.token.as_ref().and_then(|t| t.plan.clone());
                     }
+                    carry_over(&mut limits, crate::quota::claude_limits(&req.data_dir));
                     let path = claude_limits_path(&req.data_dir);
                     if let Err(e) = write_limits(&path, &limits) {
                         report.attempts.push(Attempt {
@@ -302,6 +305,8 @@ impl ClaudeLimitsFetcher {
                         error: None,
                     });
                     report.reading = Some(limits);
+                    // Another source answered: nothing waits on a click any more.
+                    report.needs_click = false;
                     return report;
                 }
             }
@@ -508,6 +513,27 @@ fn try_web(env: &dyn Backends, req: &FetchRequest) -> Step {
     }
 }
 
+/// How long the free resets an earlier reading counted are shown by a source that
+/// cannot count them (the CLI).
+const RESETS_CARRY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// What the CLI's screen leaves out (the plan, the free resets), kept from the
+/// previous reading: the plan always, the resets for a day at most.
+fn carry_over(limits: &mut RateLimits, previous: Option<RateLimits>) {
+    let Some(previous) = previous else {
+        return;
+    };
+    if limits.plan.is_none() {
+        limits.plan = previous.plan;
+    }
+    if limits.resets.is_none()
+        && limits.source == Some(LimitSource::Cli)
+        && limits.at_ms.saturating_sub(previous.at_ms) < RESETS_CARRY_MS
+    {
+        limits.resets = previous.resets;
+    }
+}
+
 enum Step {
     Skip(String),
     Failed(String),
@@ -570,7 +596,7 @@ pub fn save_session_key(data_dir: &Path, input: Option<&str>) -> crate::Result<(
 }
 
 #[cfg(unix)]
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new()
@@ -583,7 +609,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // The data directory is under the user's own profile (LOCALAPPDATA).
     std::fs::write(path, bytes)
 }
@@ -796,6 +822,64 @@ mod tests {
         let report = f.fetch_with(&fake, &request(&dir, ClaudeLimitsSource::Oauth, false));
         assert!(report.reading.is_some());
         assert_eq!(*fake.keychain_reads.borrow(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cli_reading_keeps_the_plan_and_recent_resets() {
+        let resets = crate::model::ResetCredits {
+            available: 2,
+            next_expiry_ms: None,
+            expiring: 0,
+        };
+        let previous = RateLimits {
+            at_ms: 1_000,
+            plan: Some("Max".to_owned()),
+            windows: Vec::new(),
+            source: Some(LimitSource::Oauth),
+            resets: Some(resets.clone()),
+        };
+        let mut cli = RateLimits {
+            at_ms: 2_000,
+            plan: None,
+            windows: Vec::new(),
+            source: Some(LimitSource::Cli),
+            resets: None,
+        };
+        carry_over(&mut cli, Some(previous.clone()));
+        assert_eq!(cli.plan.as_deref(), Some("Max"));
+        assert_eq!(cli.resets, Some(resets));
+        // A day later the count is too old to repeat; an OAuth reading says its own.
+        let mut late = RateLimits {
+            at_ms: 1_000 + RESETS_CARRY_MS,
+            resets: None,
+            ..cli.clone()
+        };
+        carry_over(&mut late, Some(previous.clone()));
+        assert_eq!(late.resets, None);
+        let mut oauth = RateLimits {
+            source: Some(LimitSource::Oauth),
+            resets: None,
+            ..cli
+        };
+        carry_over(&mut oauth, Some(previous));
+        assert_eq!(oauth.resets, None);
+    }
+
+    #[test]
+    fn a_cli_reading_in_the_background_needs_no_click() {
+        let dir = temp("gated-cli");
+        let fake = Fake {
+            keychain: Some(keychain_token()),
+            claude: true,
+            screen: Some(Ok("Current session\n 9% used\nResets 3pm\n".to_owned())),
+            ..Fake::default()
+        };
+        let mut f = ClaudeLimitsFetcher::new();
+        let report = f.fetch_with(&fake, &request(&dir, ClaudeLimitsSource::Auto, false));
+        assert_eq!(*fake.keychain_reads.borrow(), 0);
+        assert_eq!(report.reading.unwrap().source, Some(LimitSource::Cli));
+        assert!(!report.needs_click);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
