@@ -252,8 +252,12 @@ site's `ui.tsx`) is the same shape in `currentColor`, with the prompt in the acc
 next to the app name.
 
 On macOS the slots the user picks are drawn into the same image (`menubar.rs`):
-Geist Mono Medium, 12 pt for one-line text, a 7.5 pt label over a 10.5 pt value when
-stacked, 2 pt bars with a 30 % track, a 14 pt ring; 6 pt between slots. Monochrome on
+Geist Mono Medium widened by one pixel at 2× (its stems are too thin to survive a 1×
+display otherwise). Sizes are cap heights, not font sizes: 8 pt capitals for one-line
+text, a 6 pt label over an 8 pt value when stacked (the menu bar's own 13 pt text has
+9 pt capitals); 3 pt bars with a 35 % track, a 16 pt ring with a 3 pt stroke; 6 pt
+between slots. Every baseline, cap top, glyph advance, bar edge and slot width is a
+whole point, so the copy a 1× display gets (macOS halves the 2× image) stays sharp. Monochrome on
 purpose: a template image follows the menu bar's light or dark look by itself, and a
 coloured item would need its own appearance detection (a separate decision). Expect a redraw when the final
 name lands.
