@@ -925,6 +925,60 @@ export interface AgentConfigPayload {
   permissions: ConfigPermission[];
   files: ConfigFile[];
   projects: number;
+  /** What every session starts with, per project (an estimate). */
+  budgets: ConfigBudget[];
+}
+
+/** Mirrors `config_view::BudgetRow`. */
+export interface ConfigBudget {
+  key: string;
+  project: string;
+  /** Agents that start with the same things are one group. */
+  groups: ConfigBudgetGroup[];
+}
+
+/** Mirrors `config_view::BudgetGroup`. */
+export interface ConfigBudgetGroup {
+  agents: string[];
+  total_tokens: number;
+  /** `~4.2k tokens + 3 MCP servers, not counted`. */
+  label: string;
+  /** `rules ~2.1k, skills ~1.4k`. */
+  parts: string;
+  rules: ConfigBudgetRule[];
+  skills: number;
+  mcp_servers: number;
+}
+
+/** Mirrors `config_view::BudgetRuleRow`. */
+export interface ConfigBudgetRule {
+  file: string;
+  path: string;
+  kind: string;
+  /** `global`, `parent folder`, or `this project`. */
+  source: string;
+  /** `~2.1k tokens`. */
+  tokens: string;
+}
+
+/** Mirrors `config_view::UsagePayload` (command `get_config_usage`). */
+export interface ConfigUsage {
+  days: number;
+  /** `412 transcripts, 1.2 GB, 6 s`. */
+  note: string;
+  mcp: ConfigUsageRow[];
+  skills: ConfigUsageRow[];
+}
+
+/** Mirrors `config_view::UsageRow`. */
+export interface ConfigUsageRow {
+  agent: string;
+  name: string;
+  count: number;
+  /** `used 14 times`, `used once`, `not used in 30 days`. */
+  label: string;
+  /** `Last 3 Nov 2026`, or empty. */
+  last_used: string;
 }
 
 export interface ConfigFinding {
@@ -933,6 +987,8 @@ export interface ConfigFinding {
   code: string;
   agent: string | null;
   message: string;
+  /** The exact setting text to remove from the file, for broad permissions. */
+  copy_line: string | null;
   file: string;
   path: string;
   scope: ConfigScope;
@@ -1001,6 +1057,14 @@ export interface ConfigRule {
   readers: string[];
   lines: number;
   size: string;
+  /** Estimated tokens (characters / 4). */
+  tokens: number;
+  /** `~2.1k tokens`, an estimate. */
+  tokens_label: string;
+  /** `every project`, a project, or `~/a and 2 more`. */
+  loaded_in: string;
+  /** `adds ~2.1k tokens to every session in ~/code/app`. */
+  adds: string;
   scope: ConfigScope;
   project: string | null;
   modified: string;

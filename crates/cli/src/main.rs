@@ -104,6 +104,10 @@ enum Command {
         /// Show at most this many rows per table (0 shows all)
         #[arg(long, default_value_t = 0)]
         limit: usize,
+        /// Also count how often each MCP server and skill was used in the last 30
+        /// days, from the transcripts (reads them all: slower; counts only)
+        #[arg(long)]
+        usage: bool,
     },
     /// Find credentials agents left in transcripts, tool output, edit snapshots, and
     /// config files (previews are masked; exits 2 when a high-confidence credential is found)
@@ -409,7 +413,8 @@ fn main() -> anyhow::Result<()> {
             project,
             agent,
             limit,
-        } => config::run(json, &what, project, agent, limit),
+            usage,
+        } => config::run(json, &what, project, agent, limit, usage),
         Command::Hygiene {
             agent,
             sessions_only,

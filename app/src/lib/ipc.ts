@@ -15,6 +15,7 @@ import type {
   VendorArchivesPayload,
   AgentConfigPayload,
   AgentConfigRequest,
+  ConfigUsage,
   AuditPayload,
   AppSettings,
   MenuBarPreview,
@@ -149,6 +150,8 @@ interface Backend {
   planStatusline(undo: boolean): Promise<WritePreview>;
   /** What each agent loads from disk: MCP servers, skills, rules, hooks, permissions. */
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload>;
+  /** MCP server and skill use counted from the last 30 days of transcripts; slow, so on request. */
+  getConfigUsage(): Promise<ConfigUsage>;
   /** Scan every transcript and config file for credentials (read-only; previews are masked). */
   scanSecrets(request: SecretsRequest): Promise<SecretsPayload>;
   /** What one session did, from its tool calls (`agent:id` key from History). */
@@ -249,6 +252,7 @@ const tauriBackend: Backend = {
   setCursorCookie: (cookie) => invoke<void>("set_cursor_cookie", { cookie }),
   planStatusline: (undo) => invoke<WritePreview>("plan_statusline", { undo }),
   getAgentConfig: (request) => invoke<AgentConfigPayload>("get_agent_config", { request }),
+  getConfigUsage: () => invoke<ConfigUsage>("get_config_usage"),
   scanSecrets: (request) => invoke<SecretsPayload>("scan_secrets", { request }),
   auditSession: (key) => invoke<AuditPayload>("audit_session", { key }),
   endAgentSession: (key, force) => invoke<StopSummary>("end_agent_session", { key, force }),
@@ -319,6 +323,7 @@ export const {
   setCursorCookie,
   planStatusline,
   getAgentConfig,
+  getConfigUsage,
   scanSecrets,
   auditSession,
   endAgentSession,

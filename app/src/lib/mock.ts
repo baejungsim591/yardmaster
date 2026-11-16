@@ -7,6 +7,7 @@ import type {
   Agent,
   AgentConfigPayload,
   AgentConfigRequest,
+  ConfigUsage,
   AuditPayload,
   AgentRow,
   AgentsPayload,
@@ -1341,10 +1342,10 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
     problems: [],
   }));
   const rules = [
-    { key: "r0", file: "~/.claude/CLAUDE.md", kind: "CLAUDE.md", readers: ["Claude Code"], lines: 48, size: "2.1 KB", scope: "user" as const, project: null, modified: "Changed 2 Oct 2026", imports: [], link_to: null },
-    { key: "r1", file: "~/code/yardmaster/CLAUDE.md", kind: "CLAUDE.md", readers: ["Claude Code"], lines: 142, size: "9.8 KB", scope: "project" as const, project: "~/code/yardmaster", modified: "Changed 10 Oct 2026", imports: ["docs/architecture.md"], link_to: null },
-    { key: "r2", file: "~/code/yardmaster/AGENTS.md", kind: "AGENTS.md", readers: ["Codex", "Cursor", "Copilot CLI"], lines: 96, size: "6.4 KB", scope: "project" as const, project: "~/code/yardmaster", modified: "Changed 28 Sep 2026", imports: [], link_to: null },
-    { key: "r3", file: "~/code/site/.cursor/rules/style.mdc", kind: ".cursor/rules", readers: ["Cursor"], lines: 22, size: "0.9 KB", scope: "project" as const, project: "~/code/site", modified: "Changed 1 Sep 2026", imports: [], link_to: null },
+    { key: "r0", file: "~/.claude/CLAUDE.md", kind: "CLAUDE.md", readers: ["Claude Code"], lines: 48, size: "2.1 KB", tokens: 540, tokens_label: "~540 tokens", loaded_in: "every project", adds: "adds ~540 tokens to every session, in every project", scope: "user" as const, project: null, modified: "Changed 2 Oct 2026", imports: [], link_to: null },
+    { key: "r1", file: "~/code/yardmaster/CLAUDE.md", kind: "CLAUDE.md", readers: ["Claude Code"], lines: 142, size: "9.8 KB", tokens: 2500, tokens_label: "~2.5k tokens", loaded_in: "~/code/yardmaster", adds: "adds ~2.5k tokens to every session in ~/code/yardmaster", scope: "project" as const, project: "~/code/yardmaster", modified: "Changed 10 Oct 2026", imports: ["docs/architecture.md"], link_to: null },
+    { key: "r2", file: "~/code/yardmaster/AGENTS.md", kind: "AGENTS.md", readers: ["Codex", "Cursor", "Copilot CLI"], lines: 96, size: "6.4 KB", tokens: 1640, tokens_label: "~1.6k tokens", loaded_in: "~/code/yardmaster", adds: "adds ~1.6k tokens to every session in ~/code/yardmaster", scope: "project" as const, project: "~/code/yardmaster", modified: "Changed 28 Sep 2026", imports: [], link_to: null },
+    { key: "r3", file: "~/code/site/.cursor/rules/style.mdc", kind: ".cursor/rules", readers: ["Cursor"], lines: 22, size: "0.9 KB", tokens: 230, tokens_label: "~230 tokens", loaded_in: "~/code/site", adds: "adds ~230 tokens to every session in ~/code/site", scope: "project" as const, project: "~/code/site", modified: "Changed 1 Sep 2026", imports: [], link_to: null },
   ]
     .map((r) => ({ ...r, path: r.file.replace("~", "/Users/me"), editable: r.kind === "CLAUDE.md" || r.kind === "AGENTS.md" }))
     .filter((r) => !only || r.readers.includes(only));
@@ -1364,9 +1365,9 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
     .map((p) => ({ ...p, path: p.file.replace("~", "/Users/me") }))
     .filter((p) => keep(p.agent));
   const findings = [
-    { key: "f0", severity: "warn" as const, code: "blanket_allow", agent: "Claude Code", message: "Claude Code may run any shell command without asking (allow rule Bash(*))", file: "~/code/yardmaster/.claude/settings.local.json", scope: "local" as const, project: "~/code/yardmaster" },
-    { key: "f1", severity: "warn" as const, code: "never_ask", agent: "Codex", message: "Codex never asks before running commands (approval_policy is never)", file: "~/.codex/config.toml", scope: "user" as const, project: null },
-    { key: "f2", severity: "info" as const, code: "mcp_only_in", agent: null, message: "figma is configured in Claude Code and Gemini CLI, not in Codex or Cursor", file: "~/.claude.json", scope: "user" as const, project: null },
+    { key: "f0", severity: "warn" as const, code: "blanket_allow", agent: "Claude Code", message: "Claude Code may run any shell command without asking (allow rule Bash(*))", copy_line: '"Bash(*)"', file: "~/code/yardmaster/.claude/settings.local.json", scope: "local" as const, project: "~/code/yardmaster" },
+    { key: "f1", severity: "warn" as const, code: "never_ask", agent: "Codex", message: "Codex never asks before running commands (approval_policy is never)", copy_line: 'approval_policy = "never"', file: "~/.codex/config.toml", scope: "user" as const, project: null },
+    { key: "f2", severity: "info" as const, code: "mcp_only_in", agent: null, message: "figma is configured in Claude Code and Gemini CLI, not in Codex or Cursor", copy_line: null, file: "~/.claude.json", scope: "user" as const, project: null },
   ]
     .map((f) => ({ ...f, path: f.file.replace("~", "/Users/me") }))
     .filter((f) => keep(f.agent));
@@ -1386,6 +1387,67 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
     permissions,
     files: [],
     projects: 3,
+    budgets: [
+      {
+        key: "b0",
+        project: "~/code/yardmaster",
+        groups: [
+          {
+            agents: ["Claude Code"],
+            total_tokens: 5200,
+            label: "~5.2k tokens + 3 MCP servers, not counted",
+            parts: "rules ~3.0k, skills ~2.2k",
+            rules: [
+              { file: "~/.claude/CLAUDE.md", path: "/Users/me/.claude/CLAUDE.md", kind: "CLAUDE.md", source: "global", tokens: "~540 tokens" },
+              { file: "~/code/yardmaster/CLAUDE.md", path: "/Users/me/code/yardmaster/CLAUDE.md", kind: "CLAUDE.md", source: "this project", tokens: "~2.5k tokens" },
+            ],
+            skills: 12,
+            mcp_servers: 3,
+          },
+          {
+            agents: ["Codex", "Cursor"],
+            total_tokens: 1640,
+            label: "~1.6k tokens + 2 MCP servers, not counted",
+            parts: "rules ~1.6k",
+            rules: [{ file: "~/code/yardmaster/AGENTS.md", path: "/Users/me/code/yardmaster/AGENTS.md", kind: "AGENTS.md", source: "this project", tokens: "~1.6k tokens" }],
+            skills: 0,
+            mcp_servers: 2,
+          },
+        ].filter((g) => !only || g.agents.includes(only)),
+      },
+      {
+        key: "b1",
+        project: "~/code/site",
+        groups: [
+          {
+            agents: ["Claude Code"],
+            total_tokens: 2700,
+            label: "~2.7k tokens + 1 MCP server, not counted",
+            parts: "rules ~540, skills ~2.2k",
+            rules: [{ file: "~/.claude/CLAUDE.md", path: "/Users/me/.claude/CLAUDE.md", kind: "CLAUDE.md", source: "global", tokens: "~540 tokens" }],
+            skills: 12,
+            mcp_servers: 1,
+          },
+        ].filter((g) => !only || g.agents.includes(only)),
+      },
+    ].filter((b) => b.groups.length > 0),
+  };
+}
+
+function configUsagePayload(): ConfigUsage {
+  return {
+    days: 30,
+    note: "412 transcripts, 1.2 GB, 6 s",
+    mcp: [
+      { agent: "Claude Code", name: "figma", count: 14, label: "used 14 times", last_used: "Last 3 Nov 2026" },
+      { agent: "Claude Code", name: "playwright", count: 1, label: "used once", last_used: "Last 20 Oct 2026" },
+      { agent: "Claude Code", name: "sentry", count: 0, label: "not used in 30 days", last_used: "" },
+      { agent: "Codex", name: "figma", count: 0, label: "not used in 30 days", last_used: "" },
+    ],
+    skills: [
+      { agent: "Claude Code", name: "tdd", count: 6, label: "used 6 times", last_used: "Last 2 Nov 2026" },
+      { agent: "Claude Code", name: "grill-me", count: 0, label: "not used in 30 days", last_used: "" },
+    ],
   };
 }
 
@@ -2269,6 +2331,9 @@ export const mockBackend = {
   },
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload> {
     return later(agentConfigPayload(request), 250);
+  },
+  getConfigUsage(): Promise<ConfigUsage> {
+    return later(configUsagePayload(), 900);
   },
   planMcpCopy(request: McpCopyRequest): Promise<WritePreview> {
     try {

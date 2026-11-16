@@ -126,8 +126,7 @@ fn codex_config_from_fixture() {
     );
 
     for code in [
-        FindingCode::FullAccess,
-        FindingCode::NeverAsk,
+        FindingCode::NoGuardrails,
         FindingCode::HookNetwork,
         FindingCode::HookDestructive,
         FindingCode::PlainSecret,
@@ -887,4 +886,66 @@ fn pi_qwen_kimi_skills_from_fixture() {
         "sorted by label"
     );
     assert!(shared.installs.iter().all(|i| i.link == SkillLink::Link));
+}
+
+#[test]
+fn rule_tokens_budgets_and_remove_lines_from_fixture() {
+    let inv = load();
+    let a = Agent::ClaudeCode;
+
+    // Every rule file has an estimate: a quarter of its characters, rounded up.
+    assert!(!inv.rules.is_empty());
+    for rule in &inv.rules {
+        let text = std::fs::read_to_string(&rule.path).unwrap();
+        assert_eq!(
+            rule.tokens,
+            (text.chars().count() as u64).div_ceil(4),
+            "{}",
+            rule.path.display()
+        );
+    }
+    let user = inv
+        .rules
+        .iter()
+        .find(|r| r.scope == Scope::User && r.readers.contains(&a))
+        .unwrap();
+    assert!(user.reach.every_project);
+    let project_rule = inv
+        .rules
+        .iter()
+        .find(|r| r.scope == Scope::Project && r.readers.contains(&a))
+        .unwrap();
+    assert!(!project_rule.reach.every_project);
+    assert!(project_rule
+        .reach
+        .projects
+        .contains(&fixture("config/project")));
+
+    // The project's budget adds the user-level file, the project's own, and the skills.
+    let budget = inv
+        .budgets
+        .iter()
+        .find(|b| b.project == fixture("config/project"))
+        .unwrap();
+    let claude = budget.agents.iter().find(|b| b.agent == a).unwrap();
+    assert!(claude.rules.iter().any(|r| r.path == user.path));
+    assert!(claude.rules.iter().any(|r| r.path == project_rule.path));
+    assert_eq!(
+        claude.total_tokens,
+        claude.rule_tokens + claude.skills_tokens
+    );
+    assert!(claude.rule_tokens >= user.tokens + project_rule.tokens);
+    assert!(claude.label().starts_with('~'));
+
+    // A broad setting offers the exact line to remove.
+    assert!(has_finding(&inv, &a, FindingCode::SkipPermissionPrompt));
+    let lines: Vec<&str> = inv
+        .findings
+        .iter()
+        .filter(|f| f.agent.as_ref() == Some(&a))
+        .filter_map(|f| inv.remove_line(f))
+        .collect();
+    assert!(lines.contains(&"\"defaultMode\": \"bypassPermissions\""));
+    assert!(lines.contains(&"\"Bash\""));
+    assert!(lines.contains(&"\"skipDangerousModePermissionPrompt\": true"));
 }

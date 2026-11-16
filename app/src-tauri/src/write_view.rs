@@ -924,6 +924,8 @@ mod tests {
                 modified_ms: None,
                 imports: Vec::new(),
                 link_to: None,
+                tokens: 0,
+                reach: yardmaster_agents::config::RuleReach::default(),
             }],
             ..Inventory::default()
         };
@@ -984,6 +986,8 @@ mod tests {
             modified_ms: None,
             imports: Vec::new(),
             link_to: None,
+            tokens: 0,
+            reach: yardmaster_agents::config::RuleReach::default(),
         });
         inv.drift.push(Drift {
             project: inv.rules[0].project.clone(),

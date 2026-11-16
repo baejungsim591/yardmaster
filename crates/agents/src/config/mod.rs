@@ -35,6 +35,7 @@ use crate::model::Session;
 use crate::paths;
 
 pub mod antigravity;
+pub mod budget;
 pub mod claude;
 pub mod codex;
 mod common;
@@ -48,8 +49,14 @@ pub mod pi;
 pub mod qwen;
 mod rules;
 pub(crate) mod skills;
+pub mod usage;
 
-pub use findings::{Finding, FindingCode, Severity};
+pub use budget::{
+    estimate_tokens, tokens_label, tokens_short, AgentBudget, BudgetRule, BudgetSource,
+    ProjectBudget, RuleReach,
+};
+pub use findings::{Finding, FindingCode, RemoveLine, Severity};
+pub use usage::{usage, usage_at, ConfigUsage, UsageCount, USAGE_DAYS};
 
 /// Where each agent keeps its configuration. Every root is optional: an agent that is
 /// not installed contributes nothing.
@@ -205,6 +212,13 @@ pub struct Inventory {
     pub permissions: Vec<Permission>,
     /// What deserves a look, most serious first.
     pub findings: Vec<Finding>,
+    /// For a finding about a setting, the exact text a user would remove from the
+    /// file to clear it (Yardmaster never edits vendor settings; see
+    /// [`Inventory::remove_line`]).
+    pub remove_lines: Vec<RemoveLine>,
+    /// What every session in each project starts with, estimated, per agent
+    /// ([`budget`]).
+    pub budgets: Vec<ProjectBudget>,
     /// The files that were read, with their problems.
     pub sources: Vec<Source>,
     /// Problems that did not fit anywhere else.
@@ -438,6 +452,10 @@ pub struct RuleFile {
     pub imports: Vec<String>,
     /// Where it points when it is a symbolic link.
     pub link_to: Option<PathBuf>,
+    /// Its estimated size in tokens (characters / 4, rounded up; see [`budget`]).
+    pub tokens: u64,
+    /// Which sessions load it.
+    pub reach: RuleReach,
 }
 
 /// Kinds of rule files.
@@ -618,6 +636,7 @@ pub fn inventory(roots: &ConfigRoots, project_hints: &[PathBuf]) -> Inventory {
     rules::read(roots, &projects, &mut inv);
     findings::derive(&mut inv);
     inv.sort();
+    inv.budgets = budget::budgets(&inv);
     inv
 }
 

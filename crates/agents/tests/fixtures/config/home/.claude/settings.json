@@ -4,6 +4,7 @@
     "allow": ["Bash(git *)", "Bash"],
     "deny": ["Read(.env)"]
   },
+  "skipDangerousModePermissionPrompt": true,
   "enableAllProjectMcpServers": true,
   "hooks": {
     "Notification": [

@@ -176,6 +176,7 @@ fn read_settings(path: &Path, scope: Scope, project: Option<&Path>, inv: &mut In
         }
     }
     for key in [
+        "skipDangerousModePermissionPrompt",
         "enableAllProjectMcpServers",
         "enabledMcpjsonServers",
         "disabledMcpjsonServers",

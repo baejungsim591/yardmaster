@@ -7,7 +7,8 @@ use anyhow::bail;
 use clap::ValueEnum;
 use comfy_table::{presets::UTF8_FULL_CONDENSED, ContentArrangement, Table};
 use yardmaster_agents::config::{
-    DriftState, Finding, Inventory, Scope, Severity, Skill, SkillLink, Transport,
+    tokens_label, ConfigUsage, DriftState, Finding, Inventory, ProjectBudget, RuleFile, Scope,
+    Severity, Skill, SkillLink, Transport,
 };
 use yardmaster_core::Agent;
 
@@ -22,6 +23,8 @@ pub(crate) enum What {
     Hooks,
     Permissions,
     Findings,
+    /// What every session in a project starts with, estimated in tokens
+    Budget,
     Files,
 }
 
@@ -31,6 +34,7 @@ pub(crate) fn run(
     project: Option<PathBuf>,
     agent: Option<AgentFilter>,
     limit: usize,
+    count_usage: bool,
 ) -> anyhow::Result<()> {
     let scan = yardmaster_agents::scan_all();
     let Some(mut inv) = yardmaster_agents::inventory_for(&scan.sessions) else {
@@ -42,8 +46,23 @@ pub(crate) fn run(
     if let Some(agent) = agent {
         filter_agent(&mut inv, agent);
     }
+    let usage = count_usage.then(|| {
+        let started = std::time::Instant::now();
+        let usage = yardmaster_agents::config::usage(&inv, &scan.sessions);
+        eprintln!(
+            "note: counted usage in {} transcripts ({}) in {:.1} s",
+            usage.sessions,
+            human_bytes(usage.bytes),
+            started.elapsed().as_secs_f64()
+        );
+        usage
+    });
     if json {
-        println!("{}", serde_json::to_string_pretty(&inv)?);
+        let mut value = serde_json::to_value(&inv)?;
+        if let (Some(usage), Some(object)) = (&usage, value.as_object_mut()) {
+            object.insert("usage".to_owned(), serde_json::to_value(usage)?);
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
 
@@ -70,11 +89,19 @@ pub(crate) fn run(
     if wants(What::Findings) {
         findings(&inv, home, limit);
     }
+    if wants(What::Budget) {
+        budgets(&inv.budgets, home, limit);
+    }
     if wants(What::Mcp) {
         mcp(&inv, &groups, home, limit);
     }
     if wants(What::Skills) {
         skills(&inv, limit);
+    }
+    if let Some(usage) = &usage {
+        if wants(What::Mcp) || wants(What::Skills) {
+            usage_section(usage, limit);
+        }
     }
     if wants(What::Rules) {
         rules(&inv, home, limit);
@@ -114,7 +141,10 @@ fn filter_project(inv: &mut Inventory, dir: &Path) {
     inv.hooks.retain(|h| keep(h.project.as_ref()));
     inv.permissions.retain(|p| keep(p.project.as_ref()));
     inv.findings.retain(|f| keep(f.project.as_ref()));
+    inv.remove_lines.retain(|r| keep(r.project.as_ref()));
     inv.sources.retain(|s| keep(s.project.as_ref()));
+    inv.budgets
+        .retain(|b| b.project == canonical || b.project == dir);
 }
 
 fn filter_agent(inv: &mut Inventory, filter: AgentFilter) {
@@ -131,6 +161,12 @@ fn filter_agent(inv: &mut Inventory, filter: AgentFilter) {
     inv.sources.retain(|s| filter.matches(&s.agent));
     inv.findings
         .retain(|f| f.agent.as_ref().is_none_or(|a| filter.matches(a)));
+    inv.remove_lines
+        .retain(|r| r.agent.as_ref().is_none_or(|a| filter.matches(a)));
+    for budget in &mut inv.budgets {
+        budget.agents.retain(|b| filter.matches(&b.agent));
+    }
+    inv.budgets.retain(|b| !b.agents.is_empty());
     inv.skill_hosts.retain(|h| filter.matches(&h.agent));
 }
 
@@ -201,6 +237,12 @@ fn findings(inv: &Inventory, home: Option<&Path>, limit: usize) {
     }
     for f in inv.findings.iter().take(shown) {
         println!("{}", finding_line(f, home));
+        if let Some(line) = inv.remove_line(f) {
+            for (i, text) in line.lines().enumerate() {
+                let label = if i == 0 { "remove: " } else { "        " };
+                println!("      {label}{text}");
+            }
+        }
     }
     if inv.findings.len() > shown {
         println!("… and {} more", inv.findings.len() - shown);
@@ -319,7 +361,14 @@ fn problem_cell(skill: &Skill) -> String {
 fn rules(inv: &Inventory, home: Option<&Path>, limit: usize) {
     section("RULES");
     let shown = cap(limit, inv.rules.len());
-    let mut t = table(&["FILE", "READ BY", "LINES", "SIZE", "SCOPE"]);
+    let mut t = table(&[
+        "FILE",
+        "READ BY",
+        "LINES",
+        "SIZE",
+        "TOKENS (est.)",
+        "LOADED IN",
+    ]);
     for r in inv.rules.iter().take(shown) {
         t.add_row([
             tilde(&r.path, home),
@@ -330,7 +379,8 @@ fn rules(inv: &Inventory, home: Option<&Path>, limit: usize) {
                 .join(", "),
             r.lines.to_string(),
             human_bytes(r.bytes),
-            r.scope.label().to_owned(),
+            tokens_label(r.tokens),
+            loaded_in(r, home),
         ]);
     }
     if inv.rules.is_empty() {
@@ -359,6 +409,61 @@ fn rules(inv: &Inventory, home: Option<&Path>, limit: usize) {
         println!("{} ↔ {} in {place}: {state}", name(&d.left), name(&d.right));
     }
     println!();
+}
+
+/// `every project`, one project, or the first and a count.
+fn loaded_in(rule: &RuleFile, home: Option<&Path>) -> String {
+    if rule.reach.every_project {
+        return "every project".to_owned();
+    }
+    match rule.reach.projects.as_slice() {
+        [] => "no known project".to_owned(),
+        [one] => tilde(one, home),
+        [first, rest @ ..] => format!("{} and {} more", tilde(first, home), rest.len()),
+    }
+}
+
+/// What every session in a project starts with, estimated.
+fn budgets(budgets: &[ProjectBudget], home: Option<&Path>, limit: usize) {
+    section("CONTEXT BUDGET (estimate: characters / 4; MCP tool schemas are not on disk)");
+    let shown = cap(limit, budgets.len());
+    let mut t = table(&["PROJECT", "AGENT", "STARTS WITH", "OF WHICH"]);
+    for b in budgets.iter().take(shown) {
+        for a in &b.agents {
+            t.add_row([
+                tilde(&b.project, home),
+                a.agent.label(),
+                a.label(),
+                a.parts_label(),
+            ]);
+        }
+    }
+    finish(&t, budgets.len(), shown);
+}
+
+/// MCP server and skill use over the window.
+fn usage_section(usage: &ConfigUsage, limit: usize) {
+    section(&format!(
+        "USAGE, LAST {} DAYS ({} transcripts; counts only; skills by the Skill tool)",
+        usage.days, usage.sessions
+    ));
+    let total = usage.mcp.len() + usage.skills.len();
+    let shown = cap(limit, total);
+    let mut t = table(&["KIND", "NAME", "AGENT", "USED"]);
+    let rows = usage
+        .mcp
+        .iter()
+        .map(|u| ("MCP server", u))
+        .chain(usage.skills.iter().map(|u| ("skill", u)));
+    for (kind, u) in rows.take(shown) {
+        t.add_row([
+            kind.to_owned(),
+            u.name.clone(),
+            u.agent.label(),
+            u.label(usage.days),
+        ]);
+    }
+    finish(&t, total, shown);
 }
 
 fn with_project(scope: Scope, project: Option<&PathBuf>, home: Option<&Path>) -> String {

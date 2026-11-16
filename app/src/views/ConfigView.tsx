@@ -8,7 +8,9 @@ import type { SessionsState } from "../hooks/useSessions";
 import {
   applyWrite,
   checkMcpServers,
+  copyText,
   getAgentConfig,
+  getConfigUsage,
   planDriftFix,
   planMcpCopy,
   planRuleEdit,
@@ -19,6 +21,7 @@ import {
 import type {
   AgentConfigPayload,
   AgentConfigRequest,
+  ConfigBudget,
   ConfigDrift,
   ConfigFinding,
   ConfigHook,
@@ -28,6 +31,8 @@ import type {
   ConfigRule,
   ConfigSkill,
   ConfigSkillProblem,
+  ConfigUsage,
+  ConfigUsageRow,
   HealthOutcome,
   HealthRow,
   McpCopyRequest,
@@ -37,11 +42,12 @@ import type {
 import { Footnotes } from "./ReclaimView";
 import { ViewHeader } from "./ViewHeader";
 
-type Section = "overview" | "mcp" | "skills" | "rules" | "hooks" | "permissions";
+type Section = "overview" | "budget" | "mcp" | "skills" | "rules" | "hooks" | "permissions";
 type AgentChoice = "all" | NonNullable<AgentConfigRequest["agent"]>;
 
 const SECTIONS: { value: Section; label: string; title: string }[] = [
   { value: "overview", label: "Overview", title: "What deserves a look" },
+  { value: "budget", label: "Budget", title: "What every session starts with, per project (an estimate)" },
   { value: "mcp", label: "MCP", title: "MCP servers, grouped across agents" },
   { value: "skills", label: "Skills", title: "Skills each agent sees, copies that drifted, and SKILL.md files that break the spec" },
   { value: "rules", label: "Rules", title: "CLAUDE.md, AGENTS.md, GEMINI.md and friends" },
@@ -66,6 +72,7 @@ const MCP_NOTE = "Yardmaster runs each agent's own command";
 const SKILL_NOTE = "Skills are shared as links into ~/.agents/skills; nothing is copied";
 const INSTALL_NOTE = "Nothing from the skill runs; its files are written as they are, then read back";
 const RULE_NOTE = "Replaces the file only if it has not changed since this preview";
+const USAGE_NOTE = "Reads the last 30 days of transcripts on this Mac and keeps counts only; no text leaves them.";
 const CHECK_NOTE = "Starts the server once with its configured command, asks for its tools, then stops it.";
 
 function messageOf(err: unknown): string {
@@ -103,6 +110,10 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
   /** Groups being checked right now (a check takes up to 10 s). */
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
   const [healthError, setHealthError] = useState<string | null>(null);
+  /** Use counts from the transcripts; computed on request, as it reads the history. */
+  const [usage, setUsage] = useState<ConfigUsage | null>(null);
+  const [counting, setCounting] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
   const busy = flow.phase === "planning" || flow.phase === "applying" || editor?.phase === "loading";
 
   const plan = (note: string, ask: () => Promise<WritePreview>, label?: string) => {
@@ -178,6 +189,16 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
       );
   };
 
+  const countUsage = () => {
+    if (counting) return;
+    setCounting(true);
+    setUsageError(null);
+    getConfigUsage()
+      .then(setUsage)
+      .catch((err: unknown) => setUsageError(messageOf(err)))
+      .finally(() => setCounting(false));
+  };
+
   useEffect(() => {
     if (!data) return;
     let cancelled = false;
@@ -227,22 +248,36 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
       )}
 
       <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
-        {(error ?? configError ?? healthError) && (
-          <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{error ?? configError ?? healthError}</p>
+        {(error ?? configError ?? healthError ?? usageError) && (
+          <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{error ?? configError ?? healthError ?? usageError}</p>
         )}
         {!data || !config ? (
           <SkeletonRows count={5} />
         ) : (
           <div className={`transition-opacity duration-150 ${shownFor === agent ? "" : "opacity-60"}`}>
             {section === "overview" && <Overview config={config} />}
+            {section === "budget" && <Budget rows={config.budgets} />}
             {section === "mcp" && (
-              <McpList rows={config.mcp} busy={busy} health={health} checking={checking} onCheck={check} onCopy={copyMcp} />
+              <McpList
+                rows={config.mcp}
+                busy={busy}
+                health={health}
+                checking={checking}
+                usage={usage}
+                counting={counting}
+                onCount={countUsage}
+                onCheck={check}
+                onCopy={copyMcp}
+              />
             )}
             {section === "skills" && (
               <Skills
                 config={config}
                 agents={skillAgents}
                 busy={busy}
+                usage={usage}
+                counting={counting}
+                onCount={countUsage}
                 spec={skillSpec}
                 onSpec={setSkillSpec}
                 onInstall={installSkill}
@@ -311,8 +346,16 @@ function Overview({ config }: { config: AgentConfigPayload }) {
 
 function FindingItem({ finding: f }: { finding: ConfigFinding }) {
   const warn = f.severity === "warn";
+  const [copied, setCopied] = useState(false);
+  const copyLine = () => {
+    if (!f.copy_line) return;
+    void copyText(f.copy_line).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
+  };
   return (
-    <li className="flex items-start gap-2.5 rounded-row px-2.5 py-1.5 hover:bg-wash">
+    <li className="group/row flex items-start gap-2.5 rounded-row px-2.5 py-1.5 hover:bg-wash">
       <span
         className={`mt-[7px] h-2 w-2 shrink-0 rounded-full ${warn ? "bg-accent" : "bg-ink-3/50"}`}
         title={warn ? "Worth fixing" : "Worth knowing"}
@@ -324,7 +367,19 @@ function FindingItem({ finding: f }: { finding: ConfigFinding }) {
           {f.file}
           {f.project ? ` · ${f.project}` : ""}
         </div>
+        {f.copy_line && (
+          <div className="truncate font-mono text-meta text-ink-2" title={`Remove this from ${f.file}`}>
+            {f.copy_line}
+          </div>
+        )}
       </div>
+      {f.copy_line && (
+        <RowActions>
+          <Button size="sm" title={`Copy the exact text to remove from ${f.file}; nothing is changed for you`} onClick={copyLine}>
+            {copied ? "Copied" : "Copy line"}
+          </Button>
+        </RowActions>
+      )}
     </li>
   );
 }
@@ -365,11 +420,49 @@ const HEALTH_TONE: Record<HealthOutcome, string> = {
 /** The groups with an entry that is switched on: the only ones a check starts. */
 const checkable = (m: ConfigMcp) => m.agents.some((a) => a.enabled);
 
+/** `Claude Code used 14 times · Codex not used in 30 days`, for the agents of one server. */
+function mcpUse(usage: ConfigUsage, m: ConfigMcp): string | null {
+  const parts = m.agents.flatMap((a) => {
+    const hit = usage.mcp.find((u) => u.name === m.name && a.agent.startsWith(u.agent));
+    return hit ? [`${hit.agent} ${hit.label}`] : [];
+  });
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+/** The button and the line that say how the counts were made. */
+function UsageBar({
+  usage,
+  counting,
+  onCount,
+}: {
+  usage: ConfigUsage | null;
+  counting: boolean;
+  onCount: () => void;
+}) {
+  return (
+    <>
+      <Button size="sm" disabled={counting} title={USAGE_NOTE} onClick={onCount}>
+        {counting ? "Counting…" : usage ? "Count again" : "Count usage"}
+      </Button>
+      <span className="text-fine text-ink-3">
+        {counting
+          ? "Reading transcripts… this can take a while on a long history"
+          : usage
+            ? `Last ${usage.days} days · ${usage.note}`
+            : USAGE_NOTE}
+      </span>
+    </>
+  );
+}
+
 function McpList({
   rows,
   busy,
   health,
   checking,
+  usage,
+  counting,
+  onCount,
   onCheck,
   onCopy,
 }: {
@@ -377,6 +470,9 @@ function McpList({
   busy: boolean;
   health: Readonly<Record<string, HealthRow>>;
   checking: ReadonlySet<string>;
+  usage: ConfigUsage | null;
+  counting: boolean;
+  onCount: () => void;
   onCheck: (identities: string[]) => void;
   onCopy: (request: McpCopyRequest) => void;
 }) {
@@ -403,6 +499,9 @@ function McpList({
           {running && pending.length === 0 ? "Checking…" : "Check all"}
         </Button>
         <span className="text-fine text-ink-3">{CHECK_NOTE}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
+        <UsageBar usage={usage} counting={counting} onCount={onCount} />
       </div>
       <ul className="flex flex-col gap-px">
         {rows.map((m) => {
@@ -447,6 +546,7 @@ function McpList({
                 ))}
                 {m.missing.length > 0 && <span className="text-ink-3">not in {m.missing.join(", ")}</span>}
               </div>
+              {usage && mcpUse(usage, m) && <div className="truncate text-meta text-ink-3">{mcpUse(usage, m)}</div>}
               {isChecking ? (
                 <div className="shimmer text-meta text-ink-2" role="status">
                   Checking… this can take up to 10 s
@@ -566,6 +666,9 @@ function Skills({
   config,
   agents,
   busy,
+  usage,
+  counting,
+  onCount,
   spec,
   onSpec,
   onInstall,
@@ -574,6 +677,9 @@ function Skills({
   config: AgentConfigPayload;
   agents: SkillLinkRequest["agents"];
   busy: boolean;
+  usage: ConfigUsage | null;
+  counting: boolean;
+  onCount: () => void;
   spec: string;
   onSpec: (spec: string) => void;
   onInstall: (spec: string) => void;
@@ -588,10 +694,14 @@ function Skills({
       </>
     );
   const grid = { gridTemplateColumns: `minmax(0,1fr) repeat(${config.skill_hosts.length}, 76px)` };
+  const used = (name: string): ConfigUsageRow | undefined => usage?.skills.find((u) => u.name === name);
   const linkable = (s: ConfigSkill) => s.canonical && s.cells.some((c) => c.state === "none");
   return (
     <div>
       {add}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pt-2">
+        <UsageBar usage={usage} counting={counting} onCount={onCount} />
+      </div>
       <div className="grid items-end gap-3 px-2.5 pt-2 pb-1" style={grid}>
         <span className="flex items-center gap-2">
           <span className="text-ui font-semibold text-ink-2">{config.skills.length} skills</span>
@@ -650,6 +760,7 @@ function Skills({
                   {s.description}
                 </div>
               )}
+              {used(s.name) && <div className="truncate text-meta text-ink-3">{used(s.name)?.label}</div>}
               {s.projects.length > 0 && (
                 <div className="truncate text-meta text-ink-3" title={s.projects.join("\n")}>
                   {s.projects.join(" · ")}
@@ -754,14 +865,82 @@ function Rules({
               )}
             </div>
             <div className="tnum truncate text-meta text-ink-3">
-              {[`${r.lines} lines`, r.size, where(r.scope, r.project), r.modified, r.link_to ? `link to ${r.link_to}` : ""]
+              {[`${r.lines} lines`, r.size, r.tokens_label, where(r.scope, r.project), r.modified, r.link_to ? `link to ${r.link_to}` : ""]
                 .filter(Boolean)
                 .join(" · ")}
+            </div>
+            <div className="truncate text-meta text-ink-3" title={`${r.adds}. An estimate: characters divided by four, not a tokenizer's count.`}>
+              {r.adds} (estimate)
             </div>
           </Row>
         ))}
       </ul>
     </>
+  );
+}
+
+/* --- budget -------------------------------------------------------------------------- */
+
+const BUDGET_NOTE =
+  "An estimate: characters divided by four. Counts the rule files an agent loads, plus each skill's name and description. MCP tool schemas are not on disk, so servers are counted, not sized.";
+
+function Budget({ rows }: { rows: ConfigBudget[] }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  if (rows.length === 0) return <Empty title="Nothing loaded" hint="No project has rule files, skills, or MCP servers that agents start with." />;
+  const toggle = (key: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  return (
+    <div className="pt-2">
+      <p className="px-2.5 pb-1 text-fine text-ink-3">{BUDGET_NOTE}</p>
+      <ul className="flex flex-col gap-px">
+        {rows.map((b) => (
+          <Row key={b.key}>
+            <span className="min-w-0 truncate text-title font-title text-ink" title={b.project}>
+              {b.project}
+            </span>
+            {b.groups.map((g) => {
+              const id = `${b.key}:${g.agents.join("+")}`;
+              const expanded = open.has(id);
+              return (
+                <div key={id} className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    title={expanded ? "Hide the files" : "Show what adds up to this"}
+                    onClick={() => toggle(id)}
+                    className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-left text-meta"
+                  >
+                    <span className="text-ink-2">{g.agents.join(", ")}</span>
+                    <span className="tnum text-ink">{g.label}</span>
+                    {g.parts && <span className="tnum text-ink-3">{g.parts}</span>}
+                    <span className="shrink-0 text-ink-3">{expanded ? "Hide" : "Details"}</span>
+                  </button>
+                  {expanded && (
+                    <ul className="flex flex-col gap-0.5 pl-3 text-meta text-ink-3">
+                      {g.rules.map((r) => (
+                        <li key={r.path} className="flex min-w-0 items-baseline gap-2" title={r.path}>
+                          <span className="min-w-0 truncate font-mono text-ink-2">{r.file}</span>
+                          <span className="tnum shrink-0">{r.tokens}</span>
+                          <span className="shrink-0">{r.source}</span>
+                        </li>
+                      ))}
+                      <li>
+                        {g.skills} {g.skills === 1 ? "skill" : "skills"} in the index · {g.mcp_servers}{" "}
+                        {g.mcp_servers === 1 ? "MCP server" : "MCP servers"}, not counted
+                      </li>
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </Row>
+        ))}
+      </ul>
+    </div>
   );
 }
 

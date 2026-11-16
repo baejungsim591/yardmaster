@@ -9,7 +9,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::config::{
-    DriftState, Inventory, McpServer, RuleKind, Scope, Severity, Skill, SkillLink, Transport,
+    tokens_label, AgentBudget, ConfigUsage, DriftState, Inventory, McpServer, RuleFile, RuleKind,
+    Scope, Severity, Skill, SkillLink, Transport, UsageCount, USAGE_DAYS,
 };
 use yardmaster_agents::usage::local_format;
 use yardmaster_agents::write::rules::MAX_RULE_BYTES;
@@ -51,6 +52,81 @@ pub struct ConfigPayload {
     pub files: Vec<FileRow>,
     /// Project folders that were looked at.
     pub projects: u32,
+    /// What every session starts with, per project (an estimate).
+    pub budgets: Vec<BudgetRow>,
+}
+
+/// The estimated context budget of one project: what every session starts with.
+#[derive(Debug, Clone, Serialize)]
+pub struct BudgetRow {
+    /// Stable React key.
+    pub key: String,
+    /// The project, tilde-shortened.
+    pub project: String,
+    /// Agents that start with the same things are one group.
+    pub groups: Vec<BudgetGroup>,
+}
+
+/// One or more agents that start with the same rule files, skills, and servers.
+#[derive(Debug, Clone, Serialize)]
+pub struct BudgetGroup {
+    /// The agents' labels.
+    pub agents: Vec<String>,
+    /// Estimated tokens (rules and skills index; MCP not counted).
+    pub total_tokens: u64,
+    /// `~4.2k tokens + 3 MCP servers, not counted`.
+    pub label: String,
+    /// `rules ~2.1k, skills ~1.4k`.
+    pub parts: String,
+    /// The rule files that apply, outermost first.
+    pub rules: Vec<BudgetRuleRow>,
+    /// Skills in the index.
+    pub skills: u32,
+    /// Enabled MCP servers (their tool schemas are not on disk, so not counted).
+    pub mcp_servers: u32,
+}
+
+/// One rule file in a budget.
+#[derive(Debug, Clone, Serialize)]
+pub struct BudgetRuleRow {
+    /// Tilde path.
+    pub file: String,
+    /// Absolute path.
+    pub path: String,
+    /// `CLAUDE.md`, ...
+    pub kind: String,
+    /// `global`, `parent folder`, or `this project`.
+    pub source: String,
+    /// `~2.1k tokens`.
+    pub tokens: String,
+}
+
+/// Usage counts of MCP servers and skills over the last days, from transcripts.
+#[derive(Debug, Clone, Serialize)]
+pub struct UsagePayload {
+    /// The window in days.
+    pub days: u64,
+    /// `412 transcripts, 1.2 GB, 6 s`.
+    pub note: String,
+    /// One row per (agent, server).
+    pub mcp: Vec<UsageRow>,
+    /// One row per skill.
+    pub skills: Vec<UsageRow>,
+}
+
+/// How often one MCP server or skill was used.
+#[derive(Debug, Clone, Serialize)]
+pub struct UsageRow {
+    /// The agent's label.
+    pub agent: String,
+    /// The server's or skill's name.
+    pub name: String,
+    /// Calls in the window.
+    pub count: u32,
+    /// `used 14 times`, `used once`, `not used in 30 days`.
+    pub label: String,
+    /// `Last 3 Nov 2026`, or empty.
+    pub last_used: String,
 }
 
 /// One finding.
@@ -66,6 +142,8 @@ pub struct FindingRow {
     pub agent: Option<String>,
     /// One sentence.
     pub message: String,
+    /// The exact setting text to remove from the file, for broad permissions.
+    pub copy_line: Option<String>,
     /// `~/.claude/settings.json`.
     pub file: String,
     /// Absolute path.
@@ -178,6 +256,14 @@ pub struct RuleRow {
     pub lines: u32,
     /// `4.2 KB`.
     pub size: String,
+    /// Estimated tokens (characters / 4).
+    pub tokens: u64,
+    /// `~2.1k tokens`, an estimate.
+    pub tokens_label: String,
+    /// Where it is loaded: `every project`, a project, or `~/a and 2 more`.
+    pub loaded_in: String,
+    /// `adds ~2.1k tokens to every session in ~/code/app`.
+    pub adds: String,
     /// `user`, `project`, `local`.
     pub scope: String,
     /// The project, tilde-shortened.
@@ -304,6 +390,7 @@ pub fn payload(inv: &Inventory, request: &ConfigRequest, home: Option<&Path>) ->
             code: f.code.label().to_owned(),
             agent: f.agent.as_ref().map(Agent::label),
             message: f.message.clone(),
+            copy_line: inv.remove_line(f).map(str::to_owned),
             file: file(&f.source),
             path: path(&f.source),
             scope: f.scope.label().to_owned(),
@@ -335,6 +422,125 @@ pub fn payload(inv: &Inventory, request: &ConfigRequest, home: Option<&Path>) ->
         permissions,
         files,
         projects,
+        budgets: budget_rows(inv, wanted, home),
+    }
+}
+
+/// `every project`, the one project, or `~/a and 2 more`.
+fn loaded_in(rule: &RuleFile, home: Option<&Path>) -> String {
+    if rule.reach.every_project {
+        return "every project".to_owned();
+    }
+    match rule.reach.projects.as_slice() {
+        [] => "no known project".to_owned(),
+        [one] => tilde(one, home),
+        [first, rest @ ..] => format!("{} and {} more", tilde(first, home), rest.len()),
+    }
+}
+
+/// `adds ~2.1k tokens to every session in ~/code/app`.
+fn adds_label(rule: &RuleFile, home: Option<&Path>) -> String {
+    let tokens = tokens_label(rule.tokens);
+    if rule.reach.every_project {
+        format!("adds {tokens} to every session, in every project")
+    } else if rule.reach.projects.is_empty() {
+        format!("adds {tokens} to sessions in its folder")
+    } else {
+        format!(
+            "adds {tokens} to every session in {}",
+            loaded_in(rule, home)
+        )
+    }
+}
+
+fn budget_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Vec<BudgetRow> {
+    inv.budgets
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let mut groups: Vec<(&AgentBudget, Vec<String>)> = Vec::new();
+            for a in b
+                .agents
+                .iter()
+                .filter(|a| wanted.is_none_or(|w| w == &a.agent))
+            {
+                let same = |g: &AgentBudget| {
+                    g.skills == a.skills
+                        && g.skills_tokens == a.skills_tokens
+                        && g.mcp_servers == a.mcp_servers
+                        && g.rules.len() == a.rules.len()
+                        && g.rules
+                            .iter()
+                            .zip(&a.rules)
+                            .all(|(x, y)| x.path == y.path && x.tokens == y.tokens)
+                };
+                match groups.iter_mut().find(|(g, _)| same(g)) {
+                    Some((_, agents)) => agents.push(a.agent.label()),
+                    None => groups.push((a, vec![a.agent.label()])),
+                }
+            }
+            if groups.is_empty() {
+                return None;
+            }
+            Some(BudgetRow {
+                key: format!("b{i}"),
+                project: tilde(&b.project, home),
+                groups: groups
+                    .into_iter()
+                    .map(|(a, agents)| BudgetGroup {
+                        agents,
+                        total_tokens: a.total_tokens,
+                        label: a.label(),
+                        parts: a.parts_label(),
+                        rules: a
+                            .rules
+                            .iter()
+                            .map(|r| BudgetRuleRow {
+                                file: tilde(&r.path, home),
+                                path: r.path.display().to_string(),
+                                kind: r.kind.label().to_owned(),
+                                source: r.source.label().to_owned(),
+                                tokens: tokens_label(r.tokens),
+                            })
+                            .collect(),
+                        skills: a.skills,
+                        mcp_servers: a.mcp_servers,
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// The usage payload: counts as the scanner reported them, labels made here.
+/// `seconds` is how long the count took.
+#[must_use]
+pub fn usage_payload(usage: &ConfigUsage, seconds: u64) -> UsagePayload {
+    let row = |u: &UsageCount| UsageRow {
+        agent: u.agent.label(),
+        name: u.name.clone(),
+        count: u.count,
+        label: u.label(USAGE_DAYS),
+        last_used: u
+            .last_used_ms
+            .map(|ms| local_format(ms, "%-d %b %Y"))
+            .filter(|s| !s.is_empty())
+            .map_or_else(String::new, |d| format!("Last {d}")),
+    };
+    UsagePayload {
+        days: usage.days,
+        note: format!(
+            "{} {}, {}, {seconds} s",
+            count_label(u64::from(usage.sessions)),
+            if usage.sessions == 1 {
+                "transcript"
+            } else {
+                "transcripts"
+            },
+            size_label(usage.bytes),
+        ),
+        mcp: usage.mcp.iter().map(row).collect(),
+        skills: usage.skills.iter().map(row).collect(),
     }
 }
 
@@ -474,6 +680,10 @@ fn rule_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Ve
             readers: r.readers.iter().map(Agent::label).collect(),
             lines: r.lines,
             size: size_label(r.bytes),
+            tokens: r.tokens,
+            tokens_label: tokens_label(r.tokens),
+            loaded_in: loaded_in(r, home),
+            adds: adds_label(r, home),
             scope: r.scope.label().to_owned(),
             project: proj(&r.project),
             modified: r

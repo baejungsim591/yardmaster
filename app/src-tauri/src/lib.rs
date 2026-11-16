@@ -106,6 +106,7 @@ pub fn run() {
             commands::limits_relay,
             commands::plan_statusline,
             commands::get_agent_config,
+            commands::get_config_usage,
             commands::scan_secrets,
             commands::audit_session,
             commands::export_session,

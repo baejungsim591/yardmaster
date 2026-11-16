@@ -30,18 +30,28 @@ use std::path::{Path, PathBuf};
 
 use yardmaster_core::Agent;
 
-use super::{ConfigRoots, Drift, DriftState, Inventory, RuleFile, RuleKind, Scope};
+use super::budget::{estimate_tokens, reach_of};
+use super::{ConfigRoots, Drift, DriftState, Inventory, RuleFile, RuleKind, RuleReach, Scope};
 use crate::fsutil::{files_with_ext, modified_ms};
 
 /// Read every rule file under the roots and in the projects.
 pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventory) {
-    let user = user_files(roots);
+    let mut user = user_files(roots);
     inv.drift.extend(drift_in(&user, None));
+    set_reach(&mut user, projects);
     inv.rules.extend(user);
     for project in projects {
-        let files = project_files(project);
+        let mut files = project_files(project);
         inv.drift.extend(drift_in(&files, Some(project)));
+        set_reach(&mut files, projects);
         inv.rules.extend(files);
+    }
+}
+
+/// Fill in which sessions load each file, now that the list of projects is known.
+fn set_reach(files: &mut [RuleFile], projects: &[PathBuf]) {
+    for file in files {
+        file.reach = reach_of(file.scope, file.project.as_deref(), projects);
     }
 }
 
@@ -185,6 +195,8 @@ fn rule_file(
         imports: imports(&text),
         modified_ms: modified_ms(&path),
         bytes: bytes.len() as u64,
+        tokens: estimate_tokens(text.chars().count() as u64),
+        reach: RuleReach::default(),
         path,
         link_to,
     })

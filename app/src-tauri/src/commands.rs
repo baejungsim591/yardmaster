@@ -522,6 +522,30 @@ pub async fn get_agent_config(
     .map_err(|e| e.to_string())?
 }
 
+/// How often each MCP server and skill was used in the last 30 days, counted from
+/// the transcripts (read-only; counts only, never transcript text). Slow on a large
+/// history, so the view asks for it on a click.
+///
+/// # Errors
+///
+/// Returns a message when no home directory is known or the blocking task fails.
+#[tauri::command]
+pub async fn get_config_usage(app: AppHandle) -> Result<config_view::UsagePayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<SessionCache>().get();
+        let inv = yardmaster_agents::inventory_for(&sessions)
+            .ok_or_else(|| "no home directory known".to_owned())?;
+        let started = Instant::now();
+        let usage = yardmaster_agents::config::usage(&inv, &sessions);
+        Ok(config_view::usage_payload(
+            &usage,
+            started.elapsed().as_secs(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Scan every transcript and configuration file for credentials (read-only). The values
 /// never leave the scanner: rows carry masked previews.
 ///
