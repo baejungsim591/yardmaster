@@ -3,6 +3,7 @@
 // `ipc.ts` only imports it when `import.meta.env.DEV` and Tauri internals are absent.
 
 import type {
+  AppVersion,
   Agent,
   AgentConfigPayload,
   AgentConfigRequest,
@@ -1960,6 +1961,9 @@ export const mockBackend = {
   quitApp(): Promise<void> {
     console.info("[mock] quit");
     return Promise.resolve();
+  },
+  appVersion(): Promise<AppVersion> {
+    return Promise.resolve({ version: "0.1.0", build: "fixture" });
   },
   setPinned(): Promise<void> {
     return Promise.resolve();

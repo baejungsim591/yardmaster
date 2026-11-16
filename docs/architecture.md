@@ -663,4 +663,5 @@ icon; the runtime `ActivationPolicy::Accessory` covers `tauri dev`.
 
 Measured on an Apple Silicon Mac, release build, 2026-09-26: tray app 7.7 MB on disk,
 about 33 MB physical footprint and 0.4 % average CPU while hidden (10 s cadence before
-backoff); CLI 1.3 MB, MCP server 2.4 MB, a full `list --json` scan in 0.36 s wall time.
+backoff). An installed build checked on 2026-11-07 showed about 95 MB RSS and 0.3 % CPU
+(after the dashboard, Usage, and agent views were added; the 33 MB figure predates them); CLI 1.3 MB, MCP server 2.4 MB, a full `list --json` scan in 0.36 s wall time.

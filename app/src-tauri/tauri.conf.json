@@ -39,7 +39,7 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
-    "shortDescription": "See, name, and safely stop everything listening on localhost.",
+    "shortDescription": "Mission control for the AI coding agents on your machine.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -56,7 +56,7 @@
     "publisher": "Baris Tanriverdi",
     "copyright": "Copyright © 2026 Baris Tanriverdi. MIT License.",
     "homepage": "https://github.com/baristanriverdi/yardmaster",
-    "longDescription": "Yardmaster lives in the menu bar and shows every port something is listening on, which project owns it, which framework and git branch it runs, and which AI coding agent started it. Stop processes safely with a graceful signal first, pin and label ports, and get notified when a dev server appears or is left behind.",
+    "longDescription": "Yardmaster lives in the menu bar and shows the AI coding agents running on your machine, what each one holds open, and how much of their limits you have used. It reads the files the agents already keep on disk: tokens per day, project, and model; the disk space their data takes, with a safe cleanup that archives before anything is removed; a searchable history of past sessions across agents; and what each agent loads, from MCP servers and skills to rules and permissions. It also flags credentials left in transcripts. Ports stay as a view of what is listening and which project owns it, and anything is stopped gently first. No telemetry, no account.",
     "linux": {
       "deb": {
         "section": "devel"

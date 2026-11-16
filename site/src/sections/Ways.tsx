@@ -31,7 +31,7 @@ export function Ways() {
                 <h3 className="text-[17px] font-medium">Tray app</h3>
                 <p className="mt-1.5 text-[15px] leading-relaxed text-ink-2">
                   A menu-bar count of agents and ports. One shortcut opens the popover. About
-                  33 MB of memory while hidden.
+                  95 MB of memory while hidden.
                 </p>
               </div>
               <div className="mt-5 h-40 overflow-hidden px-6 sm:h-48">

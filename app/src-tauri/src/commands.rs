@@ -68,6 +68,25 @@ pub fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// App version and short git hash, for the line at the bottom of Settings.
+#[derive(serde::Serialize)]
+pub struct AppVersion {
+    /// Cargo package version.
+    pub version: &'static str,
+    /// Short git hash the build was made from, or `unknown`.
+    pub build: &'static str,
+}
+
+/// The running build, shown in Settings.
+#[tauri::command]
+#[must_use]
+pub fn app_version() -> AppVersion {
+    AppVersion {
+        version: env!("CARGO_PKG_VERSION"),
+        build: env!("YARDMASTER_GIT_HASH"),
+    }
+}
+
 /// Keep the popover open when it loses focus.
 #[tauri::command]
 pub fn set_pinned(shared: SharedState<'_>, pinned: bool) {

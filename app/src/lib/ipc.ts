@@ -8,6 +8,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  AppVersion,
   AgentsPayload,
   AnchorPayload,
   ArchivePayload,
@@ -91,6 +92,8 @@ interface Backend {
   rescan(): Promise<void>;
   hideWindow(): Promise<void>;
   quitApp(): Promise<void>;
+  /** Version and short git hash of this build, for the Settings footer. */
+  appVersion(): Promise<AppVersion>;
   setPinned(pinned: boolean): Promise<void>;
   revealCwd(key: RowKey): Promise<void>;
   stopPort(key: RowKey, force: boolean): Promise<KillReport>;
@@ -195,6 +198,7 @@ const tauriBackend: Backend = {
   rescan: () => invoke("rescan"),
   hideWindow: () => invoke("hide_window"),
   quitApp: () => invoke("quit_app"),
+  appVersion: () => invoke<AppVersion>("app_version"),
   setPinned: (pinned) => invoke("set_pinned", { pinned }),
   revealCwd: (key) => invoke("reveal_cwd", { key }),
   stopPort: (key, force) => invoke<KillReport>("stop_port", { key, force }),
@@ -278,6 +282,7 @@ export const {
   rescan,
   hideWindow,
   quitApp,
+  appVersion,
   setPinned,
   revealCwd,
   stopPort,

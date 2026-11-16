@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { StatusLineSetup } from "./StatusLineSetup";
 import {
+  appVersion,
   autostartEnabled,
   claudeLimitsStatus,
   copyText,
@@ -18,6 +19,7 @@ import {
   WINDOW_WIDTH,
   type Accent,
   type AppSettings,
+  type AppVersion,
   type ClaudeFetchStatus,
   type CursorLimitsSource,
   type LimitsSource,
@@ -96,6 +98,13 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
   const [shortcut, setShortcut] = useState(settings.shortcut ?? "");
   const [autostart, setAutostartState] = useState<boolean | null>(null);
   const [autostartError, setAutostartError] = useState<string | null>(null);
+  const [build, setBuild] = useState<AppVersion | null>(null);
+
+  useEffect(() => {
+    appVersion()
+      .then(setBuild)
+      .catch(() => setBuild(null));
+  }, []);
 
   useEffect(() => {
     setShortcut(settings.shortcut ?? "");
@@ -218,6 +227,12 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
           />
         </Field>
       </Section>
+
+      {build && (
+        <p className="border-t border-line py-3 text-meta text-ink-3">
+          Yardmaster {build.version} · {build.build}
+        </p>
+      )}
     </div>
   );
 }

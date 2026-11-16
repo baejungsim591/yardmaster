@@ -80,6 +80,7 @@ pub fn run() {
             commands::rescan,
             commands::hide_window,
             commands::quit_app,
+            commands::app_version,
             commands::set_pinned,
             commands::reveal_cwd,
             commands::stop_port,

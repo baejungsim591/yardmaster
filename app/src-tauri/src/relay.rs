@@ -13,13 +13,28 @@ use yardmaster_agents::usage::local_format;
 
 use crate::poller::now_ms;
 
+/// What `limits relay --help` prints; the same text as `yardmaster limits relay --help`
+/// (the app binary has no `--json`).
+const RELAY_HELP: &str = "Keep Claude Code's plan limits from the JSON its statusLine command gets on stdin. Add `printf '%s' \"$input\" | yardmaster-app limits relay` to your statusLine script (after `input=$(cat)`); Yardmaster never edits Claude Code's settings. Only the limit numbers are kept; prints nothing unless --print
+
+Usage: yardmaster-app limits relay [OPTIONS]
+
+Options:
+      --print  Print a short line (`5h 13% · 7d 12%`) for a statusLine with nothing else
+  -h, --help   Print help
+";
+
 /// Run `limits relay [--print]` when those are the arguments, before any window or
-/// tray exists. Returns the exit code, or `None` to start the app as usual. Silent
+/// tray exists. `--help` / `-h` print the help and never read stdin. Returns the exit code, or `None` to start the app as usual. Silent
 /// unless `--print` (on Windows the release app has no console, so it prints nothing).
 #[must_use]
 pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
     let args: Vec<OsString> = args.into_iter().collect();
     let print = match args.as_slice() {
+        [a, b, c] if a == "limits" && b == "relay" && (c == "--help" || c == "-h") => {
+            print!("{RELAY_HELP}");
+            return Some(0);
+        }
         [a, b] if a == "limits" && b == "relay" => false,
         [a, b, c] if a == "limits" && b == "relay" && c == "--print" => true,
         _ => return None,
@@ -110,6 +125,15 @@ mod tests {
         assert_eq!(from_args(args(&["limits"])), None);
         assert_eq!(from_args(args(&["limits", "relay", "--other"])), None);
         assert_eq!(from_args(args(&["--minimized"])), None);
+    }
+
+    #[test]
+    fn help_exits_without_reading_stdin() {
+        // Would block on stdin if it fell through to the relay.
+        assert_eq!(from_args(args(&["limits", "relay", "--help"])), Some(0));
+        assert_eq!(from_args(args(&["limits", "relay", "-h"])), Some(0));
+        assert!(RELAY_HELP.contains("Usage: yardmaster-app limits relay"));
+        assert!(RELAY_HELP.contains("--print"));
     }
 
     #[test]

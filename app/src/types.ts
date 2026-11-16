@@ -219,6 +219,12 @@ export interface MenuBarPreview {
   /** The slots as one line of text (`CC 13% · AG 3·1`). */
   text: string;
 }
+/** Mirrors `commands::AppVersion`: the build shown at the bottom of Settings. */
+export interface AppVersion {
+  version: string;
+  build: string;
+}
+
 export type Assistant = "claude" | "chatgpt" | "perplexity";
 export type SearchEngine = "duckduckgo" | "google" | "kagi";
 
