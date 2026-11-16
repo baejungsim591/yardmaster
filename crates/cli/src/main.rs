@@ -1,5 +1,6 @@
 //! `yardmaster` command line interface.
 
+mod activity;
 mod check;
 mod config;
 mod history;
@@ -288,6 +289,52 @@ enum Command {
         #[arg(long)]
         no_redact: bool,
     },
+    /// List what you typed into agents, newest first, across agents and projects
+    /// (secrets masked); agents without a prompt history show each session's first prompt
+    Prompts {
+        /// Only prompts containing this text (case-insensitive)
+        query: Vec<String>,
+        /// Only prompts typed into this agent
+        #[arg(long, value_enum)]
+        agent: Option<AgentFilter>,
+        /// Only prompts typed in this folder or below it
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Days to cover, up to now (0 covers everything)
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+        /// Show at most this many prompts (0 shows all)
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// List the shell commands agents ran (with risk flags) or the files they wrote and
+    /// edited, across sessions (secrets masked)
+    Activity {
+        /// Shell commands, newest first (the default)
+        #[arg(long, conflicts_with = "files")]
+        commands: bool,
+        /// Files written or edited, per project
+        #[arg(long)]
+        files: bool,
+        /// Only sessions of this agent
+        #[arg(long, value_enum)]
+        agent: Option<AgentFilter>,
+        /// Only sessions that ran in this folder or below it
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Days to cover, up to now (0 covers everything)
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+        /// Only commands with a risk flag
+        #[arg(long, conflicts_with = "files")]
+        risky: bool,
+        /// Only commands, or file paths, containing this text (case-insensitive)
+        #[arg(long)]
+        query: Option<String>,
+        /// Show at most this many commands, or files per project (0 shows all)
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -397,6 +444,36 @@ fn main() -> anyhow::Result<()> {
             output,
             no_redact,
         } => history::export(json, &session, output, no_redact),
+        Command::Prompts {
+            query,
+            agent,
+            project,
+            days,
+            limit,
+        } => activity::prompts(json, &query, agent, project, days, limit),
+        Command::Activity {
+            commands: _,
+            files,
+            agent,
+            project,
+            days,
+            risky,
+            query,
+            limit,
+        } => activity::activity(
+            json,
+            if files {
+                activity::Show::Files
+            } else {
+                activity::Show::Commands
+            },
+            agent,
+            project,
+            days,
+            risky,
+            query,
+            limit,
+        ),
         Command::Usage {
             days,
             by,

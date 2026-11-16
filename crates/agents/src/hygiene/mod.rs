@@ -25,7 +25,8 @@ pub mod secrets;
 
 pub use audit::{audit, Action, ActionKind, Audit, Counted, Counts, Risk};
 pub use secrets::{
-    scan_secrets, SecretGroup, SecretHit, SecretKind, SecretOptions, SecretReport, Where,
+    mask_secrets, scan_secrets, SecretGroup, SecretHit, SecretKind, SecretOptions, SecretReport,
+    Where,
 };
 
 /// How sure a detector is that a hit is a real credential.

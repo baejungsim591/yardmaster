@@ -1238,6 +1238,69 @@ fn preview(line: &str, own: (usize, usize), spans: &[(usize, usize)]) -> String 
     redacted.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `text` with every credential this scanner recognises replaced by `***`, the rest
+/// through `redact_text` (which also masks `--token value`, `KEY=value`, URL
+/// passwords, and known prefixes), control characters other than newlines and tabs
+/// removed. A private-key block is masked from its `BEGIN` line through its `END`
+/// line. For free text that leaves the crate: prompts, commands. Best effort: a
+/// secret in an unusual shape passes through.
+#[must_use]
+pub fn mask_secrets(text: &str) -> String {
+    let location = Location {
+        file: PathBuf::new(),
+        line: 0,
+        session: None,
+        r#where: Where::Other,
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut in_key = false;
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        if in_key {
+            if let Some(end) = line.find("-----END") {
+                in_key = false;
+                out.push_str("***");
+                let rest = &line[end..];
+                let close = rest[8..].find("-----").map_or(rest.len(), |i| i + 13);
+                out.push_str(&redact_text(&rest[close..]));
+            } else {
+                out.push_str("***");
+            }
+            continue;
+        }
+        let mut hits = Vec::new();
+        scan_private_key(line, &location, &mut hits);
+        scan_words(line, &location, &mut hits);
+        let mut spans: Vec<(usize, usize)> = hits
+            .iter()
+            .map(|h| (floor_char(line, h.span.0), floor_char(line, h.span.1)))
+            .collect();
+        spans.sort_unstable();
+        let mut masked = String::with_capacity(line.len());
+        let mut cursor = 0usize;
+        for (s, e) in spans {
+            if e <= cursor {
+                continue;
+            }
+            let s = s.max(cursor);
+            masked.push_str(&line[cursor..s]);
+            masked.push_str("***");
+            cursor = e;
+        }
+        masked.push_str(&line[cursor..]);
+        if line.contains(PRIVATE_KEY_HEADER)
+            && line.contains(PRIVATE_KEY_TAIL)
+            && !line.contains("-----END")
+        {
+            in_key = true;
+        }
+        out.push_str(&redact_text(&masked));
+    }
+    out
+}
+
 fn floor_char(text: &str, mut index: usize) -> usize {
     index = index.min(text.len());
     while index > 0 && !text.is_char_boundary(index) {

@@ -437,6 +437,129 @@ export interface ExportResult {
   message: string;
 }
 
+/* --- History: prompts, commands, files (yardmaster-agents::prompts / ::activity, app `history.rs`) */
+
+/** Mirrors `history::ActivityRequest` (commands `list_prompts`, `list_commands`, `list_files`). */
+export interface ActivityRequest {
+  /** Days up to now; 0 is everything on disk. */
+  days: number;
+  /** Agent serde id (`claude-code`), from a `Facet.value`. */
+  agent?: string;
+  /** Full folder path, from a `Facet.value`. */
+  project?: string;
+  query?: string;
+  /** Commands only. */
+  risky_only?: boolean;
+}
+
+/** Mirrors `history::Facet`: one choice of an agent or project filter. */
+export interface Facet {
+  value: string;
+  /** `Claude Code`, `shop`. */
+  label: string;
+  /** `~/code/shop` for a project. */
+  detail: string | null;
+}
+
+/** Mirrors `history::PromptRow`. Text arrives with secrets masked. */
+export interface PromptRow {
+  id: string;
+  agent: Agent;
+  agent_label: string;
+  text: string;
+  /** `Mon 9 Nov 14:02`; empty when not recorded. */
+  when: string;
+  /** `2 hours ago`; empty when not recorded. */
+  age: string;
+  project: string;
+  folder: string | null;
+  /** The session it was typed in (`agent:id`), when still listed. */
+  session_key: string | null;
+  /** Only the session's first prompt is known for this agent. */
+  first_only: boolean;
+}
+
+/** Mirrors `history::PromptsPayload`. */
+export interface PromptsPayload {
+  rows: PromptRow[];
+  /** `798 prompts in the last 30 days · newest 500 shown`. */
+  summary: string;
+  agents: Facet[];
+  projects: Facet[];
+  notes: string[];
+}
+
+/** Mirrors `history::CommandRowView`. Text arrives with secrets masked. */
+export interface CommandRunRow {
+  id: string;
+  agent: Agent;
+  agent_label: string;
+  text: string;
+  /** `Bash`, `shell`. */
+  tool: string;
+  /** `Mon 9 Nov 14:02`; only the day when `timed` is false. */
+  when: string;
+  age: string;
+  /** The time is the call's own, not the session's. */
+  timed: boolean;
+  project: string;
+  folder: string | null;
+  session_key: string;
+  /** `deletes recursively`, `runs as root`. */
+  risks: string[];
+}
+
+/** Mirrors `history::CommandsPayload`. */
+export interface CommandsPayload {
+  rows: CommandRunRow[];
+  /** `838 commands from 24 sessions in the last 30 days · 150 flagged`. */
+  summary: string;
+  /** `Read 25 sessions in 0.4 s`. */
+  detail: string;
+  agents: Facet[];
+  projects: Facet[];
+  notes: string[];
+}
+
+/** Mirrors `history::FileRowView`. */
+export interface FileRow {
+  id: string;
+  /** Relative to the project, else with `~`. */
+  path: string;
+  full: string;
+  /** `edited`, `written`, `written, edited`. */
+  kinds: string;
+  /** `3 changes`. */
+  changes: string;
+  agents: Agent[];
+  agent_labels: string;
+  when: string;
+  age: string;
+  /** The session of the latest change (`agent:id`). */
+  session_key: string;
+}
+
+/** Mirrors `history::ProjectFilesView`. */
+export interface ProjectFiles {
+  id: string;
+  project: string;
+  folder: string | null;
+  /** `12 files · 2 hours ago`. */
+  summary: string;
+  files: FileRow[];
+}
+
+/** Mirrors `history::FilesPayload`. */
+export interface FilesPayload {
+  projects: ProjectFiles[];
+  /** `136 files in 12 projects in the last 30 days · 395 changes`. */
+  summary: string;
+  detail: string;
+  agents: Facet[];
+  projects_filter: Facet[];
+  notes: string[];
+}
+
 export interface SessionsPayload {
   scanned_at_ms: number;
   duration_ms: number;

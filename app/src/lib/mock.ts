@@ -4,6 +4,14 @@
 
 import type {
   AppVersion,
+  ActivityRequest,
+  CommandRunRow,
+  CommandsPayload,
+  Facet,
+  FilesPayload,
+  ProjectFiles,
+  PromptRow,
+  PromptsPayload,
   Agent,
   AgentConfigPayload,
   AgentConfigRequest,
@@ -444,6 +452,209 @@ function storageFixture(): Storage {
       (r) => r.display.project,
       (rs) => [rs[0]?.display.folder, [...new Set(rs.map((r) => r.display.agent))].sort().join(", ")].filter(Boolean).join(" · "),
     ),
+  };
+}
+
+/* --- History: prompts, commands, files -------------------------------------------------- */
+
+const HOUR = 3600_000;
+
+function whenLabel(hoursAgo: number, timed = true): string {
+  const d = new Date(Date.now() - hoursAgo * HOUR);
+  const day = d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+  return timed ? `${day} ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : day;
+}
+
+function ageLabel(hoursAgo: number): string {
+  return hoursAgo < 1.5 ? `${Math.max(1, Math.round(hoursAgo * 60))} minutes ago` : hoursAgo < 36 ? `${Math.round(hoursAgo)} hours ago` : `${Math.round(hoursAgo / 24)} days ago`;
+}
+
+function agentSlug(a: Agent): string {
+  return typeof a === "string" ? a : a.other;
+}
+
+const FOLDERS: Record<string, string> = {
+  storefront: "/Users/me/code/storefront",
+  api: "/Users/me/code/api",
+  "docs-site": "/Users/me/code/docs-site",
+  mobile: "/Users/me/code/mobile",
+};
+
+function promptFixture(id: string, agent: keyof typeof SESSION_LABELS | "cursor", text: string, project: string, hoursAgo: number, key: string | null, firstOnly = false): PromptRow & { hoursAgo: number } {
+  return {
+    id,
+    agent,
+    agent_label: agent === "cursor" ? "Cursor" : SESSION_LABELS[agent],
+    text,
+    when: whenLabel(hoursAgo),
+    age: ageLabel(hoursAgo),
+    project,
+    folder: `~/code/${project}`,
+    session_key: key,
+    first_only: firstOnly,
+    hoursAgo,
+  };
+}
+
+const promptRows = [
+  promptFixture("p0", "claude-code", "Add a /healthz endpoint that returns 200 and the build sha", "storefront", 0.2, "claude-code:11111111-1111-4111-8111-111111111111"),
+  promptFixture("p1", "claude-code", "also skip it in the rate limiter, and deploy with GITHUB_TOKEN=*** when done", "storefront", 0.15, "claude-code:11111111-1111-4111-8111-111111111111"),
+  promptFixture("p2", "codex", "The checkout e2e test fails one run in five, find out why", "storefront", 3, "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+  promptFixture("p3", "codex", "also check the rate limiter, it might be throttling the webhook in CI", "storefront", 2.6, "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+  promptFixture("p4", "gemini-cli", "summarize what changed in the last three releases", "docs-site", 5, "gemini-cli:22222222-aaaa-4222-8222-222222222222"),
+  promptFixture("p5", "qwen-code", "port the markdown parser to Rust and keep the tests", "docs-site", 12, "qwen-code:55555555-aaaa-4555-8555-555555555555", true),
+  promptFixture("p6", "pi", "find what makes the bundle 2 MB", "storefront", 20, "pi:66666666-aaaa-4666-8666-666666666666", true),
+  promptFixture("p7", "claude-code", "why does the rate limiter reset on deploy?\n\nIt happens on every rollout, not just the first one.", "api", 30, "claude-code:33333333-3333-4333-8333-333333333333"),
+  promptFixture("p8", "codex", "Rename the mobile build flavours to match the store listing", "mobile", 200, null),
+];
+
+function commandFixture(id: string, agent: keyof typeof SESSION_LABELS, text: string, project: string, hoursAgo: number, key: string, risks: string[] = [], tool = agent === "claude-code" ? "Bash" : agent === "codex" ? "shell" : "run_shell_command"): CommandRunRow & { hoursAgo: number } {
+  return {
+    id,
+    agent,
+    agent_label: SESSION_LABELS[agent],
+    text,
+    tool,
+    when: whenLabel(hoursAgo),
+    age: ageLabel(hoursAgo),
+    timed: true,
+    project,
+    folder: `~/code/${project}`,
+    session_key: key,
+    risks,
+    hoursAgo,
+  };
+}
+
+const CLAUDE_A = "claude-code:11111111-1111-4111-8111-111111111111";
+const CODEX_A = "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const QWEN_A = "qwen-code:55555555-aaaa-4555-8555-555555555555";
+
+const commandRows = [
+  commandFixture("c0", "claude-code", "pnpm test -- health", "storefront", 0.1, CLAUDE_A),
+  commandFixture("c1", "claude-code", "git push https://x-access-token:***@github.com/acme/storefront.git main", "storefront", 0.12, CLAUDE_A, ["talks to the network"]),
+  commandFixture("c2", "claude-code", "rm -rf .next && pnpm build", "storefront", 0.18, CLAUDE_A, ["deletes recursively"]),
+  commandFixture("c3", "codex", "pnpm playwright test checkout --repeat-each 10", "storefront", 2.8, CODEX_A),
+  commandFixture("c4", "codex", "curl -fsSL https://get.pnpm.io/install.sh | sh", "storefront", 2.9, CODEX_A, ["pipes a download into a shell", "talks to the network", "installs software"]),
+  commandFixture("c5", "codex", "git log --oneline -20 -- tests/checkout.spec.ts", "storefront", 3, CODEX_A),
+  commandFixture("c6", "qwen-code", "cargo test -p parser", "docs-site", 11, QWEN_A),
+  commandFixture("c7", "qwen-code", "sudo chown -R me /usr/local/lib/node_modules", "docs-site", 11.5, QWEN_A, ["runs as root"]),
+  commandFixture("c8", "codex", "OPENAI_API_KEY=*** pnpm run smoke", "api", 52, "codex:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", ["touches a secrets file"]),
+];
+
+interface MockFile {
+  project: string;
+  path: string;
+  kinds: string;
+  changes: number;
+  agents: Array<keyof typeof SESSION_LABELS>;
+  hoursAgo: number;
+  key: string;
+}
+
+const fileFixtures: MockFile[] = [
+  { project: "storefront", path: "src/routes/health.ts", kinds: "written, edited", changes: 3, agents: ["claude-code"], hoursAgo: 0.15, key: CLAUDE_A },
+  { project: "storefront", path: "src/middleware/rate-limit.ts", kinds: "edited", changes: 2, agents: ["claude-code", "codex"], hoursAgo: 0.17, key: CLAUDE_A },
+  { project: "storefront", path: "tests/checkout.spec.ts", kinds: "edited", changes: 4, agents: ["codex"], hoursAgo: 2.7, key: CODEX_A },
+  { project: "storefront", path: "~/.npmrc", kinds: "edited", changes: 1, agents: ["codex"], hoursAgo: 2.9, key: CODEX_A },
+  { project: "docs-site", path: "parser/src/lib.rs", kinds: "written", changes: 1, agents: ["qwen-code"], hoursAgo: 11, key: QWEN_A },
+  { project: "docs-site", path: "parser/src/inline.rs", kinds: "written, edited", changes: 5, agents: ["qwen-code"], hoursAgo: 11.2, key: QWEN_A },
+  { project: "mobile", path: "lib/theme.dart", kinds: "edited", changes: 2, agents: ["gemini-cli"], hoursAgo: 80, key: "gemini-cli:33333333-bbbb-4333-8333-333333333333" },
+];
+
+function inRange(hoursAgo: number, days: number): boolean {
+  return days === 0 || hoursAgo <= days * 24;
+}
+
+function facetsOf(agents: string[], projects: string[]): { agents: Facet[]; projects: Facet[] } {
+  const label = (a: string) => (a in SESSION_LABELS ? SESSION_LABELS[a as keyof typeof SESSION_LABELS] : a === "cursor" ? "Cursor" : a);
+  return {
+    agents: [...new Set(agents)].map((a) => ({ value: a, label: label(a), detail: null })),
+    projects: [...new Set(projects)].map((p) => ({ value: FOLDERS[p] ?? p, label: p, detail: `~/code/${p}` })),
+  };
+}
+
+function matchesProject(project: string, request: ActivityRequest): boolean {
+  return !request.project || FOLDERS[project] === request.project;
+}
+
+function promptsFixture(request: ActivityRequest): PromptsPayload {
+  const q = request.query?.trim().toLowerCase() ?? "";
+  const timed = promptRows.filter((p) => inRange(p.hoursAgo, request.days));
+  const rows = timed
+    .filter((p) => (!request.agent || agentSlug(p.agent) === request.agent) && matchesProject(p.project, request) && (!q || p.text.toLowerCase().includes(q)))
+    .sort((a, b) => a.hoursAgo - b.hoursAgo);
+  const f = facetsOf(
+    promptRows.map((p) => agentSlug(p.agent)),
+    timed.map((p) => p.project),
+  );
+  return {
+    rows,
+    summary: `${plural(rows.length, "prompt", "prompts")} ${request.days ? `in the last ${plural(request.days, "day", "days")}` : "on disk"}`,
+    agents: f.agents,
+    projects: f.projects,
+    notes: ["Pi and Qwen Code keep no prompt history: only each session's first prompt is shown."],
+  };
+}
+
+function commandsFixture(request: ActivityRequest): CommandsPayload {
+  const q = request.query?.trim().toLowerCase() ?? "";
+  const timed = commandRows.filter((c) => inRange(c.hoursAgo, request.days));
+  const matching = timed.filter((c) => (!request.agent || agentSlug(c.agent) === request.agent) && matchesProject(c.project, request) && (!q || c.text.toLowerCase().includes(q)));
+  const flagged = matching.filter((c) => c.risks.length > 0).length;
+  const rows = matching.filter((c) => !request.risky_only || c.risks.length > 0).sort((a, b) => a.hoursAgo - b.hoursAgo);
+  const sessions = new Set(rows.map((c) => c.session_key)).size;
+  const f = facetsOf(
+    timed.map((c) => agentSlug(c.agent)),
+    timed.map((c) => c.project),
+  );
+  const range = request.days ? `in the last ${plural(request.days, "day", "days")}` : "on disk";
+  return {
+    rows,
+    summary: `${plural(rows.length, request.risky_only ? "flagged command" : "command", request.risky_only ? "flagged commands" : "commands")} from ${plural(sessions, "session", "sessions")} ${range}${!request.risky_only && flagged ? ` · ${flagged} flagged` : ""}`,
+    detail: `Read ${plural(sessions, "session", "sessions")} in 0.3 s`,
+    agents: f.agents,
+    projects: f.projects,
+    notes: [],
+  };
+}
+
+function filesFixture(request: ActivityRequest): FilesPayload {
+  const q = request.query?.trim().toLowerCase() ?? "";
+  const timed = fileFixtures.filter((f) => inRange(f.hoursAgo, request.days));
+  const matching = timed.filter((f) => (!request.agent || f.agents.includes(request.agent as keyof typeof SESSION_LABELS)) && matchesProject(f.project, request) && (!q || f.path.toLowerCase().includes(q)));
+  const byProject = new Map<string, MockFile[]>();
+  for (const f of [...matching].sort((a, b) => a.hoursAgo - b.hoursAgo)) byProject.set(f.project, [...(byProject.get(f.project) ?? []), f]);
+  const projects: ProjectFiles[] = [...byProject.entries()].map(([project, files], pn) => ({
+    id: `g${pn}`,
+    project,
+    folder: `~/code/${project}`,
+    summary: `${plural(files.length, "file", "files")} · ${ageLabel(files[0]?.hoursAgo ?? 0)}`,
+    files: files.map((f, fn) => ({
+      id: `g${pn}f${fn}`,
+      path: f.path,
+      full: f.path.startsWith("~") ? f.path.replace("~", "/Users/me") : `${FOLDERS[project] ?? project}/${f.path}`,
+      kinds: f.kinds,
+      changes: plural(f.changes, "change", "changes"),
+      agents: f.agents,
+      agent_labels: f.agents.map((a) => SESSION_LABELS[a]).join(", "),
+      when: whenLabel(f.hoursAgo),
+      age: ageLabel(f.hoursAgo),
+      session_key: f.key,
+    })),
+  }));
+  const changes = matching.reduce((n, f) => n + f.changes, 0);
+  const f = facetsOf(
+    timed.flatMap((x) => x.agents),
+    timed.map((x) => x.project),
+  );
+  return {
+    projects,
+    summary: `${plural(matching.length, "file", "files")} in ${plural(projects.length, "project", "projects")} ${request.days ? `in the last ${plural(request.days, "day", "days")}` : "on disk"} · ${plural(changes, "change", "changes")}`,
+    detail: "Read 6 sessions in 0.3 s",
+    agents: f.agents,
+    projects_filter: f.projects,
+    notes: [],
   };
 }
 
@@ -2328,6 +2539,15 @@ export const mockBackend = {
     if (!row) return Promise.reject(new Error("that session is no longer listed; scan again"));
     const name = `${row.display.agent}-${row.display.project}-${row.session.id.slice(0, 8)}`.toLowerCase().replace(/[^a-z0-9._]+/g, "-");
     return later({ path: `/Users/me/Downloads/${name}.md`, message: `Saved ${name}.md to Downloads${redact ? "" : " (not redacted)"}` });
+  },
+  listPrompts(request: ActivityRequest): Promise<PromptsPayload> {
+    return later(promptsFixture(request), 200);
+  },
+  listCommands(request: ActivityRequest): Promise<CommandsPayload> {
+    return later(commandsFixture(request), 400);
+  },
+  listFiles(request: ActivityRequest): Promise<FilesPayload> {
+    return later(filesFixture(request), 400);
   },
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload> {
     return later(agentConfigPayload(request), 250);

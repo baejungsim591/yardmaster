@@ -287,7 +287,7 @@ fn sanitize(id: &str) -> String {
 }
 
 /// Project slug → folder, from `projects.json` (`{"projects": {folder: slug}}`).
-fn read_registry(root: &Path) -> HashMap<String, PathBuf> {
+pub(crate) fn read_registry(root: &Path) -> HashMap<String, PathBuf> {
     let Ok(bytes) = fs::read(root.join("projects.json")) else {
         return HashMap::new();
     };
@@ -308,7 +308,10 @@ fn read_registry(root: &Path) -> HashMap<String, PathBuf> {
 
 /// The folder a project directory belongs to: its `.project_root` marker, else the
 /// registry entry for its name.
-fn project_folder(project: &Path, registry: &HashMap<String, PathBuf>) -> Option<PathBuf> {
+pub(crate) fn project_folder(
+    project: &Path,
+    registry: &HashMap<String, PathBuf>,
+) -> Option<PathBuf> {
     let marker = fs::read_to_string(project.join(".project_root")).ok();
     if let Some(folder) = marker.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
         return Some(PathBuf::from(folder));

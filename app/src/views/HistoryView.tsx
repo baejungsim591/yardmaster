@@ -1,14 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/icons";
 import { Badge, Button, IconButton, Kbd, Segmented, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
 import { copyText, exportSession, searchSessions } from "../lib/ipc";
 import type { SearchPayload, SearchRow, SessionRow, SnippetLine } from "../types";
+import { ActivityPanel, type ActivityKind } from "./HistoryActivity";
 import { Footnotes } from "./ReclaimView";
 import { ViewHeader } from "./ViewHeader";
 
 const ALL = "all";
+type Show = "sessions" | ActivityKind;
+const SHOW_OPTIONS: { value: Show; label: string; title: string }[] = [
+  { value: "sessions", label: "Sessions", title: "Every session, newest first" },
+  { value: "prompts", label: "Prompts", title: "What you typed, newest first" },
+  { value: "commands", label: "Commands", title: "Shell commands agents ran, with risk flags" },
+  { value: "files", label: "Files", title: "Files agents wrote or edited, per project" },
+];
 /** Content search starts at this many characters, after the user pauses typing. */
 const SEARCH_MIN = 3;
 const SEARCH_DELAY_MS = 300;
@@ -74,7 +82,20 @@ export function HistoryView({
   const [agent, setAgent] = useState<string>(ALL);
   const [open, setOpen] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
+  const [show, setShow] = useState<Show>("sessions");
+  const [activitySummary, setActivitySummary] = useState<string | null>(null);
+  /** A session opened from Prompts, Commands, or Files; handled like `focusKey`. */
+  const [innerFocus, setInnerFocus] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const target = focusKey ?? innerFocus;
+  const openSession = useCallback((key: string) => {
+    setShow("sessions");
+    setInnerFocus(key);
+  }, []);
+  const changeShow = (next: Show) => {
+    setActivitySummary(null);
+    setShow(next);
+  };
 
   const rows = useMemo(() => data?.rows ?? [], [data]);
   const agents = useMemo(() => [...new Set(rows.map((r) => r.display.agent))].sort(), [rows]);
@@ -100,7 +121,7 @@ export function HistoryView({
           : `${counted}, newest first.`;
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || show !== "sessions") return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
@@ -112,23 +133,25 @@ export function HistoryView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, open, query]);
+  }, [active, show, open, query]);
 
   useEffect(() => {
-    if (!focusKey || !data) return;
+    if (!target || !data) return;
     // Clear filters that could hide the row, open it, and scroll once it is rendered.
+    setShow("sessions");
     setQuery("");
     setAgent(ALL);
-    if (rows.some((r) => r.key === focusKey)) {
-      setOpen(focusKey);
+    if (rows.some((r) => r.key === target)) {
+      setOpen(target);
       requestAnimationFrame(() => {
-        document.querySelector(`[data-session-key="${CSS.escape(focusKey)}"]`)?.scrollIntoView({ block: "center" });
+        document.querySelector(`[data-session-key="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "center" });
       });
     } else {
       setFlash("That session is no longer on disk");
     }
-    onFocused?.();
-  }, [focusKey, data, rows, onFocused]);
+    setInnerFocus(null);
+    if (focusKey) onFocused?.();
+  }, [target, focusKey, data, rows, onFocused]);
 
   useEffect(() => {
     if (!flash) return;
@@ -149,12 +172,15 @@ export function HistoryView({
         subtitle={
           flash ? (
             <span className="rise text-accent-ink">{flash}</span>
-          ) : (
+          ) : show === "sessions" ? (
             subtitle
+          ) : (
+            (activitySummary ?? "Reading transcripts…")
           )
         }
       >
-        {agents.length > 1 && (
+        <Segmented<Show> label="Show" value={show} onChange={changeShow} options={SHOW_OPTIONS} />
+        {show === "sessions" && agents.length > 1 && (
           <Segmented<string>
             label="Agent"
             value={agent}
@@ -169,75 +195,87 @@ export function HistoryView({
         </IconButton>
       </ViewHeader>
 
-      <div className="px-5 pb-2">
-        <label className="group relative block">
-          <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-3 transition-colors group-focus-within:text-ink-2">
-            <Icon.Search />
-          </span>
-          <input
-            ref={input}
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search titles, folders, and what was said in each conversation"
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            className="h-8 w-full rounded-control bg-field pr-9 pl-8 text-body text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
-          />
-          <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 opacity-70 transition-opacity group-focus-within:opacity-0">
-            <Kbd>⌘F</Kbd>
-          </span>
-        </label>
-      </div>
+      {show !== "sessions" ? (
+        <ActivityPanel
+          kind={show}
+          active={active}
+          scannedAt={data?.scanned_at_ms}
+          onOpenSession={openSession}
+          onSummary={setActivitySummary}
+        />
+      ) : (
+        <>
+          <div className="px-5 pb-2">
+            <label className="group relative block">
+              <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-3 transition-colors group-focus-within:text-ink-2">
+                <Icon.Search />
+              </span>
+              <input
+                ref={input}
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search titles, folders, and what was said in each conversation"
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
+                className="h-8 w-full rounded-control bg-field pr-9 pl-8 text-body text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+              />
+              <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 opacity-70 transition-opacity group-focus-within:opacity-0">
+                <Kbd>⌘F</Kbd>
+              </span>
+            </label>
+          </div>
 
-      {data && visible.length > 0 && (
-        <div className="grid grid-cols-[minmax(0,1fr)_96px_112px_52px_64px_72px] gap-3 border-b border-line px-[26px] pb-1.5 text-fine text-ink-3">
-          <span>Session</span>
-          <span>Agent</span>
-          <span>Active</span>
-          <span className="text-right">Turns</span>
-          <span className="text-right">Tokens</span>
-          <span className="text-right">Size</span>
-        </div>
+          {data && visible.length > 0 && (
+            <div className="grid grid-cols-[minmax(0,1fr)_96px_112px_52px_64px_72px] gap-3 border-b border-line px-[26px] pb-1.5 text-fine text-ink-3">
+              <span>Session</span>
+              <span>Agent</span>
+              <span>Active</span>
+              <span className="text-right">Turns</span>
+              <span className="text-right">Tokens</span>
+              <span className="text-right">Size</span>
+            </div>
+          )}
+
+          <main className="scroll flex-1 overflow-y-auto px-4 pt-1 pb-4">
+            {error && <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{error}</p>}
+            {!data ? (
+              <SkeletonRows count={6} />
+            ) : visible.length === 0 ? (
+              <EmptyState
+                title={rows.length === 0 ? "No agent sessions found" : "No matches"}
+                hint={
+                  rows.length === 0
+                    ? "Yardmaster reads the folders each agent keeps on disk (~/.claude, ~/.codex, …). Nothing is there yet."
+                    : query.trim().length < SEARCH_MIN
+                      ? "Try a project name, a model, or part of a session id."
+                      : content.status === "searching"
+                        ? "Still searching what was said in each conversation…"
+                        : "Nothing in titles, folders, prompts, or replies matches. Tool output is not searched."
+                }
+              />
+            ) : (
+              <>
+                <ul className="flex flex-col gap-px">
+                  {visible.map((r) => (
+                    <SessionItem
+                      key={r.key}
+                      row={r}
+                      hit={hits?.get(r.key) ?? null}
+                      open={open === r.key}
+                      onToggle={() => setOpen((k) => (k === r.key ? null : r.key))}
+                      onCopy={copy}
+                      onFlash={setFlash}
+                    />
+                  ))}
+                </ul>
+                <Footnotes durationMs={data.duration_ms} notes={data.notes} />
+              </>
+            )}
+          </main>
+        </>
       )}
-
-      <main className="scroll flex-1 overflow-y-auto px-4 pt-1 pb-4">
-        {error && <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{error}</p>}
-        {!data ? (
-          <SkeletonRows count={6} />
-        ) : visible.length === 0 ? (
-          <EmptyState
-            title={rows.length === 0 ? "No agent sessions found" : "No matches"}
-            hint={
-              rows.length === 0
-                ? "Yardmaster reads the folders each agent keeps on disk (~/.claude, ~/.codex, …). Nothing is there yet."
-                : query.trim().length < SEARCH_MIN
-                  ? "Try a project name, a model, or part of a session id."
-                  : content.status === "searching"
-                    ? "Still searching what was said in each conversation…"
-                    : "Nothing in titles, folders, prompts, or replies matches. Tool output is not searched."
-            }
-          />
-        ) : (
-          <>
-            <ul className="flex flex-col gap-px">
-              {visible.map((r) => (
-                <SessionItem
-                  key={r.key}
-                  row={r}
-                  hit={hits?.get(r.key) ?? null}
-                  open={open === r.key}
-                  onToggle={() => setOpen((k) => (k === r.key ? null : r.key))}
-                  onCopy={copy}
-                  onFlash={setFlash}
-                />
-              ))}
-            </ul>
-            <Footnotes durationMs={data.duration_ms} notes={data.notes} />
-          </>
-        )}
-      </main>
     </div>
   );
 }

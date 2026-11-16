@@ -318,7 +318,7 @@ fn classify_lowercase(tool: &str) -> ActionKind {
 
 /// The paths a write, edit, or read touches. `apply_patch` lists several, as
 /// `a.rs, b.rs` (with or without an `apply_patch: ` prefix).
-fn targets_of(kind: ActionKind, detail: Option<&str>) -> Vec<String> {
+pub(crate) fn targets_of(kind: ActionKind, detail: Option<&str>) -> Vec<String> {
     let Some(detail) = detail else {
         return Vec::new();
     };

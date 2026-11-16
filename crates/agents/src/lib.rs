@@ -2,7 +2,8 @@
 //!
 //! Each vendor adapter maps *files → sessions*, [`transcript`] maps a session to what
 //! was said (for [`search`] and [`export`]), and [`live`] maps *processes → the
-//! sessions running now*, and [`usage`] adds up the tokens they used: where the transcripts live, how big they
+//! sessions running now*, [`prompts`] and [`activity`] list what the user typed and what
+//! the agents ran and changed across sessions, and [`usage`] adds up the tokens they used: where the transcripts live, how big they
 //! are, which project and branch they belong to, and what they consumed. Adapters never
 //! write, never touch credentials, and never make network calls. The crate has three
 //! side effects: [`stop`], which ends sessions and sweeps [`leftovers`] through
@@ -23,6 +24,7 @@
 //! }
 //! ```
 
+pub mod activity;
 pub mod antigravity;
 pub mod caches;
 pub mod checkout;
@@ -49,6 +51,7 @@ pub mod opencode;
 mod opencode_live;
 pub mod paths;
 pub mod pi;
+pub mod prompts;
 pub mod prune;
 pub mod quota;
 pub mod qwen;

@@ -1,0 +1,16 @@
+[
+  {
+    "sessionId": "g-1",
+    "messageId": 0,
+    "type": "user",
+    "message": "Explain the checkout flow",
+    "timestamp": "2026-11-05T09:00:00.000Z"
+  },
+  {
+    "sessionId": "g-1",
+    "messageId": 1,
+    "type": "user",
+    "message": "Debug the deploy, token is ghp_FakeFakeFakeFakeFakeFakeFake00000000",
+    "timestamp": "2026-11-05T09:05:00.000Z"
+  }
+]

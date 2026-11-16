@@ -1,22 +1,36 @@
-//! Full-text search and Markdown export for the History view.
+//! Full-text search and Markdown export for the History view, and its Prompts,
+//! Commands, and Files lists.
 //!
 //! The last `list_sessions` scan is kept in [`SessionCache`] so a search or an export
 //! works on exactly the sessions the window shows, keyed like its rows. Snippets are
 //! redacted here, before they reach the WebView. Exports are written to the Downloads
 //! folder with a fresh name: an existing file is never overwritten.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+use yardmaster_agents::activity::{
+    command_report, file_report, read_many, select, ActivityOptions, FileSummary, SessionActivity,
+};
 use yardmaster_agents::export::ExportOptions;
+use yardmaster_agents::hygiene::ActionKind;
+use yardmaster_agents::prompts::{
+    prompts, PromptCoverage, PromptOptions, PromptRoots, PromptSource,
+};
+use yardmaster_agents::usage::local_format;
 use yardmaster_agents::{SearchOptions, Session, Snippet, Speaker};
 use yardmaster_core::redact::{redact_text, strip_control};
+use yardmaster_core::Agent;
 
-use crate::sessions::{self, project_label, size_label};
+use crate::sessions::{self, project_label, size_label, tilde};
+use crate::view::human_age;
 
 /// Sessions from the latest scan, shared by search and export.
 #[derive(Default)]
@@ -225,10 +239,771 @@ fn file_stem(session: &Session) -> String {
     }
 }
 
+// --- Prompts, Commands, and Files views ----------------------------------------------
+//
+// Read-only lists across sessions: what the user typed (`yardmaster_agents::prompts`),
+// the shell commands agents ran and the files they changed (`yardmaster_agents::
+// activity`). Text arrives masked from the agents crate; this block adds labels and
+// keys rows like the Sessions list so a click opens the session. Per-session activity
+// is cached by key, modification time, and size, so switching filters re-reads only
+// sessions that changed.
+
+/// Most prompt and command rows sent to the WebView; the summary says when more matched.
+const MAX_ROWS: usize = 500;
+
+/// Most files sent per project.
+const MAX_FILES_PER_PROJECT: usize = 200;
+
+/// What the Prompts, Commands, and Files views ask for.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ActivityRequest {
+    /// Days to cover, up to now; 0 covers everything.
+    #[serde(default)]
+    pub days: u32,
+    /// Only this agent.
+    #[serde(default)]
+    pub agent: Option<Agent>,
+    /// Only this folder or below it (a `folder` value from [`Facet`]).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Only text (or paths) containing this, case-insensitively.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Commands only: only those with a risk flag.
+    #[serde(default)]
+    pub risky_only: bool,
+}
+
+/// One choice in an agent or project filter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Facet {
+    /// Agent serde id or full folder path, sent back in [`ActivityRequest`].
+    pub value: String,
+    /// `Claude Code`, `shop`.
+    pub label: String,
+    /// The folder with `~`, for a tooltip; `None` for agents.
+    pub detail: Option<String>,
+}
+
+/// Result of `list_prompts`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptsPayload {
+    /// Newest first, at most [`MAX_ROWS`].
+    pub rows: Vec<PromptRow>,
+    /// `798 prompts in the last 30 days · newest 500 shown`.
+    pub summary: String,
+    /// Agents with prompts, for the agent filter.
+    pub agents: Vec<Facet>,
+    /// Folders with prompts in the time range, most first.
+    pub projects: Vec<Facet>,
+    /// `Cursor and OpenCode keep no prompt history: …`, unreadable files.
+    pub notes: Vec<String>,
+}
+
+/// One prompt.
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptRow {
+    /// Unique within the payload.
+    pub id: String,
+    /// Agent serde id, for the vendor dot.
+    pub agent: Agent,
+    /// `Claude Code`.
+    pub agent_label: String,
+    /// The prompt, secrets masked.
+    pub text: String,
+    /// `Mon 9 Nov 14:02`, empty when not recorded.
+    pub when: String,
+    /// `2 hours ago`, empty when not recorded.
+    pub age: String,
+    /// `shop`, or `(no folder)`.
+    pub project: String,
+    /// `~/code/shop`.
+    pub folder: Option<String>,
+    /// The session it started or belongs to (`agent:id`), when it is still listed.
+    pub session_key: Option<String>,
+    /// Only the session's first prompt is known (the agent keeps no prompt history).
+    pub first_only: bool,
+}
+
+/// Result of `list_commands`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandsPayload {
+    /// Newest first, at most [`MAX_ROWS`].
+    pub rows: Vec<CommandRowView>,
+    /// `838 commands from 24 sessions · 150 flagged`.
+    pub summary: String,
+    /// `Read 25 sessions in 0.4 s`.
+    pub detail: String,
+    /// Agents with sessions in the time range.
+    pub agents: Vec<Facet>,
+    /// Folders with sessions in the time range.
+    pub projects: Vec<Facet>,
+    /// `Cursor records no time per command: …`, unreadable transcripts.
+    pub notes: Vec<String>,
+}
+
+/// One command.
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandRowView {
+    /// Unique within the payload.
+    pub id: String,
+    /// Agent serde id, for the vendor dot.
+    pub agent: Agent,
+    /// `Claude Code`.
+    pub agent_label: String,
+    /// The command, secrets masked.
+    pub text: String,
+    /// `Bash`, `shell`.
+    pub tool: String,
+    /// `Mon 9 Nov 14:02`; for an untimed command, the session's day.
+    pub when: String,
+    /// `2 hours ago`.
+    pub age: String,
+    /// The time is the call's own.
+    pub timed: bool,
+    /// `shop`.
+    pub project: String,
+    /// `~/code/shop`.
+    pub folder: Option<String>,
+    /// The session (`agent:id`).
+    pub session_key: String,
+    /// `deletes recursively`, `runs as root`.
+    pub risks: Vec<String>,
+}
+
+/// Result of `list_files`.
+#[derive(Debug, Clone, Serialize)]
+pub struct FilesPayload {
+    /// Projects, most recently changed first.
+    pub projects: Vec<ProjectFilesView>,
+    /// `136 files in 12 projects · 395 changes`.
+    pub summary: String,
+    /// `Read 25 sessions in 0.4 s`.
+    pub detail: String,
+    /// Agents with sessions in the time range.
+    pub agents: Vec<Facet>,
+    /// Folders with sessions in the time range.
+    pub projects_filter: Vec<Facet>,
+    /// Untimed agents, unreadable transcripts.
+    pub notes: Vec<String>,
+}
+
+/// The files changed in one project.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectFilesView {
+    /// Unique within the payload.
+    pub id: String,
+    /// `shop`.
+    pub project: String,
+    /// `~/code/shop`.
+    pub folder: Option<String>,
+    /// `12 files · 2 hours ago`.
+    pub summary: String,
+    /// Most recently changed first.
+    pub files: Vec<FileRowView>,
+}
+
+/// One file.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileRowView {
+    /// Unique within the payload.
+    pub id: String,
+    /// `src/cart.ts`, or `~/notes.md` outside the project.
+    pub path: String,
+    /// The full path, for a tooltip.
+    pub full: String,
+    /// `edited`, `written`, `written, edited`.
+    pub kinds: String,
+    /// `3 changes`.
+    pub changes: String,
+    /// Agents that changed it, in order of first change.
+    pub agents: Vec<Agent>,
+    /// `Claude Code, Codex`.
+    pub agent_labels: String,
+    /// `Mon 9 Nov 14:02` of the latest change.
+    pub when: String,
+    /// `2 hours ago`.
+    pub age: String,
+    /// The session of the latest change (`agent:id`).
+    pub session_key: String,
+}
+
+/// Per-session activity, keyed by row key; reused while the session's file is unchanged.
+#[derive(Default)]
+pub struct ActivityCache(Mutex<HashMap<String, CachedActivity>>);
+
+struct CachedActivity {
+    modified_ms: Option<u64>,
+    bytes: u64,
+    activity: Arc<SessionActivity>,
+}
+
+impl ActivityCache {
+    /// Activity of `indices` (into `sessions`): from the cache when the session is
+    /// unchanged, else read (in parallel) and stored. Unreadable sessions are counted.
+    fn read(
+        &self,
+        sessions: &[Session],
+        indices: &[usize],
+    ) -> (Vec<(usize, Arc<SessionActivity>)>, usize) {
+        let mut out = Vec::with_capacity(indices.len());
+        let mut missing = Vec::new();
+        if let Ok(cache) = self.0.lock() {
+            for &i in indices {
+                let s = &sessions[i];
+                match cache.get(&sessions::key(s)) {
+                    Some(c) if c.modified_ms == s.modified_ms && c.bytes == s.bytes => {
+                        out.push((i, Arc::clone(&c.activity)));
+                    }
+                    _ => missing.push(i),
+                }
+            }
+        } else {
+            missing.extend_from_slice(indices);
+        }
+        let mut unreadable = 0;
+        let fresh = read_many(sessions, &missing);
+        if let Ok(mut cache) = self.0.lock() {
+            for (i, activity) in fresh {
+                let Some(activity) = activity else {
+                    unreadable += 1;
+                    continue;
+                };
+                let s = &sessions[i];
+                let activity = Arc::new(activity);
+                cache.insert(
+                    sessions::key(s),
+                    CachedActivity {
+                        modified_ms: s.modified_ms,
+                        bytes: s.bytes,
+                        activity: Arc::clone(&activity),
+                    },
+                );
+                out.push((i, activity));
+            }
+        }
+        (out, unreadable)
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn since(days: u32, now_ms: u64) -> Option<u64> {
+    (days > 0).then(|| now_ms.saturating_sub(u64::from(days) * 86_400_000))
+}
+
+fn range_label(days: u32) -> String {
+    match days {
+        0 => "on disk".to_owned(),
+        1 => "in the last day".to_owned(),
+        n => format!("in the last {n} days"),
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn when_label(at_ms: Option<u64>, timed: bool) -> String {
+    match at_ms {
+        Some(ms) if timed => local_format(ms, "%a %-d %b %H:%M"),
+        Some(ms) => local_format(ms, "%a %-d %b"),
+        None => String::new(),
+    }
+}
+
+fn age_label(at_ms: Option<u64>, now_ms: u64) -> String {
+    at_ms.map_or_else(String::new, |ms| human_age(now_ms / 1000, ms / 1000))
+}
+
+fn agent_facet(agent: &Agent) -> Facet {
+    Facet {
+        value: serde_json::to_value(agent)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| agent.label()),
+        label: agent.label(),
+        detail: None,
+    }
+}
+
+fn project_facet(dir: &Path, home: Option<&Path>) -> Facet {
+    Facet {
+        value: dir.to_string_lossy().into_owned(),
+        label: project_label(Some(dir)),
+        detail: Some(tilde(dir, home)),
+    }
+}
+
+/// Agents (vendor order) and folders (most sessions first) of sessions active in the
+/// range, before the agent and project filters.
+fn session_facets(
+    sessions: &[Session],
+    since_ms: Option<u64>,
+    home: Option<&Path>,
+) -> (Vec<Facet>, Vec<Facet>) {
+    let in_range = select(
+        sessions,
+        &ActivityOptions {
+            since_ms,
+            ..ActivityOptions::default()
+        },
+    );
+    let mut agents: Vec<Agent> = Vec::new();
+    let mut folders: HashMap<&Path, usize> = HashMap::new();
+    for &i in &in_range {
+        let s = &sessions[i];
+        if !agents.contains(&s.agent) {
+            agents.push(s.agent.clone());
+        }
+        if let Some(cwd) = s.cwd.as_deref() {
+            *folders.entry(cwd).or_default() += 1;
+        }
+    }
+    agents.sort_by(yardmaster_agents::vendor_order);
+    let mut folders: Vec<(&Path, usize)> = folders.into_iter().collect();
+    folders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    (
+        agents.iter().map(agent_facet).collect(),
+        folders
+            .into_iter()
+            .map(|(d, _)| project_facet(d, home))
+            .collect(),
+    )
+}
+
+fn activity_options(request: &ActivityRequest, now_ms: u64) -> ActivityOptions {
+    ActivityOptions {
+        since_ms: since(request.days, now_ms),
+        agent: request.agent.clone(),
+        project: request
+            .project
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from),
+        risky_only: request.risky_only,
+        query: request.query.clone(),
+        limit: 0,
+    }
+}
+
+/// The prompts the user typed, newest first.
+#[must_use]
+pub fn prompts_payload(
+    sessions: &[Session],
+    request: &ActivityRequest,
+    roots: &PromptRoots,
+) -> PromptsPayload {
+    let now = now_ms();
+    let home = yardmaster_agents::paths::home();
+    let report = prompts(
+        roots,
+        sessions,
+        &PromptOptions {
+            since_ms: since(request.days, now),
+            agent: request.agent.clone(),
+            project: request
+                .project
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from),
+            query: request.query.clone(),
+            limit: MAX_ROWS,
+        },
+    );
+    let rows = report
+        .prompts
+        .iter()
+        .enumerate()
+        .map(|(n, p)| PromptRow {
+            id: format!("p{n}"),
+            agent: p.agent.clone(),
+            agent_label: p.agent.label(),
+            text: strip_control_keep_lines(&p.text),
+            when: when_label(p.at_ms, true),
+            age: age_label(p.at_ms, now),
+            project: project_label(p.cwd.as_deref()),
+            folder: p.cwd.as_deref().map(|c| tilde(c, home.as_deref())),
+            session_key: p.session.and_then(|i| sessions.get(i)).map(sessions::key),
+            first_only: p.source == PromptSource::FirstPrompt,
+        })
+        .collect();
+    let mut summary = format!(
+        "{} {}",
+        plural(report.total, "prompt", "prompts"),
+        range_label(request.days)
+    );
+    if report.prompts.len() < report.total {
+        let _ = write!(summary, " · newest {} shown", report.prompts.len());
+    }
+    let mut agents: Vec<Agent> = report.agents.iter().map(|a| a.agent.clone()).collect();
+    agents.sort_by(yardmaster_agents::vendor_order);
+    let mut notes = Vec::new();
+    let first: Vec<String> = report
+        .agents
+        .iter()
+        .filter(|a| a.coverage == PromptCoverage::FirstPrompts)
+        .map(|a| a.agent.label())
+        .collect();
+    if !first.is_empty() {
+        notes.push(format!(
+            "{} {} no prompt history: only each session's first prompt is shown.",
+            join_names(&first),
+            if first.len() == 1 { "keeps" } else { "keep" }
+        ));
+    }
+    notes.extend(report.notes.iter().map(|n| strip_control(n)));
+    if report.skipped_lines > 0 {
+        notes.push(format!(
+            "{} in the history files could not be read.",
+            plural(report.skipped_lines as usize, "line", "lines")
+        ));
+    }
+    PromptsPayload {
+        rows,
+        summary,
+        agents: agents.iter().map(agent_facet).collect(),
+        projects: report
+            .projects
+            .iter()
+            .map(|p| project_facet(&p.cwd, home.as_deref()))
+            .collect(),
+        notes,
+    }
+}
+
+/// The shell commands agents ran, newest first.
+#[must_use]
+pub fn commands_payload(
+    sessions: &[Session],
+    request: &ActivityRequest,
+    cache: &ActivityCache,
+) -> CommandsPayload {
+    let started = Instant::now();
+    let now = now_ms();
+    let home = yardmaster_agents::paths::home();
+    let mut options = activity_options(request, now);
+    let picked = select(sessions, &options);
+    let (read, unreadable) = cache.read(sessions, &picked);
+    let refs: Vec<(usize, &SessionActivity)> = read.iter().map(|(i, a)| (*i, a.as_ref())).collect();
+    options.limit = MAX_ROWS;
+    let report = command_report(sessions, &refs, &options);
+    let rows = report
+        .commands
+        .iter()
+        .enumerate()
+        .map(|(n, c)| CommandRowView {
+            id: format!("c{n}"),
+            agent: c.agent.clone(),
+            agent_label: c.agent.label(),
+            text: strip_control(&c.text),
+            tool: c.tool.clone(),
+            when: when_label(c.at_ms, c.timed),
+            age: age_label(c.at_ms, now),
+            timed: c.timed,
+            project: project_label(c.cwd.as_deref()),
+            folder: c.cwd.as_deref().map(|d| tilde(d, home.as_deref())),
+            session_key: sessions::key(&sessions[c.session]),
+            risks: c.risks.iter().map(|r| r.label().to_owned()).collect(),
+        })
+        .collect();
+    let what = if request.risky_only {
+        ("flagged command", "flagged commands")
+    } else {
+        ("command", "commands")
+    };
+    let mut summary = format!(
+        "{} from {} {}",
+        plural(report.total, what.0, what.1),
+        plural(report.sessions, "session", "sessions"),
+        range_label(request.days)
+    );
+    if !request.risky_only && report.risky > 0 {
+        let _ = write!(summary, " · {} flagged", report.risky);
+    }
+    if report.commands.len() < report.total {
+        let _ = write!(summary, " · newest {} shown", report.commands.len());
+    }
+    let mut notes = untimed_notes(&report.untimed, "command");
+    if unreadable > 0 {
+        notes.push(format!(
+            "{} could not be read.",
+            plural(unreadable, "transcript", "transcripts")
+        ));
+    }
+    let (agents, projects) = session_facets(sessions, since(request.days, now), home.as_deref());
+    CommandsPayload {
+        rows,
+        summary,
+        detail: read_detail(picked.len(), started),
+        agents,
+        projects,
+        notes,
+    }
+}
+
+/// The files agents wrote or edited, per project.
+#[must_use]
+pub fn files_payload(
+    sessions: &[Session],
+    request: &ActivityRequest,
+    cache: &ActivityCache,
+) -> FilesPayload {
+    let started = Instant::now();
+    let now = now_ms();
+    let home = yardmaster_agents::paths::home();
+    let mut options = activity_options(request, now);
+    options.risky_only = false;
+    let picked = select(sessions, &options);
+    let (read, unreadable) = cache.read(sessions, &picked);
+    let refs: Vec<(usize, &SessionActivity)> = read.iter().map(|(i, a)| (*i, a.as_ref())).collect();
+    options.limit = MAX_FILES_PER_PROJECT;
+    let report = file_report(sessions, &refs, &options);
+    let projects = report
+        .projects
+        .iter()
+        .enumerate()
+        .map(|(pn, p)| {
+            let mut summary = plural(p.total, "file", "files");
+            if p.files.len() < p.total {
+                let _ = write!(summary, " · {} most recent shown", p.files.len());
+            }
+            let age = age_label(p.last_ms, now);
+            if !age.is_empty() {
+                let _ = write!(summary, " · {age}");
+            }
+            ProjectFilesView {
+                id: format!("g{pn}"),
+                project: project_label(p.project.as_deref()),
+                folder: p.project.as_deref().map(|d| tilde(d, home.as_deref())),
+                summary,
+                files: p
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(fn_, f)| file_row(sessions, pn, fn_, f, home.as_deref(), now))
+                    .collect(),
+            }
+        })
+        .collect();
+    let summary = format!(
+        "{} in {} {} · {}",
+        plural(report.files, "file", "files"),
+        plural(report.projects.len(), "project", "projects"),
+        range_label(request.days),
+        plural(report.changes, "change", "changes"),
+    );
+    let mut notes = untimed_notes(&report.untimed, "change");
+    if unreadable > 0 {
+        notes.push(format!(
+            "{} could not be read.",
+            plural(unreadable, "transcript", "transcripts")
+        ));
+    }
+    let (agents, projects_filter) =
+        session_facets(sessions, since(request.days, now), home.as_deref());
+    FilesPayload {
+        projects,
+        summary,
+        detail: read_detail(picked.len(), started),
+        agents,
+        projects_filter,
+        notes,
+    }
+}
+
+fn file_row(
+    sessions: &[Session],
+    pn: usize,
+    fn_: usize,
+    f: &FileSummary,
+    home: Option<&Path>,
+    now: u64,
+) -> FileRowView {
+    let written = f.touches.iter().any(|t| t.kind == ActionKind::Write);
+    let edited = f.touches.iter().any(|t| t.kind != ActionKind::Write);
+    let latest = f.touches.first();
+    FileRowView {
+        id: format!("g{pn}f{fn_}"),
+        path: f
+            .relative
+            .as_deref()
+            .map_or_else(|| tilde(&f.path, home), |r| r.display().to_string()),
+        full: f.path.display().to_string(),
+        kinds: match (written, edited) {
+            (true, true) => "written, edited",
+            (true, false) => "written",
+            _ => "edited",
+        }
+        .to_owned(),
+        changes: plural(f.changes, "change", "changes"),
+        agents: f.agents.clone(),
+        agent_labels: join_names(&f.agents.iter().map(Agent::label).collect::<Vec<_>>()),
+        when: when_label(f.last_ms, latest.is_none_or(|t| t.timed)),
+        age: age_label(f.last_ms, now),
+        session_key: latest
+            .and_then(|t| sessions.get(t.session))
+            .map(sessions::key)
+            .unwrap_or_default(),
+    }
+}
+
+fn untimed_notes(untimed: &[Agent], what: &str) -> Vec<String> {
+    if untimed.is_empty() {
+        return Vec::new();
+    }
+    let names: Vec<String> = untimed.iter().map(Agent::label).collect();
+    vec![format!(
+        "{} {} no time per {what}: those rows show the session's day.",
+        join_names(&names),
+        if names.len() == 1 {
+            "records"
+        } else {
+            "record"
+        }
+    )]
+}
+
+fn read_detail(sessions: usize, started: Instant) -> String {
+    format!(
+        "Read {} in {:.1} s",
+        plural(sessions, "session", "sessions"),
+        started.elapsed().as_secs_f64()
+    )
+}
+
+/// `A`, `A and B`, `A, B, and C`.
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// `strip_control` per line, keeping the line breaks of a multi-line prompt.
+fn strip_control_keep_lines(text: &str) -> String {
+    text.split('\n')
+        .map(strip_control)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Prompts typed into agents, newest first, from the sessions of the last scan.
+///
+/// # Errors
+///
+/// Returns a message when the task fails to run.
+#[tauri::command]
+pub async fn list_prompts(
+    app: AppHandle,
+    request: ActivityRequest,
+) -> Result<PromptsPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<SessionCache>().get();
+        prompts_payload(&sessions, &request, &PromptRoots::from_env())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Shell commands agents ran, newest first, with risk flags.
+///
+/// # Errors
+///
+/// Returns a message when the task fails to run.
+#[tauri::command]
+pub async fn list_commands(
+    app: AppHandle,
+    request: ActivityRequest,
+) -> Result<CommandsPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<SessionCache>().get();
+        commands_payload(&sessions, &request, &app.state::<ActivityCache>())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Files agents wrote or edited, per project.
+///
+/// # Errors
+///
+/// Returns a message when the task fails to run.
+#[tauri::command]
+pub async fn list_files(app: AppHandle, request: ActivityRequest) -> Result<FilesPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<SessionCache>().get();
+        files_payload(&sessions, &request, &app.state::<ActivityCache>())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yardmaster_core::Agent;
+
+    #[test]
+    fn names_join_like_a_sentence() {
+        let names = |v: &[&str]| join_names(&v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(names(&[]), "");
+        assert_eq!(names(&["Cursor"]), "Cursor");
+        assert_eq!(names(&["Cursor", "Pi"]), "Cursor and Pi");
+        assert_eq!(
+            names(&["Cursor", "Pi", "OpenCode"]),
+            "Cursor, Pi, and OpenCode"
+        );
+    }
+
+    #[test]
+    fn requests_parse_with_defaults_and_agent_ids() {
+        let r: ActivityRequest = serde_json::from_str(r#"{"days":30,"agent":"opencode"}"#).unwrap();
+        assert_eq!(r.days, 30);
+        assert_eq!(r.agent, Some(Agent::OpenCode));
+        assert!(!r.risky_only);
+        assert_eq!(agent_facet(&Agent::OpenCode).value, "opencode");
+        assert_eq!(since(0, 1_000_000_000_000), None);
+        assert_eq!(
+            since(1, 1_000_000_000_000),
+            Some(1_000_000_000_000 - 86_400_000)
+        );
+    }
+
+    #[test]
+    fn prompts_payload_keys_rows_like_the_session_list_and_notes_first_prompts() {
+        let mut s = Session::new(Agent::Cursor, "c1".into(), PathBuf::from("x"));
+        s.cwd = Some(PathBuf::from("/w/shop"));
+        s.first_prompt = Some("token ghp_FakeFakeFakeFakeFakeFakeFake00000000 here".into());
+        s.modified_ms = Some(now_ms());
+        let payload = prompts_payload(
+            &[s],
+            &ActivityRequest {
+                days: 7,
+                ..ActivityRequest::default()
+            },
+            &PromptRoots::default(),
+        );
+        assert_eq!(payload.rows.len(), 1);
+        let row = &payload.rows[0];
+        assert_eq!(row.text, "token *** here");
+        assert_eq!(row.session_key.as_deref(), Some("cursor:c1"));
+        assert!(row.first_only);
+        assert_eq!(row.project, "shop");
+        assert_eq!(payload.summary, "1 prompt in the last 7 days");
+        assert_eq!(
+            payload.notes,
+            vec![
+                "Cursor keeps no prompt history: only each session's first prompt is shown."
+                    .to_owned()
+            ]
+        );
+    }
 
     #[test]
     fn lead_in_keeps_the_end_from_a_word() {

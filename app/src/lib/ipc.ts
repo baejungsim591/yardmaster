@@ -9,6 +9,10 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppVersion,
+  ActivityRequest,
+  CommandsPayload,
+  FilesPayload,
+  PromptsPayload,
   AgentsPayload,
   AnchorPayload,
   ArchivePayload,
@@ -158,6 +162,12 @@ interface Backend {
   auditSession(key: string): Promise<AuditPayload>;
   /** Save one session as Markdown in Downloads (never overwrites) and reveal it. */
   exportSession(key: string, redact: boolean): Promise<ExportResult>;
+  /** What the user typed into agents, newest first, secrets masked. */
+  listPrompts(request: ActivityRequest): Promise<PromptsPayload>;
+  /** Shell commands agents ran, newest first, with risk flags; secrets masked. */
+  listCommands(request: ActivityRequest): Promise<CommandsPayload>;
+  /** Files agents wrote or edited, per project. */
+  listFiles(request: ActivityRequest): Promise<FilesPayload>;
   /** End a live agent session and everything it started. */
   endAgentSession(key: string, force: boolean): Promise<StopSummary>;
   /** Bring the terminal hosting a live session to the front. */
@@ -242,6 +252,9 @@ const tauriBackend: Backend = {
   listSessions: () => invoke<SessionsPayload>("list_sessions"),
   searchSessions: (query) => invoke<SearchPayload>("search_sessions", { query }),
   exportSession: (key, redact) => invoke<ExportResult>("export_session", { key, redact }),
+  listPrompts: (request) => invoke<PromptsPayload>("list_prompts", { request }),
+  listCommands: (request) => invoke<CommandsPayload>("list_commands", { request }),
+  listFiles: (request) => invoke<FilesPayload>("list_files", { request }),
   getUsage: (request) => invoke<UsagePayload>("get_usage", { request }),
   limitsRelay: () => invoke<RelayStatus>("limits_relay"),
   claudeLimitsStatus: () => invoke<ClaudeFetchStatus>("claude_limits_status"),
@@ -313,6 +326,9 @@ export const {
   listSessions,
   searchSessions,
   exportSession,
+  listPrompts,
+  listCommands,
+  listFiles,
   getUsage,
   limitsRelay,
   claudeLimitsStatus,

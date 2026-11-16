@@ -75,6 +75,7 @@ pub fn run() {
         .manage(reclaim::PendingPlan::default())
         .manage(write_view::PendingWrite::default())
         .manage(history::SessionCache::default())
+        .manage(history::ActivityCache::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
             commands::rescan,
@@ -110,6 +111,9 @@ pub fn run() {
             commands::scan_secrets,
             commands::audit_session,
             commands::export_session,
+            history::list_prompts,
+            history::list_commands,
+            history::list_files,
             commands::get_agents,
             commands::get_limits,
             commands::claude_limits_status,
