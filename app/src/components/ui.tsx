@@ -469,7 +469,7 @@ const VENDOR_COLOR: Record<string, string> = {
   "claude-code": "var(--vendor-claude)",
   codex: "var(--vendor-codex)",
   "gemini-cli": "var(--vendor-gemini)",
-  "open-code": "var(--vendor-opencode)",
+  "opencode": "var(--vendor-opencode)",
   cursor: "var(--vendor-cursor)",
   antigravity: "var(--vendor-antigravity)",
   pi: "var(--vendor-pi)",

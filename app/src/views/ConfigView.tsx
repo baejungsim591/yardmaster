@@ -55,7 +55,7 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
   { value: "codex", label: "Codex" },
   { value: "cursor", label: "Cursor" },
   { value: "gemini-cli", label: "Gemini CLI" },
-  { value: "open-code", label: "OpenCode" },
+  { value: "opencode", label: "OpenCode" },
   { value: "antigravity", label: "Antigravity" },
   { value: "pi", label: "Pi" },
   { value: "qwen-code", label: "Qwen Code" },

@@ -20,7 +20,7 @@ pub struct VendorArchivesPayload {
 /// One agent's own archive.
 #[derive(Debug, Clone, Serialize)]
 pub struct VendorArchiveGroup {
-    /// Serde id of the agent (`codex`, `open-code`).
+    /// Serde id of the agent (`codex`, `opencode`).
     pub agent: String,
     /// `Codex`.
     pub label: String,

@@ -23,6 +23,9 @@ pub enum Agent {
     Cursor,
     GeminiCli,
     CopilotCli,
+    /// Written `opencode`, the name of its CLI; `open-code` (the kebab-case default
+    /// before 2026-11-16) is still read.
+    #[serde(rename = "opencode", alias = "open-code")]
     OpenCode,
     Aider,
     Windsurf,
@@ -704,6 +707,21 @@ mod tests {
         assert_eq!(
             orphan_reason(false, None, Some(5), false, false),
             Some(OrphanReason::CwdDeleted)
+        );
+    }
+
+    #[test]
+    fn opencode_is_written_as_its_cli_name_and_the_old_id_still_reads() {
+        assert_eq!(
+            serde_json::to_string(&Agent::OpenCode).unwrap(),
+            r#""opencode""#
+        );
+        for id in [r#""opencode""#, r#""open-code""#] {
+            assert_eq!(serde_json::from_str::<Agent>(id).unwrap(), Agent::OpenCode);
+        }
+        assert_eq!(
+            serde_json::to_string(&Agent::CopilotCli).unwrap(),
+            r#""copilot-cli""#
         );
     }
 }

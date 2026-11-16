@@ -704,7 +704,7 @@ mod tests {
     #[test]
     fn requests_deserialize_with_defaults() {
         let copy: McpCopyRequest = serde_json::from_str(
-            r#"{"name":"figma","from":"claude-code","to":["codex","open-code"]}"#,
+            r#"{"name":"figma","from":"claude-code","to":["codex","opencode"]}"#,
         )
         .unwrap();
         assert_eq!(copy.name, "figma");

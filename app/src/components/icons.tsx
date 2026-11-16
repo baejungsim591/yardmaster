@@ -348,7 +348,7 @@ const agentGlyphs: Record<string, Glyph> = {
   "gemini-cli": si.siGooglegemini,
   "copilot-cli": si.siGithubcopilot,
   cursor: si.siCursor,
-  "open-code": si.siOpencode,
+  "opencode": si.siOpencode,
   pi: si.siPi,
   "qwen-code": si.siQwen,
   "kimi-code": si.siKimi,

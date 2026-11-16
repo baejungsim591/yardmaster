@@ -689,7 +689,7 @@ export interface VendorArchivesPayload {
 }
 
 export interface VendorArchiveGroup {
-  /** Serde id of the agent (`codex`, `open-code`). */
+  /** Serde id of the agent (`codex`, `opencode`). */
   agent: string;
   /** `Codex`. */
   label: string;
@@ -717,7 +717,7 @@ export interface ArchivePayload {
 export interface UsageRequest {
   /** Local days, today included; 0 is everything on disk. */
   days: number;
-  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "open-code" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
+  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "opencode" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
 }
 
 /** Mirrors `usage_view::UsagePayload`. Tokens only; no prices. */
@@ -908,7 +908,7 @@ export type ConfigScope = "user" | "project" | "local";
 
 /** Mirrors `config_view::ConfigRequest` (command `get_agent_config`). */
 export interface AgentConfigRequest {
-  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "open-code" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
+  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "opencode" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
 }
 
 /** Mirrors `config_view::ConfigPayload`. */
@@ -1251,7 +1251,7 @@ export interface WriteResultRow {
 
 /** Mirrors `hygiene_view::SecretsRequest` (command `scan_secrets`). */
 export interface SecretsRequest {
-  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "open-code" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
+  agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "opencode" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
 }
 
 /** Mirrors `hygiene_view::SecretsPayload`. */

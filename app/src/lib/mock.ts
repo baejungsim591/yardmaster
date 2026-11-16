@@ -1155,7 +1155,7 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
     ...g,
     session_keys: [...new Set(g.hits.flatMap((h) => (h.session_key ? [h.session_key] : [])))],
   }));
-  const folder = request.agent === "codex" ? "/.codex/" : request.agent === "gemini-cli" ? "/.gemini/" : request.agent === "open-code" ? "/opencode/" : null;
+  const folder = request.agent === "codex" ? "/.codex/" : request.agent === "gemini-cli" ? "/.gemini/" : request.agent === "opencode" ? "/opencode/" : null;
   const groups = folder ? all.filter((g) => g.hits.some((h) => h.file.includes(folder))) : all;
   const places = groups.reduce((n, g) => n + g.places, 0);
   return {
@@ -1220,7 +1220,7 @@ const AGENT_LABELS: Record<string, string> = {
   codex: "Codex",
   cursor: "Cursor",
   "gemini-cli": "Gemini CLI",
-  "open-code": "OpenCode",
+  "opencode": "OpenCode",
 };
 
 /** The id the Rust side would send back for an agent's label. */
@@ -2215,7 +2215,7 @@ export const mockBackend = {
       {
         groups: [
           { agent: "codex", label: "Codex", sessions: 14, bytes: 48_200_000, size: "48.2 MB", dir: "~/.codex/archived_sessions", detail: "Archived in Codex · newest 3 days ago" },
-          { agent: "open-code", label: "OpenCode", sessions: 2, bytes: 310_000, size: "310 KB", dir: "~/.local/share/opencode", detail: "Archived in OpenCode · newest 2 weeks ago" },
+          { agent: "opencode", label: "OpenCode", sessions: 2, bytes: 310_000, size: "310 KB", dir: "~/.local/share/opencode", detail: "Archived in OpenCode · newest 2 weeks ago" },
         ],
       },
       200,
