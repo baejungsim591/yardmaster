@@ -12,6 +12,10 @@
 //!
 //! Subagent rollouts carry `source.subagent`; those spawned by a thread name it in
 //! `source.subagent.thread_spawn.parent_thread_id` and are folded into the parent.
+//! Newer Codex also writes `parent_thread_id` at the top of the meta, for its own
+//! helpers too (`{"other": "guardian"}`, `"review"`); that is used when `thread_spawn`
+//! is absent. A subagent with no parent at all (a standalone `codex review`) stays a
+//! session of its own.
 //! Titles come from `session_index.jsonl` (`id` → `thread_name`, last wins). Only
 //! `payload`s of the line types read here are parsed; the rest is skipped unallocated.
 
@@ -328,6 +332,12 @@ impl Accumulator {
                         .map(str::to_owned);
                 }
             }
+            // Newer Codex names the parent at the top of the payload, also for its own
+            // helpers (`subagent: {"other": "guardian"}`, `"review"`) that have no
+            // `thread_spawn`.
+            if self.subagent && self.parent.is_none() {
+                self.parent = meta.parent_thread_id;
+            }
         }
         if let Some(ts) = meta.timestamp.as_deref() {
             self.saw_timestamp(ts);
@@ -472,6 +482,7 @@ struct Meta {
     cli_version: Option<String>,
     git: Option<Git>,
     source: Option<serde_json::Value>,
+    parent_thread_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -594,6 +605,39 @@ mod tests {
         assert_eq!(root.subagents, 2);
         let orphan = out.iter().find(|s| s.id == "orphan").unwrap();
         assert!(orphan.subagent);
+    }
+
+    #[test]
+    fn helper_subagents_find_their_parent_at_the_top_of_the_meta() {
+        let dir = std::env::temp_dir().join(format!("yardmaster-codex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |id: &str, source: &str, parent: Option<&str>| {
+            let parent = parent.map_or(String::new(), |p| format!(r#","parent_thread_id":"{p}""#));
+            format!(
+                r#"{{"timestamp":"2026-11-10T10:00:00.000Z","type":"session_meta","payload":{{"id":"{id}","session_id":"{id}","timestamp":"2026-11-10T10:00:00.000Z","cwd":"/tmp/demo","source":{source}{parent}}}}}"#
+            )
+        };
+        let cases = [
+            (
+                "guardian",
+                r#"{"subagent":{"other":"guardian"}}"#,
+                Some("root"),
+            ),
+            ("review", r#"{"subagent":"review"}"#, None),
+            ("plain", r#""cli""#, Some("ignored-without-subagent")),
+        ];
+        let mut parents = Vec::new();
+        for (id, source, parent) in cases {
+            let path = dir.join(format!("{id}.jsonl"));
+            std::fs::write(&path, line(id, source, parent) + "\n").unwrap();
+            let (session, parent) = read_rollout(&path).unwrap();
+            parents.push((session.subagent, parent));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            parents,
+            vec![(true, Some("root".to_owned())), (true, None), (false, None),]
+        );
     }
 
     #[test]
