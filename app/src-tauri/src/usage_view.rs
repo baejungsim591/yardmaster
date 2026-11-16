@@ -72,6 +72,9 @@ pub struct UsagePayload {
     /// Plan limits per tool: Claude Code and Codex first, then every other agent with
     /// sessions on disk (with a note instead of windows); only the agent asked for.
     pub limits: Vec<Limits>,
+    /// One line per agent used in the period that keeps no token counts on disk:
+    /// `Not counted: 12 Cursor sessions (Cursor keeps no token counts on disk)`.
+    pub untracked: Vec<String>,
 }
 
 /// One number with a name.
@@ -400,7 +403,21 @@ pub fn payload(
             now_ms,
             display,
         ),
+        untracked: report.untracked.iter().map(untracked_line).collect(),
     }
+}
+
+/// `Not counted: 12 Cursor sessions (Cursor keeps no token counts on disk)`.
+fn untracked_line(u: &yardmaster_agents::UntrackedAgent) -> String {
+    let noun = if u.sessions == 1 {
+        "session"
+    } else {
+        "sessions"
+    };
+    format!(
+        "Not counted: {} {} {noun} ({} keeps no token counts on disk)",
+        u.sessions, u.label, u.label
+    )
 }
 
 /// The largest sessions, titled from `sessions` (the slice the report indexes).
@@ -1277,6 +1294,11 @@ mod tests {
                 last_ms: 0,
             }],
             rate_limits: None,
+            untracked: vec![yardmaster_agents::UntrackedAgent {
+                agent: Agent::Cursor,
+                label: "Cursor".into(),
+                sessions: 1,
+            }],
         }
     }
 
@@ -1310,6 +1332,10 @@ mod tests {
         assert_eq!(p.sessions[0].label, "fix the build");
         assert_eq!(p.sessions[0].key, "codex:abc");
         assert_eq!(p.sessions[0].note, "Codex");
+        assert_eq!(
+            p.untracked,
+            ["Not counted: 1 Cursor session (Cursor keeps no token counts on disk)"]
+        );
 
         let today = payload(
             &report(),

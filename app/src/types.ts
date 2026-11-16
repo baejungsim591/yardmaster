@@ -863,6 +863,8 @@ export interface UsagePayload {
   sessions: UsageShare[];
   /** Claude Code and Codex first, then every other agent with sessions; only the one asked for. */
   limits: UsageLimits[];
+  /** One line per agent used in the period that keeps no token counts on disk (Cursor). */
+  untracked: string[];
 }
 
 export interface UsageStat {

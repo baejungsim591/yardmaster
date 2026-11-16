@@ -1004,6 +1004,7 @@ function usagePayload(request: UsageRequest): UsagePayload {
     bars: request.days === 1 ? [] : request.days === 0 ? months : bars,
     chart_agents: agentParts(perAgent),
     chart_kinds: kindParts(total),
+    untracked: shows("cursor") ? ["Not counted: 4 Cursor sessions (Cursor keeps no token counts on disk)"] : [],
     agents: shareRows(
       [
         ["Claude Code", "Claude Code", null, [claude, 0, 0], plural(Math.ceil(sessions * 0.7), "session", "sessions")],

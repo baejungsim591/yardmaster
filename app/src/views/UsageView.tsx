@@ -162,6 +162,11 @@ function Totals({ usage }: { usage: UsagePayload }) {
       <div className="min-w-0">
         <div className="tnum font-mono text-port font-semibold tracking-[-0.02em] text-ink">{usage.total}</div>
         <div className="text-meta text-ink-3">{usage.summary}</div>
+        {usage.untracked.map((line) => (
+          <div key={line} className="text-meta text-ink-3">
+            {line}
+          </div>
+        ))}
       </div>
       <dl className="flex flex-wrap gap-x-5 gap-y-1 pb-0.5">
         {usage.split.map((s) => (

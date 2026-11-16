@@ -55,6 +55,20 @@ pub struct UsageReport {
     /// The newest Codex rate-limit snapshot, whatever its age (`at_ms` says when).
     /// None when Codex is filtered out or never reported one.
     pub rate_limits: Option<RateLimits>,
+    /// Agents with sessions in the period that record no token counts on disk at all
+    /// (Cursor), in [`vendor_order`]; their use is missing from every number above.
+    pub untracked: Vec<UntrackedAgent>,
+}
+
+/// An agent that was used in the period but keeps no token counts on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UntrackedAgent {
+    /// Which agent.
+    pub agent: Agent,
+    /// Its label.
+    pub label: String,
+    /// Its sessions with activity in the period.
+    pub sessions: usize,
 }
 
 /// Tokens on one local day.
@@ -289,9 +303,7 @@ pub fn usage_in<Tz: TimeZone>(
         });
     }
 
-    if let Some(first) = first_day {
-        fill_days(&mut days, first, today);
-    }
+    fill_days(&mut days, first_day, today);
     per_session.sort_by(|a, b| {
         b.tokens
             .total()
@@ -311,7 +323,42 @@ pub fn usage_in<Tz: TimeZone>(
         providers: ranked(providers),
         sessions: per_session,
         rate_limits: rate_limits.cloned(),
+        untracked: untracked(sessions, options, first_day, today, tz),
     }
+}
+
+/// Agents none of whose sessions on disk has a token slot, with their selected sessions
+/// active between `first_day` (none: no lower bound) and `today`.
+fn untracked<Tz: TimeZone>(
+    sessions: &[Session],
+    options: &UsageOptions,
+    first_day: Option<NaiveDate>,
+    today: NaiveDate,
+    tz: &Tz,
+) -> Vec<UntrackedAgent> {
+    // Per agent: whether any session records tokens, and the selected active ones.
+    let mut seen: HashMap<&Agent, (bool, usize)> = HashMap::new();
+    for s in sessions {
+        let entry = seen.entry(&s.agent).or_default();
+        entry.0 |= !s.usage.is_empty();
+        if selected(s, options)
+            && last_date(s, tz)
+                .is_some_and(|d| d <= today && first_day.is_none_or(|first| d >= first))
+        {
+            entry.1 += 1;
+        }
+    }
+    let mut list: Vec<UntrackedAgent> = seen
+        .into_iter()
+        .filter(|(_, (recorded, active))| !recorded && *active > 0)
+        .map(|(agent, (_, sessions))| UntrackedAgent {
+            agent: agent.clone(),
+            label: agent.label(),
+            sessions,
+        })
+        .collect();
+    list.sort_by(|a, b| vendor_order(&a.agent, &b.agent));
+    list
 }
 
 /// The days in order, as reported.
@@ -328,9 +375,11 @@ fn day_list(days: BTreeMap<NaiveDate, Acc>) -> Vec<DayUsage> {
 }
 
 /// An empty entry for every day from `first` to `today` without use, so the chart has
-/// no gaps.
-fn fill_days(days: &mut BTreeMap<NaiveDate, Acc>, first: NaiveDate, today: NaiveDate) {
-    let mut date = first;
+/// no gaps; nothing when the period has no first day (everything on disk).
+fn fill_days(days: &mut BTreeMap<NaiveDate, Acc>, first: Option<NaiveDate>, today: NaiveDate) {
+    let Some(mut date) = first else {
+        return;
+    };
     while date <= today {
         days.entry(date).or_default();
         match date.succ_opt() {
@@ -451,6 +500,17 @@ fn same_folder(a: &Path, b: &Path) -> bool {
         (Ok(a), Ok(b)) => a.starts_with(b),
         _ => false,
     }
+}
+
+/// Local day of a session's latest activity: its last timestamp, else the file's
+/// modification time.
+fn last_date<Tz: TimeZone>(s: &Session, tz: &Tz) -> Option<NaiveDate> {
+    let ms = s
+        .last_activity_at
+        .as_deref()
+        .and_then(rfc3339_ms)
+        .or(s.modified_ms)?;
+    local_date(tz, ms)
 }
 
 fn local_date<Tz: TimeZone>(tz: &Tz, ms: u64) -> Option<NaiveDate> {
@@ -689,5 +749,55 @@ mod tests {
         ] {
             assert_eq!(provider_of(model), provider, "{model}");
         }
+    }
+
+    #[test]
+    fn agents_that_keep_no_tokens_are_listed_when_used_in_the_period() {
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let now = OCT_3 + 12 * HOUR;
+        let quiet = |agent: Agent, id: &str, at_ms: u64| {
+            let mut s = session(agent, id, "/w/app", &[]);
+            s.modified_ms = Some(at_ms);
+            s
+        };
+        let sessions = vec![
+            session(
+                Agent::ClaudeCode,
+                "c1",
+                "/w/app",
+                &[(OCT_3 + HOUR, "claude-x", 10)],
+            ),
+            // A Claude Code session without tokens: Claude Code records them elsewhere.
+            quiet(Agent::ClaudeCode, "c2", OCT_3 + HOUR),
+            quiet(Agent::Cursor, "u1", OCT_3 + HOUR),
+            quiet(Agent::Cursor, "u2", OCT_3 + 2 * HOUR),
+            // Ten days earlier: outside a 7-day period.
+            quiet(Agent::Cursor, "u3", OCT_3 - 240 * HOUR),
+        ];
+        let week = UsageOptions {
+            days: 7,
+            ..UsageOptions::default()
+        };
+        let report = usage_in(&sessions, &week, now, &utc);
+        assert_eq!(
+            report.untracked,
+            vec![UntrackedAgent {
+                agent: Agent::Cursor,
+                label: "Cursor".into(),
+                sessions: 2,
+            }]
+        );
+        assert_eq!(report.session_count, 1);
+
+        let all = usage_in(&sessions, &UsageOptions::default(), now, &utc);
+        assert_eq!(all.untracked[0].sessions, 3);
+
+        let codex_only = UsageOptions {
+            agent: Some(Agent::Codex),
+            ..week
+        };
+        assert!(usage_in(&sessions, &codex_only, now, &utc)
+            .untracked
+            .is_empty());
     }
 }

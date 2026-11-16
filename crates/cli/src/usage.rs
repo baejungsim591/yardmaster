@@ -87,6 +87,17 @@ pub(crate) fn run(
             println!("{split}");
         }
     }
+    for u in &report.untracked {
+        let noun = if u.sessions == 1 {
+            "session"
+        } else {
+            "sessions"
+        };
+        println!(
+            "Not counted: {} {} {noun} ({} keeps no token counts on disk)",
+            u.sessions, u.label, u.label
+        );
+    }
     let claude = yardmaster_core::config::data_dir()
         .as_deref()
         .and_then(yardmaster_agents::claude_limits);

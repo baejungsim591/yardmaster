@@ -331,6 +331,18 @@ pub struct UsageOutput {
     /// Claude Code's last relayed plan limits; absent until the user pipes Claude Code's
     /// statusLine input to `yardmaster limits relay`, or when Claude Code is filtered out.
     pub claude_limits: Option<LimitsOutput>,
+    /// Agents with sessions in the period that keep no token counts on disk (Cursor):
+    /// their use is missing from every number above.
+    pub untracked: Vec<UntrackedOutput>,
+}
+
+/// An agent used in the period whose tokens are not on disk.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UntrackedOutput {
+    /// Agent label (`Cursor`).
+    pub agent: String,
+    /// Its sessions with activity in the period.
+    pub sessions: usize,
 }
 
 /// Tokens by kind.
@@ -1125,6 +1137,14 @@ fn usage_output(
             .as_ref()
             .map(|r| limits_output(r, now_ms)),
         claude_limits: claude.map(|r| limits_output(r, now_ms)),
+        untracked: report
+            .untracked
+            .iter()
+            .map(|u| UntrackedOutput {
+                agent: u.label.clone(),
+                sessions: u.sessions,
+            })
+            .collect(),
     }
 }
 
@@ -1725,7 +1745,8 @@ mod tests {
     #[test]
     fn usage_is_flattened_and_stale_limits_are_flagged() {
         use yardmaster_agents::{
-            GroupUsage, RateLimits, RateWindow, SessionUsage, TokenTotals, UsageReport,
+            GroupUsage, RateLimits, RateWindow, SessionUsage, TokenTotals, UntrackedAgent,
+            UsageReport,
         };
         let tokens = TokenTotals {
             input: 1,
@@ -1772,6 +1793,11 @@ mod tests {
                 source: None,
                 resets: None,
             }),
+            untracked: vec![UntrackedAgent {
+                agent: Agent::Cursor,
+                label: "Cursor".into(),
+                sessions: 2,
+            }],
         };
         let claude = RateLimits {
             at_ms: 2_000,
@@ -1784,6 +1810,8 @@ mod tests {
         assert_eq!(out.claude_limits.unwrap().windows[0].window, "5-hour");
         assert!(usage_output(&report, None, 10_000).claude_limits.is_none());
         assert_eq!(out.total.total, 10);
+        assert_eq!(out.untracked[0].agent, "Cursor");
+        assert_eq!(out.untracked[0].sessions, 2);
         assert_eq!(out.providers[0].key, "DeepSeek");
         assert_eq!(out.projects.len(), USAGE_TOP);
         assert_eq!(out.top_sessions.len(), USAGE_TOP);
