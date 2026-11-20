@@ -506,7 +506,10 @@ pub fn refresh(
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
-    let limits = shared.map(Shared::limits).unwrap_or_default();
+    let limits = crate::usage_view::without_hidden(
+        shared.map(Shared::limits).unwrap_or_default(),
+        &settings.limits_hidden,
+    );
     sync_menu(app, &state, agents, &limits);
     let attention = settings.tray_attention
         && (view::needs_attention(rows) || agents.waiting > 0 || agents.sweepable > 0 || quota_hot);

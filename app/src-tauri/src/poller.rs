@@ -168,14 +168,16 @@ impl Shared {
             .map(|r| r.live.agent.clone())
             .collect();
         let config = self.config();
-        usage_view::live_limits(
+        let rows = usage_view::live_limits(
             &self.quota(),
             &running,
             now_ms(),
             usage_view::Display::of(&config.app),
             Some(&self.claude_fetch.status()),
             Some(&self.vendor_fetch.status()),
-        )
+        );
+        // The user's order; hidden tools stay in so the UI can offer to show them.
+        usage_view::order_limits(rows, &config.app.limits_order)
     }
 
     /// The Claude limits worker's wake-up and status.

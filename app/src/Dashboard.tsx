@@ -187,7 +187,11 @@ export function Dashboard() {
             summary={
               <NowSummary
                 agents={ports.agents}
-                limits={ports.limits}
+                limits={
+                  ports.limits?.filter(
+                    (l) => !config.config.app.limits_hidden.includes(typeof l.agent === "string" ? l.agent : l.agent.other),
+                  ) ?? null
+                }
                 today={today}
                 storage={storage ?? null}
                 onOpen={setTab}
@@ -212,7 +216,7 @@ export function Dashboard() {
         )}
         {mounted("usage") && (
           <Kept shown={tab === "usage"}>
-            <UsageView sessions={sessions} />
+            <UsageView sessions={sessions} settings={config.config.app} />
           </Kept>
         )}
         {mounted("config") && (

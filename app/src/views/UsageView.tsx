@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/icons";
+import { CardMenu, HiddenDrawer, SortableCards, limitKey, useLimitsLayout } from "../components/LimitsOrder";
 import { BarChart, IconButton, Ring, SectionLabel, Segmented, SkeletonRows, VendorDot, vendorColor } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
 import { getUsage } from "../lib/ipc";
-import type { Agent, UsageLimits, UsagePart, UsagePayload, UsageRequest, UsageShare } from "../types";
+import type { Agent, AppSettings, UsageLimits, UsagePart, UsagePayload, UsageRequest, UsageShare } from "../types";
 import { ViewHeader } from "./ViewHeader";
 import { Footnotes } from "./ReclaimView";
 
@@ -43,7 +44,7 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
  * reported plan limits (a tool that keeps none on disk says so). Computed in Rust (`usage_view.rs`) from the sessions of the
  * window's one scan, so a rescan refreshes it. Token counts only: no prices.
  */
-export function UsageView({ sessions }: { sessions: SessionsState }) {
+export function UsageView({ sessions, settings }: { sessions: SessionsState; settings: AppSettings }) {
   const { data, loading, error, refresh } = sessions;
   const [period, setPeriod] = useState<Period>("7");
   const [agent, setAgent] = useState<AgentChoice>("all");
@@ -52,6 +53,7 @@ export function UsageView({ sessions }: { sessions: SessionsState }) {
   /** The request `usage` answers; while it differs from the controls, a new one is loading. */
   const [shownFor, setShownFor] = useState("");
   const wanted = `${period}:${agent}`;
+  const layout = useLimitsLayout(usage?.limits ?? null, settings);
   const [usageError, setUsageError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -97,10 +99,15 @@ export function UsageView({ sessions }: { sessions: SessionsState }) {
         ) : (
           <div className={`transition-opacity duration-150 ${shownFor === wanted ? "" : "opacity-60"}`}>
             {usage.limits.length > 0 && (
-              <div className="mx-1 mt-1 mb-2 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-                {usage.limits.map((l) => (
-                  <Limits key={l.title} limits={l} />
-                ))}
+              <div className="mx-1 mt-1 mb-2">
+                <SortableCards
+                  className="grid gap-2 md:grid-cols-2 xl:grid-cols-3"
+                  items={layout.shown.map((l) => ({ key: limitKey(l), node: <Limits limits={l} /> }))}
+                  onReorder={layout.reorder}
+                  onHide={layout.hide}
+                />
+                <HiddenDrawer hidden={layout.hidden} onShow={layout.show} />
+                {layout.error && <p className="px-2.5 text-fine text-danger">{layout.error}</p>}
               </div>
             )}
             <Totals usage={usage} />
@@ -235,6 +242,7 @@ function Limits({ limits }: { limits: UsageLimits }) {
         <VendorDot agent={agent} />
         <span className="text-ui font-medium text-ink">{limits.title}</span>
         <span className="ml-auto text-fine text-ink-3">{limits.as_of}</span>
+        <CardMenu title={limits.title} />
       </div>
       {limits.missing && <p className="mt-1 text-meta text-ink-3">{limits.missing}</p>}
       {limits.windows.length > 0 && (

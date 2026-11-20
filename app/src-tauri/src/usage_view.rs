@@ -557,6 +557,36 @@ pub fn live_limits(
     rows
 }
 
+/// The id the settings use for a tool in `limits_order` / `limits_hidden`: the same
+/// string the UI carries (`claude-code`, `codex`, or the name of an unknown agent).
+#[must_use]
+pub fn limits_key(agent: &Agent) -> String {
+    match serde_json::to_value(agent) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => agent.label(),
+    }
+}
+
+/// Put `rows` in the user's order: the tools in `order` first, in that sequence, then
+/// the rest in the order they came in. Ids in `order` that match no row are ignored,
+/// and a repeated id counts once.
+#[must_use]
+pub fn order_limits(mut rows: Vec<Limits>, order: &[String]) -> Vec<Limits> {
+    // Stable: unlisted rows share one rank and keep their default order.
+    rows.sort_by_key(|l| {
+        let key = limits_key(&l.agent);
+        order.iter().position(|k| *k == key).unwrap_or(usize::MAX)
+    });
+    rows
+}
+
+/// Drop the tools the user hid.
+#[must_use]
+pub fn without_hidden(mut rows: Vec<Limits>, hidden: &[String]) -> Vec<Limits> {
+    rows.retain(|l| !hidden.contains(&limits_key(&l.agent)));
+    rows
+}
+
 /// Why Cursor has no reading, given what its fetch last did.
 fn cursor_missing(side: &SideFetch) -> String {
     if !side.enabled {
@@ -1009,6 +1039,45 @@ mod tests {
     use yardmaster_agents::{DayUsage, RateWindow, SessionUsage, TokenTotals};
 
     use super::*;
+
+    fn keys(rows: &[Limits]) -> Vec<String> {
+        rows.iter().map(|l| limits_key(&l.agent)).collect()
+    }
+
+    #[test]
+    fn user_order_goes_first_and_the_rest_keep_their_order() {
+        let rows = || {
+            vec![
+                without_reading(Agent::ClaudeCode),
+                without_reading(Agent::Codex),
+                without_reading(Agent::Cursor),
+                without_reading(Agent::GeminiCli),
+            ]
+        };
+        let order = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            keys(&order_limits(rows(), &[])),
+            ["claude-code", "codex", "cursor", "gemini-cli"]
+        );
+        assert_eq!(
+            keys(&order_limits(
+                rows(),
+                &order(&["cursor", "nope", "claude-code", "cursor"])
+            )),
+            ["cursor", "claude-code", "codex", "gemini-cli"]
+        );
+    }
+
+    #[test]
+    fn hidden_tools_are_left_out_and_unknown_ids_ignored() {
+        let rows = vec![
+            without_reading(Agent::ClaudeCode),
+            without_reading(Agent::Cursor),
+            without_reading(Agent::Other("mine".into())),
+        ];
+        let hidden = ["cursor".to_owned(), "mine".to_owned(), "zzz".to_owned()];
+        assert_eq!(keys(&without_hidden(rows, &hidden)), ["claude-code"]);
+    }
 
     fn tokens(input: u64) -> TokenTotals {
         TokenTotals {

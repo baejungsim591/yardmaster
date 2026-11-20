@@ -3,6 +3,7 @@ import { refreshClaudeLimits, refreshVendorLimits, updateSettings } from "../lib
 import type { AppSettings, UsageLimits } from "../types";
 import { AgentTile } from "./icons";
 import { StatusLineSetup } from "./StatusLineSetup";
+import { CardMenu, HiddenDrawer, SortableCards, limitKey, useLimitsLayout } from "./LimitsOrder";
 import { Button, Meter, SectionLabel, SkeletonRows } from "./ui";
 
 /** `just now`, `2m ago`, `3h ago`, `39d ago`. */
@@ -34,12 +35,21 @@ function useNow(): number {
  */
 export function LimitsPanel({ limits, settings }: { limits: UsageLimits[] | null; settings: AppSettings }) {
   const now = useNow();
+  const layout = useLimitsLayout(limits, settings);
   if (!limits) return <SkeletonRows count={3} />;
   return (
     <div className="flex flex-col gap-1">
-      {limits.map((l) => (
-        <ToolLimits key={typeof l.agent === "string" ? l.agent : l.agent.other} limits={l} now={now} settings={settings} />
-      ))}
+      <SortableCards
+        className="flex flex-col gap-1"
+        items={layout.shown.map((l) => ({
+          key: limitKey(l),
+          node: <ToolLimits limits={l} now={now} settings={settings} />,
+        }))}
+        onReorder={layout.reorder}
+        onHide={layout.hide}
+      />
+      <HiddenDrawer hidden={layout.hidden} onShow={layout.show} />
+      {layout.error && <p className="px-2.5 text-fine text-danger">{layout.error}</p>}
     </div>
   );
 }
@@ -53,21 +63,24 @@ function ToolLimits({ limits, now, settings }: { limits: UsageLimits; now: numbe
   if (limits.collapsed && !open) {
     const agent = typeof limits.agent === "string" ? limits.agent : limits.agent.other;
     return (
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-expanded={false}
-        aria-label={`${limits.title} limits, collapsed`}
-        className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-wash"
-      >
-        <span className="inline-flex items-center gap-1.5 text-meta text-ink-2">
-          <AgentTile agent={agent} label={limits.title} />
-          {limits.title}
-        </span>
-        <span className="tnum text-fine text-ink-3">
-          {limits.last_used_ms !== null ? `last used ${ago(limits.last_used_ms, now)}` : "not used lately"}
-        </span>
-      </button>
+      <div className="flex items-center gap-1 rounded-md hover:bg-wash">
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-expanded={false}
+          aria-label={`${limits.title} limits, collapsed`}
+          className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left"
+        >
+          <span className="inline-flex items-center gap-1.5 text-meta text-ink-2">
+            <AgentTile agent={agent} label={limits.title} />
+            {limits.title}
+          </span>
+          <span className="tnum text-fine text-ink-3">
+            {limits.last_used_ms !== null ? `last used ${ago(limits.last_used_ms, now)}` : "not used lately"}
+          </span>
+        </button>
+        <CardMenu title={limits.title} />
+      </div>
     );
   }
   return <ToolLimitsOpen limits={limits} now={now} />;
@@ -92,9 +105,12 @@ function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSetti
           <AgentTile agent={agent} label={limits.title} />
           {limits.title}
         </span>
-        <Button size="sm" onClick={turnOn} title="Ask cursor.com with Cursor's own sign-in">
-          Turn on
-        </Button>
+        <span className="inline-flex items-center gap-1">
+          <CardMenu title={limits.title} />
+          <Button size="sm" onClick={turnOn} title="Ask cursor.com with Cursor's own sign-in">
+            Turn on
+          </Button>
+        </span>
       </div>
       {limits.missing && <p className="text-fine leading-snug text-ink-3 [text-wrap:pretty]">{limits.missing}</p>}
       {problem && <p className="text-fine leading-snug text-danger">{problem}</p>}
@@ -126,7 +142,9 @@ function ToolLimitsOpen({ limits, now }: { limits: UsageLimits; now: number }) {
     <section aria-label={`${limits.title} limits`}>
       <SectionLabel
         trailing={
-          fetch ? (
+          <span className="inline-flex items-center gap-1">
+            <CardMenu title={limits.title} />
+            {fetch ? (
             <Button size="sm" onClick={refresh} disabled={fetch.refreshing}>
               {fetch.refreshing ? "Refreshing…" : askClick ? "Read sign-in" : "Refresh"}
             </Button>
@@ -140,7 +158,8 @@ function ToolLimitsOpen({ limits, now }: { limits: UsageLimits; now: number }) {
             </span>
           ) : (
             <span className="text-fine text-ink-3">No local data</span>
-          )
+            )}
+          </span>
         }
       >
         <span className="inline-flex items-center gap-1.5">

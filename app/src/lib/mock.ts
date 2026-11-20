@@ -269,6 +269,8 @@ const config: Config = {
   show_pace: true,
   cursor_limits_source: "off",
   codex_resets: false,
+  limits_order: [],
+  limits_hidden: [],
   },
 };
 let autostart = false;
@@ -1155,8 +1157,21 @@ function mockFetchStatus(): ClaudeFetchStatus {
   };
 }
 
-/** Every tool's last reading, as `usage_view` labels it; Gemini CLI keeps none. */
+/** The tools in the user's `limits_order`, the rest after them (as `usage_view::order_limits`). */
 function limitsFixture(): UsageLimits[] {
+  const order = config.app.limits_order;
+  const rank = (l: UsageLimits) => {
+    const i = order.indexOf(typeof l.agent === "string" ? l.agent : l.agent.other);
+    return i < 0 ? order.length : i;
+  };
+  return limitsFixtureRaw()
+    .map((l, i) => ({ l, i }))
+    .sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i)
+    .map(({ l }) => l);
+}
+
+/** Every tool's last reading, as `usage_view` labels it; Gemini CLI keeps none. */
+function limitsFixtureRaw(): UsageLimits[] {
   const claude: UsageLimits = mockRelay.reading
     ? {
         agent: "claude-code",

@@ -32,6 +32,8 @@ export const defaultSettings: AppSettings = {
   show_pace: true,
   cursor_limits_source: "off",
   codex_resets: false,
+  limits_order: [],
+  limits_hidden: [],
 };
 
 const empty: ConfigPayload = {

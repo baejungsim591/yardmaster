@@ -411,6 +411,13 @@ pub struct AppSettings {
     /// Ask ChatGPT, with Codex's own sign-in, how many limit resets are left. Off by
     /// default.
     pub codex_resets: bool,
+    /// Tools in the order the user arranged their limits cards, by agent id
+    /// (`claude-code`, `codex`, `cursor`, …). Unknown ids are ignored; tools not listed
+    /// keep their default order after the listed ones.
+    pub limits_order: Vec<String>,
+    /// Tools whose limits card the user hid, by agent id; they collapse into a
+    /// "Hidden" line from which they can be shown again.
+    pub limits_hidden: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -445,6 +452,8 @@ impl Default for AppSettings {
             show_pace: true,
             cursor_limits_source: CursorLimitsSource::Off,
             codex_resets: false,
+            limits_order: Vec::new(),
+            limits_hidden: Vec::new(),
         }
     }
 }
@@ -727,6 +736,21 @@ fn toggle(set: &mut BTreeSet<String>, key: String) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_layout_defaults_to_empty_and_round_trips() {
+        let old: AppSettings = serde_json::from_str("{}").expect("parse");
+        assert!(old.limits_order.is_empty() && old.limits_hidden.is_empty());
+        let app = AppSettings {
+            limits_order: vec!["cursor".into(), "codex".into()],
+            limits_hidden: vec!["gemini-cli".into()],
+            ..AppSettings::default()
+        };
+        let back: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&app).expect("ser")).expect("de");
+        assert_eq!(back.limits_order, app.limits_order);
+        assert_eq!(back.limits_hidden, app.limits_hidden);
+    }
 
     #[test]
     fn missing_file_yields_defaults() {

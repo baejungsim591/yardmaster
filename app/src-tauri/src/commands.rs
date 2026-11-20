@@ -490,8 +490,9 @@ pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePay
         let claude = yardmaster_core::config::data_dir()
             .as_deref()
             .and_then(yardmaster_agents::claude_limits);
-        let display = usage_view::Display::of(&app.state::<Arc<Shared>>().config().app);
-        usage_view::payload(
+        let settings = app.state::<Arc<Shared>>().config().app;
+        let display = usage_view::Display::of(&settings);
+        let mut payload = usage_view::payload(
             &report,
             &sessions,
             &request,
@@ -499,7 +500,9 @@ pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePay
             home.as_deref(),
             claude.as_ref(),
             display,
-        )
+        );
+        payload.limits = usage_view::order_limits(payload.limits, &settings.limits_order);
+        payload
     })
     .await
     .map_err(|e| e.to_string())

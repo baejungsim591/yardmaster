@@ -267,6 +267,10 @@ export interface AppSettings {
   cursor_limits_source: CursorLimitsSource;
   /** Ask chatgpt.com for Codex's free limit resets. */
   codex_resets: boolean;
+  /** Agent ids in the order the user arranged the limits cards; the rest follow. */
+  limits_order: string[];
+  /** Agent ids whose limits card the user hid. */
+  limits_hidden: string[];
 }
 
 export type LimitsSource = "auto" | "oauth" | "web" | "cli" | "off";
