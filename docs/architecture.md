@@ -511,7 +511,8 @@ Config (`config_view` module): `get_agent_config {request: {agent?}}` runs
 `yardmaster_agents::inventory_for` over the sessions of the last scan (their working
 folders are the project hints) in `spawn_blocking` and answers with an
 `AgentConfigPayload` where every label is made in Rust: a summary line, the warning
-count (the Config nav badge), findings (severity, code, message, file in `~` form, the
+count (the Config nav badge, filled only once the Config tab has opened, so opening the
+window reads no project folder and raises no macOS folder prompt), findings (severity, code, message, file in `~` form, the
 absolute path), MCP servers grouped across agents (how, members with scope / off /
 secret-in-file, which agents lack it), the skills matrix (one column per installed agent that loads skills, `skill_columns`, with
 `can_link` and `reads_shared`; each cell has a state, a one-word `label`, and a `detail`

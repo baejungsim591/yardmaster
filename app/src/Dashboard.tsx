@@ -7,7 +7,7 @@ import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
 import { useSessions } from "./hooks/useSessions";
 import { NowSummary } from "./components/NowSummary";
-import { getAgentConfig, getUsage, onDashboardTab, takeDashboardTab } from "./lib/ipc";
+import { getUsage, onDashboardTab, takeDashboardTab } from "./lib/ipc";
 import type { DashboardTab, UsagePayload } from "./types";
 import { ConfigView } from "./views/ConfigView";
 import { HistoryView } from "./views/HistoryView";
@@ -38,7 +38,11 @@ export function Dashboard() {
   const [tab, setTab] = useState<DashboardTab>("now");
   /** Session key (`agent:id`) History should select when it opens; cleared once done. */
   const [historyFocus, setHistoryFocus] = useState<string | null>(null);
-  /** Warnings among the agents' config findings, for the nav badge. */
+  /**
+   * Warnings among the agents' config findings, for the nav badge. Reported by
+   * ConfigView once it has opened: reading every project's rule and settings files can
+   * raise a macOS folder-access prompt, so opening the window must not do it.
+   */
   const [configWarnings, setConfigWarnings] = useState(0);
   /** Today's tokens over the window's one scan, for the Now summary. */
   const [today, setToday] = useState<UsagePayload | null>(null);
@@ -85,21 +89,6 @@ export function Dashboard() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [tab]);
-
-  useEffect(() => {
-    if (!sessions.data) return;
-    let cancelled = false;
-    getAgentConfig({})
-      .then((c) => {
-        if (!cancelled) setConfigWarnings(c.warnings);
-      })
-      .catch(() => {
-        if (!cancelled) setConfigWarnings(0);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessions.data]);
 
   useEffect(() => {
     if (!sessions.data) return;
@@ -221,7 +210,7 @@ export function Dashboard() {
         )}
         {mounted("config") && (
           <Kept shown={tab === "config"}>
-            <ConfigView sessions={sessions} />
+            <ConfigView sessions={sessions} onWarnings={setConfigWarnings} />
           </Kept>
         )}
         {mounted("hygiene") && (

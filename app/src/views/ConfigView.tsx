@@ -85,7 +85,11 @@ const RULE_NOTE = "Replaces the file only if it has not changed since this previ
  * `write_view.rs`, `yardmaster_agents`). The view stays mounted across tab switches, so
  * a running check, an open editor, and their results survive them.
  */
-export function ConfigView({ sessions }: { sessions: SessionsState }) {
+/**
+ * `onWarnings` gets the warning count of every agent's config each time the "All agents"
+ * view is read, for the nav badge; nothing reads the config before this view first opens.
+ */
+export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; onWarnings?: (count: number) => void }) {
   const { data, loading, error, refresh } = sessions;
   const [section, setSection] = useState<Section>("overview");
   const [agent, setAgent] = useState<AgentChoice>("all");
@@ -226,6 +230,7 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
         setConfig(c);
         setShownFor(agent);
         setConfigError(null);
+        if (agent === "all") onWarnings?.(c.warnings);
       })
       .catch((err: unknown) => {
         if (!cancelled) setConfigError(String(err));
@@ -233,7 +238,7 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
     return () => {
       cancelled = true;
     };
-  }, [data, agent, reload]);
+  }, [data, agent, reload, onWarnings]);
 
   return (
     <div className="flex h-full flex-col">
