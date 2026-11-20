@@ -11,9 +11,10 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::write::{
-    apply_mcp_copy, apply_rule_edit, apply_skill_install, apply_skill_links, apply_statusline,
-    Applied, DiffLine, DiffTag, McpCopyPlan, Outcome, PlanKind, Planned, RuleChange, RuleEditPlan,
-    SkillInstallPlan, SkillLinkPlan, StatusLineChange, StatusLinePlan, WriteReport,
+    apply_mcp_copy, apply_rule_edit, apply_skill_install, apply_skill_links, apply_skill_update,
+    apply_statusline, Applied, DiffLine, DiffTag, McpCopyPlan, OriginKind, Outcome, PlanKind,
+    Planned, RuleChange, RuleEditPlan, SkillInstallPlan, SkillLinkPlan, SkillOrigin,
+    SkillUpdateCheck, SkillUpdatePlan, StatusLineChange, StatusLinePlan, UpdateState, WriteReport,
 };
 use yardmaster_core::Agent;
 
@@ -39,6 +40,14 @@ pub enum WritePlan {
     Skills(SkillLinkPlan),
     /// Install a skill from GitHub into `~/.agents/skills`.
     SkillInstall(Box<SkillInstallPlan>),
+    /// Update a skill from its GitHub source; Yardmaster's data folder (the backup
+    /// and the source record) was resolved when it was planned.
+    SkillUpdate {
+        /// The reviewed update.
+        plan: Box<SkillUpdatePlan>,
+        /// Yardmaster's data folder.
+        data: PathBuf,
+    },
     /// Replace a rule file (an edit, or a drift fix); the backup folder was resolved
     /// when it was planned.
     Rule {
@@ -65,7 +74,10 @@ impl WritePlan {
         match self {
             Self::Mcp(plan) => apply_mcp_copy(plan),
             Self::Skills(plan) => apply_skill_links(plan),
-            Self::SkillInstall(plan) => apply_skill_install(plan),
+            Self::SkillInstall(plan) => {
+                apply_skill_install(plan, yardmaster_core::config::data_dir().as_deref())
+            }
+            Self::SkillUpdate { plan, data } => apply_skill_update(plan, data),
             Self::Rule { plan, backups } => apply_rule_edit(plan, backups),
             Self::StatusLine { plan, backups } => apply_statusline(plan, backups),
         }
@@ -309,8 +321,74 @@ pub struct WritePreview {
 pub enum PreviewExtra {
     /// A skill fetched from GitHub, read into memory, not yet written.
     SkillInstall(SkillInstallView),
+    /// A skill update: the files that change and the `SKILL.md` diff.
+    SkillUpdate(SkillUpdateView),
     /// A rule file edit or a drift fix, as a line diff.
     RuleEdit(RuleEditView),
+}
+
+/// A skill update as the view shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillUpdateView {
+    /// The folder name in `~/.agents/skills`.
+    pub name: String,
+    /// The apply button: `Update pdf`.
+    pub apply: String,
+    /// The source: `anthropics/skills/skills/pdf`.
+    pub source: String,
+    /// `Installed by Yardmaster` or `Installed by the skills CLI`.
+    pub recorded_by: String,
+    /// `a1b2c3d → e4f5a6b`, or `→ e4f5a6b` when the installed commit is not known.
+    pub commits: String,
+    /// `2 changed · 1 added · 1 removed · 3 unchanged`.
+    pub headline: String,
+    /// The folder was edited since it was installed.
+    pub warning: Option<String>,
+    /// Where the installed version moves: `~/Library/Application Support/…`.
+    pub backup: String,
+    /// Every file that changes.
+    pub files: Vec<SkillChangeView>,
+    /// What is wrong with the new `SKILL.md` against the Agent Skills specification.
+    pub problems: Vec<String>,
+    /// The `SKILL.md` diff (empty when it did not change).
+    pub diff: Vec<DiffRowView>,
+}
+
+/// One file of a skill update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillChangeView {
+    /// Relative path inside the skill.
+    pub path: String,
+    /// `added`, `changed`, or `removed`.
+    pub change: &'static str,
+    /// `1.2 KB` for the new version; empty for a removed file.
+    pub size: String,
+}
+
+/// Where an installed skill came from, for the Skills list (no network).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillSourceView {
+    /// The folder name in `~/.agents/skills`.
+    pub name: String,
+    /// `anthropics/skills/skills/pdf`.
+    pub source: String,
+    /// `Installed by Yardmaster` or `Installed by the skills CLI`.
+    pub recorded_by: String,
+    /// The folder was edited since it was installed.
+    pub modified: bool,
+}
+
+/// One row of an update check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillUpdateRow {
+    /// The folder name in `~/.agents/skills`.
+    pub name: String,
+    /// `current`, `available`, or `unknown`.
+    pub state: &'static str,
+    /// `Up to date`, `Update available`, or `Could not check`.
+    pub label: String,
+    /// Why it could not be checked, and whether it was edited by hand.
+    pub note: Option<String>,
 }
 
 /// A skill install as the view shows it.
@@ -498,6 +576,105 @@ pub fn skill_install_preview(
         others: plan.others.clone(),
         skill_md: plan.skill_md.clone(),
         skill_md_truncated: plan.skill_md_truncated,
+    }));
+    shown
+}
+
+fn recorded_by(kind: OriginKind) -> String {
+    match kind {
+        OriginKind::Yardmaster => "Installed by Yardmaster".to_owned(),
+        OriginKind::SkillsCli => "Installed by the skills CLI".to_owned(),
+    }
+}
+
+/// The Skills list's source line for every skill whose source is known.
+#[must_use]
+pub fn skill_sources(origins: impl IntoIterator<Item = SkillOrigin>) -> Vec<SkillSourceView> {
+    origins
+        .into_iter()
+        .map(|o| SkillSourceView {
+            name: o.name,
+            source: o.source,
+            recorded_by: recorded_by(o.recorded_by),
+            modified: o.modified == Some(true),
+        })
+        .collect()
+}
+
+/// Label an update check.
+#[must_use]
+pub fn skill_update_rows(checks: &[SkillUpdateCheck]) -> Vec<SkillUpdateRow> {
+    checks
+        .iter()
+        .map(|c| {
+            let (state, label) = match c.state {
+                UpdateState::Current => ("current", "Up to date"),
+                UpdateState::Available => ("available", "Update available"),
+                UpdateState::Unknown => ("unknown", "Could not check"),
+            };
+            let mut notes: Vec<String> = c.detail.iter().cloned().collect();
+            if c.modified {
+                notes.push("edited since it was installed".to_owned());
+            }
+            SkillUpdateRow {
+                name: c.name.clone(),
+                state,
+                label: label.to_owned(),
+                note: (!notes.is_empty()).then(|| notes.join("; ")),
+            }
+        })
+        .collect()
+}
+
+/// The preview of a skill update: its one step, the files, and the `SKILL.md` diff.
+#[must_use]
+pub fn skill_update_preview(
+    plan_id: u64,
+    plan: &SkillUpdatePlan,
+    backups: &Path,
+    home: Option<&Path>,
+) -> WritePreview {
+    let title = format!("Update {}", plan.name);
+    let mut shown = preview(plan_id, &title, std::slice::from_ref(&plan.step));
+    let mut files: Vec<SkillChangeView> = Vec::new();
+    for (list, change) in [(&plan.changed, "changed"), (&plan.added, "added")] {
+        files.extend(list.iter().map(|f| SkillChangeView {
+            path: f.path.clone(),
+            change,
+            size: size_label(f.bytes),
+        }));
+    }
+    files.extend(plan.removed.iter().map(|p| SkillChangeView {
+        path: p.clone(),
+        change: "removed",
+        size: String::new(),
+    }));
+    let from = plan.from_commit.as_deref().map(short_commit);
+    shown.extra = Some(PreviewExtra::SkillUpdate(SkillUpdateView {
+        name: plan.name.clone(),
+        apply: title,
+        source: plan.source.clone(),
+        recorded_by: recorded_by(plan.recorded_by),
+        commits: match from {
+            Some(from) => format!("{from} → {}", short_commit(&plan.commit)),
+            None => format!("→ {}", short_commit(&plan.commit)),
+        },
+        headline: format!(
+            "{} changed · {} added · {} removed · {} unchanged",
+            plan.changed.len(),
+            plan.added.len(),
+            plan.removed.len(),
+            plan.unchanged
+        ),
+        warning: plan.modified.then(|| {
+            "Edited since it was installed: those edits move to the backup with the old \
+             version"
+                .to_owned()
+        }),
+        backup: tilde(backups, home),
+        files,
+        problems: plan.problems.clone(),
+        diff: plan.skill_md_diff.iter().map(diff_row).collect(),
     }));
     shown
 }

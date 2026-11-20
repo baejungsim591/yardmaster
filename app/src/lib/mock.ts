@@ -17,9 +17,9 @@ import type {
   AgentConfigRequest,
   ConfigBudgetComponent,
   ConfigUsage,
+  HookFlagKind,
   SkillDetail,
   SkillRepo,
-  HookFlagKind,
   AuditPayload,
   AgentRow,
   AgentsPayload,
@@ -66,6 +66,9 @@ import type {
   SecretsPayload,
   SecretsRequest,
   SkillInstallRequest,
+  SkillNamesRequest,
+  SkillSourceView,
+  SkillUpdateRow,
   SkillLinkRequest,
   UsageBar,
   UsagePart,
@@ -1142,10 +1145,10 @@ function mockVendorStatus(): VendorFetchStatus {
     cursor_source: config.app.cursor_limits_source,
     cursor_app_found: true,
     cursor_cookie_saved: mockCursorCookie,
+    cursor_keychain: config.app.cursor_limits_source === "app",
     cursor: mockSide(config.app.cursor_limits_source !== "off"),
     codex_signed_in: true,
     codex_resets: mockSide(config.app.codex_resets),
-    cursor_keychain: config.app.cursor_limits_source === "app",
   };
 }
 
@@ -2143,6 +2146,80 @@ function skillInstallPreview(request: SkillInstallRequest): WritePreview {
   };
 }
 
+/** Skills on the fixture machine whose GitHub source was recorded, and whether each has an update. */
+const mockSources: (SkillSourceView & { update: SkillUpdateRow["state"] })[] = [
+  { name: "frontend-design", source: "anthropics/skills/skills/frontend-design", recorded_by: "Installed by the skills CLI", modified: false, update: "available" },
+  { name: "tdd", source: "mattpocock/skills/tdd", recorded_by: "Installed by Yardmaster", modified: true, update: "available" },
+  { name: "grilling", source: "mattpocock/skills/grilling", recorded_by: "Installed by the skills CLI", modified: false, update: "current" },
+  { name: "research", source: "acme/agent-skills/research", recorded_by: "Installed by the skills CLI", modified: false, update: "unknown" },
+];
+
+function skillUpdateRows(request: SkillNamesRequest): SkillUpdateRow[] {
+  const wanted = request.names.length > 0 ? mockSources.filter((s) => request.names.includes(s.name)) : mockSources;
+  return wanted.map((s) => ({
+    name: s.name,
+    state: s.update,
+    label: s.update === "current" ? "Up to date" : s.update === "available" ? "Update available" : "Could not check",
+    note:
+      s.update === "unknown"
+        ? "the folder is no longer in acme/agent-skills"
+        : s.modified
+          ? "edited here since it was installed"
+          : null,
+  }));
+}
+
+function skillUpdatePreview(request: SkillInstallRequest): WritePreview {
+  const name = request.spec.trim();
+  const source = mockSources.find((s) => s.name === name);
+  if (!source) throw new Error(`no recorded source for ${name}; only skills installed by Yardmaster or the skills CLI can be updated`);
+  const step: MockStep =
+    source.update === "available"
+      ? {
+          agent: "~/.agents/skills",
+          item: name,
+          kind: "write",
+          detail: "2 added, 1 changed, 1 removed; the installed version moves to Yardmaster's skill backups",
+          run: () => {
+            source.update = "current";
+            source.modified = false;
+            return `updated ~/.agents/skills/${name}`;
+          },
+        }
+      : { agent: "~/.agents/skills", item: name, kind: "skip", detail: "already the same as the source" };
+  const shown = keepPlan(`Update ${name}`, [step]);
+  return {
+    ...shown,
+    extra: {
+      type: "skill_update",
+      name,
+      apply: `Update ${name}`,
+      source: source.source,
+      recorded_by: source.recorded_by,
+      commits: source.recorded_by.includes("Yardmaster") ? "3f9a2c1 → 8b41d07" : "→ 8b41d07",
+      headline: "1 changed · 2 added · 1 removed · 4 unchanged",
+      warning: source.modified ? "Edited since it was installed: those edits move to the backup with the old version" : null,
+      backup: "~/Library/Application Support/yardmaster/skill-backups",
+      files: [
+        { path: "SKILL.md", change: "changed", size: "2.4 KB" },
+        { path: "reference/patterns.md", change: "added", size: "6.1 KB" },
+        { path: "scripts/check.sh", change: "added", size: "0.8 KB" },
+        { path: "examples.md", change: "removed", size: "" },
+      ],
+      problems: [],
+      diff: [
+        { tag: "context", old: 1, new: 1, text: "---" },
+        { tag: "context", old: 2, new: 2, text: `name: ${name}` },
+        { tag: "remove", old: 3, new: null, text: "description: Write tests first." },
+        { tag: "add", old: null, new: 3, text: "description: Write tests first, one behaviour at a time. Use when the user mentions TDD." },
+        { tag: "context", old: 4, new: 4, text: "---" },
+        { tag: "gap", old: null, new: null, text: "" },
+        { tag: "add", old: null, new: 21, text: "See reference/patterns.md for the patterns." },
+      ],
+    },
+  };
+}
+
 /** The fixture machine's rule files; saving an edit or a drift fix changes them. */
 const mockRuleText: Record<string, string> = {
   "/Users/me/.claude/CLAUDE.md": "# Global rules\n\n- Answer in the language of the question.\n- Prefer small diffs.\n- Never commit unless asked.\n",
@@ -2890,6 +2967,19 @@ export const mockBackend = {
       return later(skillInstallPreview(request), 1100);
     } catch (err) {
       return later(null, 700).then(() => Promise.reject(err));
+    }
+  },
+  skillSources(): Promise<SkillSourceView[]> {
+    return later(mockSources.map(({ update: _update, ...view }) => view), 120);
+  },
+  checkSkillUpdates(request: SkillNamesRequest): Promise<SkillUpdateRow[]> {
+    return later(skillUpdateRows(request), 1600);
+  },
+  planSkillUpdate(request: SkillInstallRequest): Promise<WritePreview> {
+    try {
+      return later(skillUpdatePreview(request), 900);
+    } catch (err) {
+      return later(null, 500).then(() => Promise.reject(err));
     }
   },
   readRuleFile(request: RulePathRequest): Promise<RuleDocument> {

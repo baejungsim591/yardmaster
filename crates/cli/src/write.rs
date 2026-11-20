@@ -111,6 +111,25 @@ pub(crate) enum SkillsAction {
         #[arg(long)]
         yes: bool,
     },
+    /// Check which installed skills have a newer version at their GitHub source
+    ///
+    /// Works for skills installed with `skills add` or `npx skills add` (their source
+    /// is recorded). Fetches each repository once, folder listings only.
+    Check {
+        /// The skills to check (default: every skill with a recorded source)
+        names: Vec<String>,
+    },
+    /// Update an installed skill from its GitHub source (dry run unless --yes)
+    ///
+    /// The dry run lists files added, changed, and removed and the SKILL.md diff. The
+    /// installed version is moved to Yardmaster's skill backups, never deleted.
+    Update {
+        /// The skill (folder name in ~/.agents/skills)
+        name: String,
+        /// Actually update it; without this flag only a dry run is printed
+        #[arg(long)]
+        yes: bool,
+    },
     /// Share skills from ~/.agents/skills with the agents as symbolic links (dry run
     /// unless --yes). A folder that is already there is never replaced
     Link {
@@ -226,6 +245,8 @@ pub(crate) fn run_mcp(json: bool, action: McpAction) -> anyhow::Result<()> {
 pub(crate) fn run_skills(json: bool, action: SkillsAction) -> anyhow::Result<()> {
     match action {
         SkillsAction::Add { spec, yes } => super::install::run(json, &spec, yes),
+        SkillsAction::Check { names } => super::install::check(json, &names),
+        SkillsAction::Update { name, yes } => super::install::update(json, &name, yes),
         SkillsAction::Link {
             names,
             all,

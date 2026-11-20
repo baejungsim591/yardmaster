@@ -421,12 +421,12 @@ pub enum SkillLink {
     Native,
 }
 
-/// An agent that has a user-level skills folder.
+/// An installed agent that loads user-level skills (its own folder exists).
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillHost {
     /// The agent.
     pub agent: Agent,
-    /// Its folder.
+    /// Its user-level skills folder, which may not exist yet.
     pub path: PathBuf,
 }
 

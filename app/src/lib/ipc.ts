@@ -55,6 +55,9 @@ import type {
   SecretsPayload,
   SecretsRequest,
   SkillInstallRequest,
+  SkillNamesRequest,
+  SkillSourceView,
+  SkillUpdateRow,
   SkillLinkRequest,
   UsageLimits,
   UsagePayload,
@@ -200,6 +203,12 @@ interface Backend {
   checkMcpServers(request: HealthRequest): Promise<HealthPayload>;
   /** Dry run of installing a skill from GitHub (clones into a scratch folder; nothing runs). */
   planSkillInstall(request: SkillInstallRequest): Promise<WritePreview>;
+  /** Installed skills whose GitHub source was recorded; read from disk, no network. */
+  skillSources(): Promise<SkillSourceView[]>;
+  /** Ask GitHub whether those skills have a newer version; runs only on a click. */
+  checkSkillUpdates(request: SkillNamesRequest): Promise<SkillUpdateRow[]>;
+  /** Dry run of updating one skill (`spec` is its folder name). */
+  planSkillUpdate(request: SkillInstallRequest): Promise<WritePreview>;
   /** The text of an editable rule file, for the editor to start from. */
   readRuleFile(request: RulePathRequest): Promise<RuleDocument>;
   /** Dry run of replacing a rule file's text: a line diff. */
@@ -293,6 +302,9 @@ const tauriBackend: Backend = {
   planSkillLinks: (request) => invoke<WritePreview>("plan_skill_links", { request }),
   checkMcpServers: (request) => invoke<HealthPayload>("check_mcp_servers", { request }),
   planSkillInstall: (request) => invoke<WritePreview>("plan_skill_install", { request }),
+  skillSources: () => invoke<SkillSourceView[]>("skill_sources"),
+  checkSkillUpdates: (request) => invoke<SkillUpdateRow[]>("check_skill_updates", { request }),
+  planSkillUpdate: (request) => invoke<WritePreview>("plan_skill_update", { request }),
   readRuleFile: (request) => invoke<RuleDocument>("read_rule_file", { request }),
   planRuleEdit: (request) => invoke<WritePreview>("plan_rule_edit", { request }),
   planDriftFix: (request) => invoke<WritePreview>("plan_drift_fix", { request }),
@@ -371,6 +383,9 @@ export const {
   planSkillLinks,
   checkMcpServers,
   planSkillInstall,
+  skillSources,
+  checkSkillUpdates,
+  planSkillUpdate,
   readRuleFile,
   planRuleEdit,
   planDriftFix,

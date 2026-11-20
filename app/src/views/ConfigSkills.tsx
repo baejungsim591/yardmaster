@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/icons";
 import { Button, SectionLabel } from "../components/ui";
-import { getConfig, getSkillDetail, searchSkillRepos, updateSettings } from "../lib/ipc";
+import { getConfig, getSkillDetail, searchSkillRepos, skillSources, updateSettings } from "../lib/ipc";
 import type {
   Agent,
   AgentConfigPayload,
@@ -15,59 +14,91 @@ import type {
   SkillDetail,
   SkillLinkRequest,
   SkillRepo,
+  SkillSourceView,
+  SkillUpdateRow,
 } from "../types";
+import { Empty, RowActions, UsageBar, agentKey, messageOf } from "./ConfigParts";
 
-const USAGE_NOTE = "Reads the last 30 days of transcripts on this Mac and keeps counts only; no text leaves them.";
 /** Wait this long after the last keystroke before asking GitHub. */
 const SEARCH_DELAY_MS = 450;
 const SEARCH_MIN_CHARS = 2;
 /** `owner/repo`, `owner/repo/path`, optionally `@ref`: already a source, nothing to search for. */
 const SOURCE_SHAPE = /^[\w.-]+\/[\w.-]+(\/[^\s@]*)?(@\S+)?$/;
 
-function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+/* --- updates ------------------------------------------------------------------------ */
 
-const agentKey = (a: Agent): string => (typeof a === "string" ? a : `other:${a.other}`);
+const UPDATE_NOTE =
+  "Asks github.com for the newest version of each skill whose source Yardmaster or the skills CLI recorded (one shallow fetch per repository); nothing is changed";
 
-function Empty({ title, hint }: { title: string; hint: string }) {
-  return (
-    <div className="h-48">
-      <EmptyState title={title} hint={hint} />
-    </div>
-  );
-}
-
-function RowActions({ children }: { children: ReactNode }) {
-  return (
-    <span className="-my-1 ml-auto flex max-w-0 shrink-0 items-center self-center gap-0.5 overflow-hidden opacity-0 transition-opacity duration-150 group-hover/row:max-w-none group-hover/row:overflow-visible group-hover/row:opacity-100 group-focus-within/row:max-w-none group-focus-within/row:overflow-visible group-focus-within/row:opacity-100">
-      {children}
-    </span>
-  );
-}
-
-function UsageBar({
-  usage,
-  counting,
-  onCount,
+/** The "Check for updates" line: how many skills have a known source, then what the check found. */
+function UpdateBar({
+  sources,
+  updates,
+  checking,
+  error,
+  busy,
+  onCheck,
 }: {
-  usage: ConfigUsage | null;
-  counting: boolean;
-  onCount: () => void;
+  sources: SkillSourceView[];
+  updates: Readonly<Record<string, SkillUpdateRow>>;
+  checking: boolean;
+  error: string | null;
+  busy: boolean;
+  onCheck: () => void;
 }) {
+  if (sources.length === 0) return null;
+  const rows = Object.values(updates);
+  const count = (state: SkillUpdateRow["state"]) => rows.filter((r) => r.state === state).length;
+  const found = [
+    count("available") > 0 && `${count("available")} ${count("available") === 1 ? "update" : "updates"} available`,
+    count("current") > 0 && `${count("current")} up to date`,
+    count("unknown") > 0 && `${count("unknown")} could not be checked`,
+  ].filter(Boolean);
   return (
     <>
-      <Button size="sm" disabled={counting} title={USAGE_NOTE} onClick={onCount}>
-        {counting ? "Counting…" : usage ? "Count again" : "Count usage"}
+      <Button size="sm" disabled={checking || busy} title={UPDATE_NOTE} onClick={onCheck}>
+        {checking ? "Checking…" : rows.length > 0 ? "Check again" : "Check for updates"}
       </Button>
-      <span className="text-fine text-ink-3">
-        {counting
-          ? "Reading transcripts… this can take a while on a long history"
-          : usage
-            ? `Last ${usage.days} days · ${usage.note}`
-            : USAGE_NOTE}
+      <span className={`text-fine ${error ? "text-danger" : count("available") > 0 && !checking ? "text-accent-ink" : "text-ink-3"}`}>
+        {error ??
+          (checking
+            ? "Asking github.com…"
+            : found.length > 0
+              ? found.join(" · ")
+              : `${sources.length} ${sources.length === 1 ? "skill has" : "skills have"} a recorded GitHub source`)}
       </span>
     </>
+  );
+}
+
+/** A skill's update state beside its name; "Update…" opens the dry run. */
+function UpdateMark({
+  name,
+  row,
+  busy,
+  onUpdate,
+}: {
+  name: string;
+  row: SkillUpdateRow | undefined;
+  busy: boolean;
+  onUpdate: (name: string) => void;
+}) {
+  if (!row) return null;
+  if (row.state === "available")
+    return (
+      <span className="flex shrink-0 items-center gap-1.5">
+        <span className="text-fine font-medium text-accent-ink" title={row.note ?? undefined}>
+          {row.label}
+        </span>
+        <Button size="sm" variant="tint" disabled={busy} title={`Preview updating ${name}: every changed file and the SKILL.md diff`} onClick={() => onUpdate(name)}>
+          Update…
+        </Button>
+      </span>
+    );
+  return (
+    <span className="shrink-0 text-fine text-ink-3" title={row.note ?? undefined}>
+      {row.label}
+    </span>
   );
 }
 
@@ -267,6 +298,11 @@ export function Skills({
   onSpec,
   onInstall,
   onLink,
+  updates,
+  checkingUpdates,
+  updateError,
+  onCheckUpdates,
+  onUpdate,
 }: {
   config: AgentConfigPayload;
   agents: SkillLinkRequest["agents"];
@@ -278,7 +314,14 @@ export function Skills({
   onSpec: (spec: string) => void;
   onInstall: (spec: string) => void;
   onLink: (request: SkillLinkRequest) => void;
+  updates: Readonly<Record<string, SkillUpdateRow>>;
+  checkingUpdates: boolean;
+  updateError: string | null;
+  onCheckUpdates: () => void;
+  onUpdate: (name: string) => void;
 }) {
+  /** Skills with a recorded GitHub source; read from disk again whenever the config is. */
+  const [sources, setSources] = useState<SkillSourceView[]>([]);
   const [hidden, setHidden] = useState<Agent[]>([]);
   const [hideError, setHideError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -294,6 +337,20 @@ export function Skills({
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    skillSources()
+      .then((found) => {
+        if (alive) setSources(found);
+      })
+      .catch(() => {
+        if (alive) setSources([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [config]);
 
   const toggleColumn = (agent: Agent) => {
     const key = agentKey(agent);
@@ -329,6 +386,7 @@ export function Skills({
   const isHidden = (c: ConfigSkillColumn) => hidden.some((h) => agentKey(h) === agentKey(c.agent_id));
   const columns = config.skill_columns.filter((c) => !isHidden(c));
   const grid = { gridTemplateColumns: `minmax(0,1fr) repeat(${columns.length}, 84px)` };
+  const sourceOf = (name: string): SkillSourceView | undefined => sources.find((x) => x.name === name);
   const used = (name: string): ConfigUsageRow | undefined => usage?.skills.find((u) => u.name === name);
   const cellOf = (s: ConfigSkill, c: ConfigSkillColumn) => s.cells.find((x) => agentKey(x.agent_id) === agentKey(c.agent_id));
   const missingIn = (s: ConfigSkill, c: ConfigSkillColumn) => s.canonical && cellOf(s, c)?.state === "none";
@@ -344,6 +402,11 @@ export function Skills({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pt-2">
         <UsageBar usage={usage} counting={counting} onCount={onCount} />
       </div>
+      {sources.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pt-1.5">
+          <UpdateBar sources={sources} updates={updates} checking={checkingUpdates} error={updateError} busy={busy} onCheck={onCheckUpdates} />
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-2.5 pt-2">
         <span className="pr-1 text-fine text-ink-3">Columns</span>
         {config.skill_columns.map((c) => {
@@ -392,12 +455,13 @@ export function Skills({
               <div className="flex items-baseline gap-2">
                 <button
                   type="button"
-                  title={`Open ${s.name}`}
+                  title={sourceOf(s.name) ? `Open ${s.name}\n${sourceOf(s.name)?.source} · ${sourceOf(s.name)?.recorded_by}` : `Open ${s.name}`}
                   onClick={() => setOpen(s.name)}
                   className="min-w-0 truncate text-left text-title font-title text-ink hover:underline"
                 >
                   {s.name}
                 </button>
+                {s.canonical && <UpdateMark name={s.name} row={updates[s.name]} busy={busy} onUpdate={onUpdate} />}
                 {(linkable(s) || s.cells.some((c) => c.state === "link")) && (
                   <RowActions>
                     {linkable(s) && (

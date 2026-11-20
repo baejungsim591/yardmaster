@@ -17,6 +17,7 @@
 //! neither while planning nor while installing; sharing it with the agents is the
 //! separate `skills link` step.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
@@ -31,7 +32,7 @@ use crate::config::ConfigRoots;
 use crate::error::{Error, Result};
 
 /// The only host skills are fetched from.
-const GITHUB: &str = "https://github.com";
+pub(super) const GITHUB: &str = "https://github.com";
 /// Most files one skill may have.
 const MAX_FILES: usize = 500;
 /// Most bytes one file may have.
@@ -74,7 +75,7 @@ impl SkillSource {
         s
     }
 
-    fn url(&self, base: &str) -> String {
+    pub(super) fn url(&self, base: &str) -> String {
         format!("{base}/{}/{}.git", self.owner, self.repo)
     }
 }
@@ -122,15 +123,18 @@ pub struct SkillInstallPlan {
     pub step: Planned,
     #[serde(skip)]
     content: Vec<Content>,
+    /// The source with the folder that was found, recorded for updates.
+    #[serde(skip)]
+    origin: Option<SkillSource>,
 }
 
 /// One file's bytes, held between the dry run and the install.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Content {
+pub(super) struct Content {
     /// Relative path, checked to be plain components.
-    rel: PathBuf,
-    bytes: Vec<u8>,
-    executable: bool,
+    pub(super) rel: PathBuf,
+    pub(super) bytes: Vec<u8>,
+    pub(super) executable: bool,
 }
 
 impl SkillInstallPlan {
@@ -142,7 +146,7 @@ impl SkillInstallPlan {
 }
 
 /// The row label for steps: the shared skills folder, not one agent.
-fn shared() -> Agent {
+pub(super) fn shared() -> Agent {
     Agent::Other("~/.agents/skills".to_owned())
 }
 
@@ -266,7 +270,7 @@ pub fn plan_skill_install(roots: &ConfigRoots, spec: &str) -> Result<SkillInstal
     plan_from(roots, &source, &git, GITHUB)
 }
 
-fn plan_from(
+pub(super) fn plan_from(
     roots: &ConfigRoots,
     source: &SkillSource,
     git: &Path,
@@ -304,6 +308,7 @@ fn plan_from(
         target: PathBuf::new(),
         step: Planned::new(&shared(), &folder_name, PlanKind::Refuse, ""),
         content: Vec::new(),
+        origin: None,
     };
     let content = match read {
         Ok(content) => content,
@@ -343,6 +348,7 @@ fn plan_from(
         .map(|(_, message)| message)
         .collect();
     plan.content = content;
+    plan.origin = Some(exact(source, &folder));
 
     if !valid_name(&plan.name) {
         plan.step.detail = format!(
@@ -373,11 +379,19 @@ fn plan_from(
     Ok(plan)
 }
 
+/// `source` naming the folder that was found, so an update reads the same one.
+fn exact(source: &SkillSource, folder: &Path) -> SkillSource {
+    SkillSource {
+        path: (!folder.as_os_str().is_empty()).then(|| slash(folder)),
+        ..source.clone()
+    }
+}
+
 /// A temporary folder, removed with everything in it when dropped.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Result<Self> {
+    pub(super) fn new() -> Result<Self> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
@@ -398,16 +412,29 @@ impl Drop for Scratch {
 /// Clone `source` into `checkout` and return its commit. Only the protocol of `base`
 /// is allowed, and git runs without the user's or the system's configuration, without
 /// a terminal prompt, and without hooks.
-fn fetch(
+pub(super) fn fetch(
     source: &SkillSource,
     git: &Path,
     base: &str,
     scratch: &Path,
     checkout: &Path,
 ) -> Result<String> {
-    let scheme = base.split("://").next().unwrap_or("https");
+    fetch_as(source, git, base, scratch, checkout, Depth::Files)
+}
+
+/// What a clone brings: the files, or only commits and folder listings (enough for
+/// the tree hash an update check compares).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Depth {
+    Files,
+    TreesOnly,
+}
+
+/// The environment every git run gets: no user or system configuration, no prompt,
+/// no hook template, nothing pointing at another repository.
+pub(super) fn git_env() -> Vec<(String, Option<PathBuf>)> {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let env = vec![
+    vec![
         ("GIT_CONFIG_NOSYSTEM".to_owned(), Some(PathBuf::from("1"))),
         ("GIT_CONFIG_GLOBAL".to_owned(), Some(PathBuf::from(null))),
         ("GIT_TERMINAL_PROMPT".to_owned(), Some(PathBuf::from("0"))),
@@ -417,7 +444,20 @@ fn fetch(
         ("GIT_DIR".to_owned(), None),
         ("GIT_WORK_TREE".to_owned(), None),
         ("GIT_TEMPLATE_DIR".to_owned(), None),
-    ];
+    ]
+}
+
+pub(super) fn fetch_as(
+    source: &SkillSource,
+    git: &Path,
+    base: &str,
+    scratch: &Path,
+    checkout: &Path,
+    depth: Depth,
+) -> Result<String> {
+    let scheme = base.split("://").next().unwrap_or("https");
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let env = git_env();
     let mut args: Vec<String> = [
         "-c",
         "protocol.allow=never",
@@ -438,6 +478,10 @@ fn fetch(
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
+    if depth == Depth::TreesOnly {
+        args.push("--filter=blob:none".into());
+        args.push("--no-checkout".into());
+    }
     if let Some(r) = &source.git_ref {
         args.push("--branch".into());
         args.push(r.clone());
@@ -472,7 +516,7 @@ fn fetch(
 
 /// Folders (relative to the checkout, `""` for the root) that hold a plain `SKILL.md`,
 /// sorted. `.git` and links are not entered.
-fn skill_folders(checkout: &Path) -> Vec<PathBuf> {
+pub(super) fn skill_folders(checkout: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![(PathBuf::new(), 0usize)];
     while let Some((rel, depth)) = stack.pop() {
@@ -501,7 +545,7 @@ fn skill_folders(checkout: &Path) -> Vec<PathBuf> {
 }
 
 /// The one skill folder `source` means.
-fn choose(source: &SkillSource, checkout: &Path, found: &[PathBuf]) -> Result<PathBuf> {
+pub(super) fn choose(source: &SkillSource, checkout: &Path, found: &[PathBuf]) -> Result<PathBuf> {
     let listing = |folders: &[&PathBuf]| {
         let mut names: Vec<String> = folders.iter().take(MAX_LISTED).map(|f| slash(f)).collect();
         if folders.len() > MAX_LISTED {
@@ -564,7 +608,7 @@ fn choose(source: &SkillSource, checkout: &Path, found: &[PathBuf]) -> Result<Pa
 
 /// Every file under `dir`, read into memory. `Err` says why the skill cannot be
 /// installed: a link, a special file, or more than the limits allow.
-fn read_folder(dir: &Path) -> std::result::Result<Vec<Content>, String> {
+pub(super) fn read_folder(dir: &Path) -> std::result::Result<Vec<Content>, String> {
     let mut out = Vec::new();
     let mut total = 0u64;
     let mut stack = vec![PathBuf::new()];
@@ -634,7 +678,7 @@ fn executable(_meta: &fs::Metadata) -> bool {
 }
 
 /// A relative path with `/` separators.
-fn slash(path: &Path) -> String {
+pub(super) fn slash(path: &Path) -> String {
     path.components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
@@ -644,14 +688,32 @@ fn slash(path: &Path) -> String {
 /// Install the planned skill: re-check that nothing is at the target, write the files
 /// into a partial folder next to it, rename that into place, and read every file back.
 /// A refused plan is reported as refused and writes nothing.
+///
+/// `data` is Yardmaster's data folder: an installed skill's source, commit, and tree
+/// hash are recorded there (`skill-sources.json`) so it can be updated later. `None`
+/// records nothing.
 #[must_use]
-pub fn apply_skill_install(plan: &SkillInstallPlan) -> WriteReport {
+pub fn apply_skill_install(plan: &SkillInstallPlan, data: Option<&Path>) -> WriteReport {
     let step = &plan.step;
-    let row = if step.kind == PlanKind::Write {
+    let mut row = if step.kind == PlanKind::Write {
         install(plan)
     } else {
         step.carried()
     };
+    if row.outcome == Outcome::Done {
+        if let (Some(data), Some(origin)) = (data, &plan.origin) {
+            let recorded = super::update::record_origin(
+                data,
+                &plan.name,
+                &origin.display(),
+                &plan.commit,
+                &super::update::tree_hash(&plan.content),
+            );
+            if let Err(why) = recorded {
+                let _ = write!(row.detail, "; its source was not recorded ({why})");
+            }
+        }
+    }
     WriteReport { results: vec![row] }
 }
 
@@ -727,7 +789,7 @@ fn install(plan: &SkillInstallPlan) -> Applied {
     }
 }
 
-fn write_all(root: &Path, content: &[Content]) -> std::result::Result<(), String> {
+pub(super) fn write_all(root: &Path, content: &[Content]) -> std::result::Result<(), String> {
     for c in content {
         if c.rel
             .components()
@@ -769,7 +831,7 @@ fn set_mode(_path: &Path, _executable: bool) -> std::io::Result<()> {
 }
 
 /// Every planned file reads back with the planned bytes, and nothing else is there.
-fn verify(target: &Path, content: &[Content]) -> std::result::Result<(), String> {
+pub(super) fn verify(target: &Path, content: &[Content]) -> std::result::Result<(), String> {
     for c in content {
         match fs::read(target.join(&c.rel)) {
             Ok(bytes) if bytes == c.bytes => {}
@@ -938,7 +1000,7 @@ mod tests {
         // The clone is gone; nothing was written yet.
         assert!(!home.join(".agents/skills/tidy").exists());
 
-        let report = apply_skill_install(&plan);
+        let report = apply_skill_install(&plan, None);
         assert_eq!(report.done(), 1, "{report:?}");
         let target = home.join(".agents/skills/tidy");
         assert_eq!(
@@ -957,7 +1019,7 @@ mod tests {
         let again = plan_from(&roots, &source, &git(), &base_url(&base)).unwrap();
         assert_eq!(again.step.kind, PlanKind::Refuse);
         assert!(again.step.detail.contains("already exists"));
-        let report = apply_skill_install(&plan);
+        let report = apply_skill_install(&plan, None);
         assert_eq!(report.results[0].outcome, Outcome::Refused);
         assert_eq!(
             fs::read_to_string(target.join("SKILL.md")).unwrap(),
@@ -1066,7 +1128,7 @@ mod tests {
             "{}",
             plan.step.detail
         );
-        let report = apply_skill_install(&plan);
+        let report = apply_skill_install(&plan, None);
         assert_eq!(report.results[0].outcome, Outcome::Refused);
         assert!(!base.join("home/.agents").exists());
 

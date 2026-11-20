@@ -34,6 +34,7 @@ pub mod mcp;
 pub mod rules;
 pub mod skills;
 pub mod statusline;
+pub mod update;
 
 pub use install::{
     apply_skill_install, parse_skill_source, plan_skill_install, SkillFile, SkillInstallPlan,
@@ -48,6 +49,10 @@ pub use skills::{apply_skill_links, plan_skill_links, plan_skill_unlinks, SkillL
 pub use statusline::{
     apply_statusline, plan_statusline_relay, plan_statusline_unrelay, relay_command,
     statusline_relayed, StatusLineChange, StatusLinePlan,
+};
+pub use update::{
+    apply_skill_update, check_skill_updates, plan_skill_update, skill_backup_dir, skill_origins,
+    OriginKind, SkillOrigin, SkillUpdateCheck, SkillUpdatePlan, UpdateState,
 };
 
 /// What a dry run will do for one agent and one item (a server or a skill).

@@ -1,14 +1,21 @@
-import type { DiffRowView, PreviewExtra, RuleEditView, SkillInstallView, WriteStepRow } from "../types";
+import type { DiffRowView, PreviewExtra, RuleEditView, SkillInstallView, SkillUpdateView, WriteStepRow } from "../types";
 
 /*
  * The parts of a write preview that a list of steps cannot show: what a skill from GitHub
- * contains, and a rule file's line diff. Every word and number here was made in Rust
+ * contains, what a skill update changes, and a rule file's line diff. Every word and number here was made in Rust
  * (`write_view.rs`); this file only lays them out.
  */
 
 /** The body of a preview whose plan has its own contents; `step` is the plan's one step. */
 export function ExtraBody({ extra, step }: { extra: PreviewExtra; step: WriteStepRow | undefined }) {
-  return extra.type === "skill_install" ? <SkillInstallBody view={extra} step={step} /> : <RuleEditBody view={extra} step={step} />;
+  switch (extra.type) {
+    case "skill_install":
+      return <SkillInstallBody view={extra} step={step} />;
+    case "skill_update":
+      return <SkillUpdateBody view={extra} step={step} />;
+    case "rule_edit":
+      return <RuleEditBody view={extra} step={step} />;
+  }
 }
 
 /** The sentence under the title when the plan will not write: why, in the warning tone. */
@@ -73,6 +80,68 @@ function SkillInstallBody({ view, step }: { view: SkillInstallView; step: WriteS
           {view.skill_md}
         </pre>
       </div>
+      <StepStatus step={step} />
+    </div>
+  );
+}
+
+/* --- skill update ----------------------------------------------------------------------- */
+
+const CHANGE_LOOK: Record<SkillUpdateView["files"][number]["change"], { sign: string; tone: string }> = {
+  added: { sign: "+", tone: "text-live" },
+  changed: { sign: "~", tone: "text-ink-2" },
+  removed: { sign: "−", tone: "text-danger" },
+};
+
+function SkillUpdateBody({ view, step }: { view: SkillUpdateView; step: WriteStepRow | undefined }) {
+  return (
+    <div className="flex flex-col gap-1.5 pt-1">
+      <div className="px-0.5">
+        <div className="text-ui text-ink">{view.headline}</div>
+        <div className="truncate font-mono text-meta text-ink-2" title={view.source}>
+          {view.source} <span className="text-ink-3">{view.commits}</span>
+        </div>
+        <div className="text-meta text-ink-3">{view.recorded_by}</div>
+      </div>
+      {view.warning && (
+        <p className="px-0.5 text-meta text-accent-ink [text-wrap:pretty]" role="status">
+          {view.warning}
+        </p>
+      )}
+      {view.problems.length > 0 && (
+        <ul className="px-0.5 text-meta text-accent-ink">
+          {view.problems.map((p) => (
+            <li key={p} className="[text-wrap:pretty]">
+              Warning: {p}
+            </li>
+          ))}
+        </ul>
+      )}
+      {view.files.length > 0 && (
+        <ul className="scroll flex max-h-[16vh] flex-col gap-px overflow-y-auto" aria-label="Files that change">
+          {view.files.map((f) => (
+            <li key={f.path} className="flex items-baseline gap-2 rounded-row px-1.5 py-0.5 text-fine">
+              <span className={`w-3 shrink-0 text-center font-mono ${CHANGE_LOOK[f.change].tone}`} aria-hidden>
+                {CHANGE_LOOK[f.change].sign}
+              </span>
+              <span className="min-w-0 flex-1 truncate font-mono text-ink-2" title={f.path}>
+                {f.path}
+              </span>
+              <span className="shrink-0 text-ink-3">{f.change}</span>
+              <span className="tnum w-16 shrink-0 text-right font-mono text-ink-3">{f.size}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {view.diff.length > 0 && (
+        <div>
+          <div className="px-0.5 pb-0.5 text-fine text-ink-3">SKILL.md</div>
+          <Diff rows={view.diff} />
+        </div>
+      )}
+      <p className="px-0.5 text-fine text-ink-3 [text-wrap:pretty]">
+        The installed folder moves to <span className="font-mono">{view.backup}</span> (nothing is deleted), the new one is read back after it is written, and nothing from the skill runs.
+      </p>
       <StepStatus step={step} />
     </div>
   );

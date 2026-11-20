@@ -141,7 +141,13 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   `git clone --depth 1` with the user's and system git configuration, hooks, and
   credential helpers off, previewed (commit, `SKILL.md`, every file), and written to
   `~/.agents/skills/<name>` only when nothing is there; nothing from a skill is ever
-  run. Rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` the inventory found, plain
+  run. The one replacement is an update (`write::update`): only a skill whose GitHub
+  source Yardmaster recorded at install (`data_dir()/skill-sources.json`) or the
+  `skills` CLI recorded (`~/.agents/.skill-lock.json`, read, never written), checked
+  only on request, with a dry run listing files added, changed, and removed and the
+  `SKILL.md` diff; apply re-reads the folder (any change since refuses), moves the old
+  folder to `data_dir()/skill-backups` (a move, never a delete), renames the new one
+  in, and reads it back. Rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` the inventory found, plain
   files only) change only after a diff preview, with a backup in
   `data_dir()/rule-backups`, an atomic rename, and a read-back. The MCP server has no
   write tools and no health check. Never run a write-capable vendor CLI

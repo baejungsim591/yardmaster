@@ -16,6 +16,8 @@ import {
   planRuleRestore,
   planSkillInstall,
   planSkillLinks,
+  planSkillUpdate,
+  checkSkillUpdates,
   readRuleFile,
 } from "../lib/ipc";
 import type {
@@ -27,6 +29,7 @@ import type {
   HealthRow,
   McpCopyRequest,
   SkillLinkRequest,
+  SkillUpdateRow,
   WritePreview,
 } from "../types";
 import { Budget } from "./ConfigBudget";
@@ -67,6 +70,7 @@ const AGENTS: { value: AgentChoice; label: string }[] = [
 const MCP_NOTE = "Yardmaster runs each agent's own command";
 const SKILL_NOTE = "Skills are shared as links into ~/.agents/skills; nothing is copied";
 const INSTALL_NOTE = "Nothing from the skill runs; its files are written as they are, then read back";
+const UPDATE_NOTE = "Replaces the folder only if it has not changed since this preview; the old one is kept as a backup";
 const RULE_NOTE = "Replaces the file only if it has not changed since this preview";
 
 /**
@@ -105,6 +109,10 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
   const [usage, setUsage] = useState<ConfigUsage | null>(null);
   const [counting, setCounting] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
+  /** The latest update check of each skill, by folder name; asked of GitHub on a click only. */
+  const [updates, setUpdates] = useState<Readonly<Record<string, SkillUpdateRow>>>({});
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const busy = flow.phase === "planning" || flow.phase === "applying" || editor?.phase === "loading";
 
   const plan = (note: string, ask: () => Promise<WritePreview>, label?: string) => {
@@ -117,6 +125,8 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
   const linkSkills = (request: SkillLinkRequest) => plan(SKILL_NOTE, () => planSkillLinks(request));
   const installSkill = (spec: string) =>
     plan(INSTALL_NOTE, () => planSkillInstall({ spec }), "Fetching the skill from GitHub…");
+  const updateSkill = (name: string) =>
+    plan(UPDATE_NOTE, () => planSkillUpdate({ spec: name }), "Fetching the new version from GitHub…");
   const fixDrift = (path: string) => plan(RULE_NOTE, () => planDriftFix({ path }));
   const restoreRule = (path: string, backup: string) => plan(RULE_NOTE, () => planRuleRestore({ path, backup }));
   const openEditor = (path: string, file: string) => {
@@ -140,6 +150,10 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
         const worked = result.failed === 0 && result.done > 0;
         const { extra } = preview;
         if (worked && extra?.type === "rule_edit") setEditor(null);
+        if (worked && extra?.type === "skill_update") {
+          const { name } = extra;
+          setUpdates((prev) => ({ ...prev, [name]: { name, state: "current", label: "Up to date", note: null } }));
+        }
         const next =
           extra?.type === "skill_install"
             ? {
@@ -179,6 +193,17 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
           return next;
         }),
       );
+  };
+
+  /** Ask GitHub about every skill with a recorded source; one shallow fetch per repository. */
+  const checkUpdates = () => {
+    if (checkingUpdates) return;
+    setCheckingUpdates(true);
+    setUpdateError(null);
+    checkSkillUpdates({ names: [] })
+      .then((rows) => setUpdates(Object.fromEntries(rows.map((r) => [r.name, r]))))
+      .catch((err: unknown) => setUpdateError(messageOf(err)))
+      .finally(() => setCheckingUpdates(false));
   };
 
   const countUsage = () => {
@@ -274,6 +299,11 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
                 onSpec={setSkillSpec}
                 onInstall={installSkill}
                 onLink={linkSkills}
+                updates={updates}
+                checkingUpdates={checkingUpdates}
+                updateError={updateError}
+                onCheckUpdates={checkUpdates}
+                onUpdate={updateSkill}
               />
             )}
             {section === "rules" && (

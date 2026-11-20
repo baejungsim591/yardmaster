@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use yardmaster_agents::write::{
-    apply_skill_install, parse_skill_source, plan_skill_install, SkillFile, SkillInstallPlan,
+    apply_skill_install, apply_skill_update, check_skill_updates, parse_skill_source,
+    plan_skill_install, plan_skill_update, DiffTag, OriginKind, SkillFile, SkillInstallPlan,
+    SkillUpdatePlan, UpdateState,
 };
 use yardmaster_core::redact::strip_control;
 
@@ -51,7 +53,8 @@ pub(crate) fn run(json: bool, spec: &str, yes: bool) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let report = apply_skill_install(&plan);
+    let data = yardmaster_core::config::data_dir();
+    let report = apply_skill_install(&plan, data.as_deref());
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -68,6 +71,170 @@ pub(crate) fn run(json: bool, spec: &str, yes: bool) -> anyhow::Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// `yardmaster skills check`: which installed skills have a newer version at the
+/// GitHub source Yardmaster or the `skills` CLI recorded.
+pub(crate) fn check(json: bool, names: &[String]) -> anyhow::Result<()> {
+    let roots = roots()?;
+    let data = yardmaster_core::config::data_dir();
+    if !json {
+        eprintln!("Checking the GitHub sources (git clone --depth 1, folder listings only)…");
+    }
+    let rows = check_skill_updates(&roots, data.as_deref(), names);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if rows.is_empty() {
+        println!(
+            "No installed skill has a recorded GitHub source (skills added with \
+             `yardmaster skills add` or `npx skills add` do)."
+        );
+        return Ok(());
+    }
+    let mut table = grid(["SKILL", "SOURCE", "STATE", "NOTE"]);
+    for row in &rows {
+        let state = match row.state {
+            UpdateState::Current => "up to date",
+            UpdateState::Available => "update available",
+            UpdateState::Unknown => "unknown",
+        };
+        let mut note = row.detail.clone().unwrap_or_default();
+        if row.modified {
+            if !note.is_empty() {
+                note.push_str("; ");
+            }
+            note.push_str("changed on disk since it was installed");
+        }
+        if row.recorded_by == OriginKind::SkillsCli {
+            if !note.is_empty() {
+                note.push_str("; ");
+            }
+            note.push_str("installed by the skills CLI");
+        }
+        table.add_row([
+            strip_control(&row.name),
+            strip_control(&row.source),
+            state.to_owned(),
+            strip_control(&note),
+        ]);
+    }
+    println!("{table}");
+    let available = rows
+        .iter()
+        .filter(|r| r.state == UpdateState::Available)
+        .count();
+    if available > 0 {
+        println!(
+            "{} available. See what changes with `yardmaster skills update <name>`.",
+            plural(available, "update", "updates")
+        );
+    }
+    Ok(())
+}
+
+/// `yardmaster skills update <name>`: the dry run of replacing an installed skill with
+/// the version at its source, applied with `--yes`.
+pub(crate) fn update(json: bool, name: &str, yes: bool) -> anyhow::Result<()> {
+    let roots = roots()?;
+    let data = yardmaster_core::config::data_dir();
+    if !json {
+        eprintln!("Fetching the source of {name} (git clone --depth 1)…");
+    }
+    let plan = plan_skill_update(&roots, data.as_deref(), name)?;
+    if !(yes && plan.writes()) {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+        } else {
+            print!("{}", describe_update(&plan));
+            println!(
+                "{}",
+                plan_table(std::slice::from_ref(&plan.step), Verb::Edit)
+            );
+            println!("{}", plan_footer(usize::from(plan.writes())));
+        }
+        if yes {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let Some(data) = data else {
+        anyhow::bail!("no data folder known for the backup");
+    };
+    let report = apply_skill_update(&plan, &data);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("{}", report_table(&report.results));
+        println!("{}", report_summary(&report));
+    }
+    if not_applied(&report) {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn describe_update(plan: &SkillUpdatePlan) -> String {
+    let mut out = String::new();
+    let short = |c: &str| c.chars().take(SHORT_COMMIT).collect::<String>();
+    let from = plan
+        .from_commit
+        .as_deref()
+        .map_or_else(|| "the installed version".to_owned(), short);
+    let _ = writeln!(
+        out,
+        "Skill {} from {}: {} → {}",
+        strip_control(&plan.name),
+        strip_control(&plan.source),
+        strip_control(&from),
+        strip_control(&short(&plan.commit))
+    );
+    if plan.modified {
+        out.push_str(
+            "  Changed on disk since it was installed: those edits move to the backup too.\n",
+        );
+    }
+    let mut files = grid(["PATH", "CHANGE", "SIZE"]);
+    let mut any = false;
+    for (list, word) in [(&plan.added, "added"), (&plan.changed, "changed")] {
+        for f in list {
+            any = true;
+            files.add_row([
+                strip_control(&f.path),
+                word.to_owned(),
+                human_bytes(f.bytes),
+            ]);
+        }
+    }
+    for path in &plan.removed {
+        any = true;
+        files.add_row([strip_control(path), "removed".to_owned(), String::new()]);
+    }
+    if any {
+        let _ = writeln!(out, "\n{files}");
+        let _ = writeln!(out, "{} unchanged", plural(plan.unchanged, "file", "files"));
+    }
+    if !plan.skill_md_diff.is_empty() {
+        out.push_str("\nSKILL.md:\n");
+        for line in plan.skill_md_diff.iter().take(PREVIEW_LINES * 2) {
+            let mark = match line.tag {
+                DiffTag::Add => '+',
+                DiffTag::Remove => '-',
+                DiffTag::Context => ' ',
+                DiffTag::Gap => '…',
+            };
+            let _ = writeln!(out, "  {mark} {}", strip_control(&line.text));
+        }
+    }
+    if !plan.problems.is_empty() {
+        out.push_str("\nProblems:\n");
+        for problem in &plan.problems {
+            let _ = writeln!(out, "  - {}", strip_control(problem));
+        }
+    }
+    out.push('\n');
+    out
 }
 
 /// Everything above the step table: where the skill is from, what it is, its files,

@@ -1457,7 +1457,69 @@ export interface WritePreview {
 }
 
 /** Mirrors `write_view::PreviewExtra` (serde tag `type`). */
-export type PreviewExtra = ({ type: "skill_install" } & SkillInstallView) | ({ type: "rule_edit" } & RuleEditView);
+export type PreviewExtra =
+  | ({ type: "skill_install" } & SkillInstallView)
+  | ({ type: "skill_update" } & SkillUpdateView)
+  | ({ type: "rule_edit" } & RuleEditView);
+
+/** Mirrors `write_view::SkillUpdateView`. */
+export interface SkillUpdateView {
+  /** The folder name in `~/.agents/skills`. */
+  name: string;
+  /** The apply button: `Update pdf`. */
+  apply: string;
+  /** `anthropics/skills/skills/pdf`. */
+  source: string;
+  /** `Installed by Yardmaster` or `Installed by the skills CLI`. */
+  recorded_by: string;
+  /** `a1b2c3d → e4f5a6b`, or `→ e4f5a6b` when the installed commit is not known. */
+  commits: string;
+  /** `2 changed · 1 added · 1 removed · 3 unchanged`. */
+  headline: string;
+  /** The folder was edited since it was installed. */
+  warning: string | null;
+  /** Tilde path where the installed version moves. */
+  backup: string;
+  files: SkillChangeView[];
+  /** What is wrong with the new SKILL.md against the Agent Skills specification. */
+  problems: string[];
+  /** The SKILL.md diff (empty when it did not change). */
+  diff: DiffRowView[];
+}
+
+/** Mirrors `write_view::SkillChangeView`. */
+export interface SkillChangeView {
+  path: string;
+  change: "added" | "changed" | "removed";
+  /** Size of the new version; empty for a removed file. */
+  size: string;
+}
+
+/** Mirrors `write_view::SkillSourceView` (command `skill_sources`, no network). */
+export interface SkillSourceView {
+  name: string;
+  /** `anthropics/skills/skills/pdf`. */
+  source: string;
+  recorded_by: string;
+  /** The folder was edited since it was installed. */
+  modified: boolean;
+}
+
+/** Mirrors `write_view::SkillUpdateRow` (command `check_skill_updates`). */
+export interface SkillUpdateRow {
+  name: string;
+  state: "current" | "available" | "unknown";
+  /** `Up to date`, `Update available`, or `Could not check`. */
+  label: string;
+  /** Why it could not be checked, and whether it was edited by hand. */
+  note: string | null;
+}
+
+/** Mirrors `commands::SkillNamesRequest` (command `check_skill_updates`). */
+export interface SkillNamesRequest {
+  /** Folder names; every skill with a known source when empty. */
+  names: string[];
+}
 
 /** Mirrors `write_view::SkillInstallView`. */
 export interface SkillInstallView {

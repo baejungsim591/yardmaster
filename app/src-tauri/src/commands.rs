@@ -1193,6 +1193,92 @@ pub async fn plan_skill_install(
     Ok(shown)
 }
 
+/// Skills to check or update, by folder name in `~/.agents/skills`.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct SkillNamesRequest {
+    /// Folder names; every skill with a known source when empty.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// Every installed skill whose GitHub source Yardmaster or the `skills` CLI recorded,
+/// read from disk only (no network).
+///
+/// # Errors
+///
+/// Returns a message when there is no home folder or the task fails.
+#[tauri::command]
+pub async fn skill_sources() -> Result<Vec<write_view::SkillSourceView>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots = write_roots()?;
+        let data = yardmaster_core::config::data_dir();
+        let origins = yardmaster_agents::write::skill_origins(&roots, data.as_deref());
+        Ok(write_view::skill_sources(origins.into_values()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Ask GitHub whether the sources of these skills have a newer version (one
+/// `git clone --depth 1 --filter=blob:none` per repository). Runs only on a click.
+///
+/// # Errors
+///
+/// Returns a message when there is no home folder or the task fails.
+#[tauri::command]
+pub async fn check_skill_updates(
+    request: SkillNamesRequest,
+) -> Result<Vec<write_view::SkillUpdateRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots = write_roots()?;
+        let data = yardmaster_core::config::data_dir();
+        let checks =
+            yardmaster_agents::write::check_skill_updates(&roots, data.as_deref(), &request.names);
+        Ok(write_view::skill_update_rows(&checks))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The dry run of updating one skill from its recorded GitHub source.
+///
+/// # Errors
+///
+/// Returns a message when no source is recorded, the fetch fails, there is no data
+/// folder for the backup, or the task fails.
+#[tauri::command]
+pub async fn plan_skill_update(
+    pending: State<'_, PendingWrite>,
+    request: SkillInstallRequest,
+) -> Result<WritePreview, String> {
+    let data = yardmaster_core::config::data_dir()
+        .ok_or_else(|| "no data folder for the backup".to_owned())?;
+    let for_plan = data.clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        let roots = write_roots()?;
+        yardmaster_agents::write::plan_skill_update(&roots, Some(&for_plan), request.spec.trim())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let plan_id = write_view::next_plan_id();
+    let backups = yardmaster_agents::write::skill_backup_dir().unwrap_or_else(|| data.clone());
+    let shown = write_view::skill_update_preview(
+        plan_id,
+        &plan,
+        &backups,
+        yardmaster_agents::paths::home().as_deref(),
+    );
+    pending.store(
+        plan_id,
+        WritePlan::SkillUpdate {
+            plan: Box::new(plan),
+            data,
+        },
+    )?;
+    Ok(shown)
+}
+
 /// The text of a rule file Yardmaster can edit (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`
 /// the inventory found), for the editor to start from.
 ///
