@@ -963,6 +963,8 @@ export interface VendorFetchStatus {
   /** Cursor's state database exists, so the App source can look for its sign-in. */
   cursor_app_found: boolean;
   cursor_cookie_saved: boolean;
+  /** The App source may read Cursor's key from the macOS Keychain, so that setting applies. */
+  cursor_keychain: boolean;
   cursor: SideFetch;
   /** Codex keeps a ChatGPT sign-in file. */
   codex_signed_in: boolean;

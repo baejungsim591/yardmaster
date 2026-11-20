@@ -226,8 +226,11 @@ fn read_keychain_item(service: &str, wait: Duration) -> Result<Option<OAuthToken
     Ok(hex_decode(text).and_then(|bytes| parse(&bytes)))
 }
 
+/// Run `/usr/bin/security` with `args`, giving macOS `wait` to ask the user; the
+/// output, or `Err` when it failed, was refused, or timed out (the child is ended by
+/// handle). Also used for Cursor's safe-storage key (`crate::cursor_limits`).
 #[cfg(target_os = "macos")]
-fn run_security(args: &[&str], wait: Duration) -> Result<Vec<u8>, ()> {
+pub(crate) fn run_security(args: &[&str], wait: Duration) -> Result<Vec<u8>, ()> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::Instant;
@@ -265,8 +268,9 @@ fn run_security(args: &[&str], wait: Duration) -> Result<Vec<u8>, ()> {
     status.success().then_some(out).ok_or(())
 }
 
+/// `security -w` prints an item that is not plain text as hex.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn hex_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn hex_decode(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || text.is_empty() {
         return None;
     }

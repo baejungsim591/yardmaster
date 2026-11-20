@@ -43,6 +43,7 @@ pub struct SideFetch {
 
 /// What the worker last did and what each fetch can use.
 #[derive(Debug, Clone, Default, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // a status for the UI: each flag is an independent fact
 pub struct VendorFetchStatus {
     /// Cursor's source setting in force.
     pub cursor_source: CursorLimitsSource,
@@ -50,6 +51,8 @@ pub struct VendorFetchStatus {
     pub cursor_app_found: bool,
     /// A cursor.com cookie is saved (Cookie source).
     pub cursor_cookie_saved: bool,
+    /// The App source may need the Keychain (macOS), so the Keychain setting applies.
+    pub cursor_keychain: bool,
     /// Cursor's fetch.
     pub cursor: SideFetch,
     /// Codex keeps a sign-in file (`auth.json`) the reset credits can use.
@@ -111,6 +114,20 @@ fn due(last: Option<Instant>, interval_secs: Option<u64>, floor: Duration) -> bo
         .is_some_and(|s| last.is_none_or(|t| t.elapsed() >= Duration::from_secs(s).max(floor)))
 }
 
+/// One Cursor fetch, with the card marked as refreshing while it runs.
+fn fetch_cursor(shared: &Shared, cursor: &mut CursorLimitsFetcher, request: &CursorRequest) {
+    let fetch = shared.vendor_fetch();
+    fetch.update(|s| s.cursor.refreshing = true);
+    shared.limits_changed();
+    let report = cursor.fetch(request);
+    fetch.update(|s| {
+        s.cursor.refreshing = false;
+        s.cursor.error = report.error;
+        s.cursor.checked_ms = Some(now_ms());
+    });
+    shared.limits_changed();
+}
+
 fn run(shared: &Shared) {
     let fetch = shared.vendor_fetch();
     let mut cursor = CursorLimitsFetcher::new();
@@ -159,6 +176,8 @@ fn run(shared: &Shared) {
             s.cursor.enabled = app.cursor_limits_source != CursorLimitsSource::Off;
             s.cursor_app_found = user_dir.as_deref().is_some_and(app_state_found);
             s.cursor_cookie_saved = data_dir.as_deref().is_some_and(has_cookie);
+            s.cursor_keychain =
+                cfg!(target_os = "macos") && app.cursor_limits_source == CursorLimitsSource::App;
             s.codex_resets.enabled = app.codex_resets;
             s.codex_signed_in = codex_root
                 .as_deref()
@@ -177,20 +196,19 @@ fn run(shared: &Shared) {
             && (force_cursor || wake.is_some() || due(last_cursor, interval, CURSOR_FLOOR))
         {
             last_cursor = Some(Instant::now());
-            fetch.update(|s| s.cursor.refreshing = true);
-            shared.limits_changed();
-            let report = cursor.fetch(&CursorRequest {
-                source: app.cursor_limits_source,
-                data_dir: data_dir.clone(),
-                user_dir: user_dir.clone(),
-                now_ms: now_ms(),
-            });
-            fetch.update(|s| {
-                s.cursor.refreshing = false;
-                s.cursor.error = report.error;
-                s.cursor.checked_ms = Some(now_ms());
-            });
-            shared.limits_changed();
+            fetch_cursor(
+                shared,
+                &mut cursor,
+                &CursorRequest {
+                    source: app.cursor_limits_source,
+                    data_dir: data_dir.clone(),
+                    user_dir: user_dir.clone(),
+                    now_ms: now_ms(),
+                    keychain: app.keychain_access,
+                    // Picking the source in Settings is a click too.
+                    user_action: force_cursor || wake == Some(true),
+                },
+            );
         }
         if app.codex_resets
             && (force_resets || wake.is_some() || due(last_resets, interval, RESETS_FLOOR))

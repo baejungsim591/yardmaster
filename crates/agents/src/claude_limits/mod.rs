@@ -24,7 +24,7 @@
 mod api;
 pub(crate) use api::scope_ok;
 mod cli_probe;
-mod credentials;
+pub(crate) mod credentials;
 pub(crate) mod http;
 
 use std::path::{Path, PathBuf};
@@ -52,8 +52,8 @@ const FALLBACK_VERSION: &str = "2.1.0";
 const CLI_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long macOS may take to answer a Keychain read: time for the user to answer a
 /// prompt after a click, none in the background.
-const KEYCHAIN_WAIT_CLICK: Duration = Duration::from_secs(30);
-const KEYCHAIN_WAIT_BACKGROUND: Duration = Duration::from_secs(3);
+pub(crate) const KEYCHAIN_WAIT_CLICK: Duration = Duration::from_secs(30);
+pub(crate) const KEYCHAIN_WAIT_BACKGROUND: Duration = Duration::from_secs(3);
 
 /// Where the pasted claude.ai session key is kept: `secrets/claude-session-key` under
 /// Yardmaster's data directory, readable by the user only.

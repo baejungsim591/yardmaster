@@ -8,6 +8,15 @@
 //! | App | Cursor's own sign-in: `cursorAuth/accessToken` in its `state.vscdb`, read-only |
 //! | Cookie | a `WorkosCursorSessionToken` cookie the user pasted |
 //!
+//! Cursor 3.27 and later keep that sign-in encrypted the way Chromium's safe storage
+//! does on macOS (`cursor-safe-storage:v1:` + base64 of `v10` + AES-128-CBC, the key
+//! PBKDF2-HMAC-SHA1 of a password in the Keychain item "Cursor Safe Storage", salt
+//! `saltysalt`, 1003 rounds, IV of 16 spaces; layout from CodexBar's
+//! `CursorAppAuth.swift`, MIT, ideas only). Yardmaster reads that password with
+//! `/usr/bin/security` under the same Keychain setting as Claude Code's sign-in (by
+//! default only on a click; macOS asks the user first), keeps the derived key in
+//! memory for later fetches, and never writes, logs, or stores the key or the token.
+//!
 //! One `GET https://cursor.com/api/usage-summary` with that cookie. The billing cycle
 //! becomes one window (its percentage used, resetting at the cycle's end), with Auto
 //! and API as windows of their own when Cursor splits them. Dollar amounts are not
@@ -25,9 +34,10 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
-use yardmaster_core::CursorLimitsSource;
+use yardmaster_core::{CursorLimitsSource, KeychainAccess};
 
 use crate::claude_limits::http::{header_ok, Curl, Http, Request, Response};
+use crate::claude_limits::{KEYCHAIN_WAIT_BACKGROUND, KEYCHAIN_WAIT_CLICK};
 use crate::model::{LimitSource, RateLimits, RateWindow};
 use crate::quota::write_limits;
 
@@ -39,6 +49,26 @@ const RATE_LIMIT_HOLD_MS: u64 = 5 * 60 * 1000;
 const RATE_LIMIT_MAX_MS: u64 = 60 * 60 * 1000;
 /// The longest token or cookie accepted.
 const MAX_CREDENTIAL: usize = 8192;
+/// Cursor 3.27 and later keep the token encrypted (`cursor-safe-storage:v1:<base64>`).
+const ENCRYPTED_PREFIX: &str = "cursor-safe-storage:";
+const SEALED_PREFIX: &str = "cursor-safe-storage:v1:";
+/// Chromium's safe-storage version tag at the start of the decoded bytes.
+const SEALED_VERSION: &[u8] = b"v10";
+/// The Keychain item Cursor keeps its safe-storage password in, and the account names
+/// it has used (newest first).
+#[cfg(target_os = "macos")]
+const SAFE_STORAGE_SERVICE: &str = "Cursor Safe Storage";
+#[cfg(target_os = "macos")]
+const SAFE_STORAGE_ACCOUNTS: &[&str] = &["Cursor Key", "Cursor"];
+const SAFE_STORAGE_SALT: &[u8] = b"saltysalt";
+const SAFE_STORAGE_ROUNDS: u32 = 1003;
+const SAFE_STORAGE_IV: [u8; 16] = [b' '; 16];
+const SEALED_NEEDS_CLICK: &str = "Cursor encrypts its sign-in with a key in the macOS \
+     Keychain. Click Refresh to let Yardmaster read it (macOS asks first).";
+const SEALED_NEVER: &str = "Cursor encrypts its sign-in with a key in the macOS Keychain, \
+     and Settings → Limits say never to read the Keychain. Allow it there, or pick Cookie.";
+const SEALED_UNREADABLE: &str = "Cursor's sign-in could not be opened with the key in the \
+     Keychain. Open Cursor and sign in again, or pick Cookie in Settings → Limits.";
 /// The most a stored reading may weigh when read back.
 const STORED_MAX_BYTES: u64 = 64 * 1024;
 const DAY_MINUTES: u64 = 24 * 60;
@@ -95,6 +125,11 @@ pub struct CursorRequest {
     pub user_dir: Option<PathBuf>,
     /// Now, milliseconds since the Unix epoch.
     pub now_ms: u64,
+    /// Whether the Keychain may be read for Cursor's safe-storage key (the same
+    /// setting as Claude Code's sign-in).
+    pub keychain: KeychainAccess,
+    /// The user asked (a click or a source just picked); "On click" reads only then.
+    pub user_action: bool,
 }
 
 /// The outcome of [`CursorLimitsFetcher::fetch`].
@@ -115,11 +150,80 @@ impl CursorReport {
     }
 }
 
-/// Keeps a 429 hold between fetches. Lives as long as the app; holds no credential.
-#[derive(Debug, Default)]
+/// Keeps a 429 hold between fetches, and Cursor's safe-storage key once the Keychain
+/// handed it over (in memory only, so "On click" asks once per launch). Lives as long
+/// as the app.
+#[derive(Default)]
 pub struct CursorLimitsFetcher {
     hold_until_ms: Option<u64>,
+    sealing_key: Option<[u8; 16]>,
 }
+
+impl std::fmt::Debug for CursorLimitsFetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CursorLimitsFetcher")
+            .field("hold_until_ms", &self.hold_until_ms)
+            .field("sealing_key", &self.sealing_key.map(|_| "<in memory>"))
+            .finish()
+    }
+}
+
+/// Where Cursor's safe-storage password comes from: the Keychain, or a fake in tests.
+pub(crate) trait SafeStorage {
+    /// Whether this system keeps it where Yardmaster can ask (macOS).
+    fn supported(&self) -> bool;
+    /// The candidate passwords, newest account first; `Err` says why there are none.
+    fn passwords(&self, wait: Duration) -> Result<Vec<Vec<u8>>, String>;
+}
+
+/// The macOS Keychain, read with `/usr/bin/security`.
+struct Keychain;
+
+impl SafeStorage for Keychain {
+    fn supported(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
+    #[cfg(target_os = "macos")]
+    fn passwords(&self, wait: Duration) -> Result<Vec<Vec<u8>>, String> {
+        use crate::claude_limits::credentials::{hex_decode, run_security};
+        let mut found = Vec::new();
+        for account in SAFE_STORAGE_ACCOUNTS {
+            let args = [
+                "find-generic-password",
+                "-s",
+                SAFE_STORAGE_SERVICE,
+                "-a",
+                account,
+                "-w",
+            ];
+            let Ok(out) = run_security(&args, wait) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&out).trim().to_owned();
+            if text.is_empty() || text.len() > MAX_CREDENTIAL {
+                continue;
+            }
+            if let Some(bytes) = hex_decode(&text) {
+                found.push(bytes);
+            }
+            found.push(text.into_bytes());
+        }
+        if found.is_empty() {
+            return Err("macOS did not hand over Cursor's key from the Keychain.".to_owned());
+        }
+        Ok(found)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn passwords(&self, _wait: Duration) -> Result<Vec<Vec<u8>>, String> {
+        Err(SEALED_UNSUPPORTED.to_owned())
+    }
+}
+
+const SEALED_UNSUPPORTED: &str = "Cursor encrypts its sign-in on this system in a way \
+     Yardmaster does not read. Pick Cookie in Settings → Limits and paste a cursor.com \
+     cookie instead.";
 
 impl CursorLimitsFetcher {
     /// A fetcher with no hold.
@@ -131,10 +235,18 @@ impl CursorLimitsFetcher {
     /// Ask cursor.com with the credential `request` names, store the reading, and say
     /// what happened.
     pub fn fetch(&mut self, request: &CursorRequest) -> CursorReport {
-        self.fetch_with(&Curl, request)
+        self.fetch_with(&Curl, &Keychain, request)
     }
 
-    pub(crate) fn fetch_with(&mut self, http: &dyn Http, req: &CursorRequest) -> CursorReport {
+    pub(crate) fn fetch_with(
+        &mut self,
+        http: &dyn Http,
+        storage: &dyn SafeStorage,
+        req: &CursorRequest,
+    ) -> CursorReport {
+        if req.keychain == KeychainAccess::Never {
+            self.sealing_key = None;
+        }
         if let Some(until) = self.hold_until_ms.filter(|u| *u > req.now_ms) {
             let minutes = (until - req.now_ms).div_ceil(60_000);
             return CursorReport::failed(format!(
@@ -149,7 +261,7 @@ impl CursorLimitsFetcher {
                 let Some(user_dir) = req.user_dir.as_deref() else {
                     return CursorReport::failed("Cursor's folder was not found.");
                 };
-                match app_cookie(&state_db_path(user_dir), req.now_ms) {
+                match self.app_cookie(&state_db_path(user_dir), storage, req) {
                     Ok(cookie) => (cookie, LimitSource::Oauth),
                     Err(why) => return CursorReport::failed(why),
                 }
@@ -224,14 +336,66 @@ fn http_error(response: &Response, source: CursorLimitsSource) -> String {
     }
 }
 
-/// The cookie value (`<user id>%3A%3A<token>`) built from Cursor's own sign-in in
-/// `db`. The token is checked (a JWT whose subject is a plain user id) and must not
-/// expire within a minute; it is never refreshed.
-fn app_cookie(db: &Path, now_ms: u64) -> Result<String, String> {
-    let token = read_app_token(db)?.ok_or_else(|| {
-        "Cursor holds no sign-in on this machine. Open Cursor and sign in.".to_owned()
-    })?;
-    let claims = jwt_claims(&token)
+impl CursorLimitsFetcher {
+    /// The cookie value (`<user id>%3A%3A<token>`) built from Cursor's own sign-in in
+    /// `db`, opened with the safe-storage key first when Cursor encrypted it. The token
+    /// is checked (a JWT whose subject is a plain user id) and must not expire within a
+    /// minute; it is never refreshed.
+    fn app_cookie(
+        &mut self,
+        db: &Path,
+        storage: &dyn SafeStorage,
+        req: &CursorRequest,
+    ) -> Result<String, String> {
+        let token = read_app_token(db)?.ok_or_else(|| {
+            "Cursor holds no sign-in on this machine. Open Cursor and sign in.".to_owned()
+        })?;
+        if token.starts_with(ENCRYPTED_PREFIX) {
+            let opened = self.open_sealed(&token, storage, req)?;
+            return cookie_from_token(&opened, req.now_ms);
+        }
+        cookie_from_token(&token, req.now_ms)
+    }
+
+    /// The token inside Cursor's encrypted sign-in: with the key kept from an earlier
+    /// fetch, else (when the Keychain setting allows it now) with each password the
+    /// Keychain hands over. The key that worked is kept; the passwords are not.
+    fn open_sealed(
+        &mut self,
+        sealed: &str,
+        storage: &dyn SafeStorage,
+        req: &CursorRequest,
+    ) -> Result<String, String> {
+        if let Some(key) = self.sealing_key {
+            if let Some(token) = open_with_key(sealed, &key) {
+                return Ok(token);
+            }
+            // Cursor changed its key (signed in again on a new install, say).
+            self.sealing_key = None;
+        }
+        if !storage.supported() {
+            return Err(SEALED_UNSUPPORTED.to_owned());
+        }
+        let wait = match (req.keychain, req.user_action) {
+            (KeychainAccess::Never, _) => return Err(SEALED_NEVER.to_owned()),
+            (KeychainAccess::OnClick, false) => return Err(SEALED_NEEDS_CLICK.to_owned()),
+            (_, true) => KEYCHAIN_WAIT_CLICK,
+            (KeychainAccess::Always, false) => KEYCHAIN_WAIT_BACKGROUND,
+        };
+        for password in storage.passwords(wait)? {
+            let key = sealing_key(&password);
+            if let Some(token) = open_with_key(sealed, &key) {
+                self.sealing_key = Some(key);
+                return Ok(token);
+            }
+        }
+        Err(SEALED_UNREADABLE.to_owned())
+    }
+}
+
+/// The cookie value for a plain (JWT) token; see [`CursorLimitsFetcher::app_cookie`].
+fn cookie_from_token(token: &str, now_ms: u64) -> Result<String, String> {
+    let claims = jwt_claims(token)
         .ok_or_else(|| "Cursor's sign-in is not in a form Yardmaster reads.".to_owned())?;
     if claims
         .expires_ms
@@ -240,6 +404,52 @@ fn app_cookie(db: &Path, now_ms: u64) -> Result<String, String> {
         return Err("Cursor's sign-in has expired. Open Cursor to renew it.".to_owned());
     }
     Ok(format!("{}%3A%3A{token}", claims.user_id))
+}
+
+/// Chromium's safe-storage key from its Keychain password: PBKDF2-HMAC-SHA1, salt
+/// `saltysalt`, 1003 rounds, 16 bytes.
+fn sealing_key(password: &[u8]) -> [u8; 16] {
+    let mut key = [0u8; 16];
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, SAFE_STORAGE_SALT, SAFE_STORAGE_ROUNDS, &mut key);
+    key
+}
+
+/// Open `cursor-safe-storage:v1:<base64>` with `key`: the decoded bytes are `v10` and
+/// AES-128-CBC ciphertext (IV of 16 spaces, PKCS#7 padding) of the token. `None` when
+/// the shape, the padding, or the text is wrong, which is what a wrong key gives too.
+fn open_with_key(sealed: &str, key: &[u8; 16]) -> Option<String> {
+    use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    let body = sealed.strip_prefix(SEALED_PREFIX)?.trim();
+    if body.len() > MAX_CREDENTIAL * 2 {
+        return None;
+    }
+    let bytes = base64_standard(body)?;
+    let mut data = bytes.strip_prefix(SEALED_VERSION)?.to_vec();
+    if data.is_empty() || data.len() % 16 != 0 {
+        return None;
+    }
+    let plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), &SAFE_STORAGE_IV.into())
+        .decrypt_padded_mut::<Pkcs7>(&mut data)
+        .ok()?;
+    let text = std::str::from_utf8(plain).ok()?.trim().trim_matches('"');
+    jwt_claims(text).is_some().then(|| text.to_owned())
+}
+
+/// Decode standard base64 (`+`, `/`, `=` padding) through the base64url decoder.
+fn base64_standard(text: &str) -> Option<Vec<u8>> {
+    let unpadded = text.trim_end_matches('=');
+    if unpadded.bytes().any(|b| b == b'-' || b == b'_') {
+        return None;
+    }
+    let url: String = unpadded
+        .chars()
+        .map(|c| match c {
+            '+' => '-',
+            '/' => '_',
+            c => c,
+        })
+        .collect();
+    base64url(&url)
 }
 
 /// `cursorAuth/accessToken` from Cursor's state database, opened read-only. `None`
@@ -613,6 +823,64 @@ mod tests {
         }
     }
 
+    /// A Keychain stand-in: hand-made passwords, and a count of the reads asked of it.
+    struct FakeKeychain {
+        supported: bool,
+        passwords: Vec<Vec<u8>>,
+        reads: std::cell::Cell<u32>,
+    }
+
+    impl Default for FakeKeychain {
+        fn default() -> Self {
+            Self {
+                supported: true,
+                passwords: Vec::new(),
+                reads: std::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl SafeStorage for FakeKeychain {
+        fn supported(&self) -> bool {
+            self.supported
+        }
+
+        fn passwords(&self, _wait: Duration) -> Result<Vec<Vec<u8>>, String> {
+            self.reads.set(self.reads.get() + 1);
+            if self.passwords.is_empty() {
+                return Err("no key".to_owned());
+            }
+            Ok(self.passwords.clone())
+        }
+    }
+
+    /// `token` sealed the way Cursor 3.27+ stores it, under a hand-made password.
+    fn seal(token: &str, password: &[u8]) -> String {
+        use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+        let key = sealing_key(password);
+        let mut buf = token.as_bytes().to_vec();
+        let len = buf.len();
+        buf.resize(len + 16, 0);
+        let ct = cbc::Encryptor::<aes::Aes128>::new((&key).into(), &SAFE_STORAGE_IV.into())
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, len)
+            .unwrap()
+            .to_vec();
+        let mut bytes = SEALED_VERSION.to_vec();
+        bytes.extend(ct);
+        let mut b64: String = b64url(&bytes)
+            .chars()
+            .map(|c| match c {
+                '-' => '+',
+                '_' => '/',
+                c => c,
+            })
+            .collect();
+        while b64.len() % 4 != 0 {
+            b64.push('=');
+        }
+        format!("{SEALED_PREFIX}{b64}")
+    }
+
     fn answer(status: u16, body: &str) -> Response {
         Response {
             status,
@@ -754,8 +1022,10 @@ mod tests {
             data_dir: data.clone(),
             user_dir: Some(user.clone()),
             now_ms: NOW,
+            keychain: KeychainAccess::OnClick,
+            user_action: true,
         };
-        let report = f.fetch_with(&http, &req);
+        let report = f.fetch_with(&http, &FakeKeychain::default(), &req);
         assert_eq!(report.error, None);
         let reading = report.reading.unwrap();
         assert_eq!(reading.source, Some(LimitSource::Oauth));
@@ -774,6 +1044,106 @@ mod tests {
     }
 
     #[test]
+    fn a_sealed_sign_in_is_opened_with_the_keychain_key_on_a_click() {
+        let dir = temp("sealed");
+        let user = dir.join("User");
+        let t = token("auth0|user_9", NOW / 1000 + 3600);
+        let sealed = seal(&t, b"hand-made-password");
+        state_db(&user, Some(rusqlite::types::Value::Text(sealed.clone())));
+        let mut req = CursorRequest {
+            source: CursorLimitsSource::App,
+            data_dir: dir.join("data"),
+            user_dir: Some(user),
+            now_ms: NOW,
+            keychain: KeychainAccess::OnClick,
+            user_action: false,
+        };
+        let keychain = FakeKeychain {
+            passwords: vec![b"wrong".to_vec(), b"hand-made-password".to_vec()],
+            ..FakeKeychain::default()
+        };
+        let http = FakeHttp::default();
+        let mut f = CursorLimitsFetcher::new();
+        // In the background, "On click" asks nothing of the Keychain and sends nothing.
+        let r = f.fetch_with(&http, &keychain, &req);
+        assert_eq!(r.error.as_deref(), Some(SEALED_NEEDS_CLICK));
+        assert_eq!(keychain.reads.get(), 0);
+        assert!(http.seen.borrow().is_empty());
+        // A click reads it once; the key that opens the token is kept.
+        req.user_action = true;
+        http.answers.borrow_mut().push(answer(200, SUMMARY));
+        assert_eq!(f.fetch_with(&http, &keychain, &req).error, None);
+        let cookie = http.seen.borrow()[0]
+            .1
+            .iter()
+            .find(|(n, _)| *n == "Cookie")
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(cookie, format!("WorkosCursorSessionToken=user_9%3A%3A{t}"));
+        // Later background fetches use the kept key without asking again.
+        req.user_action = false;
+        http.answers.borrow_mut().push(answer(200, SUMMARY));
+        assert_eq!(f.fetch_with(&http, &keychain, &req).error, None);
+        assert_eq!(keychain.reads.get(), 1);
+        // The key is not shown in debug output, and Never drops it.
+        assert!(format!("{f:?}").contains("<in memory>"));
+        req.keychain = KeychainAccess::Never;
+        let r = f.fetch_with(&http, &keychain, &req);
+        assert_eq!(r.error.as_deref(), Some(SEALED_NEVER));
+        assert!(f.sealing_key.is_none());
+        assert_eq!(keychain.reads.get(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sealed_sign_in_without_the_right_key_sends_nothing() {
+        let t = token("auth0|user_9", NOW / 1000 + 3600);
+        let sealed = seal(&t, b"hand-made-password");
+        assert_eq!(
+            open_with_key(&sealed, &sealing_key(b"hand-made-password")).as_deref(),
+            Some(t.as_str())
+        );
+        assert!(open_with_key(&sealed, &sealing_key(b"other")).is_none());
+        // Cut short, re-tagged, or not base64: nothing comes out.
+        assert!(open_with_key(&sealed[..sealed.len() - 8], &sealing_key(b"x")).is_none());
+        assert!(open_with_key("cursor-safe-storage:v1:djEwAAAA", &sealing_key(b"x")).is_none());
+        assert!(open_with_key("cursor-safe-storage:v1:!!", &sealing_key(b"x")).is_none());
+        let dir = temp("sealed-wrong");
+        let user = dir.join("User");
+        state_db(&user, Some(rusqlite::types::Value::Text(sealed)));
+        let mut req = CursorRequest {
+            source: CursorLimitsSource::App,
+            data_dir: dir.join("data"),
+            user_dir: Some(user),
+            now_ms: NOW,
+            keychain: KeychainAccess::Always,
+            user_action: false,
+        };
+        let http = FakeHttp::default();
+        let wrong = FakeKeychain {
+            passwords: vec![b"other".to_vec()],
+            ..FakeKeychain::default()
+        };
+        let r = CursorLimitsFetcher::new().fetch_with(&http, &wrong, &req);
+        assert_eq!(r.error.as_deref(), Some(SEALED_UNREADABLE));
+        // A refusal says so; a system without a Keychain points at Cookie.
+        req.user_action = true;
+        let refused = FakeKeychain::default();
+        let r = CursorLimitsFetcher::new().fetch_with(&http, &refused, &req);
+        assert_eq!(r.error.as_deref(), Some("no key"));
+        let elsewhere = FakeKeychain {
+            supported: false,
+            ..FakeKeychain::default()
+        };
+        let r = CursorLimitsFetcher::new().fetch_with(&http, &elsewhere, &req);
+        assert_eq!(r.error.as_deref(), Some(SEALED_UNSUPPORTED));
+        assert_eq!(elsewhere.reads.get(), 0);
+        assert!(http.seen.borrow().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_expired_or_missing_sign_in_sends_nothing() {
         let dir = temp("expired");
         let user = dir.join("User");
@@ -782,14 +1152,16 @@ mod tests {
             data_dir: dir.join("data"),
             user_dir: Some(user.clone()),
             now_ms: NOW,
+            keychain: KeychainAccess::OnClick,
+            user_action: true,
         };
         let http = FakeHttp::default();
         let mut f = CursorLimitsFetcher::new();
-        let r = f.fetch_with(&http, &req);
+        let r = f.fetch_with(&http, &FakeKeychain::default(), &req);
         assert!(r.error.unwrap().contains("no sign-in"));
         state_db(&user, None);
         assert!(f
-            .fetch_with(&http, &req)
+            .fetch_with(&http, &FakeKeychain::default(), &req)
             .error
             .unwrap()
             .contains("no sign-in"));
@@ -798,7 +1170,11 @@ mod tests {
         // Stored as UTF-16LE, the way some VS Code builds write it.
         let utf16: Vec<u8> = t.encode_utf16().flat_map(u16::to_le_bytes).collect();
         state_db(&user, Some(rusqlite::types::Value::Blob(utf16)));
-        assert!(f.fetch_with(&http, &req).error.unwrap().contains("expired"));
+        assert!(f
+            .fetch_with(&http, &FakeKeychain::default(), &req)
+            .error
+            .unwrap()
+            .contains("expired"));
         assert!(http.seen.borrow().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -835,8 +1211,10 @@ mod tests {
             data_dir: dir.clone(),
             user_dir: None,
             now_ms: NOW,
+            keychain: KeychainAccess::OnClick,
+            user_action: true,
         };
-        let r = f.fetch_with(&http, &req);
+        let r = f.fetch_with(&http, &FakeKeychain::default(), &req);
         assert!(r.error.unwrap().contains("pasted cookie"));
         assert!(cursor_limits(&dir).is_none());
         save_cookie(&dir, None).unwrap();
@@ -861,18 +1239,27 @@ mod tests {
             data_dir: dir.clone(),
             user_dir: None,
             now_ms: NOW,
+            keychain: KeychainAccess::OnClick,
+            user_action: true,
         };
-        assert!(f.fetch_with(&http, &req).error.unwrap().contains("10 min"));
+        assert!(f
+            .fetch_with(&http, &FakeKeychain::default(), &req)
+            .error
+            .unwrap()
+            .contains("10 min"));
         req.now_ms += 60_000;
         assert!(f
-            .fetch_with(&http, &req)
+            .fetch_with(&http, &FakeKeychain::default(), &req)
             .error
             .unwrap()
             .contains("9 more min"));
         assert_eq!(http.seen.borrow().len(), 1);
         req.source = CursorLimitsSource::Off;
         req.now_ms += RATE_LIMIT_MAX_MS;
-        assert!(f.fetch_with(&http, &req).error.is_some());
+        assert!(f
+            .fetch_with(&http, &FakeKeychain::default(), &req)
+            .error
+            .is_some());
         assert_eq!(http.seen.borrow().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }

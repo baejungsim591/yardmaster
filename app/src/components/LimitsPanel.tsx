@@ -180,7 +180,9 @@ function ToolLimitsOpen({ limits, now }: { limits: UsageLimits; now: number }) {
         )}
         {limits.detail && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.detail}</p>}
         {fetchError && <p className="text-meta leading-snug text-danger [text-wrap:pretty]">{fetchError}</p>}
-        {limits.missing && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.missing}</p>}
+        {limits.missing && limits.missing !== fetchError && (
+          <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.missing}</p>
+        )}
         {noReading && agent === "claude-code" && (!fetch || fetch.source === "off") && <StatusLineSetup withCopy />}
         {limits.windows.map((w) => (
           <div key={w.label} className="flex flex-col gap-1">

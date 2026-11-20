@@ -1145,6 +1145,7 @@ function mockVendorStatus(): VendorFetchStatus {
     cursor: mockSide(config.app.cursor_limits_source !== "off"),
     codex_signed_in: true,
     codex_resets: mockSide(config.app.codex_resets),
+    cursor_keychain: config.app.cursor_limits_source === "app",
   };
 }
 

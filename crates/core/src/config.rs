@@ -188,15 +188,17 @@ pub enum CursorLimitsSource {
     Cookie,
 }
 
-/// When Yardmaster may read Claude Code's sign-in from the macOS Keychain. Reading it
-/// can show a system prompt; elsewhere the sign-in is a file and this is not asked.
+/// When Yardmaster may read the macOS Keychain: Claude Code's sign-in, and the key
+/// Cursor 3.27+ encrypts its sign-in with ("Cursor Safe Storage"). Reading it can show
+/// a system prompt; elsewhere neither is in a Keychain and this is not asked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeychainAccess {
-    /// Never: OAuth works only where the sign-in is a file.
+    /// Never: Claude Code's OAuth works only where the sign-in is a file, and Cursor's
+    /// encrypted sign-in is not opened.
     Never,
-    /// Only when the user clicks Refresh (or picks a source); the token is then kept in
-    /// memory until the app quits.
+    /// Only when the user clicks Refresh (or picks a source); the token (or Cursor's
+    /// key) is then kept in memory until the app quits.
     #[default]
     OnClick,
     /// Whenever a reading is due.
@@ -397,7 +399,7 @@ pub struct AppSettings {
     pub search_engine: SearchEngine,
     /// Where Claude Code's plan limits come from.
     pub claude_limits_source: ClaudeLimitsSource,
-    /// When the macOS Keychain may be read for Claude Code's sign-in.
+    /// When the macOS Keychain may be read (Claude Code's sign-in, Cursor's key).
     pub keychain_access: KeychainAccess,
     /// How often an active limits source is asked.
     pub limits_refresh: LimitsRefresh,

@@ -187,7 +187,13 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
     cookie built from the token Cursor keeps in its own `state.vscdb` (read-only,
     never refreshed or written back) or from a cookie the user pastes, stored in
     `data_dir()/secrets/cursor-session-cookie` (0600, atomic), sent only to
-    `cursor.com`, never returned to the UI, never read from a browser.
+    `cursor.com`, never returned to the UI, never read from a browser. Cursor 3.27+
+    encrypts that token (Chromium safe storage); on macOS Yardmaster reads the
+    "Cursor Safe Storage" password from the Keychain through `/usr/bin/security` under
+    the same Keychain setting as Claude Code (On click by default), derives the key,
+    decrypts in memory, and keeps only the derived key in memory until the app quits
+    (dropped under Never); nothing is written or logged. Tests seal hand-made tokens
+    with a hand-made password and use a fake Keychain.
   - Codex: GET `chatgpt.com/backend-api/wham/rate-limit-reset-credits` with the
     access token and account id from Codex's `auth.json` (never refreshed or
     written back; an expired one asks the user to run `codex`).

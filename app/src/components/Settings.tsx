@@ -274,20 +274,7 @@ function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save 
           ]}
         />
       </Field>
-      {status?.keychain && (
-        <Field label="Keychain access" hint="Whether Yardmaster may read Claude Code's sign-in from the macOS Keychain." stack>
-          <Segmented
-            label="Keychain access"
-            value={settings.keychain_access}
-            onChange={(v) => void save({ keychain_access: v })}
-            options={[
-              { value: "never", label: "Never" },
-              { value: "on_click", label: "On click" },
-              { value: "always", label: "Always" },
-            ]}
-          />
-        </Field>
-      )}
+      {status?.keychain && <KeychainField settings={settings} save={save} />}
       <Field label="Refresh" stack>
         <Segmented
           label="Limits refresh"
@@ -350,14 +337,39 @@ function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save 
         </p>
       )}
       {statusError && <Problem>{statusError}</Problem>}
-      <OtherVendorLimits settings={settings} save={save} />
+      <OtherVendorLimits settings={settings} save={save} keychainShown={status?.keychain === true} />
     </Section>
+  );
+}
+
+/**
+ * One Keychain setting for every sign-in Yardmaster may read there: Claude Code's, and
+ * the key Cursor encrypts its sign-in with. Shown once, by whichever source needs it.
+ */
+function KeychainField({ settings, save }: { settings: AppSettings; save: Save }) {
+  return (
+    <Field
+      label="Keychain access"
+      hint="Whether Yardmaster may read Claude Code's sign-in, and the key Cursor encrypts its sign-in with, from the macOS Keychain. macOS asks first."
+      stack
+    >
+      <Segmented
+        label="Keychain access"
+        value={settings.keychain_access}
+        onChange={(v) => void save({ keychain_access: v })}
+        options={[
+          { value: "never", label: "Never" },
+          { value: "on_click", label: "On click" },
+          { value: "always", label: "Always" },
+        ]}
+      />
+    </Field>
   );
 }
 
 const CURSOR_HINTS: Record<CursorLimitsSource, string> = {
   off: "Nothing is asked. Cursor keeps its usage on cursor.com, not on disk.",
-  app: "Asks cursor.com with the sign-in the Cursor app keeps on this computer.",
+  app: "Asks cursor.com with the sign-in the Cursor app keeps on this computer. Newer Cursor versions encrypt it; Yardmaster opens it with Cursor's key from the Keychain.",
   cookie: "Asks cursor.com with a cookie you paste below.",
 };
 
@@ -365,7 +377,16 @@ const CURSOR_HINTS: Record<CursorLimitsSource, string> = {
  * Cursor's plan usage and Codex's free limit resets: both live only on the vendor's
  * site, so both are off until picked here. Rust fetches (`vendor_fetch`); this only picks.
  */
-function OtherVendorLimits({ settings, save }: { settings: AppSettings; save: Save }) {
+function OtherVendorLimits({
+  settings,
+  save,
+  keychainShown,
+}: {
+  settings: AppSettings;
+  save: Save;
+  /** The Claude Code fields already show the Keychain setting. */
+  keychainShown: boolean;
+}) {
   const [status, setStatus] = useState<VendorFetchStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const load = () => {
@@ -393,6 +414,7 @@ function OtherVendorLimits({ settings, save }: { settings: AppSettings; save: Sa
       {cursor === "app" && status && !status.cursor_app_found && (
         <p className="text-fine leading-snug text-ink-3">Cursor&rsquo;s app data was not found on this computer.</p>
       )}
+      {cursor === "app" && status?.cursor_keychain && !keychainShown && <KeychainField settings={settings} save={save} />}
       {cursor === "cookie" && (
         <PastedSecret
           label="cursor.com cookie"
