@@ -155,6 +155,124 @@ pub struct RuleEditRequest {
     pub text: String,
 }
 
+/// Restore one rule file from one of its backups: an edit whose new text is the
+/// backup's.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RuleRestoreRequest {
+    /// Absolute path, as the Config payload gave it.
+    pub path: PathBuf,
+    /// The backup's file name, as `list_rule_backups` gave it.
+    pub backup: String,
+}
+
+/// The backups Yardmaster took of one rule file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleBackupsPayload {
+    /// Tilde path of the rule file.
+    pub file: String,
+    /// Tilde path of the backup folder.
+    pub folder: String,
+    /// Newest first.
+    pub rows: Vec<RuleBackupRow>,
+    /// `Copies taken before each change Yardmaster saved…`, or why there are none.
+    pub note: String,
+}
+
+/// One backup of a rule file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleBackupRow {
+    /// The backup's file name, to pass back to `plan_rule_restore`.
+    pub name: String,
+    /// `3 Nov 2026, 14:02`.
+    pub taken: String,
+    /// `1.2 KB`.
+    pub size: String,
+    /// `Restoring adds 2 lines, removes 1`, or `Same as the file now`.
+    pub change: String,
+    /// It has the same lines as the file now: restoring changes nothing.
+    pub same: bool,
+}
+
+/// The backups of `file` (tilde path) in `backups`, labelled for the view.
+#[must_use]
+pub fn rule_backups_payload(
+    path: &Path,
+    rows: &[yardmaster_agents::write::rules::RuleBackup],
+    backups: &Path,
+    home: Option<&Path>,
+) -> RuleBackupsPayload {
+    let note = if rows.is_empty() {
+        "No backups yet: Yardmaster keeps one each time it saves this file.".to_owned()
+    } else {
+        "Copies taken before each change Yardmaster saved. Restoring is an edit: you see \
+         the diff first, and the text it replaces is backed up too."
+            .to_owned()
+    };
+    RuleBackupsPayload {
+        file: tilde(path, home),
+        folder: tilde(backups, home),
+        rows: rows
+            .iter()
+            .map(|b| RuleBackupRow {
+                name: b.name.clone(),
+                taken: backup_time_label(b.taken_ms),
+                size: size_label(b.bytes),
+                change: restore_change_label(b.added, b.removed),
+                same: b.added == 0 && b.removed == 0,
+            })
+            .collect(),
+        note,
+    }
+}
+
+/// `3 Nov 2026, 14:02` in local time.
+fn backup_time_label(ms: u64) -> String {
+    let label = yardmaster_agents::usage::local_format(ms, "%-d %b %Y, %H:%M");
+    if label.is_empty() {
+        "unknown time".to_owned()
+    } else {
+        label
+    }
+}
+
+/// `Restoring adds 2 lines, removes 1`, or `Same as the file now`.
+fn restore_change_label(added: usize, removed: usize) -> String {
+    let lines = |n: usize| {
+        if n == 1 {
+            "1 line".to_owned()
+        } else {
+            format!("{n} lines")
+        }
+    };
+    match (added, removed) {
+        (0, 0) => "Same as the file now".to_owned(),
+        (a, 0) => format!("Restoring adds {}", lines(a)),
+        (0, r) => format!("Restoring removes {}", lines(r)),
+        (a, r) => format!("Restoring adds {}, removes {r}", lines(a)),
+    }
+}
+
+/// The preview of restoring a backup: the rule-edit preview with its own title,
+/// button, and change kind. The plan is an ordinary edit (`plan_rule_edit` with the
+/// backup's text), applied with a backup of the current text like any other.
+#[must_use]
+pub fn rule_restore_preview(
+    plan_id: u64,
+    plan: &RuleEditPlan,
+    backups: &Path,
+    home: Option<&Path>,
+    taken_ms: u64,
+) -> WritePreview {
+    let mut shown = rule_preview(plan_id, plan, backups, home);
+    let name = plan.kind.label();
+    shown.title = format!("Restore {name} from {}", backup_time_label(taken_ms));
+    if let Some(PreviewExtra::RuleEdit(view)) = shown.extra.as_mut() {
+        view.apply = format!("Restore {name}");
+        view.change = "restore";
+    }
+    shown
+}
+
 /// A rule file's text, for the editor to start from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RuleDocument {
@@ -246,7 +364,7 @@ pub struct RuleEditView {
     pub project: Option<String>,
     /// `Loaded by Claude Code.`
     pub readers: String,
-    /// `edit` or `drift_fix`.
+    /// `edit`, `drift_fix`, or `restore`.
     pub change: &'static str,
     /// `CLAUDE.md becomes @AGENTS.md`, `3 added, 1 removed`, or `No changes`.
     pub headline: String,
@@ -1029,6 +1147,69 @@ mod tests {
             Some("2 lines only in this file will stop loading (kept in the backup)")
         );
         std::fs::remove_dir_all(claude.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_restore_preview_is_an_edit_with_its_own_words() {
+        let (path, inv) = rule_fixture("restore", RuleKind::ClaudeMd, "# Rules\nnow\n");
+        let plan = plan_rule_edit(&inv, &path, "# Rules\nbefore\n").unwrap();
+        let shown = rule_restore_preview(12, &plan, Path::new("/b"), None, 0);
+        assert!(shown.title.starts_with("Restore CLAUDE.md from "));
+        assert_eq!(shown.writes, 1);
+        let Some(PreviewExtra::RuleEdit(view)) = shown.extra else {
+            panic!("a restore has the rule-edit preview");
+        };
+        assert_eq!(view.change, "restore");
+        assert_eq!(view.apply, "Restore CLAUDE.md");
+        assert_eq!(view.headline, "1 added, 1 removed");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn backups_are_labelled_for_the_view() {
+        use yardmaster_agents::write::rules::RuleBackup;
+        assert_eq!(restore_change_label(0, 0), "Same as the file now");
+        assert_eq!(restore_change_label(1, 0), "Restoring adds 1 line");
+        assert_eq!(restore_change_label(0, 3), "Restoring removes 3 lines");
+        assert_eq!(
+            restore_change_label(2, 1),
+            "Restoring adds 2 lines, removes 1"
+        );
+        let home = Some(Path::new("/h"));
+        let none = rule_backups_payload(
+            Path::new("/h/app/CLAUDE.md"),
+            &[],
+            Path::new("/h/data/rule-backups"),
+            home,
+        );
+        assert_eq!(none.file, "~/app/CLAUDE.md");
+        assert_eq!(none.folder, "~/data/rule-backups");
+        assert!(none.rows.is_empty());
+        assert!(none.note.starts_with("No backups yet"));
+        let rows = [RuleBackup {
+            name: "1700000000000-h_app_CLAUDE.md".into(),
+            taken_ms: 1_700_000_000_000,
+            bytes: 2_048,
+            added: 0,
+            removed: 0,
+        }];
+        let some = rule_backups_payload(
+            Path::new("/h/app/CLAUDE.md"),
+            &rows,
+            Path::new("/h/data/rule-backups"),
+            home,
+        );
+        assert_eq!(some.rows[0].name, "1700000000000-h_app_CLAUDE.md");
+        assert!(some.rows[0].same);
+        assert_eq!(some.rows[0].change, "Same as the file now");
+        assert!(
+            some.rows[0].taken.contains("2023"),
+            "{}",
+            some.rows[0].taken
+        );
+        let request: RuleRestoreRequest =
+            serde_json::from_str(r#"{"path":"/h/CLAUDE.md","backup":"1-x"}"#).unwrap();
+        assert_eq!(request.backup, "1-x");
     }
 
     #[test]

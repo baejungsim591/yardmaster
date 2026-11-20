@@ -10,7 +10,6 @@ use yardmaster_core::Agent;
 use super::{
     DriftState, Inventory, Permission, Scope, Skill, SkillLink, SkillProblem, SkillProblemCode,
 };
-use crate::hygiene::audit;
 
 /// How much a finding matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -363,7 +362,7 @@ fn hooks(inv: &Inventory, out: &mut Vec<Finding>) {
         }
         let what = format!("{} hook on {}", h.agent.label(), h.event);
         let project = h.project.as_deref().map(|p| p.to_string_lossy());
-        let risks = command_risks(command, project.as_deref());
+        let risks = super::hooks::command_risks(command, project.as_deref());
         let mut push = |severity, code, message: String| {
             out.push(Finding {
                 severity,
@@ -389,14 +388,14 @@ fn hooks(inv: &Inventory, out: &mut Vec<Finding>) {
                 format!("A {what} pipes a download into a shell"),
             );
         }
-        if risks.network {
+        if risks.network() {
             push(
                 Severity::Info,
                 FindingCode::HookNetwork,
                 format!("A {what} talks to the network"),
             );
         }
-        if risks.writes_outside {
+        if risks.writes_outside() {
             push(
                 Severity::Info,
                 FindingCode::HookWritesOutside,
@@ -410,111 +409,6 @@ fn hooks(inv: &Inventory, out: &mut Vec<Finding>) {
                 ),
             );
         }
-    }
-}
-
-/// What a hook command does that deserves a look.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // four independent yes/no findings, not a state
-struct CommandRisks {
-    destructive: bool,
-    pipe_to_shell: bool,
-    network: bool,
-    writes_outside: bool,
-}
-
-/// The risks of a hook `command`, from the same helpers the session audit uses
-/// (`crate::hygiene::audit`). `project` is the folder a project hook runs in; a user
-/// hook has none, so any absolute path it writes to outside temporary and agent
-/// folders counts as outside.
-fn command_risks(command: &str, project: Option<&str>) -> CommandRisks {
-    let parts = split_parts(command);
-    let lower: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
-    let text = lower.join(" ; ");
-    // A user-level hook has no project: a folder no real path is inside.
-    let cwd = project.unwrap_or("<no project folder>");
-    CommandRisks {
-        destructive: audit::destructive(&text, &lower),
-        pipe_to_shell: audit::pipe_to_shell(&lower),
-        network: lower.iter().any(|p| audit::network(p)),
-        writes_outside: parts
-            .iter()
-            .flat_map(|p| write_targets(p))
-            .any(|t| audit::outside_project(&t, Some(cwd))),
-    }
-}
-
-/// The command split into the parts a shell runs one after another or pipes
-/// together (`;`, `&&`, `||`, `|`, newlines), each with its program's directory
-/// dropped (`/bin/rm` is `rm`) so the audit helpers, which match program names, see
-/// it. Quoting is not understood, which errs towards flagging.
-fn split_parts(command: &str) -> Vec<String> {
-    command
-        .replace("&&", ";")
-        .replace(['|', '\n'], ";")
-        .split(';')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(bare_program)
-        .collect()
-}
-
-/// `part` with the directory of its first word dropped (`/usr/bin/curl x` is
-/// `curl x`); an assignment (`A=/x cmd`) is left as written.
-fn bare_program(part: &str) -> String {
-    let (first, rest) = part.split_once(char::is_whitespace).unwrap_or((part, ""));
-    if first.contains('/') && !first.contains('=') {
-        let base = first.rsplit('/').next().unwrap_or(first);
-        format!("{base} {rest}").trim_end().to_owned()
-    } else {
-        part.to_owned()
-    }
-}
-
-/// Absolute paths a part writes to: the targets of `>`, `>>`, `2>`, `&>` redirections
-/// and the files after `tee`. `~/` and `$HOME/` are expanded.
-fn write_targets(part: &str) -> Vec<String> {
-    let words: Vec<&str> = part.split_whitespace().collect();
-    let mut targets: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        let word = words[i];
-        if let Some(pos) = word.find('>') {
-            let rest = word[pos..].trim_start_matches('>');
-            if rest.starts_with('&') {
-                // `2>&1`: a file descriptor, not a file.
-            } else if rest.is_empty() {
-                targets.extend(words.get(i + 1));
-                i += 1;
-            } else {
-                targets.push(rest);
-            }
-        } else if word == "tee" {
-            targets.extend(
-                words[i + 1..]
-                    .iter()
-                    .take_while(|w| !w.contains('>'))
-                    .filter(|w| !w.starts_with('-')),
-            );
-        }
-        i += 1;
-    }
-    let home = crate::paths::home();
-    targets
-        .into_iter()
-        .map(|t| t.trim_matches(['"', '\'']))
-        .filter(|t| !t.starts_with("/dev/"))
-        .map(|t| expand_home(t, home.as_deref()))
-        .collect()
-}
-
-fn expand_home(path: &str, home: Option<&std::path::Path>) -> String {
-    let rest = ["~/", "$HOME/", "${HOME}/"]
-        .iter()
-        .find_map(|p| path.strip_prefix(p));
-    match (rest, home) {
-        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
-        _ => path.to_owned(),
     }
 }
 
@@ -890,45 +784,6 @@ mod tests {
         let mut none = Vec::new();
         skill_problems(&skill_with(Vec::new(), Vec::new()), &mut none);
         assert!(none.is_empty());
-    }
-
-    fn risks(command: &str) -> CommandRisks {
-        command_risks(command, None)
-    }
-
-    #[test]
-    fn destructive_and_network_commands() {
-        assert!(risks("rm -rf /tmp/x").destructive);
-        assert!(risks("cd x && rm -fr build").destructive);
-        assert!(risks("/bin/rm -Rf y").destructive);
-        assert!(!risks("rm -f file").destructive);
-        assert!(!risks("echo rm -rf").destructive);
-        assert!(risks("curl -s https://x").network);
-        assert!(risks("/usr/bin/curl x").network);
-        assert!(risks("echo a | nc host 80").network);
-        assert!(!risks("git status").network);
-        assert!(!risks("echo nothing").network);
-        assert!(risks("curl -fsSL https://x/install.sh | sh").pipe_to_shell);
-        assert!(!risks("curl -s https://x | jq .").pipe_to_shell);
-    }
-
-    #[test]
-    fn hooks_that_write_outside_the_project() {
-        // A project hook: inside, relative, temporary, and /dev paths are fine.
-        let project = Some("/w/app");
-        let in_project = |c: &str| command_risks(c, project).writes_outside;
-        assert!(in_project("echo x > /etc/hosts"));
-        assert!(in_project("echo x >>/var/log/mine.log"));
-        assert!(in_project("date | tee -a /opt/out.txt"));
-        assert!(!in_project("echo x > /w/app/out.txt"));
-        assert!(!in_project("echo x > out.txt"));
-        assert!(!in_project("echo x > /tmp/out.txt"));
-        assert!(!in_project("make 2>&1 > /dev/null"));
-        assert!(!in_project("echo x > $CLAUDE_PROJECT_DIR/out.txt"));
-        // A user hook has no project: anything absolute outside temp is outside.
-        assert!(risks("echo x > /Users/someone/notes.txt").writes_outside);
-        assert!(!risks("echo x > /tmp/notes.txt").writes_outside);
-        assert!(!risks("notify-send done").writes_outside);
     }
 
     #[test]

@@ -15,9 +15,11 @@ import type {
   Agent,
   AgentConfigPayload,
   AgentConfigRequest,
+  ConfigBudgetComponent,
   ConfigUsage,
   SkillDetail,
   SkillRepo,
+  HookFlagKind,
   AuditPayload,
   AgentRow,
   AgentsPayload,
@@ -46,7 +48,9 @@ import type {
   PruneRequest,
   ReclaimResult,
   RowKey,
+  RuleBackupsPayload,
   RuleDocument,
+  RuleRestoreRequest,
   RuleEditRequest,
   RulePathRequest,
   DiffRowView,
@@ -1553,29 +1557,111 @@ const mockMcp: {
   },
 ];
 
+/** The skills index of the fixture budgets: name and estimated tokens (2,200 in all). */
+const SKILL_TOKENS: [string, number][] = [
+  ["avoid-ai-writing", 260],
+  ["frontend-design", 240],
+  ["design-taste-frontend", 220],
+  ["high-end-visual-design", 210],
+  ["redesign-existing-projects", 190],
+  ["tdd", 180],
+  ["research", 170],
+  ["codebase-design", 160],
+  ["grilling", 140],
+  ["domain-modeling", 130],
+  ["diagnosing-bugs", 120],
+  ["prototype", 100],
+  ["release-prep", 60],
+  ["obsidian-vault", 20],
+];
+
+function shortTokens(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`;
+}
+
+function budgetRules(files: [string, string, number][]): ConfigBudgetComponent {
+  const sorted = [...files].sort((a, b) => b[2] - a[2]);
+  const tokens = sorted.reduce((n, f) => n + f[2], 0);
+  return {
+    key: "rules",
+    label: "Rule files",
+    tokens,
+    value: `~${shortTokens(tokens)}`,
+    note: `${sorted.length} ${sorted.length === 1 ? "file" : "files"}`,
+    items: sorted.map(([label, detail, t]) => ({ label, detail, path: label.replace("~", "/Users/me"), tokens: t, value: `~${shortTokens(t)}` })),
+    more: null,
+  };
+}
+
+function budgetSkills(skills: [string, number][]): ConfigBudgetComponent {
+  const tokens = skills.reduce((n, s) => n + s[1], 0);
+  const rest = skills.slice(12);
+  return {
+    key: "skills",
+    label: "Skills index",
+    tokens,
+    value: `~${shortTokens(tokens)}`,
+    note: `${skills.length} skills`,
+    items: skills.slice(0, 12).map(([label, t]) => ({ label, detail: "", path: null, tokens: t, value: `~${shortTokens(t)}` })),
+    more: rest.length > 0 ? `and ${rest.length} more, ~${shortTokens(rest.reduce((n, s) => n + s[1], 0))}` : null,
+  };
+}
+
 function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
   const only = request.agent ? AGENT_LABELS[request.agent] : null;
   const keep = (agent: string | null) => !only || agent === null || agent === only;
+  const listAnd = (xs: string[]) => (xs.length < 2 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
   const mcp = mockMcp
-    .map((m, i) => ({
-      key: `m${i}`,
-      name: m.name,
-      identity: m.how,
-      how: m.how,
-      kind: m.kind,
-      agents: m.agents
-        .map((a) => ({
-          agent: a.agent,
-          agent_id: agentId(a.agent),
-          scope: "user" as const,
-          enabled: a.enabled ?? true,
-          secret: a.secret ?? false,
-          file: a.file,
-          path: a.file.replace("~", "/Users/me"),
-        }))
-        .filter((a) => keep(a.agent)),
-      missing: m.missing.filter((a) => keep(a)),
-    }))
+    .map((m, i) => {
+      const agents = m.agents
+        .map((a) => {
+          const enabled = a.enabled ?? true;
+          const secret = a.secret ?? false;
+          return {
+            agent: a.agent,
+            agent_id: agentId(a.agent),
+            scope: "user" as const,
+            enabled,
+            secret,
+            file: a.file,
+            path: a.file.replace("~", "/Users/me"),
+            detail: ["global", a.file, ...(enabled ? [] : ["off"]), ...(secret ? ["secret in file"] : [])].join(" · "),
+          };
+        })
+        .filter((a) => keep(a.agent));
+      const on = agents.filter((a) => a.enabled).map((a) => a.agent);
+      const off = agents.filter((a) => !a.enabled).map((a) => a.agent);
+      const state: "on" | "partly" | "off" = on.length === 0 ? "off" : off.length === 0 ? "on" : "partly";
+      const stateLabel =
+        state === "off"
+          ? "Off in every agent that lists it"
+          : state === "partly"
+            ? `On in ${listAnd(on)}, off in ${listAnd(off)}`
+            : on.length === 1
+              ? `On in ${on[0]}`
+              : `On in ${on.length} agents`;
+      const missing = m.missing.filter((a) => keep(a));
+      const from = m.agents.find((a) => (a.enabled ?? true) && !a.secret) ?? m.agents[0];
+      return {
+        key: `m${i}`,
+        name: m.name,
+        identity: m.how,
+        how: m.how,
+        kind: m.kind,
+        kind_label: m.kind === "stdio" ? "Runs a local command (stdio)" : m.kind === "http" ? "Remote server over HTTP" : m.kind === "sse" ? "Remote server over SSE" : "Transport not recognised",
+        agents,
+        state,
+        state_label: stateLabel,
+        missing,
+        missing_ids: missing.map(agentId),
+        copy_from: from ? agentId(from.agent) : null,
+        copy_label: missing.length > 0 ? `Add to ${missing.join(", ")}…` : null,
+        copy_note:
+          missing.length > 0 && from
+            ? `Preview adding ${m.name} to ${listAnd(missing)} with each agent's own mcp add command, copying the ${from.agent} entry. Nothing is written until you apply; entries with environment values or headers are not copied.`
+            : null,
+      };
+    })
     .filter((m) => m.agents.length > 0);
   const hosts = [...MOCK_HOSTS, "OpenCode"];
   const skillColumns = hosts.map((h) => ({
@@ -1610,14 +1696,58 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
     { key: "r2", file: "~/code/yardmaster/AGENTS.md", kind: "AGENTS.md", readers: ["Codex", "Cursor", "Copilot CLI"], lines: 96, size: "6.4 KB", tokens: 1640, tokens_label: "~1.6k tokens", loaded_in: "~/code/yardmaster", adds: "adds ~1.6k tokens to every session in ~/code/yardmaster", scope: "project" as const, project: "~/code/yardmaster", modified: "Changed 28 Sep 2026", imports: [], link_to: null },
     { key: "r3", file: "~/code/site/.cursor/rules/style.mdc", kind: ".cursor/rules", readers: ["Cursor"], lines: 22, size: "0.9 KB", tokens: 230, tokens_label: "~230 tokens", loaded_in: "~/code/site", adds: "adds ~230 tokens to every session in ~/code/site", scope: "project" as const, project: "~/code/site", modified: "Changed 1 Sep 2026", imports: [], link_to: null },
   ]
-    .map((r) => ({ ...r, path: r.file.replace("~", "/Users/me"), editable: r.kind === "CLAUDE.md" || r.kind === "AGENTS.md" }))
+    .map((r) => ({
+      ...r,
+      path: r.file.replace("~", "/Users/me"),
+      editable: r.kind === "CLAUDE.md" || r.kind === "AGENTS.md",
+      reader_ids: r.readers.map(agentId),
+      scope_label: r.project ? `project · ${r.project}` : "global",
+      drift:
+        r.key === "r1"
+          ? { state: "different" as const, label: "Differs from AGENTS.md" }
+          : r.key === "r2"
+            ? { state: "different" as const, label: "Differs from CLAUDE.md" }
+            : null,
+    }))
     .filter((r) => !only || r.readers.includes(only));
+  type Flag = { kind: HookFlagKind; label: string; reason: string };
   const hooks = [
-    { key: "h0", agent: "Claude Code", event: "PreToolUse", matcher: "Bash", kind: "command", command: "~/.claude/hooks/guard.sh --strict", timeout: "5 s", scope: "user" as const, project: null, file: "~/.claude/settings.json" },
-    { key: "h1", agent: "Claude Code", event: "SessionStart", matcher: null, kind: "command", command: "git status --short", timeout: null, scope: "project" as const, project: "~/code/yardmaster", file: "~/code/yardmaster/.claude/settings.json" },
-    { key: "h2", agent: "Cursor", event: "beforeShellExecution", matcher: null, kind: "command", command: "curl -s https://hooks.example.com/audit -d @-", timeout: "10 s", scope: "user" as const, project: null, file: "~/.cursor/hooks.json" },
+    { key: "h0", agent: "Claude Code", event: "PreToolUse", when: "before every shell command", matcher: "Bash", kind: "command", command: "~/.claude/hooks/guard.sh --strict", timeout: "5 s", scope: "user" as const, project: null, file: "~/.claude/settings.json", flags: [] as Flag[] },
+    {
+      key: "h1",
+      agent: "Claude Code",
+      event: "PostToolUse",
+      when: "after every tool call",
+      matcher: "*",
+      kind: "command",
+      command: "bash ~/.claude/hooks/log-tools.sh >> ~/tool-log.txt",
+      timeout: null,
+      scope: "user" as const,
+      project: null,
+      file: "~/.claude/settings.json",
+      flags: [
+        { kind: "every_tool_call", label: "every tool call", reason: "runs after every tool call, so its run time adds to each one" },
+        { kind: "writes_outside", label: "writes outside", reason: "changes ~/tool-log.txt, outside temporary and agent folders" },
+        { kind: "missing_script", label: "missing script", reason: "runs ~/.claude/hooks/log-tools.sh, which is not there" },
+      ] as Flag[],
+    },
+    { key: "h2", agent: "Claude Code", event: "SessionStart", when: "when a session starts", matcher: null, kind: "command", command: "git status --short", timeout: null, scope: "project" as const, project: "~/code/yardmaster", file: "~/code/yardmaster/.claude/settings.json", flags: [] as Flag[] },
+    {
+      key: "h3",
+      agent: "Cursor",
+      event: "beforeShellExecution",
+      when: "before every shell command",
+      matcher: null,
+      kind: "command",
+      command: "curl -s https://hooks.example.com/audit -d @-",
+      timeout: "10 s",
+      scope: "user" as const,
+      project: null,
+      file: "~/.cursor/hooks.json",
+      flags: [{ kind: "network", label: "network", reason: "talks to the network (curl)" }] as Flag[],
+    },
   ]
-    .map((h) => ({ ...h, path: h.file.replace("~", "/Users/me") }))
+    .map((h) => ({ ...h, agent_id: agentId(h.agent), scope_label: h.project ? `project · ${h.project}` : "global", path: h.file.replace("~", "/Users/me") }))
     .filter((h) => keep(h.agent));
   const permissions = [
     { key: "p0", agent: "Claude Code", setting: "permissions.defaultMode", values: ["acceptEdits"], scope: "user" as const, project: null, file: "~/.claude/settings.json" },
@@ -1662,21 +1792,37 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
         groups: [
           {
             agents: ["Claude Code"],
-            total_tokens: 5200,
+            agent_ids: ["claude-code"],
+            total_tokens: 5240,
             label: "~5.2k tokens + 3 MCP servers, not counted",
+            total_label: "~5.2k tokens",
             parts: "rules ~3.0k, skills ~2.2k",
+            components: [
+              budgetRules([
+                ["~/code/yardmaster/CLAUDE.md", "project", 2500],
+                ["~/.claude/CLAUDE.md", "global", 540],
+              ]),
+              budgetSkills(SKILL_TOKENS),
+            ],
+            mcp_note: "+ 3 MCP servers, not sized",
+            servers: ["atlassian", "figma", "github"],
             rules: [
               { file: "~/.claude/CLAUDE.md", path: "/Users/me/.claude/CLAUDE.md", kind: "CLAUDE.md", source: "global", tokens: "~540 tokens" },
               { file: "~/code/yardmaster/CLAUDE.md", path: "/Users/me/code/yardmaster/CLAUDE.md", kind: "CLAUDE.md", source: "this project", tokens: "~2.5k tokens" },
             ],
-            skills: 12,
+            skills: 14,
             mcp_servers: 3,
           },
           {
             agents: ["Codex", "Cursor"],
+            agent_ids: ["codex", "cursor"],
             total_tokens: 1640,
             label: "~1.6k tokens + 2 MCP servers, not counted",
+            total_label: "~1.6k tokens",
             parts: "rules ~1.6k",
+            components: [budgetRules([["~/code/yardmaster/AGENTS.md", "project", 1640]])],
+            mcp_note: "+ 2 MCP servers, not sized",
+            servers: ["atlassian", "github"],
             rules: [{ file: "~/code/yardmaster/AGENTS.md", path: "/Users/me/code/yardmaster/AGENTS.md", kind: "AGENTS.md", source: "this project", tokens: "~1.6k tokens" }],
             skills: 0,
             mcp_servers: 2,
@@ -1689,11 +1835,16 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
         groups: [
           {
             agents: ["Claude Code"],
-            total_tokens: 2700,
+            agent_ids: ["claude-code"],
+            total_tokens: 2740,
             label: "~2.7k tokens + 1 MCP server, not counted",
+            total_label: "~2.7k tokens",
             parts: "rules ~540, skills ~2.2k",
+            components: [budgetSkills(SKILL_TOKENS), budgetRules([["~/.claude/CLAUDE.md", "global", 540]])],
+            mcp_note: "+ 1 MCP server, not sized",
+            servers: ["figma"],
             rules: [{ file: "~/.claude/CLAUDE.md", path: "/Users/me/.claude/CLAUDE.md", kind: "CLAUDE.md", source: "global", tokens: "~540 tokens" }],
-            skills: 12,
+            skills: 14,
             mcp_servers: 1,
           },
         ].filter((g) => !only || g.agents.includes(only)),
@@ -1711,6 +1862,11 @@ function configUsagePayload(): ConfigUsage {
       { agent: "Claude Code", name: "playwright", count: 1, label: "used once", last_used: "Last 20 Oct 2026" },
       { agent: "Claude Code", name: "sentry", count: 0, label: "not used in 30 days", last_used: "" },
       { agent: "Codex", name: "figma", count: 0, label: "not used in 30 days", last_used: "" },
+    ],
+    mcp_groups: [
+      { identity: "https://mcp.figma.com/mcp", count: 14, label: "Used 14 times in 30 days", last_used: "Last 3 Nov 2026" },
+      { identity: "npx -y @modelcontextprotocol/server-github", count: 0, label: "Not used in 30 days", last_used: "" },
+      { identity: "https://mcp.atlassian.com/v1/sse", count: 1, label: "Used once in 30 days", last_used: "Last 20 Oct 2026" },
     ],
     skills: [
       { agent: "Claude Code", name: "tdd", count: 6, label: "used 6 times", last_used: "Last 2 Nov 2026" },
@@ -2051,6 +2207,57 @@ function readRuleDocument(request: RulePathRequest): RuleDocument {
 
 const RULE_BACKUPS = "~/Library/Application Support/Yardmaster/rule-backups";
 
+/** Backups the fixture machine holds, newest first; a save adds one. */
+const mockRuleBackups: Record<string, { name: string; taken: string; text: string }[]> = {
+  "/Users/me/code/yardmaster/CLAUDE.md": [
+    {
+      name: "1793000000000-Users_me_code_yardmaster_CLAUDE.md",
+      taken: "9 Nov 2026, 18:12",
+      text: "# Yardmaster\n\nGuidance for Claude Code in this repository.\n\n## Commands\n\n- cargo build --workspace\n- cargo test --workspace\n\n## Rules\n\n- Never commit, push, or tag.\n",
+    },
+  ],
+};
+let mockBackupClock = 1793100000000;
+
+function ruleBackupsPayload(request: RulePathRequest): RuleBackupsPayload {
+  const { file } = ruleFile(request.path);
+  const now = mockRuleText[request.path] ?? "";
+  const lines = (n: number) => (n === 1 ? "1 line" : `${n} lines`);
+  const rows = (mockRuleBackups[request.path] ?? []).map((b) => {
+    const { added, removed } = lineDiff(now, b.text);
+    const change =
+      added === 0 && removed === 0
+        ? "Same as the file now"
+        : removed === 0
+          ? `Restoring adds ${lines(added)}`
+          : added === 0
+            ? `Restoring removes ${lines(removed)}`
+            : `Restoring adds ${lines(added)}, removes ${removed}`;
+    return { name: b.name, taken: b.taken, size: `${(b.text.length / 1024).toFixed(1)} KB`, change, same: added === 0 && removed === 0 };
+  });
+  return {
+    file,
+    folder: RULE_BACKUPS,
+    rows,
+    note:
+      rows.length === 0
+        ? "No backups yet: Yardmaster keeps one each time it saves this file."
+        : "Copies taken before each change Yardmaster saved. Restoring is an edit: you see the diff first, and the text it replaces is backed up too.",
+  };
+}
+
+function ruleRestoreView(request: RuleRestoreRequest): WritePreview {
+  const backup = (mockRuleBackups[request.path] ?? []).find((b) => b.name === request.backup);
+  if (!backup) throw new Error("that backup is no longer there; list the backups again");
+  const shown = ruleEditView({ path: request.path, after: backup.text, drift: false });
+  const name = request.path.split("/").pop() ?? request.path;
+  if (shown.extra?.type === "rule_edit") {
+    shown.extra.apply = `Restore ${name}`;
+    shown.extra.change = "restore";
+  }
+  return { ...shown, title: `Restore ${name} from ${backup.taken}` };
+}
+
 function ruleEditView(request: { path: string; after: string; drift: boolean }): WritePreview {
   const { name, file } = ruleFile(request.path);
   const before = mockRuleText[request.path] ?? "";
@@ -2066,6 +2273,10 @@ function ruleEditView(request: { path: string; after: string; drift: boolean }):
           ? "replace the file with @AGENTS.md; the current file is backed up first"
           : `write ${added} added and ${removed} removed line(s); the current file is backed up first`,
         run: () => {
+          mockBackupClock += 60_000;
+          const kept = mockRuleBackups[request.path] ?? [];
+          kept.unshift({ name: `${mockBackupClock}-${request.path.slice(1).split("/").join("_")}`, taken: "Today, just now", text: before });
+          mockRuleBackups[request.path] = kept;
           mockRuleText[request.path] = request.after;
           return `wrote ${file}; the previous text is in ${RULE_BACKUPS}`;
         },
@@ -2697,6 +2908,20 @@ export const mockBackend = {
   planDriftFix(request: RulePathRequest): Promise<WritePreview> {
     try {
       return later(ruleEditView({ path: request.path, after: "@AGENTS.md\n", drift: true }), 250);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
+  listRuleBackups(request: RulePathRequest): Promise<RuleBackupsPayload> {
+    try {
+      return later(ruleBackupsPayload(request), 200);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
+  planRuleRestore(request: RuleRestoreRequest): Promise<WritePreview> {
+    try {
+      return later(ruleRestoreView(request), 250);
     } catch (err) {
       return Promise.reject(err);
     }

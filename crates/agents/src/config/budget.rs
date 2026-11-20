@@ -137,10 +137,23 @@ pub struct AgentBudget {
     pub skills: u32,
     /// Estimated tokens in their index entries (name and description).
     pub skills_tokens: u64,
+    /// Each skill's index entry, largest first (ties by name).
+    pub skill_entries: Vec<BudgetSkill>,
     /// Enabled MCP servers it starts with; their tool schemas are not counted.
     pub mcp_servers: u32,
+    /// Their names, sorted.
+    pub servers: Vec<String>,
     /// `rule_tokens + skills_tokens`: the estimate, without MCP.
     pub total_tokens: u64,
+}
+
+/// One skill's entry in the index an agent loads at start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BudgetSkill {
+    /// The skill's name.
+    pub name: String,
+    /// Estimated tokens in its name and description.
+    pub tokens: u64,
 }
 
 impl AgentBudget {
@@ -245,6 +258,7 @@ pub fn budget_for(inv: &Inventory, project: &Path, agent: &Agent) -> AgentBudget
 
     let mut skills = 0u32;
     let mut skills_chars = 0u64;
+    let mut skill_entries: Vec<BudgetSkill> = Vec::new();
     for skill in &inv.skills {
         let sees = skill
             .installs
@@ -252,15 +266,21 @@ pub fn budget_for(inv: &Inventory, project: &Path, agent: &Agent) -> AgentBudget
             .any(|i| i.agent == *agent && applies(i.scope, i.project.as_deref()));
         if sees {
             skills += 1;
-            skills_chars += skill.name.chars().count() as u64
+            let chars = skill.name.chars().count() as u64
                 + skill
                     .description
                     .as_deref()
                     .map_or(0, |d| d.chars().count() as u64)
                 + INDEX_ENTRY_OVERHEAD;
+            skills_chars += chars;
+            skill_entries.push(BudgetSkill {
+                name: skill.name.clone(),
+                tokens: estimate_tokens(chars),
+            });
         }
     }
     let skills_tokens = estimate_tokens(skills_chars);
+    skill_entries.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
 
     let servers: BTreeSet<&str> = inv
         .mcp
@@ -275,7 +295,9 @@ pub fn budget_for(inv: &Inventory, project: &Path, agent: &Agent) -> AgentBudget
         rule_tokens,
         skills,
         skills_tokens,
+        skill_entries,
         mcp_servers: u32::try_from(servers.len()).unwrap_or(u32::MAX),
+        servers: servers.iter().map(|s| (*s).to_owned()).collect(),
         total_tokens: rule_tokens + skills_tokens,
     }
 }
@@ -450,6 +472,14 @@ mod tests {
         assert_eq!(web.total_tokens, 1726);
         // `figma` and the parent's project server; the disabled one is not counted.
         assert_eq!(web.mcp_servers, 2);
+        assert_eq!(web.servers, vec!["figma", "p"]);
+        assert_eq!(
+            web.skill_entries,
+            vec![BudgetSkill {
+                name: "a".into(),
+                tokens: 26
+            }]
+        );
         assert_eq!(web.label(), "~1.7k tokens + 2 MCP servers, not counted");
 
         // Codex reads AGENTS.md only, not CLAUDE.md.

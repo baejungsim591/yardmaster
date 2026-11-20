@@ -37,8 +37,9 @@ use crate::usage_view::{self, UsagePayload, UsageRequest};
 use crate::vendor_archive_view::{self, VendorArchivesPayload};
 use crate::view::{self, RowKey, SnapshotPayload};
 use crate::write_view::{
-    self, McpCopyRequest, PendingWrite, RuleDocument, RuleEditRequest, RulePathRequest,
-    SkillInstallRequest, SkillLinkRequest, WritePlan, WritePreview, WriteResult,
+    self, McpCopyRequest, PendingWrite, RuleBackupsPayload, RuleDocument, RuleEditRequest,
+    RulePathRequest, RuleRestoreRequest, SkillInstallRequest, SkillLinkRequest, WritePlan,
+    WritePreview, WriteResult,
 };
 use crate::{dashboard, explain, menubar, shortcut, tray};
 
@@ -547,6 +548,7 @@ pub async fn get_config_usage(app: AppHandle) -> Result<config_view::UsagePayloa
         let started = Instant::now();
         let usage = yardmaster_agents::config::usage(&inv, &sessions);
         Ok(config_view::usage_payload(
+            &inv,
             &usage,
             started.elapsed().as_secs(),
         ))
@@ -1244,7 +1246,7 @@ pub async fn plan_rule_edit(
     })
     .await
     .map_err(|e| e.to_string())??;
-    keep_rule_plan(&pending, plan, backups)
+    keep_rule_plan(&pending, plan, backups, None)
 }
 
 /// The dry run of the drift fix: the file (`CLAUDE.md` or `GEMINI.md`) becomes one
@@ -1271,7 +1273,7 @@ pub async fn plan_drift_fix(
     })
     .await
     .map_err(|e| e.to_string())??;
-    keep_rule_plan(&pending, plan, backups)
+    keep_rule_plan(&pending, plan, backups, None)
 }
 
 /// Where rule backups go; a change is not planned without one.
@@ -1280,19 +1282,92 @@ fn rule_backups() -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "no data folder known for the backup of the current file".to_owned())
 }
 
-/// Label a rule plan and keep it as the pending one.
+/// The backups Yardmaster took of one rule file (read-only): time, size, and what
+/// restoring each would change against the file now.
+///
+/// # Errors
+///
+/// Returns a message when the path is not an editable rule file, no backup folder is
+/// known, the folder cannot be read, or the task fails.
+#[tauri::command]
+pub async fn list_rule_backups(
+    app: AppHandle,
+    request: RulePathRequest,
+) -> Result<RuleBackupsPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let backups = rule_backups()?;
+        let (_, inv) = config_inventory(&app)?;
+        let rows =
+            yardmaster_agents::write::rules::list_rule_backups(&inv, &request.path, &backups)
+                .map_err(|e| e.to_string())?;
+        let home = yardmaster_agents::paths::home();
+        Ok(write_view::rule_backups_payload(
+            &request.path,
+            &rows,
+            &backups,
+            home.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The dry run of restoring a rule file from one of its backups. It is an ordinary
+/// edit (`plan_rule_edit` with the backup's text): a line diff now, and on apply a
+/// backup of the current text, an atomic rename, and a read-back. Writes nothing.
+///
+/// # Errors
+///
+/// Returns a message when the path is not an editable rule file, the name is not one
+/// of its backups, the backup cannot be read as text, no backup folder is known, or
+/// the task fails.
+#[tauri::command]
+pub async fn plan_rule_restore(
+    app: AppHandle,
+    pending: State<'_, PendingWrite>,
+    request: RuleRestoreRequest,
+) -> Result<WritePreview, String> {
+    let (plan, backups, taken) = tauri::async_runtime::spawn_blocking(move || {
+        let backups = rule_backups()?;
+        let (_, inv) = config_inventory(&app)?;
+        let text = yardmaster_agents::write::rules::read_rule_backup(
+            &inv,
+            &request.path,
+            &backups,
+            &request.backup,
+        )
+        .map_err(|e| e.to_string())?;
+        let plan = yardmaster_agents::write::plan_rule_edit(&inv, &request.path, &text)
+            .map_err(|e| e.to_string())?;
+        // `read_rule_backup` accepted the name, so it starts with the time.
+        let taken = request
+            .backup
+            .split_once('-')
+            .and_then(|(ms, _)| ms.parse::<u64>().ok())
+            .unwrap_or(0);
+        Ok::<_, String>((plan, backups, taken))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    keep_rule_plan(&pending, plan, backups, Some(taken))
+}
+
+/// Label a rule plan and keep it as the pending one; `restored_from` is the time of
+/// the backup a restore takes its text from.
 fn keep_rule_plan(
     pending: &PendingWrite,
     plan: yardmaster_agents::write::RuleEditPlan,
     backups: std::path::PathBuf,
+    restored_from: Option<u64>,
 ) -> Result<WritePreview, String> {
     let plan_id = write_view::next_plan_id();
-    let shown = write_view::rule_preview(
-        plan_id,
-        &plan,
-        &backups,
-        yardmaster_agents::paths::home().as_deref(),
-    );
+    let home = yardmaster_agents::paths::home();
+    let shown = match restored_from {
+        Some(taken) => {
+            write_view::rule_restore_preview(plan_id, &plan, &backups, home.as_deref(), taken)
+        }
+        None => write_view::rule_preview(plan_id, &plan, &backups, home.as_deref()),
+    };
     pending.store(
         plan_id,
         WritePlan::Rule {

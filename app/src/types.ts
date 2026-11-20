@@ -1073,14 +1073,53 @@ export interface ConfigBudget {
 /** Mirrors `config_view::BudgetGroup`. */
 export interface ConfigBudgetGroup {
   agents: string[];
+  /** The agents themselves, for their marks. */
+  agent_ids: Agent[];
   total_tokens: number;
   /** `~4.2k tokens + 3 MCP servers, not counted`. */
   label: string;
+  /** `~4.2k tokens`. */
+  total_label: string;
   /** `rules ~2.1k, skills ~1.4k`. */
   parts: string;
+  /** The sized parts, largest first; one bar segment each. */
+  components: ConfigBudgetComponent[];
+  /** `+ 3 MCP servers, not sized`, or null without servers. */
+  mcp_note: string | null;
+  /** The enabled servers' names (not sized: their tool schemas are not on disk). */
+  servers: string[];
   rules: ConfigBudgetRule[];
   skills: number;
   mcp_servers: number;
+}
+
+/** Mirrors `config_view::BudgetComponent`. */
+export interface ConfigBudgetComponent {
+  /** Picks the series colour: rules = series-1, skills = series-2. */
+  key: "rules" | "skills";
+  /** `Rule files`, `Skills index`. */
+  label: string;
+  tokens: number;
+  /** `~2.1k`. */
+  value: string;
+  /** `3 files`, `41 skills`. */
+  note: string;
+  /** Largest first, at most 12. */
+  items: ConfigBudgetItem[];
+  /** `and 12 more, ~1.1k`, when items were left out. */
+  more: string | null;
+}
+
+/** Mirrors `config_view::BudgetItem`. */
+export interface ConfigBudgetItem {
+  /** Tilde path of the rule file, or the skill's name. */
+  label: string;
+  /** `global`, `parent folder`, `project` for a rule file; empty for a skill. */
+  detail: string;
+  path: string | null;
+  tokens: number;
+  /** `~2.1k`. */
+  value: string;
 }
 
 /** Mirrors `config_view::BudgetRuleRow`. */
@@ -1100,7 +1139,20 @@ export interface ConfigUsage {
   /** `412 transcripts, 1.2 GB, 6 s`. */
   note: string;
   mcp: ConfigUsageRow[];
+  /** One row per MCP server row of the Config view, matched by `identity`. */
+  mcp_groups: ConfigMcpUsage[];
   skills: ConfigUsageRow[];
+}
+
+/** Mirrors `config_view::McpUsageRow`. */
+export interface ConfigMcpUsage {
+  /** As `ConfigMcp.identity`. */
+  identity: string;
+  count: number;
+  /** `Used 14 times in 30 days`, `Used once in 30 days`, `Not used in 30 days`. */
+  label: string;
+  /** `Last 3 Nov 2026`, or empty. */
+  last_used: string;
 }
 
 /** Mirrors `config_view::UsageRow`. */
@@ -1135,8 +1187,22 @@ export interface ConfigMcp {
   identity: string;
   how: string;
   kind: "stdio" | "http" | "sse" | "unknown";
+  /** `Runs a local command (stdio)`, `Remote server over HTTP`, …: the transport icon's tooltip. */
+  kind_label: string;
   agents: ConfigMcpMember[];
+  /** `on` (every agent in view has it switched on), `partly`, or `off`. */
+  state: "on" | "partly" | "off";
+  /** `On in 2 agents`, `On in Claude Code, off in Codex`. */
+  state_label: string;
   missing: string[];
+  /** The same agents, to pass to `planMcpCopy` as `to`. */
+  missing_ids: Agent[];
+  /** The entry a copy starts from, to pass as `from`. */
+  copy_from: Agent | null;
+  /** `Add to Codex, Gemini CLI…`, when some agent lacks it. */
+  copy_label: string | null;
+  /** What the copy does, for its tooltip. */
+  copy_note: string | null;
 }
 
 export interface ConfigMcpMember {
@@ -1148,6 +1214,8 @@ export interface ConfigMcpMember {
   secret: boolean;
   file: string;
   path: string;
+  /** `global · ~/.claude.json · off · secret in file`. */
+  detail: string;
 }
 
 export interface ConfigSkill {
@@ -1262,6 +1330,19 @@ export interface ConfigRule {
   link_to: string | null;
   /** Yardmaster can edit it: a plain CLAUDE.md, AGENTS.md, or GEMINI.md of at most 1 MiB. */
   editable: boolean;
+  /** The agents that load it, for their marks. */
+  reader_ids: Agent[];
+  /** `global`, or `project · ~/code/app`. */
+  scope_label: string;
+  /** How it relates to its drift partner, when it has one. */
+  drift: ConfigRuleDrift | null;
+}
+
+/** Mirrors `config_view::RuleDrift`. */
+export interface ConfigRuleDrift {
+  state: "same" | "linked" | "imported" | "different";
+  /** `Differs from AGENTS.md`, `Imports AGENTS.md`, … */
+  label: string;
 }
 
 export interface ConfigDrift {
@@ -1280,15 +1361,41 @@ export interface ConfigDrift {
 export interface ConfigHook {
   key: string;
   agent: string;
+  /** The agent itself, for its mark. */
+  agent_id: Agent;
   event: string;
+  /** When it runs, in plain words: `before every shell command`. */
+  when: string;
   matcher: string | null;
   kind: string;
   command: string | null;
   timeout: string | null;
   scope: ConfigScope;
+  /** `global`, or `project · ~/code/app`. */
+  scope_label: string;
   project: string | null;
   file: string;
   path: string;
+  /** Quiet warnings read from its event and command; Yardmaster never edits hooks. */
+  flags: ConfigHookFlag[];
+}
+
+/** Mirrors `yardmaster_agents::config::hooks::HookFlagKind`. */
+export type HookFlagKind =
+  | "destructive"
+  | "pipe_to_shell"
+  | "network"
+  | "writes_outside"
+  | "every_tool_call"
+  | "missing_script";
+
+/** Mirrors `config_view::HookFlagRow`. */
+export interface ConfigHookFlag {
+  kind: HookFlagKind;
+  /** `network`, `writes outside`, … */
+  label: string;
+  /** `talks to the network (curl)`. */
+  reason: string;
 }
 
 export interface ConfigPermission {
@@ -1389,7 +1496,7 @@ export interface RuleEditView {
   project: string | null;
   /** `Loaded by Claude Code.` */
   readers: string;
-  change: "edit" | "drift_fix" | "status_line";
+  change: "edit" | "drift_fix" | "restore" | "status_line";
   /** `CLAUDE.md becomes @AGENTS.md`, `3 added, 1 removed`, `No changes`. */
   headline: string;
   /** A drift fix that stops some lines loading. */
@@ -1425,6 +1532,38 @@ export interface RuleEditRequest {
   path: string;
   /** The whole new text. */
   text: string;
+}
+
+/** Mirrors `write_view::RuleRestoreRequest` (command `plan_rule_restore`). */
+export interface RuleRestoreRequest {
+  path: string;
+  /** `RuleBackupRow.name`. */
+  backup: string;
+}
+
+/** Mirrors `write_view::RuleBackupsPayload` (command `list_rule_backups`). */
+export interface RuleBackupsPayload {
+  /** Tilde path of the rule file. */
+  file: string;
+  /** Tilde path of the backup folder. */
+  folder: string;
+  /** Newest first, at most 20. */
+  rows: RuleBackupRow[];
+  note: string;
+}
+
+/** Mirrors `write_view::RuleBackupRow`. */
+export interface RuleBackupRow {
+  /** The backup's file name, to pass back to `planRuleRestore`. */
+  name: string;
+  /** `3 Nov 2026, 14:02`. */
+  taken: string;
+  /** `1.2 KB`. */
+  size: string;
+  /** `Restoring adds 2 lines, removes 1`, or `Same as the file now`. */
+  change: string;
+  /** Restoring would change nothing. */
+  same: boolean;
 }
 
 /** Mirrors `write_view::RuleDocument`. */

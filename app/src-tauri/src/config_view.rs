@@ -8,9 +8,11 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use yardmaster_agents::config::hooks::{hook_flags, when_label, HookFlagKind};
 use yardmaster_agents::config::{
-    tokens_label, AgentBudget, ConfigUsage, DriftState, Inventory, McpServer, RuleFile, RuleKind,
-    Scope, Severity, Skill, SkillInstall, SkillLink, Transport, UsageCount, USAGE_DAYS,
+    tokens_label, tokens_short, AgentBudget, ConfigUsage, DriftState, Inventory, McpServer,
+    RuleFile, RuleKind, Scope, Severity, Skill, SkillInstall, SkillLink, Transport, UsageCount,
+    USAGE_DAYS,
 };
 use yardmaster_agents::usage::local_format;
 use yardmaster_agents::write::rules::MAX_RULE_BYTES;
@@ -76,12 +78,23 @@ pub struct BudgetRow {
 pub struct BudgetGroup {
     /// The agents' labels.
     pub agents: Vec<String>,
+    /// The agents themselves, for their marks.
+    pub agent_ids: Vec<Agent>,
     /// Estimated tokens (rules and skills index; MCP not counted).
     pub total_tokens: u64,
     /// `~4.2k tokens + 3 MCP servers, not counted`.
     pub label: String,
+    /// `~4.2k tokens`.
+    pub total_label: String,
     /// `rules ~2.1k, skills ~1.4k`.
     pub parts: String,
+    /// The sized parts of the estimate, largest first: rule files, then the skills
+    /// index. Each is one segment of the bar.
+    pub components: Vec<BudgetComponent>,
+    /// `+ 3 MCP servers, not sized`, or nothing without servers.
+    pub mcp_note: Option<String>,
+    /// The enabled servers' names (their tool schemas are not on disk).
+    pub servers: Vec<String>,
     /// The rule files that apply, outermost first.
     pub rules: Vec<BudgetRuleRow>,
     /// Skills in the index.
@@ -89,6 +102,43 @@ pub struct BudgetGroup {
     /// Enabled MCP servers (their tool schemas are not on disk, so not counted).
     pub mcp_servers: u32,
 }
+
+/// One sized part of a budget: the rule files, or the skills index.
+#[derive(Debug, Clone, Serialize)]
+pub struct BudgetComponent {
+    /// `rules` or `skills`: picks the series colour.
+    pub key: &'static str,
+    /// `Rule files`, `Skills index`.
+    pub label: &'static str,
+    /// Estimated tokens.
+    pub tokens: u64,
+    /// `~2.1k`.
+    pub value: String,
+    /// `3 files`, `41 skills`.
+    pub note: String,
+    /// What adds up to it, largest first (at most [`BUDGET_ITEMS`]).
+    pub items: Vec<BudgetItem>,
+    /// `and 12 more, ~1.1k`, when items were left out.
+    pub more: Option<String>,
+}
+
+/// One rule file or skill inside a budget part.
+#[derive(Debug, Clone, Serialize)]
+pub struct BudgetItem {
+    /// Tilde path of the rule file, or the skill's name.
+    pub label: String,
+    /// `global`, `parent folder`, `project` for a rule file; empty for a skill.
+    pub detail: String,
+    /// Absolute path of a rule file, for its tooltip.
+    pub path: Option<String>,
+    /// Estimated tokens.
+    pub tokens: u64,
+    /// `~2.1k`.
+    pub value: String,
+}
+
+/// The most items a budget part lists; the rest are summed in `more`.
+pub const BUDGET_ITEMS: usize = 12;
 
 /// One rule file in a budget.
 #[derive(Debug, Clone, Serialize)]
@@ -114,8 +164,24 @@ pub struct UsagePayload {
     pub note: String,
     /// One row per (agent, server).
     pub mcp: Vec<UsageRow>,
+    /// One row per MCP server group (the Config view's MCP rows), summed over the
+    /// agents whose calls are counted; groups with no such agent are left out.
+    pub mcp_groups: Vec<McpUsageRow>,
     /// One row per skill.
     pub skills: Vec<UsageRow>,
+}
+
+/// How often one MCP server was used, summed over the agents that have it.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpUsageRow {
+    /// The group's identity, as `McpRow::identity`.
+    pub identity: String,
+    /// Calls in the window.
+    pub count: u32,
+    /// `Used 14 times in 30 days`, `Used once in 30 days`, `Not used in 30 days`.
+    pub label: String,
+    /// `Last 3 Nov 2026`, or empty.
+    pub last_used: String,
 }
 
 /// How often one MCP server or skill was used.
@@ -172,10 +238,26 @@ pub struct McpRow {
     pub how: String,
     /// `stdio`, `http`, `sse`, `unknown`.
     pub kind: String,
+    /// `Runs a local command (stdio)`, `Remote server over HTTP`, …: the transport
+    /// icon's tooltip.
+    pub kind_label: &'static str,
     /// Every agent that has it.
     pub agents: Vec<McpMember>,
+    /// `on` (every entry switched on), `partly`, or `off`.
+    pub state: &'static str,
+    /// `On in 2 agents`, `On in Claude Code, off in Codex`, `Off in every agent`.
+    pub state_label: String,
     /// Agents with user-level MCP servers that lack this one.
     pub missing: Vec<String>,
+    /// The same agents, to pass back to the copy command.
+    pub missing_ids: Vec<Agent>,
+    /// The entry a copy starts from: a user-level one that is on and has no secret,
+    /// else one that is on and has no secret, else the first.
+    pub copy_from: Option<Agent>,
+    /// `Add to Codex, Gemini CLI…`, when some agent lacks it.
+    pub copy_label: Option<String>,
+    /// What the copy does, for its tooltip.
+    pub copy_note: Option<String>,
 }
 
 /// One agent's entry for an MCP server.
@@ -195,6 +277,8 @@ pub struct McpMember {
     pub file: String,
     /// Absolute path.
     pub path: String,
+    /// `global · ~/.claude.json · off · secret in file`.
+    pub detail: String,
 }
 
 /// One skill.
@@ -285,6 +369,8 @@ pub struct RuleRow {
     pub kind: String,
     /// Agent labels that load it.
     pub readers: Vec<String>,
+    /// The same agents, for their marks.
+    pub reader_ids: Vec<Agent>,
     /// Line count.
     pub lines: u32,
     /// `4.2 KB`.
@@ -310,6 +396,19 @@ pub struct RuleRow {
     /// Yardmaster can edit it: a plain `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` of at
     /// most 1 MiB (not a link, not a Cursor rule).
     pub editable: bool,
+    /// `global`, or `project · ~/code/app`.
+    pub scope_label: String,
+    /// How it relates to its drift partner, when it has one.
+    pub drift: Option<RuleDrift>,
+}
+
+/// A rule file's drift state, seen from that file.
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleDrift {
+    /// `same`, `linked`, `imported`, `different`.
+    pub state: &'static str,
+    /// `Differs from AGENTS.md`, `Same text as CLAUDE.md`, `Imports AGENTS.md`, …
+    pub label: String,
 }
 
 /// Two rule files that may have drifted.
@@ -341,8 +440,12 @@ pub struct HookRow {
     pub key: String,
     /// The agent's label.
     pub agent: String,
+    /// The agent itself, for its mark.
+    pub agent_id: Agent,
     /// `PreToolUse`, …
     pub event: String,
+    /// When it runs, in plain words: `before every shell command`.
+    pub when: String,
     /// The tool matcher.
     pub matcher: Option<String>,
     /// `command`, `prompt`, …
@@ -353,12 +456,28 @@ pub struct HookRow {
     pub timeout: Option<String>,
     /// `user`, `project`, `local`.
     pub scope: String,
+    /// `global`, or `project · ~/code/app`.
+    pub scope_label: String,
     /// The project, tilde-shortened.
     pub project: Option<String>,
     /// Tilde path of the file.
     pub file: String,
     /// Absolute path.
     pub path: String,
+    /// Quiet warnings read from its event and command (Yardmaster never edits hooks).
+    pub flags: Vec<HookFlagRow>,
+}
+
+/// One quiet warning about a hook.
+#[derive(Debug, Clone, Serialize)]
+pub struct HookFlagRow {
+    /// `network`, `writes_outside`, `every_tool_call`, `missing_script`,
+    /// `destructive`, `pipe_to_shell`.
+    pub kind: HookFlagKind,
+    /// `network`, `writes outside`, …
+    pub label: &'static str,
+    /// `talks to the network (curl)`.
+    pub reason: String,
 }
 
 /// One permission setting.
@@ -494,7 +613,7 @@ fn budget_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> 
         .iter()
         .enumerate()
         .filter_map(|(i, b)| {
-            let mut groups: Vec<(&AgentBudget, Vec<String>)> = Vec::new();
+            let mut groups: Vec<(&AgentBudget, Vec<Agent>)> = Vec::new();
             for a in b
                 .agents
                 .iter()
@@ -503,7 +622,8 @@ fn budget_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> 
                 let same = |g: &AgentBudget| {
                     g.skills == a.skills
                         && g.skills_tokens == a.skills_tokens
-                        && g.mcp_servers == a.mcp_servers
+                        && g.skill_entries == a.skill_entries
+                        && g.servers == a.servers
                         && g.rules.len() == a.rules.len()
                         && g.rules
                             .iter()
@@ -511,8 +631,8 @@ fn budget_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> 
                             .all(|(x, y)| x.path == y.path && x.tokens == y.tokens)
                 };
                 match groups.iter_mut().find(|(g, _)| same(g)) {
-                    Some((_, agents)) => agents.push(a.agent.label()),
-                    None => groups.push((a, vec![a.agent.label()])),
+                    Some((_, agents)) => agents.push(a.agent.clone()),
+                    None => groups.push((a, vec![a.agent.clone()])),
                 }
             }
             if groups.is_empty() {
@@ -523,11 +643,20 @@ fn budget_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> 
                 project: tilde(&b.project, home),
                 groups: groups
                     .into_iter()
-                    .map(|(a, agents)| BudgetGroup {
-                        agents,
+                    .map(|(a, agent_ids)| BudgetGroup {
+                        agents: agent_ids.iter().map(Agent::label).collect(),
+                        agent_ids,
                         total_tokens: a.total_tokens,
                         label: a.label(),
+                        total_label: tokens_label(a.total_tokens),
                         parts: a.parts_label(),
+                        components: budget_components(a, home),
+                        mcp_note: match a.mcp_servers {
+                            0 => None,
+                            1 => Some("+ 1 MCP server, not sized".to_owned()),
+                            n => Some(format!("+ {n} MCP servers, not sized")),
+                        },
+                        servers: a.servers.clone(),
                         rules: a
                             .rules
                             .iter()
@@ -548,21 +677,131 @@ fn budget_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> 
         .collect()
 }
 
+/// The sized parts of one budget, largest first: the rule files and the skills index,
+/// each with what adds up to it.
+fn budget_components(a: &AgentBudget, home: Option<&Path>) -> Vec<BudgetComponent> {
+    let mut out = Vec::new();
+    if !a.rules.is_empty() {
+        let mut items: Vec<BudgetItem> = a
+            .rules
+            .iter()
+            .map(|r| BudgetItem {
+                label: tilde(&r.path, home),
+                detail: r.source.label().to_owned(),
+                path: Some(r.path.display().to_string()),
+                tokens: r.tokens,
+                value: format!("~{}", tokens_short(r.tokens)),
+            })
+            .collect();
+        items.sort_by_key(|x| std::cmp::Reverse(x.tokens));
+        out.push(budget_component(
+            "rules",
+            "Rule files",
+            a.rule_tokens,
+            plural(a.rules.len(), "file", "files"),
+            items,
+        ));
+    }
+    if a.skills > 0 {
+        let items: Vec<BudgetItem> = a
+            .skill_entries
+            .iter()
+            .map(|s| BudgetItem {
+                label: s.name.clone(),
+                detail: String::new(),
+                path: None,
+                tokens: s.tokens,
+                value: format!("~{}", tokens_short(s.tokens)),
+            })
+            .collect();
+        out.push(budget_component(
+            "skills",
+            "Skills index",
+            a.skills_tokens,
+            plural(a.skills as usize, "skill", "skills"),
+            items,
+        ));
+    }
+    out.sort_by_key(|x| std::cmp::Reverse(x.tokens));
+    out
+}
+
+/// One budget part, its items cut to [`BUDGET_ITEMS`] with the rest summed.
+fn budget_component(
+    key: &'static str,
+    label: &'static str,
+    tokens: u64,
+    note: String,
+    mut items: Vec<BudgetItem>,
+) -> BudgetComponent {
+    let rest: Vec<BudgetItem> = items.split_off(items.len().min(BUDGET_ITEMS));
+    let more = (!rest.is_empty()).then(|| {
+        let sum: u64 = rest.iter().map(|i| i.tokens).sum();
+        format!("and {} more, ~{}", rest.len(), tokens_short(sum))
+    });
+    BudgetComponent {
+        key,
+        label,
+        tokens,
+        value: format!("~{}", tokens_short(tokens)),
+        note,
+        items,
+        more,
+    }
+}
+
 /// The usage payload: counts as the scanner reported them, labels made here.
-/// `seconds` is how long the count took.
+/// `seconds` is how long the count took; `inv` gives the MCP server groups the
+/// counts are summed over.
 #[must_use]
-pub fn usage_payload(usage: &ConfigUsage, seconds: u64) -> UsagePayload {
+pub fn usage_payload(inv: &Inventory, usage: &ConfigUsage, seconds: u64) -> UsagePayload {
+    let last = |ms: Option<u64>| {
+        ms.map(|ms| local_format(ms, "%-d %b %Y"))
+            .filter(|s| !s.is_empty())
+            .map_or_else(String::new, |d| format!("Last {d}"))
+    };
     let row = |u: &UsageCount| UsageRow {
         agent: u.agent.label(),
         name: u.name.clone(),
         count: u.count,
         label: u.label(USAGE_DAYS),
-        last_used: u
-            .last_used_ms
-            .map(|ms| local_format(ms, "%-d %b %Y"))
-            .filter(|s| !s.is_empty())
-            .map_or_else(String::new, |d| format!("Last {d}")),
+        last_used: last(u.last_used_ms),
     };
+    let mcp_groups = inv
+        .mcp_groups()
+        .iter()
+        .filter_map(|g| {
+            let counted: Vec<&UsageCount> = g
+                .members
+                .iter()
+                .filter_map(|&m| {
+                    let s = &inv.mcp[m];
+                    usage.mcp_count(&s.agent, &s.name)
+                })
+                .collect();
+            if counted.is_empty() {
+                return None;
+            }
+            // The same entry can be read from two files of one agent: count it once.
+            let mut seen: Vec<(&Agent, &str)> = Vec::new();
+            let mut count = 0u32;
+            let mut latest: Option<u64> = None;
+            for u in counted {
+                if seen.contains(&(&u.agent, u.name.as_str())) {
+                    continue;
+                }
+                seen.push((&u.agent, u.name.as_str()));
+                count = count.saturating_add(u.count);
+                latest = latest.max(u.last_used_ms);
+            }
+            Some(McpUsageRow {
+                identity: g.key.clone(),
+                count,
+                label: group_use_label(count, usage.days),
+                last_used: last(latest),
+            })
+        })
+        .collect();
     UsagePayload {
         days: usage.days,
         note: format!(
@@ -576,7 +815,17 @@ pub fn usage_payload(usage: &ConfigUsage, seconds: u64) -> UsagePayload {
             size_label(usage.bytes),
         ),
         mcp: usage.mcp.iter().map(row).collect(),
+        mcp_groups,
         skills: usage.skills.iter().map(row).collect(),
+    }
+}
+
+/// `Used 14 times in 30 days`, `Used once in 30 days`, `Not used in 30 days`.
+fn group_use_label(count: u32, days: u64) -> String {
+    match count {
+        0 => format!("Not used in {days} days"),
+        1 => format!("Used once in {days} days"),
+        n => format!("Used {} times in {days} days", count_label(u64::from(n))),
     }
 }
 
@@ -593,24 +842,49 @@ fn mcp_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Vec
                 return None;
             }
             let first = members.first()?;
-            let missing = if members.iter().any(|m| m.scope == Scope::User) {
+            let missing_ids: Vec<Agent> = if members.iter().any(|m| m.scope == Scope::User) {
                 missing_agents(inv, &members)
                     .into_iter()
                     .filter(|a| keep(a))
-                    .map(|a| a.label())
                     .collect()
             } else {
                 Vec::new()
             };
+            let missing: Vec<String> = missing_ids.iter().map(Agent::label).collect();
+            let shown: Vec<&McpServer> =
+                members.iter().copied().filter(|m| keep(&m.agent)).collect();
+            let (state, state_label) = mcp_state(&shown);
+            let copy_from = copy_source(&members).map(|m| m.agent.clone());
+            let copy_label =
+                (!missing.is_empty()).then(|| format!("Add to {}…", list_short(&missing)));
+            let copy_note = copy_from
+                .as_ref()
+                .filter(|_| !missing.is_empty())
+                .map(|from| {
+                    format!(
+                        "Preview adding {} to {} with each agent's own mcp add command, copying \
+                     the {} entry. Nothing is written until you apply; entries with \
+                     environment values or headers are not copied.",
+                        g.name,
+                        list_and(&missing),
+                        from.label()
+                    )
+                });
             Some(McpRow {
                 key: format!("m{i}"),
                 name: g.name.clone(),
                 identity: g.key.clone(),
                 how: transport_how(&first.transport),
                 kind: transport_kind(&first.transport).to_owned(),
-                agents: members
+                kind_label: transport_kind_label(&first.transport),
+                state,
+                state_label,
+                missing_ids,
+                copy_from,
+                copy_label,
+                copy_note,
+                agents: shown
                     .iter()
-                    .filter(|m| keep(&m.agent))
                     .map(|m| McpMember {
                         agent: if inv.in_written_file(m) {
                             m.agent.label()
@@ -625,6 +899,7 @@ fn mcp_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Vec
                         secret: m.has_secrets,
                         file: file(&m.source),
                         path: path(&m.source),
+                        detail: member_detail(m, home),
                     })
                     .collect(),
                 missing,
@@ -714,6 +989,7 @@ fn rule_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Ve
             path: path(&r.path),
             kind: r.kind.label().to_owned(),
             readers: r.readers.iter().map(Agent::label).collect(),
+            reader_ids: r.readers.clone(),
             lines: r.lines,
             size: size_label(r.bytes),
             tokens: r.tokens,
@@ -730,6 +1006,8 @@ fn rule_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> Ve
             imports: r.imports.clone(),
             link_to: r.link_to.as_deref().map(file),
             editable: rule_editable(r.kind, r.bytes, r.link_to.is_some()),
+            scope_label: scope_label(r.scope, r.project.as_deref(), home),
+            drift: rule_drift(inv, r),
         })
         .collect()
 }
@@ -774,15 +1052,26 @@ fn setting_rows(
         .map(|(i, h)| HookRow {
             key: format!("h{i}"),
             agent: h.agent.label(),
+            agent_id: h.agent.clone(),
             event: h.event.clone(),
+            when: when_label(&h.event, h.matcher.as_deref()),
             matcher: h.matcher.clone(),
             kind: h.kind.clone(),
             command: h.command.clone(),
             timeout: h.timeout_s.map(|s| format!("{s} s")),
             scope: h.scope.label().to_owned(),
+            scope_label: scope_label(h.scope, h.project.as_deref(), home),
             project: proj(&h.project),
             file: file(&h.source),
             path: path(&h.source),
+            flags: hook_flags(h, home, &|p: &Path| p.exists())
+                .into_iter()
+                .map(|f| HookFlagRow {
+                    kind: f.kind,
+                    label: f.kind.label(),
+                    reason: f.reason,
+                })
+                .collect(),
         })
         .collect();
 
@@ -866,6 +1155,124 @@ fn transport_kind(t: &Transport) -> &'static str {
         Transport::Sse { .. } => "sse",
         Transport::Unknown => "unknown",
     }
+}
+
+fn transport_kind_label(t: &Transport) -> &'static str {
+    match t {
+        Transport::Stdio { .. } => "Runs a local command (stdio)",
+        Transport::Http { .. } => "Remote server over HTTP",
+        Transport::Sse { .. } => "Remote server over SSE",
+        Transport::Unknown => "Transport not recognised",
+    }
+}
+
+/// Whether a server's entries in view are switched on: `on`, `partly`, or `off`, and
+/// the words for it.
+fn mcp_state(members: &[&McpServer]) -> (&'static str, String) {
+    let mut on: Vec<String> = Vec::new();
+    let mut off: Vec<String> = Vec::new();
+    for m in members {
+        let list = if m.enabled { &mut on } else { &mut off };
+        let label = m.agent.label();
+        if !list.contains(&label) {
+            list.push(label);
+        }
+    }
+    // An agent with one entry on and another off counts as on.
+    off.retain(|a| !on.contains(a));
+    match (on.len(), off.len()) {
+        (0, _) => ("off", "Off in every agent that lists it".to_owned()),
+        (_, 0) if on.len() == 1 => ("on", format!("On in {}", on[0])),
+        (n, 0) => ("on", format!("On in {n} agents")),
+        _ => (
+            "partly",
+            format!("On in {}, off in {}", list_and(&on), list_and(&off)),
+        ),
+    }
+}
+
+/// The entry a copy starts from: a user-level one that is on and has no secret, else
+/// one that is on and has no secret, else the first.
+fn copy_source<'a>(members: &[&'a McpServer]) -> Option<&'a McpServer> {
+    members
+        .iter()
+        .find(|m| m.scope == Scope::User && m.enabled && !m.has_secrets)
+        .or_else(|| members.iter().find(|m| m.enabled && !m.has_secrets))
+        .or_else(|| members.first())
+        .copied()
+}
+
+/// `Codex`, `Codex and Cursor`, `Codex, Cursor and Pi`.
+fn list_and(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// `Codex, Gemini CLI`, or `Codex, Gemini CLI and 3 more` past three names.
+fn list_short(items: &[String]) -> String {
+    if items.len() <= 3 {
+        items.join(", ")
+    } else {
+        format!("{} and {} more", items[..2].join(", "), items.len() - 2)
+    }
+}
+
+/// `global · ~/.claude.json · off · secret in file`.
+fn member_detail(m: &McpServer, home: Option<&Path>) -> String {
+    let mut parts = vec![
+        scope_label(m.scope, m.project.as_deref(), home),
+        tilde(&m.source, home),
+    ];
+    if !m.enabled {
+        parts.push("off".to_owned());
+    }
+    if m.has_secrets {
+        parts.push("secret in file".to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// `global`, `project · ~/code/app`, or `local · ~/code/app` (a per-project setting
+/// that stays on this machine).
+fn scope_label(scope: Scope, project: Option<&Path>, home: Option<&Path>) -> String {
+    let word = match scope {
+        Scope::User => return "global".to_owned(),
+        Scope::Project => "project",
+        Scope::Local => "local",
+    };
+    match project {
+        Some(p) => format!("{word} · {}", tilde(p, home)),
+        None => word.to_owned(),
+    }
+}
+
+/// How `rule` relates to its drift partner, seen from `rule`.
+fn rule_drift(inv: &Inventory, rule: &RuleFile) -> Option<RuleDrift> {
+    let (d, here_is_left) = inv.drift.iter().find_map(|d| {
+        if d.left == rule.path {
+            Some((d, true))
+        } else if d.right == rule.path {
+            Some((d, false))
+        } else {
+            None
+        }
+    })?;
+    let other = file_name(if here_is_left { &d.right } else { &d.left });
+    let imports_other = rule.imports.iter().any(|i| i.ends_with(other.as_str()));
+    let label = match d.state {
+        DriftState::Same => format!("Same text as {other}, kept apart"),
+        DriftState::Different => format!("Differs from {other}"),
+        DriftState::Linked => format!("Linked with {other}"),
+        DriftState::Imported if imports_other => format!("Imports {other}"),
+        DriftState::Imported => format!("Imported by {other}"),
+    };
+    Some(RuleDrift {
+        state: drift_state(d.state),
+        label,
+    })
 }
 
 /// Agents that have a user-level MCP server but none of this group's in the file a
@@ -1276,5 +1683,268 @@ mod tests {
             drift_label("CLAUDE.md", "AGENTS.md", DriftState::Different),
             "CLAUDE.md and AGENTS.md differ"
         );
+    }
+
+    fn figma(agent: Agent, enabled: bool, secret: bool) -> McpServer {
+        let transport = Transport::Http {
+            url: "https://mcp.figma.com/mcp".into(),
+        };
+        McpServer {
+            agent,
+            name: "figma".into(),
+            scope: Scope::User,
+            project: None,
+            source: PathBuf::from("/h/.claude.json"),
+            identity: transport.identity(),
+            transport,
+            enabled,
+            env_keys: Vec::new(),
+            has_secrets: secret,
+        }
+    }
+
+    #[test]
+    fn mcp_state_says_where_a_server_is_on() {
+        let on = figma(Agent::ClaudeCode, true, false);
+        let off = figma(Agent::Codex, false, false);
+        let codex_on = figma(Agent::Codex, true, false);
+        assert_eq!(mcp_state(&[&on]), ("on", "On in Claude Code".to_owned()));
+        assert_eq!(
+            mcp_state(&[&on, &codex_on]),
+            ("on", "On in 2 agents".to_owned())
+        );
+        assert_eq!(
+            mcp_state(&[&on, &off]),
+            ("partly", "On in Claude Code, off in Codex".to_owned())
+        );
+        assert_eq!(
+            mcp_state(&[&off]),
+            ("off", "Off in every agent that lists it".to_owned())
+        );
+        assert_eq!(
+            mcp_state(&[&codex_on, &off]).0,
+            "on",
+            "one entry on is enough"
+        );
+    }
+
+    #[test]
+    fn copies_start_from_an_entry_that_is_on_and_has_no_secret() {
+        let secret = figma(Agent::ClaudeCode, true, true);
+        let off = figma(Agent::Cursor, false, false);
+        let good = figma(Agent::Codex, true, false);
+        let from = copy_source(&[&secret, &off, &good]).map(|m| m.agent.clone());
+        assert_eq!(from, Some(Agent::Codex));
+        assert_eq!(
+            copy_source(&[&secret]).map(|m| m.agent.clone()),
+            Some(Agent::ClaudeCode)
+        );
+        assert!(copy_source(&[]).is_none());
+    }
+
+    #[test]
+    fn name_lists() {
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(list_and(&names(&["Codex"])), "Codex");
+        assert_eq!(list_and(&names(&["Codex", "Pi"])), "Codex and Pi");
+        assert_eq!(list_and(&names(&["A", "B", "C"])), "A, B and C");
+        assert_eq!(list_short(&names(&["A", "B", "C"])), "A, B, C");
+        assert_eq!(list_short(&names(&["A", "B", "C", "D"])), "A, B and 2 more");
+    }
+
+    #[test]
+    fn mcp_rows_offer_a_copy_to_the_agents_that_miss_it() {
+        let elsewhere = |agent, name: &str, source: &str| {
+            let transport = Transport::Http {
+                url: format!("https://{name}.example/mcp"),
+            };
+            McpServer {
+                name: name.into(),
+                source: PathBuf::from(source),
+                identity: transport.identity(),
+                transport,
+                ..figma(agent, true, false)
+            }
+        };
+        let inv = Inventory {
+            mcp: vec![
+                figma(Agent::ClaudeCode, true, false),
+                elsewhere(Agent::Codex, "other", "/h/.codex/config.toml"),
+                elsewhere(Agent::GeminiCli, "x", "/h/.gemini/settings.json"),
+            ],
+            ..Inventory::default()
+        };
+        let p = payload(&inv, &ConfigRequest::default(), Some(Path::new("/h")));
+        let row = p.mcp.iter().find(|r| r.name == "figma").expect("figma row");
+        assert_eq!(row.state, "on");
+        assert_eq!(row.copy_from, Some(Agent::ClaudeCode));
+        assert_eq!(row.missing_ids, vec![Agent::Codex, Agent::GeminiCli]);
+        assert_eq!(row.copy_label.as_deref(), Some("Add to Codex, Gemini CLI…"));
+        assert!(row
+            .copy_note
+            .as_deref()
+            .is_some_and(|n| n.contains("to Codex and Gemini CLI")));
+        assert_eq!(row.agents[0].detail, "global · ~/.claude.json");
+    }
+
+    #[test]
+    fn scope_labels() {
+        let home = Some(Path::new("/h"));
+        assert_eq!(scope_label(Scope::User, None, home), "global");
+        assert_eq!(
+            scope_label(Scope::Project, Some(Path::new("/h/code/app")), home),
+            "project · ~/code/app"
+        );
+        assert_eq!(
+            scope_label(Scope::Local, Some(Path::new("/h/code/app")), home),
+            "local · ~/code/app"
+        );
+        assert_eq!(scope_label(Scope::Project, None, home), "project");
+    }
+
+    fn rule(path: &str, imports: &[&str]) -> RuleFile {
+        RuleFile {
+            kind: RuleKind::ClaudeMd,
+            readers: vec![Agent::ClaudeCode],
+            scope: Scope::Project,
+            project: Some(PathBuf::from("/h/app")),
+            path: PathBuf::from(path),
+            bytes: 10,
+            lines: 1,
+            modified_ms: None,
+            imports: imports.iter().map(|s| (*s).to_owned()).collect(),
+            link_to: None,
+            tokens: 3,
+            reach: yardmaster_agents::config::RuleReach {
+                every_project: false,
+                projects: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn rule_drift_is_seen_from_each_side() {
+        use yardmaster_agents::config::Drift;
+        let claude = rule("/h/app/CLAUDE.md", &["@AGENTS.md"]);
+        let agents = rule("/h/app/AGENTS.md", &[]);
+        let lone = rule("/h/other/CLAUDE.md", &[]);
+        let inv = |state| Inventory {
+            drift: vec![Drift {
+                project: Some(PathBuf::from("/h/app")),
+                left: PathBuf::from("/h/app/CLAUDE.md"),
+                right: PathBuf::from("/h/app/AGENTS.md"),
+                state,
+            }],
+            ..Inventory::default()
+        };
+        let label = |inv: &Inventory, r: &RuleFile| rule_drift(inv, r).map(|d| d.label);
+        let imported = inv(DriftState::Imported);
+        assert_eq!(
+            label(&imported, &claude).as_deref(),
+            Some("Imports AGENTS.md")
+        );
+        assert_eq!(
+            label(&imported, &agents).as_deref(),
+            Some("Imported by CLAUDE.md")
+        );
+        assert_eq!(label(&imported, &lone), None);
+        let differs = inv(DriftState::Different);
+        let d = rule_drift(&differs, &agents).expect("drift");
+        assert_eq!(
+            (d.state, d.label.as_str()),
+            ("different", "Differs from CLAUDE.md")
+        );
+        assert_eq!(
+            label(&inv(DriftState::Same), &claude).as_deref(),
+            Some("Same text as AGENTS.md, kept apart")
+        );
+    }
+
+    #[test]
+    fn budget_components_put_the_largest_first_and_cut_long_lists() {
+        use yardmaster_agents::config::{BudgetRule, BudgetSkill, BudgetSource};
+        let skill_entries: Vec<BudgetSkill> = (0..15u64)
+            .map(|i| BudgetSkill {
+                name: format!("s{i}"),
+                tokens: 100 - i,
+            })
+            .collect();
+        let a = AgentBudget {
+            agent: Agent::ClaudeCode,
+            rules: vec![
+                BudgetRule {
+                    path: PathBuf::from("/h/.claude/CLAUDE.md"),
+                    kind: RuleKind::ClaudeMd,
+                    source: BudgetSource::Global,
+                    tokens: 40,
+                },
+                BudgetRule {
+                    path: PathBuf::from("/h/app/CLAUDE.md"),
+                    kind: RuleKind::ClaudeMd,
+                    source: BudgetSource::Project,
+                    tokens: 400,
+                },
+            ],
+            rule_tokens: 440,
+            skills: 15,
+            skills_tokens: 1_395,
+            skill_entries,
+            mcp_servers: 2,
+            servers: vec!["figma".into(), "p".into()],
+            total_tokens: 1_835,
+        };
+        let parts = budget_components(&a, Some(Path::new("/h")));
+        assert_eq!(parts[0].key, "skills");
+        assert_eq!(parts[0].note, "15 skills");
+        assert_eq!(parts[0].items.len(), BUDGET_ITEMS);
+        assert_eq!(parts[0].items[0].label, "s0");
+        // 3 left over: 88 + 87 + 86.
+        assert_eq!(parts[0].more.as_deref(), Some("and 3 more, ~261"));
+        assert_eq!(parts[1].key, "rules");
+        assert_eq!(parts[1].note, "2 files");
+        assert_eq!(parts[1].items[0].label, "~/app/CLAUDE.md");
+        assert_eq!(parts[1].items[0].detail, "project");
+        assert!(parts[1].more.is_none());
+    }
+
+    #[test]
+    fn mcp_use_is_summed_over_a_server_s_entries() {
+        let inv = Inventory {
+            mcp: vec![
+                figma(Agent::ClaudeCode, true, false),
+                McpServer {
+                    source: PathBuf::from("/h/.codex/config.toml"),
+                    ..figma(Agent::Codex, true, false)
+                },
+                McpServer {
+                    source: PathBuf::from("/h/.claude/.claude.json"),
+                    ..figma(Agent::ClaudeCode, true, false)
+                },
+            ],
+            ..Inventory::default()
+        };
+        let count = |agent, count, last| UsageCount {
+            agent,
+            name: "figma".into(),
+            count,
+            last_used_ms: last,
+        };
+        let usage = ConfigUsage {
+            days: 30,
+            sessions: 2,
+            bytes: 10,
+            unreadable: 0,
+            mcp: vec![
+                count(Agent::ClaudeCode, 12, Some(1_000)),
+                count(Agent::Codex, 2, Some(5_000)),
+            ],
+            skills: Vec::new(),
+        };
+        let p = usage_payload(&inv, &usage, 1);
+        assert_eq!(p.mcp_groups.len(), 1);
+        assert_eq!(p.mcp_groups[0].count, 14, "Claude Code counted once");
+        assert_eq!(p.mcp_groups[0].label, "Used 14 times in 30 days");
+        assert_eq!(group_use_label(1, 30), "Used once in 30 days");
+        assert_eq!(group_use_label(0, 30), "Not used in 30 days");
     }
 }

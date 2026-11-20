@@ -1,5 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { EmptyState } from "../components/EmptyState";
+import { useEffect, useState } from "react";
 import { Icon } from "../components/icons";
 import { Button, IconButton, SectionLabel, Segmented, SkeletonRows } from "../components/ui";
 import { RuleEditor, type EditorState } from "../components/RuleEditor";
@@ -14,6 +13,7 @@ import {
   planDriftFix,
   planMcpCopy,
   planRuleEdit,
+  planRuleRestore,
   planSkillInstall,
   planSkillLinks,
   readRuleFile,
@@ -21,21 +21,19 @@ import {
 import type {
   AgentConfigPayload,
   AgentConfigRequest,
-  ConfigBudget,
-  ConfigDrift,
   ConfigFinding,
-  ConfigHook,
-  ConfigMcp,
-  ConfigMcpMember,
   ConfigPermission,
-  ConfigRule,
   ConfigUsage,
-  HealthOutcome,
   HealthRow,
   McpCopyRequest,
   SkillLinkRequest,
   WritePreview,
 } from "../types";
+import { Budget } from "./ConfigBudget";
+import { Hooks } from "./ConfigHooks";
+import { McpList } from "./ConfigMcp";
+import { Empty, Row, RowActions, messageOf, where } from "./ConfigParts";
+import { Rules } from "./ConfigRules";
 import { Footnotes } from "./ReclaimView";
 import { Skills } from "./ConfigSkills";
 import { ViewHeader } from "./ViewHeader";
@@ -70,19 +68,14 @@ const MCP_NOTE = "Yardmaster runs each agent's own command";
 const SKILL_NOTE = "Skills are shared as links into ~/.agents/skills; nothing is copied";
 const INSTALL_NOTE = "Nothing from the skill runs; its files are written as they are, then read back";
 const RULE_NOTE = "Replaces the file only if it has not changed since this preview";
-const USAGE_NOTE = "Reads the last 30 days of transcripts on this Mac and keeps counts only; no text leaves them.";
-const CHECK_NOTE = "Starts the server once with its configured command, asks for its tools, then stops it.";
-
-function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 /**
  * What each agent loads from disk: MCP servers, skills, rule files, hooks, permissions.
  * Shown read-only; the only changes are copying an MCP server to other agents, linking
- * or unlinking skills, installing a skill from GitHub, and saving a rule file or fixing
- * drift between two, each a dry run first (`planMcpCopy`, `planSkillLinks`,
- * `planSkillInstall`, `planRuleEdit`, `planDriftFix`), then exactly that plan
+ * or unlinking skills, installing a skill from GitHub, and saving a rule file, fixing
+ * drift between two, or restoring one from a backup, each a dry run first (`planMcpCopy`,
+ * `planSkillLinks`, `planSkillInstall`, `planRuleEdit`, `planDriftFix`,
+ * `planRuleRestore`), then exactly that plan
  * (`applyWrite`). A health check starts one server on request (`checkMcpServers`).
  * Every label and every check is made in Rust (`config_view.rs`, `health_view.rs`,
  * `write_view.rs`, `yardmaster_agents`). The view stays mounted across tab switches, so
@@ -125,6 +118,7 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
   const installSkill = (spec: string) =>
     plan(INSTALL_NOTE, () => planSkillInstall({ spec }), "Fetching the skill from GitHub…");
   const fixDrift = (path: string) => plan(RULE_NOTE, () => planDriftFix({ path }));
+  const restoreRule = (path: string, backup: string) => plan(RULE_NOTE, () => planRuleRestore({ path, backup }));
   const openEditor = (path: string, file: string) => {
     setEditor({ phase: "loading", file });
     readRuleFile({ path })
@@ -287,8 +281,10 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
                 rules={config.rules}
                 drift={config.drift}
                 busy={busy || editor !== null}
+                reload={reload}
                 onEdit={openEditor}
                 onFixDrift={fixDrift}
+                onRestore={restoreRule}
               />
             )}
             {section === "hooks" && <Hooks rows={config.hooks} />}
@@ -303,23 +299,6 @@ export function ConfigView({ sessions }: { sessions: SessionsState }) {
       </main>
     </div>
   );
-}
-
-function Empty({ title, hint }: { title: string; hint: string }) {
-  return (
-    <div className="h-48">
-      <EmptyState title={title} hint={hint} />
-    </div>
-  );
-}
-
-function Row({ children }: { children: ReactNode }) {
-  return <li className="group/row flex flex-col gap-0.5 rounded-row px-2.5 py-1.5 hover:bg-wash">{children}</li>;
-}
-
-/** `user`, or `local · ~/code/app`. */
-function where(scope: string, project: string | null): string {
-  return project ? `${scope} · ${project}` : scope;
 }
 
 /* --- overview ------------------------------------------------------------------------ */
@@ -382,399 +361,7 @@ function FindingItem({ finding: f }: { finding: ConfigFinding }) {
   );
 }
 
-/* --- MCP ----------------------------------------------------------------------------- */
-
-/**
- * Row actions show on hover or keyboard focus and take no height from the row. They
- * take no width either until then, so the name keeps the room; the buttons stay in the
- * tab order, and focusing one opens them. `self-center` keeps the clipped box out of
- * baseline alignment, which would otherwise align its bottom edge and push the line down.
- */
-function RowActions({ children }: { children: ReactNode }) {
-  return (
-    <span className="-my-1 ml-auto flex max-w-0 shrink-0 items-center self-center gap-0.5 overflow-hidden opacity-0 transition-opacity duration-150 group-hover/row:max-w-none group-hover/row:overflow-visible group-hover/row:opacity-100 group-focus-within/row:max-w-none group-focus-within/row:overflow-visible group-focus-within/row:opacity-100">
-      {children}
-    </span>
-  );
-}
-
-/** The entry to copy from: a user-level one without secrets when there is one. */
-function copySource(members: ConfigMcpMember[]): ConfigMcpMember | undefined {
-  return (
-    members.find((a) => a.scope === "user" && a.enabled && !a.secret) ??
-    members.find((a) => a.enabled && !a.secret) ??
-    members[0]
-  );
-}
-
-const HEALTH_TONE: Record<HealthOutcome, string> = {
-  ok: "text-live",
-  needs_sign_in: "text-accent-ink",
-  failed: "text-danger",
-  timed_out: "text-danger",
-  not_checked: "text-ink-3",
-};
-
-/** The groups with an entry that is switched on: the only ones a check starts. */
-const checkable = (m: ConfigMcp) => m.agents.some((a) => a.enabled);
-
-/** `Claude Code used 14 times · Codex not used in 30 days`, for the agents of one server. */
-function mcpUse(usage: ConfigUsage, m: ConfigMcp): string | null {
-  const parts = m.agents.flatMap((a) => {
-    const hit = usage.mcp.find((u) => u.name === m.name && a.agent.startsWith(u.agent));
-    return hit ? [`${hit.agent} ${hit.label}`] : [];
-  });
-  return parts.length > 0 ? parts.join(" · ") : null;
-}
-
-/** The button and the line that say how the counts were made. */
-function UsageBar({
-  usage,
-  counting,
-  onCount,
-}: {
-  usage: ConfigUsage | null;
-  counting: boolean;
-  onCount: () => void;
-}) {
-  return (
-    <>
-      <Button size="sm" disabled={counting} title={USAGE_NOTE} onClick={onCount}>
-        {counting ? "Counting…" : usage ? "Count again" : "Count usage"}
-      </Button>
-      <span className="text-fine text-ink-3">
-        {counting
-          ? "Reading transcripts… this can take a while on a long history"
-          : usage
-            ? `Last ${usage.days} days · ${usage.note}`
-            : USAGE_NOTE}
-      </span>
-    </>
-  );
-}
-
-function McpList({
-  rows,
-  busy,
-  health,
-  checking,
-  usage,
-  counting,
-  onCount,
-  onCheck,
-  onCopy,
-}: {
-  rows: ConfigMcp[];
-  busy: boolean;
-  health: Readonly<Record<string, HealthRow>>;
-  checking: ReadonlySet<string>;
-  usage: ConfigUsage | null;
-  counting: boolean;
-  onCount: () => void;
-  onCheck: (identities: string[]) => void;
-  onCopy: (request: McpCopyRequest) => void;
-}) {
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  if (rows.length === 0) return <Empty title="No MCP servers" hint="None of the agents list an MCP server in the files read." />;
-  const toggle = (identity: string) =>
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(identity)) next.add(identity);
-      return next;
-    });
-  const pending = rows.filter((m) => checkable(m) && !checking.has(m.identity)).map((m) => m.identity);
-  const running = rows.some((m) => checking.has(m.identity));
-  return (
-    <div className="pt-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
-        <span className="text-ui font-semibold text-ink-2">{rows.length} servers</span>
-        <Button
-          size="sm"
-          disabled={pending.length === 0}
-          title="Check every server that is switched on, a few at a time"
-          onClick={() => onCheck(pending)}
-        >
-          {running && pending.length === 0 ? "Checking…" : "Check all"}
-        </Button>
-        <span className="text-fine text-ink-3">{CHECK_NOTE}</span>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
-        <UsageBar usage={usage} counting={counting} onCount={onCount} />
-      </div>
-      <ul className="flex flex-col gap-px">
-        {rows.map((m) => {
-          const result = health[m.identity];
-          const isChecking = checking.has(m.identity);
-          const expanded = open.has(m.identity);
-          return (
-            <Row key={m.key}>
-              <div className="flex items-baseline gap-2">
-                <span className="text-title font-title text-ink">{m.name}</span>
-                <span className="min-w-0 truncate font-mono text-meta text-ink-3" title={m.how}>
-                  {m.how}
-                </span>
-                {(checkable(m) || m.missing.length > 0) && (
-                  <RowActions>
-                    {checkable(m) && (
-                      <Button size="sm" disabled={isChecking} title={`Check ${m.name}. ${CHECK_NOTE}`} onClick={() => onCheck([m.identity])}>
-                        Check
-                      </Button>
-                    )}
-                    {m.missing.length > 0 && (
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        title={`Preview copying ${m.name} to ${m.missing.join(", ")}`}
-                        onClick={() => onCopy({ name: m.name, from: copySource(m.agents)?.agent_id ?? null, to: [] })}
-                      >
-                        Copy to other agents…
-                      </Button>
-                    )}
-                  </RowActions>
-                )}
-              </div>
-              <div className="flex flex-wrap items-baseline gap-x-2 text-meta text-ink-2">
-                {m.agents.map((a, i) => (
-                  <span key={`${a.agent}${a.file}`} title={`${a.scope} · ${a.file}`}>
-                    {i > 0 && <span className="text-ink-3">· </span>}
-                    {a.agent}
-                    {!a.enabled && <span className="text-ink-3"> (off)</span>}
-                    {a.secret && <span className="text-ink-3"> · secret in file</span>}
-                  </span>
-                ))}
-                {m.missing.length > 0 && <span className="text-ink-3">not in {m.missing.join(", ")}</span>}
-              </div>
-              {usage && mcpUse(usage, m) && <div className="truncate text-meta text-ink-3">{mcpUse(usage, m)}</div>}
-              {isChecking ? (
-                <div className="shimmer text-meta text-ink-2" role="status">
-                  Checking… this can take up to 10 s
-                </div>
-              ) : (
-                result && (
-                  <>
-                    <button
-                      type="button"
-                      aria-expanded={expanded}
-                      title={expanded ? "Hide the details" : "Show the tools and details"}
-                      onClick={() => toggle(m.identity)}
-                      className="flex min-w-0 items-baseline gap-1.5 self-start text-left text-meta"
-                    >
-                      <span className={`h-1.5 w-1.5 shrink-0 self-center rounded-full bg-current ${HEALTH_TONE[result.outcome]}`} aria-hidden />
-                      <span className={`min-w-0 truncate ${HEALTH_TONE[result.outcome]}`} title={result.summary}>
-                        {result.summary}
-                      </span>
-                      <span className="shrink-0 text-ink-3">{expanded ? "Hide" : "Details"}</span>
-                    </button>
-                    {expanded && <HealthDetails row={result} />}
-                  </>
-                )
-              )}
-            </Row>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
-
-/** What a check found beyond its summary line: the entry it used, the tools, the server's own words. */
-function HealthDetails({ row }: { row: HealthRow }) {
-  return (
-    <div className="rise flex flex-col gap-0.5 pt-0.5 pb-1 pl-3 text-meta text-ink-3">
-      <div>
-        Checked the {row.agent} entry in <span className="font-mono text-ink-2">{row.file}</span>
-        {row.transport ? ` · ${row.transport}` : ""}
-        {row.protocol ? ` · protocol ${row.protocol}` : ""}
-        {` · ${row.elapsed}`}
-      </div>
-      {row.detail && <div className="text-ink-2 [text-wrap:pretty]">{row.detail}</div>}
-      {row.tools.length > 0 ? (
-        <ul className="scroll flex max-h-24 flex-wrap gap-x-2.5 gap-y-0.5 overflow-y-auto font-mono text-fine text-ink-2" aria-label="Tools">
-          {row.tools.map((t) => (
-            <li key={t}>{t}</li>
-          ))}
-          {row.more_tools && <li className="font-sans text-ink-3">and more</li>}
-        </ul>
-      ) : (
-        row.outcome === "ok" && <div>It answered but lists no tools.</div>
-      )}
-    </div>
-  );
-}
-
-/* --- rules --------------------------------------------------------------------------- */
-
-function Rules({
-  rules,
-  drift,
-  busy,
-  onEdit,
-  onFixDrift,
-}: {
-  rules: ConfigRule[];
-  drift: ConfigDrift[];
-  busy: boolean;
-  onEdit: (path: string, file: string) => void;
-  onFixDrift: (path: string) => void;
-}) {
-  if (rules.length === 0 && drift.length === 0)
-    return <Empty title="No rule files" hint="No CLAUDE.md, AGENTS.md, GEMINI.md, or Cursor rules were found." />;
-  return (
-    <>
-      {drift.length > 0 && (
-        <>
-          <SectionLabel>Drift</SectionLabel>
-          <ul className="flex flex-col gap-px">
-            {drift.map((d) => (
-              <Row key={d.key}>
-                <div className="flex items-baseline gap-2">
-                  <span className={`min-w-0 truncate text-title font-title ${d.state === "different" ? "text-accent-ink" : "text-ink"}`}>{d.label}</span>
-                  {d.fixable && (
-                    <RowActions>
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        title={
-                          d.state === "different"
-                            ? `Preview making ${d.left} import ${d.right}, so one file is loaded by both`
-                            : `Preview making ${d.left} import ${d.right}, so they cannot drift apart`
-                        }
-                        onClick={() => onFixDrift(d.path)}
-                      >
-                        Fix drift…
-                      </Button>
-                    </RowActions>
-                  )}
-                </div>
-                <div className="truncate text-meta text-ink-3">{d.project ?? "user level"}</div>
-              </Row>
-            ))}
-          </ul>
-        </>
-      )}
-      <SectionLabel>Rule files</SectionLabel>
-      <ul className="flex flex-col gap-px">
-        {rules.map((r) => (
-          <Row key={r.key}>
-            <div className="flex items-baseline gap-2">
-              <span className="min-w-0 truncate font-mono text-title text-ink" title={r.path}>
-                {r.file}
-              </span>
-              <span className="shrink-0 text-meta text-ink-3">{r.readers.join(", ")}</span>
-              {r.editable && (
-                <RowActions>
-                  <Button size="sm" disabled={busy} title={`Edit ${r.file}; you review a diff before anything is saved`} onClick={() => onEdit(r.path, r.file)}>
-                    Edit…
-                  </Button>
-                </RowActions>
-              )}
-            </div>
-            <div className="tnum truncate text-meta text-ink-3">
-              {[`${r.lines} lines`, r.size, r.tokens_label, where(r.scope, r.project), r.modified, r.link_to ? `link to ${r.link_to}` : ""]
-                .filter(Boolean)
-                .join(" · ")}
-            </div>
-            <div className="truncate text-meta text-ink-3" title={`${r.adds}. An estimate: characters divided by four, not a tokenizer's count.`}>
-              {r.adds} (estimate)
-            </div>
-          </Row>
-        ))}
-      </ul>
-    </>
-  );
-}
-
-/* --- budget -------------------------------------------------------------------------- */
-
-const BUDGET_NOTE =
-  "An estimate: characters divided by four. Counts the rule files an agent loads, plus each skill's name and description. MCP tool schemas are not on disk, so servers are counted, not sized.";
-
-function Budget({ rows }: { rows: ConfigBudget[] }) {
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  if (rows.length === 0) return <Empty title="Nothing loaded" hint="No project has rule files, skills, or MCP servers that agents start with." />;
-  const toggle = (key: string) =>
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  return (
-    <div className="pt-2">
-      <p className="px-2.5 pb-1 text-fine text-ink-3">{BUDGET_NOTE}</p>
-      <ul className="flex flex-col gap-px">
-        {rows.map((b) => (
-          <Row key={b.key}>
-            <span className="min-w-0 truncate text-title font-title text-ink" title={b.project}>
-              {b.project}
-            </span>
-            {b.groups.map((g) => {
-              const id = `${b.key}:${g.agents.join("+")}`;
-              const expanded = open.has(id);
-              return (
-                <div key={id} className="flex flex-col gap-0.5">
-                  <button
-                    type="button"
-                    aria-expanded={expanded}
-                    title={expanded ? "Hide the files" : "Show what adds up to this"}
-                    onClick={() => toggle(id)}
-                    className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-left text-meta"
-                  >
-                    <span className="text-ink-2">{g.agents.join(", ")}</span>
-                    <span className="tnum text-ink">{g.label}</span>
-                    {g.parts && <span className="tnum text-ink-3">{g.parts}</span>}
-                    <span className="shrink-0 text-ink-3">{expanded ? "Hide" : "Details"}</span>
-                  </button>
-                  {expanded && (
-                    <ul className="flex flex-col gap-0.5 pl-3 text-meta text-ink-3">
-                      {g.rules.map((r) => (
-                        <li key={r.path} className="flex min-w-0 items-baseline gap-2" title={r.path}>
-                          <span className="min-w-0 truncate font-mono text-ink-2">{r.file}</span>
-                          <span className="tnum shrink-0">{r.tokens}</span>
-                          <span className="shrink-0">{r.source}</span>
-                        </li>
-                      ))}
-                      <li>
-                        {g.skills} {g.skills === 1 ? "skill" : "skills"} in the index · {g.mcp_servers}{" "}
-                        {g.mcp_servers === 1 ? "MCP server" : "MCP servers"}, not counted
-                      </li>
-                    </ul>
-                  )}
-                </div>
-              );
-            })}
-          </Row>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/* --- hooks and permissions ------------------------------------------------------------ */
-
-function Hooks({ rows }: { rows: ConfigHook[] }) {
-  if (rows.length === 0) return <Empty title="No hooks" hint="No agent runs a command on an event in the files read." />;
-  return (
-    <ul className="flex flex-col gap-px pt-2">
-      {rows.map((h) => (
-        <Row key={h.key}>
-          <div className="flex items-baseline gap-2">
-            <span className="text-title font-title text-ink">{h.event}</span>
-            {h.matcher && <span className="font-mono text-meta text-ink-2">{h.matcher}</span>}
-            <span className="text-meta text-ink-3">
-              {h.agent} · {where(h.scope, h.project)}
-              {h.timeout ? ` · ${h.timeout}` : ""}
-            </span>
-          </div>
-          {h.command && (
-            <div className="truncate font-mono text-meta text-ink-3" title={`${h.command}\n${h.file}`}>
-              {h.command}
-            </div>
-          )}
-        </Row>
-      ))}
-    </ul>
-  );
-}
+/* --- permissions ------------------------------------------------------------------ */
 
 function Permissions({ rows }: { rows: ConfigPermission[] }) {
   if (rows.length === 0) return <Empty title="No permission settings" hint="No agent sets an approval or sandbox mode in the files read." />;

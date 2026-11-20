@@ -42,6 +42,7 @@ mod common;
 pub mod cursor;
 mod findings;
 pub mod gemini;
+pub mod hooks;
 pub mod kimi;
 pub mod launch;
 pub mod opencode;
@@ -52,8 +53,8 @@ pub(crate) mod skills;
 pub mod usage;
 
 pub use budget::{
-    estimate_tokens, tokens_label, tokens_short, AgentBudget, BudgetRule, BudgetSource,
-    ProjectBudget, RuleReach,
+    estimate_tokens, tokens_label, tokens_short, AgentBudget, BudgetRule, BudgetSkill,
+    BudgetSource, ProjectBudget, RuleReach,
 };
 pub use findings::{Finding, FindingCode, RemoveLine, Severity};
 pub use usage::{usage, usage_at, ConfigUsage, UsageCount, USAGE_DAYS};

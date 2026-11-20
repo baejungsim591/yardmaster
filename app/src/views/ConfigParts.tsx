@@ -1,0 +1,119 @@
+import { useState, type ReactNode } from "react";
+import { EmptyState } from "../components/EmptyState";
+import { Icon } from "../components/icons";
+import { Button, VendorDot } from "../components/ui";
+import type { Agent, ConfigUsage } from "../types";
+
+/* Pieces the Config sections share (`ConfigView`, `ConfigMcp`, `ConfigBudget`, `ConfigRules`, `ConfigHooks`). */
+
+export const USAGE_NOTE = "Reads the last 30 days of transcripts on this Mac and keeps counts only; no text leaves them.";
+
+export function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function Empty({ title, hint }: { title: string; hint: string }) {
+  return (
+    <div className="h-48">
+      <EmptyState title={title} hint={hint} />
+    </div>
+  );
+}
+
+export function Row({ children }: { children: ReactNode }) {
+  return <li className="group/row flex flex-col gap-0.5 rounded-row px-2.5 py-1.5 hover:bg-wash">{children}</li>;
+}
+
+/** `user`, or `local · ~/code/app`. */
+export function where(scope: string, project: string | null): string {
+  return project ? `${scope} · ${project}` : scope;
+}
+
+/**
+ * Row actions show on hover or keyboard focus and take no height from the row. They
+ * take no width either until then, so the name keeps the room; the buttons stay in the
+ * tab order, and focusing one opens them. `self-center` keeps the clipped box out of
+ * baseline alignment, which would otherwise align its bottom edge and push the line down.
+ */
+export function RowActions({ children }: { children: ReactNode }) {
+  return (
+    <span className="-my-1 ml-auto flex max-w-0 shrink-0 items-center self-center gap-0.5 overflow-hidden opacity-0 transition-opacity duration-150 group-hover/row:max-w-none group-hover/row:overflow-visible group-hover/row:opacity-100 group-focus-within/row:max-w-none group-focus-within/row:overflow-visible group-focus-within/row:opacity-100">
+      {children}
+    </span>
+  );
+}
+
+/** The button and the line that say how the counts were made. */
+export function UsageBar({
+  usage,
+  counting,
+  onCount,
+}: {
+  usage: ConfigUsage | null;
+  counting: boolean;
+  onCount: () => void;
+}) {
+  return (
+    <>
+      <Button size="sm" disabled={counting} title={USAGE_NOTE} onClick={onCount}>
+        {counting ? "Counting…" : usage ? "Count again" : "Count usage"}
+      </Button>
+      <span className="text-fine text-ink-3">
+        {counting
+          ? "Reading transcripts… this can take a while on a long history"
+          : usage
+            ? `Last ${usage.days} days · ${usage.note}`
+            : USAGE_NOTE}
+      </span>
+    </>
+  );
+}
+
+/** A set of open keys, for rows that expand. */
+export function useOpenSet(): [ReadonlySet<string>, (key: string) => void] {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (key: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  return [open, toggle];
+}
+
+/** The id `VendorDot` keys its colour by: the serde id, or the name of an agent outside the list. */
+export function agentKey(agent: Agent): string {
+  return typeof agent === "string" ? agent : agent.other;
+}
+
+/** Each agent's dot beside its name: `● Claude Code  ● Codex`. Dots never stand alone. */
+export function AgentMarks({ ids, labels, className = "" }: { ids: Agent[]; labels: string[]; className?: string }) {
+  return (
+    <span className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 ${className}`}>
+      {labels.map((label, i) => (
+        <span key={`${label}${i}`} className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+          <VendorDot agent={ids[i] === undefined ? "" : agentKey(ids[i])} />
+          {label}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** The chevron of a row that expands; the row's own button carries the label. */
+export function Chevron({ open }: { open: boolean }) {
+  return (
+    <span className="inline-flex h-3 w-3 shrink-0 items-center justify-center self-center text-ink-3 [&_svg]:h-3 [&_svg]:w-3">
+      <Icon.Chevron open={open} />
+    </span>
+  );
+}
+
+/** Small warning mark beside words that say what is wrong; never colour alone. */
+export function WarnMark() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden fill="none" stroke="var(--level-warn)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 self-center">
+      <path d="M8 2.5 14 13H2L8 2.5ZM8 6.5v3M8 11.6v.1" />
+    </svg>
+  );
+}

@@ -556,20 +556,7 @@ pub(super) fn back_up(
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let flat: String = path
-        .to_string_lossy()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let flat = flat.trim_start_matches('_');
-    let keep = flat.len().saturating_sub(180);
-    let backup = backups.join(format!("{ms}-{}", &flat[keep..]));
+    let backup = backups.join(format!("{ms}-{}", flat_name(path)));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -583,6 +570,134 @@ pub(super) fn back_up(
         Ok(_) => Err(format!("{} reads back differently", backup.display())),
         Err(e) => Err(format!("{}: {e}", backup.display())),
     }
+}
+
+/// The part of a backup's name that says which file it is: the path with every
+/// character other than ASCII letters, digits, `.`, and `-` turned into `_`, leading
+/// `_` dropped, and only the last 180 characters kept. Two paths that differ only in
+/// such characters (or before the last 180) share it; a listing then shows both
+/// files' backups, and a restore still goes through the dry run with its diff.
+fn flat_name(path: &Path) -> String {
+    let flat: String = path
+        .to_string_lossy()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let flat = flat.trim_start_matches('_');
+    // Only ASCII is left, so any byte index is a character boundary.
+    let keep = flat.len().saturating_sub(180);
+    flat[keep..].to_owned()
+}
+
+/// The most backups [`list_rule_backups`] returns, newest first.
+pub const MAX_LISTED_BACKUPS: usize = 20;
+
+/// A copy of a rule file taken before Yardmaster changed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleBackup {
+    /// The file name inside the backup folder: `<Unix ms>-<flattened path>`.
+    pub name: String,
+    /// When it was taken (Unix ms).
+    pub taken_ms: u64,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// Lines restoring it would add to the current file.
+    pub added: usize,
+    /// Lines restoring it would remove from the current file.
+    pub removed: usize,
+}
+
+/// The time a backup named `name` of `path` was taken, when `name` is one: a single
+/// file name `<digits>-<flat_name(path)>`.
+fn backup_time(name: &str, path: &Path) -> Option<u64> {
+    let (ms, rest) = name.split_once('-')?;
+    if ms.is_empty() || !ms.bytes().all(|b| b.is_ascii_digit()) || rest != flat_name(path) {
+        return None;
+    }
+    ms.parse().ok()
+}
+
+/// The backups Yardmaster took of the rule file `path` in `backups` (normally
+/// [`rule_backup_dir`]), newest first, at most [`MAX_LISTED_BACKUPS`], each with the
+/// lines restoring it would add and remove. Reads only; a backup that is a link, not
+/// a plain file, larger than 1 MiB, or not UTF-8 is left out.
+///
+/// # Errors
+///
+/// [`Error::RuleFile`] as for [`read_rule`] (the current file), or when the backup
+/// folder exists but cannot be read.
+pub fn list_rule_backups(inv: &Inventory, path: &Path, backups: &Path) -> Result<Vec<RuleBackup>> {
+    let file = editable(inv, path)?;
+    let current = read_plain(&file.path)?;
+    let current = String::from_utf8(current).map_err(|_| rule_err(path, "is not UTF-8 text"))?;
+    let entries = match fs::read_dir(backups) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(rule_err(backups, &e.to_string())),
+    };
+    let mut found: Vec<(u64, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let taken = backup_time(&name, &file.path)?;
+            Some((taken, name))
+        })
+        .collect();
+    found.sort_by(|a, b| b.cmp(a));
+    let mut out = Vec::new();
+    for (taken_ms, name) in found {
+        if out.len() >= MAX_LISTED_BACKUPS {
+            break;
+        }
+        let Ok(bytes) = read_plain(&backups.join(&name)) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let (_, added, removed) = diff_lines(&current, &text);
+        out.push(RuleBackup {
+            name,
+            taken_ms,
+            bytes: text.len() as u64,
+            added,
+            removed,
+        });
+    }
+    Ok(out)
+}
+
+/// The text of the backup `name` of the rule file `path` in `backups`, to hand to
+/// [`plan_rule_edit`] as the new text: a restore is an edit, with its dry run,
+/// backup of the current text, atomic rename, and read-back. Reads only.
+///
+/// # Errors
+///
+/// [`Error::RuleFile`] as for [`read_rule`] (the current file), when `name` is not a
+/// backup of `path` (a single file name `<Unix ms>-<flattened path>`), or when the
+/// backup is a link, not a plain file, larger than 1 MiB, or not UTF-8.
+pub fn read_rule_backup(
+    inv: &Inventory,
+    path: &Path,
+    backups: &Path,
+    name: &str,
+) -> Result<String> {
+    let file = editable(inv, path)?;
+    let single = matches!(
+        Path::new(name).components().collect::<Vec<_>>().as_slice(),
+        [Component::Normal(_)]
+    );
+    if !single || backup_time(name, &file.path).is_none() {
+        return Err(rule_err(path, &format!("{name} is not one of its backups")));
+    }
+    let bytes = read_plain(&backups.join(name))?;
+    String::from_utf8(bytes).map_err(|_| rule_err(&backups.join(name), "is not UTF-8 text"))
 }
 
 /// Create `tmp` (it must not exist) with `bytes` and the permissions of `like`.
@@ -701,6 +816,81 @@ mod tests {
             fs::read_to_string(&claude).unwrap(),
             "# Rules\nUse spaces.\n"
         );
+    }
+
+    #[test]
+    fn lists_backups_newest_first_and_restores_through_an_edit() {
+        let home = temp("backups");
+        let project = home.join("proj");
+        fs::create_dir_all(&project).unwrap();
+        let claude = project.join("CLAUDE.md");
+        let agents = project.join("AGENTS.md");
+        fs::write(&claude, "# Rules\nUse tabs.\n").unwrap();
+        fs::write(&agents, "# Agents\n").unwrap();
+        let backups = home.join("data").join("rule-backups");
+        let inv = inv(&home, std::slice::from_ref(&project));
+
+        // No backup folder yet: nothing to list.
+        assert!(list_rule_backups(&inv, &claude, &backups)
+            .unwrap()
+            .is_empty());
+
+        let plan = plan_rule_edit(&inv, &claude, "# Rules\nUse spaces.\nWrap at 80.\n").unwrap();
+        assert_eq!(apply_rule_edit(&plan, &backups).done(), 1);
+        // An older backup, another file's backup, and names that are not backups.
+        let flat = flat_name(&claude);
+        fs::write(backups.join(format!("1000-{flat}")), "# Old\n").unwrap();
+        fs::write(backups.join(format!("2000-{}", flat_name(&agents))), "x\n").unwrap();
+        fs::write(backups.join(format!("x1-{flat}")), "nope\n").unwrap();
+        fs::write(backups.join(format!("-{flat}")), "nope\n").unwrap();
+        fs::write(backups.join("notes.txt"), "nope\n").unwrap();
+
+        let listed = list_rule_backups(&inv, &claude, &backups).unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed[0].taken_ms > listed[1].taken_ms);
+        assert_eq!(listed[1].name, format!("1000-{flat}"));
+        // Restoring the newest (the text before the edit) changes one line, drops one.
+        assert_eq!((listed[0].added, listed[0].removed), (1, 2));
+        assert_eq!(listed[0].bytes, "# Rules\nUse tabs.\n".len() as u64);
+        assert_eq!((listed[1].added, listed[1].removed), (1, 3));
+
+        // Names outside the folder or of another file are refused.
+        for bad in [
+            "../CLAUDE.md".to_owned(),
+            format!("sub/1000-{flat}"),
+            format!("2000-{}", flat_name(&agents)),
+            "notes.txt".to_owned(),
+        ] {
+            assert!(
+                read_rule_backup(&inv, &claude, &backups, &bad).is_err(),
+                "{bad}"
+            );
+        }
+
+        // A restore is an edit: dry run, then apply with a backup of the current text.
+        let text = read_rule_backup(&inv, &claude, &backups, &listed[0].name).unwrap();
+        assert_eq!(text, "# Rules\nUse tabs.\n");
+        let restore = plan_rule_edit(&inv, &claude, &text).unwrap();
+        assert_eq!((restore.added, restore.removed), (1, 2));
+        assert_eq!(
+            fs::read_to_string(&claude).unwrap(),
+            "# Rules\nUse spaces.\nWrap at 80.\n"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(apply_rule_edit(&restore, &backups).done(), 1);
+        assert_eq!(fs::read_to_string(&claude).unwrap(), "# Rules\nUse tabs.\n");
+        let after = list_rule_backups(&inv, &claude, &backups).unwrap();
+        assert_eq!(after.len(), 3);
+        // The newest backup now holds the text the restore replaced.
+        assert_eq!(
+            read_rule_backup(&inv, &claude, &backups, &after[0].name).unwrap(),
+            "# Rules\nUse spaces.\nWrap at 80.\n"
+        );
+        // Listing compares with the current file: the restored backup is identical.
+        assert_eq!((after[1].added, after[1].removed), (0, 0));
+
+        // A file Yardmaster does not edit has no backups to list.
+        assert!(list_rule_backups(&inv, &home.join("other.md"), &backups).is_err());
     }
 
     #[test]

@@ -1,0 +1,199 @@
+import { Icon } from "../components/icons";
+import { Button, VendorDot } from "../components/ui";
+import type { ConfigMcp, ConfigMcpUsage, ConfigUsage, HealthOutcome, HealthRow, McpCopyRequest } from "../types";
+import { Chevron, Empty, Row, RowActions, UsageBar, agentKey, useOpenSet } from "./ConfigParts";
+
+export const CHECK_NOTE = "Starts the server once with its configured command, asks for its tools, then stops it.";
+
+/** The health result's dot; its words sit beside it in ink. */
+const HEALTH_DOT: Record<HealthOutcome, string> = {
+  ok: "bg-live",
+  needs_sign_in: "bg-accent",
+  failed: "bg-danger",
+  timed_out: "bg-danger",
+  not_checked: "bg-ink-3/50",
+};
+
+/** On: a filled dot; partly: a ring; off: a faint dot. The words say the same. */
+const STATE_DOT: Record<ConfigMcp["state"], string> = {
+  on: "bg-live",
+  partly: "border-[1.5px] border-live",
+  off: "bg-ink-3/40",
+};
+
+/** The groups with an entry that is switched on: the only ones a check starts. */
+const checkable = (m: ConfigMcp) => m.agents.some((a) => a.enabled);
+
+function TransportIcon({ m }: { m: ConfigMcp }) {
+  if (m.kind === "unknown") return null;
+  return (
+    <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center self-center text-ink-3 [&_svg]:h-3.5 [&_svg]:w-3.5" title={m.kind_label} aria-label={m.kind_label}>
+      {m.kind === "stdio" ? <Icon.Terminal /> : <Icon.Globe />}
+    </span>
+  );
+}
+
+/**
+ * MCP servers grouped across agents: whether each is on, how often it was used, the
+ * last check's result, and a copy to the agents that lack it. Every label is Rust's.
+ */
+export function McpList({
+  rows,
+  busy,
+  health,
+  checking,
+  usage,
+  counting,
+  onCount,
+  onCheck,
+  onCopy,
+}: {
+  rows: ConfigMcp[];
+  busy: boolean;
+  health: Readonly<Record<string, HealthRow>>;
+  checking: ReadonlySet<string>;
+  usage: ConfigUsage | null;
+  counting: boolean;
+  onCount: () => void;
+  onCheck: (identities: string[]) => void;
+  onCopy: (request: McpCopyRequest) => void;
+}) {
+  const [open, toggle] = useOpenSet();
+  if (rows.length === 0) return <Empty title="No MCP servers" hint="None of the agents list an MCP server in the files read." />;
+  const pending = rows.filter((m) => checkable(m) && !checking.has(m.identity)).map((m) => m.identity);
+  const running = rows.some((m) => checking.has(m.identity));
+  const use = (m: ConfigMcp): ConfigMcpUsage | undefined => usage?.mcp_groups.find((u) => u.identity === m.identity);
+  return (
+    <div className="pt-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
+        <span className="text-ui font-semibold text-ink-2">{rows.length} servers</span>
+        <Button size="sm" disabled={pending.length === 0} title="Check every server that is switched on, a few at a time" onClick={() => onCheck(pending)}>
+          {running && pending.length === 0 ? "Checking…" : "Check all"}
+        </Button>
+        <span className="text-fine text-ink-3">{CHECK_NOTE}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
+        <UsageBar usage={usage} counting={counting} onCount={onCount} />
+      </div>
+      <ul className="flex flex-col gap-px">
+        {rows.map((m) => {
+          const result = health[m.identity];
+          const isChecking = checking.has(m.identity);
+          const expanded = open.has(m.identity);
+          const used = use(m);
+          return (
+            <Row key={m.key}>
+              <div className="flex min-w-0 items-baseline gap-2">
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  title={expanded ? "Hide the entries" : "Show each agent's entry and the last check"}
+                  onClick={() => toggle(m.identity)}
+                  className="flex min-w-0 items-baseline gap-2 text-left"
+                >
+                  <Chevron open={expanded} />
+                  <span className="text-title font-title text-ink">{m.name}</span>
+                </button>
+                <TransportIcon m={m} />
+                <span className="min-w-0 truncate font-mono text-meta text-ink-3" title={m.how}>
+                  {m.how}
+                </span>
+                {(checkable(m) || m.copy_label) && (
+                  <RowActions>
+                    {checkable(m) && (
+                      <Button size="sm" disabled={isChecking} title={`Check ${m.name}. ${CHECK_NOTE}`} onClick={() => onCheck([m.identity])}>
+                        Check
+                      </Button>
+                    )}
+                    {m.copy_label && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        title={m.copy_note ?? undefined}
+                        onClick={() => onCopy({ name: m.name, from: m.copy_from, to: m.missing_ids })}
+                      >
+                        {m.copy_label}
+                      </Button>
+                    )}
+                  </RowActions>
+                )}
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-5 text-meta text-ink-2">
+                {m.agents.map((a) => (
+                  <span key={`${a.agent}${a.file}`} className="inline-flex items-center gap-1.5 whitespace-nowrap" title={a.detail}>
+                    <VendorDot agent={agentKey(a.agent_id)} />
+                    <span className={a.enabled ? "" : "text-ink-3 line-through decoration-ink-3/60"}>{a.agent}</span>
+                  </span>
+                ))}
+                {m.missing.length > 0 && <span className="text-ink-3">not in {m.missing.join(", ")}</span>}
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 pl-5 text-meta">
+                <span className="inline-flex items-center gap-1.5 text-ink-2">
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${STATE_DOT[m.state]}`} aria-hidden />
+                  {m.state_label}
+                </span>
+                {used && (
+                  <span className="tnum text-ink-3">
+                    {used.label}
+                    {used.last_used ? ` · ${used.last_used}` : ""}
+                  </span>
+                )}
+                {isChecking ? (
+                  <span className="shimmer text-ink-2" role="status">
+                    Checking… up to 10 s
+                  </span>
+                ) : (
+                  result && (
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-ink-2" title={result.summary}>
+                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${HEALTH_DOT[result.outcome]}`} aria-hidden />
+                      <span className="min-w-0 truncate">{result.summary}</span>
+                    </span>
+                  )
+                )}
+              </div>
+              {expanded && (
+                <div className="rise flex flex-col gap-0.5 pt-0.5 pb-1 pl-5 text-meta text-ink-3">
+                  {m.agents.map((a) => (
+                    <div key={`${a.agent}${a.file}`} className="flex min-w-0 items-center gap-1.5">
+                      <VendorDot agent={agentKey(a.agent_id)} />
+                      <span className="shrink-0 text-ink-2">{a.agent}</span>
+                      <span className="min-w-0 truncate" title={a.path}>
+                        {a.detail}
+                      </span>
+                    </div>
+                  ))}
+                  {result ? <HealthDetails row={result} /> : checkable(m) && <div>Not checked yet. {CHECK_NOTE}</div>}
+                </div>
+              )}
+            </Row>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** What a check found beyond its summary line: the entry it used, the tools, the server's own words. */
+function HealthDetails({ row }: { row: HealthRow }) {
+  return (
+    <div className="flex flex-col gap-0.5 pt-1">
+      <div>
+        Checked the {row.agent} entry in <span className="font-mono text-ink-2">{row.file}</span>
+        {row.transport ? ` · ${row.transport}` : ""}
+        {row.protocol ? ` · protocol ${row.protocol}` : ""}
+        {` · ${row.elapsed}`}
+      </div>
+      {row.detail && <div className="text-ink-2 [text-wrap:pretty]">{row.detail}</div>}
+      {row.tools.length > 0 ? (
+        <ul className="scroll flex max-h-24 flex-wrap gap-x-2.5 gap-y-0.5 overflow-y-auto font-mono text-fine text-ink-2" aria-label="Tools">
+          {row.tools.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+          {row.more_tools && <li className="font-sans text-ink-3">and more</li>}
+        </ul>
+      ) : (
+        row.outcome === "ok" && <div>It answered but lists no tools.</div>
+      )}
+    </div>
+  );
+}

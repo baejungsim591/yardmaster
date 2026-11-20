@@ -41,8 +41,10 @@ import type {
   PrunePreview,
   PruneRequest,
   ReclaimResult,
+  RuleBackupsPayload,
   RuleDocument,
   RuleEditRequest,
+  RuleRestoreRequest,
   RulePathRequest,
   RowKey,
   SearchPayload,
@@ -204,6 +206,10 @@ interface Backend {
   planRuleEdit(request: RuleEditRequest): Promise<WritePreview>;
   /** Dry run of making a drifted CLAUDE.md or GEMINI.md import the AGENTS.md next to it. */
   planDriftFix(request: RulePathRequest): Promise<WritePreview>;
+  /** The backups Yardmaster took of a rule file, newest first, each diffed against it now. */
+  listRuleBackups(request: RulePathRequest): Promise<RuleBackupsPayload>;
+  /** Dry run of restoring a backup: an ordinary rule edit with the backup's text. */
+  planRuleRestore(request: RuleRestoreRequest): Promise<WritePreview>;
   /** Apply the previewed change; runs each agent's own command, which can take a while. */
   applyWrite(planId: number): Promise<WriteResult>;
 }
@@ -290,6 +296,8 @@ const tauriBackend: Backend = {
   readRuleFile: (request) => invoke<RuleDocument>("read_rule_file", { request }),
   planRuleEdit: (request) => invoke<WritePreview>("plan_rule_edit", { request }),
   planDriftFix: (request) => invoke<WritePreview>("plan_drift_fix", { request }),
+  listRuleBackups: (request) => invoke<RuleBackupsPayload>("list_rule_backups", { request }),
+  planRuleRestore: (request) => invoke<WritePreview>("plan_rule_restore", { request }),
   applyWrite: (planId) => invoke<WriteResult>("apply_write", { planId }),
 };
 
@@ -366,5 +374,7 @@ export const {
   readRuleFile,
   planRuleEdit,
   planDriftFix,
+  listRuleBackups,
+  planRuleRestore,
   applyWrite,
 } = backend;
