@@ -20,6 +20,8 @@ import type {
   AgentConfigPayload,
   AgentConfigRequest,
   ConfigUsage,
+  SkillDetail,
+  SkillRepo,
   AuditPayload,
   AppSettings,
   MenuBarPreview,
@@ -156,6 +158,8 @@ interface Backend {
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload>;
   /** MCP server and skill use counted from the last 30 days of transcripts; slow, so on request. */
   getConfigUsage(): Promise<ConfigUsage>;
+  getSkillDetail(request: { name: string }): Promise<SkillDetail>;
+  searchSkillRepos(query: string): Promise<SkillRepo[]>;
   /** Scan every transcript and config file for credentials (read-only; previews are masked). */
   scanSecrets(request: SecretsRequest): Promise<SecretsPayload>;
   /** What one session did, from its tool calls (`agent:id` key from History). */
@@ -266,6 +270,8 @@ const tauriBackend: Backend = {
   planStatusline: (undo) => invoke<WritePreview>("plan_statusline", { undo }),
   getAgentConfig: (request) => invoke<AgentConfigPayload>("get_agent_config", { request }),
   getConfigUsage: () => invoke<ConfigUsage>("get_config_usage"),
+  getSkillDetail: (request) => invoke<SkillDetail>("get_skill_detail", { request }),
+  searchSkillRepos: (query) => invoke<SkillRepo[]>("search_skill_repos", { query }),
   scanSecrets: (request) => invoke<SecretsPayload>("scan_secrets", { request }),
   auditSession: (key) => invoke<AuditPayload>("audit_session", { key }),
   endAgentSession: (key, force) => invoke<StopSummary>("end_agent_session", { key, force }),
@@ -340,6 +346,8 @@ export const {
   planStatusline,
   getAgentConfig,
   getConfigUsage,
+  getSkillDetail,
+  searchSkillRepos,
   scanSecrets,
   auditSession,
   endAgentSession,

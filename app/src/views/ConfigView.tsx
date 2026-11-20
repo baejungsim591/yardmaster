@@ -29,10 +29,7 @@ import type {
   ConfigMcpMember,
   ConfigPermission,
   ConfigRule,
-  ConfigSkill,
-  ConfigSkillProblem,
   ConfigUsage,
-  ConfigUsageRow,
   HealthOutcome,
   HealthRow,
   McpCopyRequest,
@@ -40,6 +37,7 @@ import type {
   WritePreview,
 } from "../types";
 import { Footnotes } from "./ReclaimView";
+import { Skills } from "./ConfigSkills";
 import { ViewHeader } from "./ViewHeader";
 
 type Section = "overview" | "budget" | "mcp" | "skills" | "rules" | "hooks" | "permissions";
@@ -600,199 +598,6 @@ function HealthDetails({ row }: { row: HealthRow }) {
       ) : (
         row.outcome === "ok" && <div>It answered but lists no tools.</div>
       )}
-    </div>
-  );
-}
-
-/* --- skills -------------------------------------------------------------------------- */
-
-const STATE_STYLE: Record<ConfigSkill["cells"][number]["state"], string> = {
-  link: "text-ink-3",
-  copy: "text-ink-2",
-  stale: "text-accent-ink font-medium",
-  own: "text-ink-2",
-  none: "text-ink-3",
-};
-
-const STATE_TITLE: Record<ConfigSkill["cells"][number]["state"], string> = {
-  link: "A link to the shared skill",
-  copy: "A separate copy that matches the shared skill",
-  stale: "A copy that no longer matches the shared skill",
-  own: "Exists only in this agent",
-  none: "Not installed for this agent",
-};
-
-/** "Add a skill": a GitHub source and a Preview; Rust fetches it, nothing from it runs. */
-function AddSkill({
-  spec,
-  busy,
-  onSpec,
-  onInstall,
-}: {
-  spec: string;
-  busy: boolean;
-  onSpec: (spec: string) => void;
-  onInstall: (spec: string) => void;
-}) {
-  const ready = spec.trim() !== "" && !busy;
-  return (
-    <>
-      <SectionLabel>Add a skill</SectionLabel>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 pb-1">
-        <input
-          type="text"
-          aria-label="Skill source on GitHub"
-          placeholder="owner/repo or owner/repo/skill"
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          value={spec}
-          onChange={(e) => onSpec(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && ready) onInstall(spec.trim());
-          }}
-          className="h-7 w-72 max-w-full rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
-        />
-        <Button variant="tint" disabled={!ready} title="Fetch it from GitHub and show every file before anything is written" onClick={() => onInstall(spec.trim())}>
-          Preview
-        </Button>
-        <span className="text-fine text-ink-3">Fetched with git from github.com, shown in full first. Nothing from the skill runs.</span>
-      </div>
-    </>
-  );
-}
-
-function Skills({
-  config,
-  agents,
-  busy,
-  usage,
-  counting,
-  onCount,
-  spec,
-  onSpec,
-  onInstall,
-  onLink,
-}: {
-  config: AgentConfigPayload;
-  agents: SkillLinkRequest["agents"];
-  busy: boolean;
-  usage: ConfigUsage | null;
-  counting: boolean;
-  onCount: () => void;
-  spec: string;
-  onSpec: (spec: string) => void;
-  onInstall: (spec: string) => void;
-  onLink: (request: SkillLinkRequest) => void;
-}) {
-  const add = <AddSkill spec={spec} busy={busy} onSpec={onSpec} onInstall={onInstall} />;
-  if (config.skills.length === 0)
-    return (
-      <>
-        {add}
-        <Empty title="No skills" hint="No agent has a skills folder with skills in it." />
-      </>
-    );
-  const grid = { gridTemplateColumns: `minmax(0,1fr) repeat(${config.skill_hosts.length}, 76px)` };
-  const used = (name: string): ConfigUsageRow | undefined => usage?.skills.find((u) => u.name === name);
-  const linkable = (s: ConfigSkill) => s.canonical && s.cells.some((c) => c.state === "none");
-  return (
-    <div>
-      {add}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pt-2">
-        <UsageBar usage={usage} counting={counting} onCount={onCount} />
-      </div>
-      <div className="grid items-end gap-3 px-2.5 pt-2 pb-1" style={grid}>
-        <span className="flex items-center gap-2">
-          <span className="text-ui font-semibold text-ink-2">{config.skills.length} skills</span>
-          {config.skills.some(linkable) && (
-            <Button
-              size="sm"
-              disabled={busy}
-              title="Preview linking every shared skill into the agents that lack it"
-              onClick={() => onLink({ names: [], agents, unlink: false })}
-            >
-              Link all skills…
-            </Button>
-          )}
-        </span>
-        {config.skill_hosts.map((h) => (
-          <span key={h} className="truncate text-right text-fine text-ink-3" title={h}>
-            {h}
-          </span>
-        ))}
-      </div>
-      <ul className="flex flex-col gap-px">
-        {config.skills.map((s) => (
-          <li key={s.key} className="group/row grid items-center gap-3 rounded-row px-2.5 py-1.5 hover:bg-wash" style={grid}>
-            <div className="min-w-0">
-              <div className="flex items-baseline gap-2">
-                <span className="min-w-0 truncate text-title font-title text-ink" title={s.name}>
-                  {s.name}
-                </span>
-                {(linkable(s) || s.cells.some((c) => c.state === "link")) && (
-                  <RowActions>
-                    {linkable(s) && (
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        title={`Preview linking ${s.name} into the agents that lack it`}
-                        onClick={() => onLink({ names: [s.name], agents, unlink: false })}
-                      >
-                        Link to agents…
-                      </Button>
-                    )}
-                    {s.cells.some((c) => c.state === "link") && (
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        title={`Preview removing the links to ${s.name}; the shared skill stays`}
-                        onClick={() => onLink({ names: [s.name], agents, unlink: true })}
-                      >
-                        Remove links…
-                      </Button>
-                    )}
-                  </RowActions>
-                )}
-              </div>
-              {s.description && (
-                <div className="truncate text-meta text-ink-3" title={s.description}>
-                  {s.description}
-                </div>
-              )}
-              {used(s.name) && <div className="truncate text-meta text-ink-3">{used(s.name)?.label}</div>}
-              {s.projects.length > 0 && (
-                <div className="truncate text-meta text-ink-3" title={s.projects.join("\n")}>
-                  {s.projects.join(" · ")}
-                </div>
-              )}
-              <SkillProblems problems={s.problems} />
-            </div>
-            {s.cells.map((c) => (
-              <span key={c.agent} className={`text-right text-meta ${STATE_STYLE[c.state]}`} title={STATE_TITLE[c.state]}>
-                {c.state === "none" ? "—" : c.state}
-              </span>
-            ))}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** The first thing wrong with a SKILL.md and how many other kinds there are; every file in the tooltip. */
-function SkillProblems({ problems }: { problems: ConfigSkillProblem[] }) {
-  if (problems.length === 0) return null;
-  const details = [...new Set(problems.map((p) => p.detail))];
-  const breaksSpec = problems.some((p) => p.code !== "long_body");
-  const more = details.length > 1 ? ` · and ${details.length - 1} more` : "";
-  return (
-    <div
-      className={`truncate text-meta ${breaksSpec ? "text-accent-ink" : "text-ink-3"}`}
-      title={problems.map((p) => `${p.detail} (${p.file})`).join("\n")}
-    >
-      {details[0]}
-      {more}
     </div>
   );
 }

@@ -1320,3 +1320,46 @@ pub async fn apply_write(
         .map_err(|e| e.to_string())?;
     Ok(write_view::result(&report))
 }
+
+/// One skill in full for the Config → Skills detail panel: its `SKILL.md`, front matter,
+/// files, estimated size in tokens, who loads it, and its spec problems. Read-only.
+///
+/// # Errors
+///
+/// Returns a message when no skill has that name, its `SKILL.md` cannot be read, no home
+/// directory is known, or the task fails.
+#[tauri::command]
+pub async fn get_skill_detail(
+    app: AppHandle,
+    request: crate::skill_view::SkillDetailRequest,
+) -> Result<crate::skill_view::SkillDetail, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<SessionCache>().get();
+        let inv = yardmaster_agents::inventory_for(&sessions)
+            .ok_or_else(|| "no home directory known".to_owned())?;
+        let home = yardmaster_agents::paths::home();
+        crate::skill_view::detail(&inv, &request.name, home.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Search for skill repositories while the user types in "Add a skill": one
+/// unauthenticated request to `api.github.com` (`yardmaster_agents::skill_search`), sent
+/// only for the text typed there, never in the background. Picking a result only fills
+/// the install field; installing stays `plan_skill_install` and its preview.
+///
+/// # Errors
+///
+/// Returns a sentence when the service cannot be reached, its search limit is reached, or
+/// the task fails.
+#[tauri::command]
+pub async fn search_skill_repos(
+    query: String,
+) -> Result<Vec<yardmaster_agents::skill_search::SkillRepo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        yardmaster_agents::skill_search::search_skills(&query)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

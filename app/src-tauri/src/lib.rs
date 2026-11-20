@@ -30,6 +30,7 @@ pub mod reclaim;
 pub mod relay;
 pub mod sessions;
 pub mod shortcut;
+pub mod skill_view;
 pub mod tray;
 pub mod usage_view;
 pub mod vendor_archive_view;
@@ -136,6 +137,8 @@ pub fn run() {
             commands::plan_skill_links,
             commands::check_mcp_servers,
             commands::plan_skill_install,
+            commands::get_skill_detail,
+            commands::search_skill_repos,
             commands::read_rule_file,
             commands::plan_rule_edit,
             commands::plan_drift_fix,

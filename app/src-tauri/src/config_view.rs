@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::config::{
     tokens_label, AgentBudget, ConfigUsage, DriftState, Inventory, McpServer, RuleFile, RuleKind,
-    Scope, Severity, Skill, SkillLink, Transport, UsageCount, USAGE_DAYS,
+    Scope, Severity, Skill, SkillInstall, SkillLink, Transport, UsageCount, USAGE_DAYS,
 };
 use yardmaster_agents::usage::local_format;
 use yardmaster_agents::write::rules::MAX_RULE_BYTES;
@@ -38,6 +38,10 @@ pub struct ConfigPayload {
     pub mcp: Vec<McpRow>,
     /// Column headers of the skills table.
     pub skill_hosts: Vec<String>,
+    /// The same columns with what the view needs to draw and hide them.
+    pub skill_columns: Vec<SkillColumn>,
+    /// What each cell state means, for the legend.
+    pub skill_legend: Vec<SkillLegend>,
     /// One row per skill.
     pub skills: Vec<SkillRow>,
     /// Rule files, user level first.
@@ -233,10 +237,39 @@ pub struct SkillCell {
     pub agent: String,
     /// The agent itself, for the view to pass back to the write commands.
     pub agent_id: Agent,
-    /// `link`, `copy`, `stale`, `own`, `none`.
+    /// `link`, `shared`, `copy`, `stale`, `own`, `none`, `unsupported`.
     pub state: String,
+    /// The word the cell shows: `Linked`, `Shared`, `Copy`, `Differs`, `Only here`,
+    /// `Missing`, `Not shared`.
+    pub label: String,
+    /// One sentence for the tooltip, naming the agent.
+    pub detail: String,
     /// Absolute path of the install.
     pub path: Option<String>,
+}
+
+/// One column of the skills matrix: an installed agent that loads skills.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillColumn {
+    /// The agent's label.
+    pub agent: String,
+    /// The agent itself (what the hide setting stores and the write commands take).
+    pub agent_id: Agent,
+    /// Yardmaster can link a shared skill into its folder.
+    pub can_link: bool,
+    /// It reads `~/.agents/skills` itself, so it needs no link.
+    pub reads_shared: bool,
+}
+
+/// What one cell state means.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillLegend {
+    /// The state, as in [`SkillCell::state`].
+    pub state: String,
+    /// The word the cell shows.
+    pub label: String,
+    /// One sentence.
+    pub detail: String,
 }
 
 /// One rule file.
@@ -402,6 +435,7 @@ pub fn payload(inv: &Inventory, request: &ConfigRequest, home: Option<&Path>) ->
 
     let mcp = mcp_rows(inv, wanted, home);
     let skill_hosts: Vec<String> = inv.skill_hosts.iter().map(|h| h.agent.label()).collect();
+    let skill_columns = skill_columns(inv);
     let skills = skill_rows(inv, wanted, home);
 
     let rules = rule_rows(inv, wanted, home);
@@ -415,6 +449,8 @@ pub fn payload(inv: &Inventory, request: &ConfigRequest, home: Option<&Path>) ->
         findings,
         mcp,
         skill_hosts,
+        skill_columns,
+        skill_legend: skill_legend(),
         skills,
         rules,
         drift,
@@ -634,7 +670,7 @@ fn skill_rows(inv: &Inventory, wanted: Option<&Agent>, home: Option<&Path>) -> V
 /// The problems of `skill`'s files that are in view for `wanted`: all of them without
 /// an agent choice, else the canonical copy's (every agent's folder links to or copies
 /// it) and those of that agent's own installs.
-fn skill_problem_rows(
+pub(crate) fn skill_problem_rows(
     skill: &Skill,
     wanted: Option<&Agent>,
     home: Option<&Path>,
@@ -856,23 +892,113 @@ fn skill_cell(skill: &Skill, agent: &Agent) -> SkillCell {
         .installs
         .iter()
         .find(|i| i.scope == Scope::User && &i.agent == agent);
+    let state = skill_state(skill, install);
+    let who = agent.label();
+    let (label, detail) = skill_state_text(state, &who);
     SkillCell {
-        agent: agent.label(),
+        agent: who,
         agent_id: agent.clone(),
-        state: install
-            .map_or("none", |i| skill_state(i.link, i.in_sync))
-            .to_owned(),
+        state: state.to_owned(),
+        label: label.to_owned(),
+        detail,
         path: install.map(|i| i.path.display().to_string()),
     }
 }
 
-fn skill_state(link: SkillLink, in_sync: Option<bool>) -> &'static str {
-    match (link, in_sync) {
-        (SkillLink::Link, _) => "link",
-        (SkillLink::Copy, Some(false)) => "stale",
-        (SkillLink::Copy, _) => "copy",
-        (SkillLink::Native, _) => "own",
+/// How `install` (or its absence) relates `skill` to the shared copy in
+/// `~/.agents/skills`: `link`, `shared` (the agent reads that folder itself), `copy`,
+/// `stale` (a copy that differs), `own` (only in the agent's folder), `none` (missing,
+/// can be linked), or `unsupported` (missing, and there is no shared copy to link).
+pub(crate) fn skill_state(skill: &Skill, install: Option<&SkillInstall>) -> &'static str {
+    match install {
+        Some(i) => match (i.link, i.in_sync) {
+            (SkillLink::Link, _) if skill.canonical.as_deref() == Some(i.path.as_path()) => {
+                "shared"
+            }
+            (SkillLink::Link, _) => "link",
+            (SkillLink::Copy, Some(false)) => "stale",
+            (SkillLink::Copy, _) => "copy",
+            (SkillLink::Native, _) => "own",
+        },
+        None if skill.canonical.is_some() => "none",
+        None => "unsupported",
     }
+}
+
+/// The word and the sentence for a cell state; `who` is the agent's label.
+pub(crate) fn skill_state_text(state: &str, who: &str) -> (&'static str, String) {
+    match state {
+        "link" => (
+            "Linked",
+            format!("{who}'s folder holds a link to the shared skill in ~/.agents/skills"),
+        ),
+        "shared" => (
+            "Shared",
+            format!("{who} reads ~/.agents/skills itself, so it loads the shared skill with no link"),
+        ),
+        "copy" => (
+            "Copy",
+            format!("A separate copy in {who}'s folder; its SKILL.md matches the shared one today, but the two can drift apart"),
+        ),
+        "stale" => (
+            "Differs",
+            format!("A separate copy in {who}'s folder whose SKILL.md differs from the shared one"),
+        ),
+        "own" => (
+            "Only here",
+            format!("Only in {who}'s folder; it is not in ~/.agents/skills"),
+        ),
+        "none" => (
+            "Missing",
+            format!("{who} does not have it; the shared skill can be linked into its folder"),
+        ),
+        _ => (
+            "Not shared",
+            format!("It is not in ~/.agents/skills, so there is nothing to link into {who}"),
+        ),
+    }
+}
+
+/// The legend rows, in the order the cells are explained.
+fn skill_legend() -> Vec<SkillLegend> {
+    [
+        "link",
+        "shared",
+        "copy",
+        "stale",
+        "own",
+        "none",
+        "unsupported",
+    ]
+    .into_iter()
+    .map(|state| {
+        let (label, detail) = skill_state_text(state, "the agent");
+        SkillLegend {
+            state: state.to_owned(),
+            label: label.to_owned(),
+            detail,
+        }
+    })
+    .collect()
+}
+
+/// One column per installed agent that loads skills.
+fn skill_columns(inv: &Inventory) -> Vec<SkillColumn> {
+    inv.skill_hosts
+        .iter()
+        .map(|h| SkillColumn {
+            agent: h.agent.label(),
+            agent_id: h.agent.clone(),
+            can_link: matches!(
+                h.agent,
+                Agent::ClaudeCode | Agent::Codex | Agent::Cursor | Agent::GeminiCli
+            ),
+            reads_shared: matches!(
+                h.agent,
+                Agent::OpenCode | Agent::Pi | Agent::QwenCode | Agent::KimiCode
+            ),
+        })
+        .collect()
 }
 
 fn drift_state(s: DriftState) -> &'static str {
@@ -964,10 +1090,67 @@ mod tests {
 
     #[test]
     fn skill_states() {
-        assert_eq!(skill_state(SkillLink::Link, None), "link");
-        assert_eq!(skill_state(SkillLink::Copy, Some(true)), "copy");
-        assert_eq!(skill_state(SkillLink::Copy, Some(false)), "stale");
-        assert_eq!(skill_state(SkillLink::Native, None), "own");
+        let install = |link, in_sync, path: &str| SkillInstall {
+            agent: Agent::Codex,
+            scope: Scope::User,
+            project: None,
+            path: PathBuf::from(path),
+            link,
+            in_sync,
+        };
+        let skill = |canonical: bool| Skill {
+            name: "x".into(),
+            description: None,
+            canonical: canonical.then(|| PathBuf::from("/h/.agents/skills/x")),
+            installs: Vec::new(),
+            problems: Vec::new(),
+        };
+        let shared = skill(true);
+        let linked = install(SkillLink::Link, Some(true), "/h/.codex/skills/x");
+        assert_eq!(skill_state(&shared, Some(&linked)), "link");
+        let reads = install(SkillLink::Link, Some(true), "/h/.agents/skills/x");
+        assert_eq!(skill_state(&shared, Some(&reads)), "shared");
+        let same = install(SkillLink::Copy, Some(true), "/h/.codex/skills/x");
+        assert_eq!(skill_state(&shared, Some(&same)), "copy");
+        let differs = install(SkillLink::Copy, Some(false), "/h/.codex/skills/x");
+        assert_eq!(skill_state(&shared, Some(&differs)), "stale");
+        let own = install(SkillLink::Native, None, "/h/.codex/skills/x");
+        assert_eq!(skill_state(&skill(false), Some(&own)), "own");
+        assert_eq!(skill_state(&shared, None), "none");
+        assert_eq!(skill_state(&skill(false), None), "unsupported");
+    }
+
+    #[test]
+    fn every_state_has_a_word_and_a_sentence_naming_the_agent() {
+        let legend = skill_legend();
+        assert_eq!(legend.len(), 7);
+        let labels: Vec<&str> = legend.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Linked",
+                "Shared",
+                "Copy",
+                "Differs",
+                "Only here",
+                "Missing",
+                "Not shared"
+            ]
+        );
+        for state in [
+            "link",
+            "shared",
+            "copy",
+            "stale",
+            "own",
+            "none",
+            "unsupported",
+        ] {
+            assert!(
+                skill_state_text(state, "Codex").1.contains("Codex"),
+                "{state}"
+            );
+        }
     }
 
     #[test]

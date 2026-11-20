@@ -597,7 +597,18 @@ pub fn mcp_title(name: &str) -> String {
 #[must_use]
 pub fn skills_title(unlink: bool, names: &[String], steps: &[Planned]) -> String {
     let source: Vec<&str> = if names.is_empty() {
-        steps.iter().map(|s| s.item.as_str()).collect()
+        // A request for every skill is named by the skills that get a link (or lose
+        // one); when nothing changes, by all the skills it looked at.
+        let writes: Vec<&str> = steps
+            .iter()
+            .filter(|s| s.kind == PlanKind::Write)
+            .map(|s| s.item.as_str())
+            .collect();
+        if writes.is_empty() {
+            steps.iter().map(|s| s.item.as_str()).collect()
+        } else {
+            writes
+        }
     } else {
         names.iter().map(String::as_str).collect()
     };
@@ -861,7 +872,16 @@ mod tests {
             skills_title(false, &names(&["a", "b", "a"]), &steps),
             "Link 2 skills"
         );
-        assert_eq!(skills_title(false, &[], &steps), "Link 3 skills");
+        assert_eq!(
+            skills_title(false, &[], &steps),
+            "Link tdd",
+            "only the skills that get a link are named"
+        );
+        let nothing = [
+            planned(Agent::Codex, "research", PlanKind::Skip, "x"),
+            planned(Agent::Codex, "grilling", PlanKind::Refuse, "x"),
+        ];
+        assert_eq!(skills_title(false, &[], &nothing), "Link 2 skills");
         assert_eq!(skills_title(true, &[], &[]), "Unlink skills");
     }
 

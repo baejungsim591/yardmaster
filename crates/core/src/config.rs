@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent::Agent;
 use crate::error::{Error, Result};
 use crate::model::Protocol;
 
@@ -418,6 +419,9 @@ pub struct AppSettings {
     /// Tools whose limits card the user hid, by agent id; they collapse into a
     /// "Hidden" line from which they can be shown again.
     pub limits_hidden: Vec<String>,
+    /// Agents whose column the Config → Skills matrix hides. Empty (every installed
+    /// agent that loads skills is shown) by default.
+    pub skills_hidden_agents: Vec<Agent>,
 }
 
 impl Default for AppSettings {
@@ -454,6 +458,7 @@ impl Default for AppSettings {
             codex_resets: false,
             limits_order: Vec::new(),
             limits_hidden: Vec::new(),
+            skills_hidden_agents: Vec::new(),
         }
     }
 }

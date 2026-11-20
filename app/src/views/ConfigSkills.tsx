@@ -1,0 +1,739 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { EmptyState } from "../components/EmptyState";
+import { Icon } from "../components/icons";
+import { Button, SectionLabel } from "../components/ui";
+import { getConfig, getSkillDetail, searchSkillRepos, updateSettings } from "../lib/ipc";
+import type {
+  Agent,
+  AgentConfigPayload,
+  ConfigSkill,
+  ConfigSkillColumn,
+  ConfigSkillProblem,
+  ConfigUsage,
+  ConfigUsageRow,
+  SkillCellState,
+  SkillDetail,
+  SkillLinkRequest,
+  SkillRepo,
+} from "../types";
+
+const USAGE_NOTE = "Reads the last 30 days of transcripts on this Mac and keeps counts only; no text leaves them.";
+/** Wait this long after the last keystroke before asking GitHub. */
+const SEARCH_DELAY_MS = 450;
+const SEARCH_MIN_CHARS = 2;
+/** `owner/repo`, `owner/repo/path`, optionally `@ref`: already a source, nothing to search for. */
+const SOURCE_SHAPE = /^[\w.-]+\/[\w.-]+(\/[^\s@]*)?(@\S+)?$/;
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+const agentKey = (a: Agent): string => (typeof a === "string" ? a : `other:${a.other}`);
+
+function Empty({ title, hint }: { title: string; hint: string }) {
+  return (
+    <div className="h-48">
+      <EmptyState title={title} hint={hint} />
+    </div>
+  );
+}
+
+function RowActions({ children }: { children: ReactNode }) {
+  return (
+    <span className="-my-1 ml-auto flex max-w-0 shrink-0 items-center self-center gap-0.5 overflow-hidden opacity-0 transition-opacity duration-150 group-hover/row:max-w-none group-hover/row:overflow-visible group-hover/row:opacity-100 group-focus-within/row:max-w-none group-focus-within/row:overflow-visible group-focus-within/row:opacity-100">
+      {children}
+    </span>
+  );
+}
+
+function UsageBar({
+  usage,
+  counting,
+  onCount,
+}: {
+  usage: ConfigUsage | null;
+  counting: boolean;
+  onCount: () => void;
+}) {
+  return (
+    <>
+      <Button size="sm" disabled={counting} title={USAGE_NOTE} onClick={onCount}>
+        {counting ? "Counting…" : usage ? "Count again" : "Count usage"}
+      </Button>
+      <span className="text-fine text-ink-3">
+        {counting
+          ? "Reading transcripts… this can take a while on a long history"
+          : usage
+            ? `Last ${usage.days} days · ${usage.note}`
+            : USAGE_NOTE}
+      </span>
+    </>
+  );
+}
+
+/* --- cell states --------------------------------------------------------------------- */
+
+const STATE_STYLE: Record<SkillCellState, string> = {
+  link: "text-ink-3",
+  shared: "text-ink-3",
+  copy: "text-ink-2",
+  stale: "text-accent-ink font-medium",
+  own: "text-ink-2",
+  none: "text-ink-3",
+  unsupported: "text-ink-3",
+};
+
+const STATE_PATHS: Record<SkillCellState, ReactNode> = {
+  link: <path d="M6.5 9.5l3-3M5.2 8 3.9 9.3a2 2 0 0 0 2.8 2.8L8 10.8M10.8 8l1.3-1.3a2 2 0 0 0-2.8-2.8L8 5.2" />,
+  shared: (
+    <>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M5.6 8.2 7.3 9.9 10.5 6.2" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" />
+    </>
+  ),
+  stale: (
+    <>
+      <path d="M8 2.5 14 13H2L8 2.5Z" />
+      <path d="M8 6.8v3M8 11.6v.1" />
+    </>
+  ),
+  own: (
+    <>
+      <circle cx="8" cy="8" r="5.5" />
+      <circle cx="8" cy="8" r="1.6" />
+    </>
+  ),
+  none: <path d="M3.5 8h9" strokeDasharray="2 2" />,
+  unsupported: (
+    <>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M4.2 11.8 11.8 4.2" />
+    </>
+  ),
+};
+
+function StateIcon({ state }: { state: SkillCellState }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      {STATE_PATHS[state]}
+    </svg>
+  );
+}
+
+/** Icon and word; the sentence is the tooltip. */
+function StateMark({ state, label, detail }: { state: SkillCellState; label: string; detail: string }) {
+  return (
+    <span className={`inline-flex items-center justify-end gap-1 text-meta ${STATE_STYLE[state]}`} title={detail}>
+      <StateIcon state={state} />
+      <span className="truncate">{label}</span>
+    </span>
+  );
+}
+
+/* --- add a skill --------------------------------------------------------------------- */
+
+/** "Add a skill": a GitHub source (typed, or picked from a search) and a Preview; nothing from it runs. */
+function AddSkill({
+  spec,
+  busy,
+  onSpec,
+  onInstall,
+}: {
+  spec: string;
+  busy: boolean;
+  onSpec: (spec: string) => void;
+  onInstall: (spec: string) => void;
+}) {
+  const ready = spec.trim() !== "" && !busy;
+  const [repos, setRepos] = useState<SkillRepo[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  /** Each request gets a number; an answer that is not the latest is dropped. */
+  const latest = useRef(0);
+
+  useEffect(() => {
+    const query = spec.trim();
+    const seq = ++latest.current;
+    if (query.length < SEARCH_MIN_CHARS || SOURCE_SHAPE.test(query)) {
+      setRepos(null);
+      setSearching(false);
+      setSearchError(null);
+      return;
+    }
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      searchSkillRepos(query)
+        .then((found) => {
+          if (seq !== latest.current) return;
+          setRepos(found);
+          setSearchError(null);
+          setSearching(false);
+        })
+        .catch((err: unknown) => {
+          if (seq !== latest.current) return;
+          setRepos(null);
+          setSearchError(messageOf(err));
+          setSearching(false);
+        });
+    }, SEARCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [spec]);
+
+  return (
+    <>
+      <SectionLabel>Add a skill</SectionLabel>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 pb-1">
+        <input
+          type="text"
+          aria-label="Skill source on GitHub, or words to search for"
+          placeholder="owner/repo, owner/repo/skill, or search GitHub"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          value={spec}
+          onChange={(e) => onSpec(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && ready) onInstall(spec.trim());
+          }}
+          className="h-7 w-72 max-w-full rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+        />
+        <Button variant="tint" disabled={!ready} title="Fetch it from GitHub and show every file before anything is written" onClick={() => onInstall(spec.trim())}>
+          Preview
+        </Button>
+        <span className="text-fine text-ink-3">Fetched with git from github.com, shown in full first. Nothing from the skill runs.</span>
+      </div>
+      {(searching || searchError || repos) && (
+        <div className="px-2.5 pb-1">
+          {searching && <div className="text-fine text-ink-3">Searching github.com…</div>}
+          {searchError && <div className="text-fine text-danger">{searchError}</div>}
+          {!searching && repos && repos.length === 0 && (
+            <div className="text-fine text-ink-3">No repository on GitHub matches that.</div>
+          )}
+          {!searching && repos && repos.length > 0 && (
+            <ul className="flex flex-col gap-px">
+              {repos.map((r) => (
+                <li key={r.name}>
+                  <button
+                    type="button"
+                    title={`Use ${r.name} as the source`}
+                    onClick={() => onSpec(r.name)}
+                    className="flex w-full items-baseline gap-2 rounded-row px-2 py-1 text-left hover:bg-wash"
+                  >
+                    <span className="shrink-0 font-mono text-ui text-ink">{r.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-meta text-ink-3" title={r.description ?? undefined}>
+                      {r.description ?? "No description"}
+                    </span>
+                    <span className="shrink-0 text-fine text-ink-3">
+                      {r.stars_label} stars{r.updated ? ` · ${r.updated}` : ""}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="pt-0.5 text-fine text-ink-3">Search results come from api.github.com, only for what you type here.</div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/* --- the matrix ---------------------------------------------------------------------- */
+
+export function Skills({
+  config,
+  agents,
+  busy,
+  usage,
+  counting,
+  onCount,
+  spec,
+  onSpec,
+  onInstall,
+  onLink,
+}: {
+  config: AgentConfigPayload;
+  agents: SkillLinkRequest["agents"];
+  busy: boolean;
+  usage: ConfigUsage | null;
+  counting: boolean;
+  onCount: () => void;
+  spec: string;
+  onSpec: (spec: string) => void;
+  onInstall: (spec: string) => void;
+  onLink: (request: SkillLinkRequest) => void;
+}) {
+  const [hidden, setHidden] = useState<Agent[]>([]);
+  const [hideError, setHideError] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    getConfig()
+      .then((c) => {
+        if (alive) setHidden(c.config.app.skills_hidden_agents);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const toggleColumn = (agent: Agent) => {
+    const key = agentKey(agent);
+    const next = hidden.some((h) => agentKey(h) === key) ? hidden.filter((h) => agentKey(h) !== key) : [...hidden, agent];
+    setHidden(next);
+    setHideError(null);
+    // update_settings takes the whole struct, so start from what is saved right now.
+    getConfig()
+      .then((fresh) => updateSettings({ ...fresh.config.app, skills_hidden_agents: next }))
+      .catch((err: unknown) => setHideError(messageOf(err)));
+  };
+
+  const add = <AddSkill spec={spec} busy={busy} onSpec={onSpec} onInstall={onInstall} />;
+
+  if (open !== null) {
+    return (
+      <SkillDetailPanel
+        name={open}
+        usage={usage}
+        onBack={() => setOpen(null)}
+      />
+    );
+  }
+
+  if (config.skills.length === 0)
+    return (
+      <>
+        {add}
+        <Empty title="No skills" hint="No agent has a skills folder with skills in it." />
+      </>
+    );
+
+  const isHidden = (c: ConfigSkillColumn) => hidden.some((h) => agentKey(h) === agentKey(c.agent_id));
+  const columns = config.skill_columns.filter((c) => !isHidden(c));
+  const grid = { gridTemplateColumns: `minmax(0,1fr) repeat(${columns.length}, 84px)` };
+  const used = (name: string): ConfigUsageRow | undefined => usage?.skills.find((u) => u.name === name);
+  const cellOf = (s: ConfigSkill, c: ConfigSkillColumn) => s.cells.find((x) => agentKey(x.agent_id) === agentKey(c.agent_id));
+  const missingIn = (s: ConfigSkill, c: ConfigSkillColumn) => s.canonical && cellOf(s, c)?.state === "none";
+  const linkable = (s: ConfigSkill) => s.canonical && s.cells.some((c) => c.state === "none");
+  const filtered = (c: ConfigSkillColumn) => agents.length === 0 || agents.some((a) => agentKey(a) === agentKey(c.agent_id));
+  // The agents the "link missing" button targets: shown, linkable by Yardmaster, and not filtered out.
+  const syncTargets = columns.filter((c) => c.can_link && filtered(c));
+  const missing = config.skills.reduce((n, s) => n + syncTargets.filter((c) => missingIn(s, c)).length, 0);
+
+  return (
+    <div>
+      {add}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pt-2">
+        <UsageBar usage={usage} counting={counting} onCount={onCount} />
+      </div>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-2.5 pt-2">
+        <span className="pr-1 text-fine text-ink-3">Columns</span>
+        {config.skill_columns.map((c) => {
+          const off = isHidden(c);
+          return (
+            <Button
+              key={agentKey(c.agent_id)}
+              size="sm"
+              variant={off ? "ghost" : "tint"}
+              icon={<Icon.Eye off={off} />}
+              title={off ? `Show the ${c.agent} column` : `Hide the ${c.agent} column`}
+              onClick={() => toggleColumn(c.agent_id)}
+            >
+              {c.agent}
+            </Button>
+          );
+        })}
+        {hideError && <span className="text-fine text-danger">{hideError}</span>}
+      </div>
+      <div className="grid items-end gap-3 px-2.5 pt-2 pb-1" style={grid}>
+        <span className="flex items-center gap-2">
+          <span className="text-ui font-semibold text-ink-2">{config.skills.length} skills</span>
+          {missing > 0 && (
+            <Button
+              size="sm"
+              disabled={busy}
+              title="Preview linking every shared skill into every shown agent that lacks it; copies and real folders are never replaced"
+              onClick={() =>
+                onLink({ names: [], agents: syncTargets.map((c) => c.agent_id), unlink: false })
+              }
+            >
+              Link missing everywhere…
+            </Button>
+          )}
+        </span>
+        {columns.map((c) => (
+          <span key={agentKey(c.agent_id)} className="truncate text-right text-fine text-ink-3" title={c.reads_shared ? `${c.agent} reads ~/.agents/skills itself` : c.agent}>
+            {c.agent}
+          </span>
+        ))}
+      </div>
+      <ul className="flex flex-col gap-px">
+        {config.skills.map((s) => (
+          <li key={s.key} className="group/row grid items-center gap-3 rounded-row px-2.5 py-1.5 hover:bg-wash" style={grid}>
+            <div className="min-w-0">
+              <div className="flex items-baseline gap-2">
+                <button
+                  type="button"
+                  title={`Open ${s.name}`}
+                  onClick={() => setOpen(s.name)}
+                  className="min-w-0 truncate text-left text-title font-title text-ink hover:underline"
+                >
+                  {s.name}
+                </button>
+                {(linkable(s) || s.cells.some((c) => c.state === "link")) && (
+                  <RowActions>
+                    {linkable(s) && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        title={`Preview linking ${s.name} into the agents that lack it`}
+                        onClick={() => onLink({ names: [s.name], agents, unlink: false })}
+                      >
+                        Link to agents…
+                      </Button>
+                    )}
+                    {s.cells.some((c) => c.state === "link") && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        title={`Preview removing the links to ${s.name}; the shared skill stays`}
+                        onClick={() => onLink({ names: [s.name], agents, unlink: true })}
+                      >
+                        Remove links…
+                      </Button>
+                    )}
+                  </RowActions>
+                )}
+              </div>
+              {s.description && (
+                <div className="truncate text-meta text-ink-3" title={s.description}>
+                  {s.description}
+                </div>
+              )}
+              {used(s.name) && <div className="truncate text-meta text-ink-3">{used(s.name)?.label}</div>}
+              {s.projects.length > 0 && (
+                <div className="truncate text-meta text-ink-3" title={s.projects.join("\n")}>
+                  {s.projects.join(" · ")}
+                </div>
+              )}
+              <SkillProblems problems={s.problems} />
+            </div>
+            {columns.map((c) => {
+              const cell = cellOf(s, c);
+              return cell ? (
+                <StateMark key={agentKey(c.agent_id)} state={cell.state} label={cell.label} detail={cell.detail} />
+              ) : (
+                <span key={agentKey(c.agent_id)} />
+              );
+            })}
+          </li>
+        ))}
+      </ul>
+      <Legend legend={config.skill_legend} />
+    </div>
+  );
+}
+
+function Legend({ legend }: { legend: AgentConfigPayload["skill_legend"] }) {
+  return (
+    <div className="flex flex-col gap-0.5 px-2.5 pt-3 pb-1">
+      <span className="text-fine font-medium text-ink-2">What the cells mean</span>
+      {legend.map((l) => (
+        <div key={l.state} className="grid grid-cols-[84px_minmax(0,1fr)] items-baseline gap-3 text-fine text-ink-3">
+          <StateMark state={l.state} label={l.label} detail={l.detail} />
+          <span>{l.detail}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The first thing wrong with a SKILL.md and how many other kinds there are; every file in the tooltip. */
+function SkillProblems({ problems }: { problems: ConfigSkillProblem[] }) {
+  if (problems.length === 0) return null;
+  const details = [...new Set(problems.map((p) => p.detail))];
+  const breaksSpec = problems.some((p) => p.code !== "long_body");
+  const more = details.length > 1 ? ` · and ${details.length - 1} more` : "";
+  return (
+    <div
+      className={`truncate text-meta ${breaksSpec ? "text-accent-ink" : "text-ink-3"}`}
+      title={problems.map((p) => `${p.detail} (${p.file})`).join("\n")}
+    >
+      {details[0]}
+      {more}
+    </div>
+  );
+}
+
+/* --- detail -------------------------------------------------------------------------- */
+
+function SkillDetailPanel({ name, usage, onBack }: { name: string; usage: ConfigUsage | null; onBack: () => void }) {
+  const [detail, setDetail] = useState<SkillDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setDetail(null);
+    setError(null);
+    getSkillDetail({ name })
+      .then((d) => {
+        if (alive) setDetail(d);
+      })
+      .catch((err: unknown) => {
+        if (alive) setError(messageOf(err));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [name]);
+
+  const count = usage?.skills.find((u) => u.name === name);
+  return (
+    <div>
+      <div className="flex items-center gap-2 px-2.5 pt-2">
+        <Button size="sm" onClick={onBack} title="Back to the skills list">
+          Back
+        </Button>
+        <span className="min-w-0 truncate text-title font-title text-ink">{name}</span>
+      </div>
+      {error && <p className="px-2.5 pt-3 text-meta text-danger">{error}</p>}
+      {!detail && !error && <p className="px-2.5 pt-3 text-meta text-ink-3">Reading the skill…</p>}
+      {detail && (
+        <>
+          {detail.description && <p className="px-2.5 pt-2 text-ui text-ink-2">{detail.description}</p>}
+          <p className="px-2.5 pt-1 text-meta text-ink-3">
+            {detail.folder} · {detail.tokens} when loaded · {detail.index_tokens} for its listing in every session (an estimate)
+            {count ? ` · ${count.label}` : ""}
+          </p>
+
+          <SectionLabel>Loaded by</SectionLabel>
+          {detail.loaded_by.length === 0 ? (
+            <p className="px-2.5 text-meta text-ink-3">No agent loads it yet.</p>
+          ) : (
+            <ul className="flex flex-col gap-px">
+              {detail.loaded_by.map((l) => (
+                <li key={`${agentKey(l.agent_id)}:${l.path}`} className="grid grid-cols-[110px_84px_minmax(0,1fr)] items-baseline gap-3 px-2.5 py-0.5">
+                  <span className="truncate text-ui text-ink">{l.agent}</span>
+                  <StateMark state={l.state} label={l.label} detail={l.detail} />
+                  <span className="truncate text-meta text-ink-3" title={l.path}>
+                    {l.scope === "user" ? l.detail : `${l.scope} · ${l.path}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {detail.problems.length > 0 && (
+            <>
+              <SectionLabel>Spec problems</SectionLabel>
+              <ul className="flex flex-col gap-px px-2.5">
+                {detail.problems.map((p) => (
+                  <li key={`${p.code}:${p.path}`} className="text-meta text-accent-ink" title={p.file}>
+                    {p.detail}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {detail.front_matter.length > 0 && (
+            <>
+              <SectionLabel>Front matter</SectionLabel>
+              <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-0.5 px-2.5 text-meta">
+                {detail.front_matter.map((f) => (
+                  <div key={f.key} className="contents">
+                    <dt className="truncate font-mono text-ink-3">{f.key}</dt>
+                    <dd className="break-words text-ink-2">{f.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </>
+          )}
+
+          <SectionLabel>{`Files · ${detail.total}`}</SectionLabel>
+          <ul className="flex flex-col gap-px px-2.5">
+            {detail.files.map((f) => (
+              <li key={f.path} className="flex items-baseline justify-between gap-3 text-meta">
+                <span className="min-w-0 truncate font-mono text-ink-2" title={f.path}>
+                  {f.path}
+                </span>
+                <span className="shrink-0 text-ink-3">{f.size}</span>
+              </li>
+            ))}
+          </ul>
+
+          <SectionLabel>SKILL.md</SectionLabel>
+          <div className="flex flex-col gap-1.5 px-2.5 pb-3">
+            <Markdown source={detail.markdown} />
+            {detail.truncated && <p className="text-fine text-ink-3">Shown up to its first 256 KB.</p>}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* --- markdown, as text only ---------------------------------------------------------- */
+
+/** `code`, **bold**, *italic*, and [text](url) as the text alone; every piece becomes a React text node. */
+function inline(text: string, keyBase: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|\[([^\]]+)\]\([^)\s]*\)/g;
+  let last = 0;
+  let n = 0;
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const key = `${keyBase}-${n++}`;
+    if (m[1] !== undefined)
+      out.push(
+        <code key={key} className="rounded-control bg-wash px-1 font-mono text-[0.95em]">
+          {m[1]}
+        </code>,
+      );
+    else if (m[2] !== undefined)
+      out.push(
+        <strong key={key} className="font-semibold text-ink">
+          {m[2]}
+        </strong>,
+      );
+    else if (m[3] !== undefined) out.push(<em key={key}>{m[3]}</em>);
+    else if (m[4] !== undefined) out.push(m[4]);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+type Block =
+  | { kind: "heading"; level: number; text: string }
+  | { kind: "code"; text: string }
+  | { kind: "list"; ordered: boolean; items: string[] }
+  | { kind: "quote"; text: string }
+  | { kind: "rule" }
+  | { kind: "para"; text: string };
+
+function parseBlocks(source: string): Block[] {
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  const blocks: Block[] = [];
+  let i = 0;
+  const startsBlock = (l: string) => /^(#{1,6}\s|```|>\s?|\s*[-*+]\s|\s*\d+[.)]\s|(-{3,}|\*{3,}|_{3,})\s*$)/.test(l);
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    if (line.trim() === "") {
+      i++;
+      continue;
+    }
+    if (line.startsWith("```")) {
+      const body: string[] = [];
+      i++;
+      while (i < lines.length && !(lines[i] ?? "").startsWith("```")) body.push(lines[i++] ?? "");
+      i++;
+      blocks.push({ kind: "code", text: body.join("\n") });
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      blocks.push({ kind: "heading", level: (heading[1] ?? "#").length, text: heading[2] ?? "" });
+      i++;
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      blocks.push({ kind: "rule" });
+      i++;
+      continue;
+    }
+    if (/^>\s?/.test(line)) {
+      const body: string[] = [];
+      while (i < lines.length && /^>\s?/.test(lines[i] ?? "")) body.push((lines[i++] ?? "").replace(/^>\s?/, ""));
+      blocks.push({ kind: "quote", text: body.join(" ") });
+      continue;
+    }
+    const bullet = /^\s*[-*+]\s+/;
+    const numbered = /^\s*\d+[.)]\s+/;
+    if (bullet.test(line) || numbered.test(line)) {
+      const ordered = numbered.test(line);
+      const marker = ordered ? numbered : bullet;
+      const items: string[] = [];
+      while (i < lines.length && marker.test(lines[i] ?? "")) items.push((lines[i++] ?? "").replace(marker, ""));
+      blocks.push({ kind: "list", ordered, items });
+      continue;
+    }
+    const para: string[] = [];
+    while (i < lines.length && (lines[i] ?? "").trim() !== "" && (para.length === 0 || !startsBlock(lines[i] ?? ""))) {
+      para.push((lines[i++] ?? "").trim());
+    }
+    blocks.push({ kind: "para", text: para.join(" ") });
+  }
+  return blocks;
+}
+
+/** A small Markdown reader: React builds every element, so nothing in the file can inject markup or load anything. */
+function Markdown({ source }: { source: string }) {
+  const blocks = parseBlocks(source);
+  if (blocks.length === 0) return <p className="text-meta text-ink-3">The file has no text after its front matter.</p>;
+  return (
+    <>
+      {blocks.map((b, i) => {
+        const key = `b${i}`;
+        switch (b.kind) {
+          case "heading":
+            return (
+              <h4 key={key} className={`pt-1 text-ui font-semibold text-ink ${b.level <= 2 ? "text-title" : ""}`}>
+                {inline(b.text, key)}
+              </h4>
+            );
+          case "code":
+            return (
+              <pre key={key} className="overflow-x-auto whitespace-pre rounded-row bg-field p-2 font-mono text-meta text-ink-2">
+                {b.text}
+              </pre>
+            );
+          case "list": {
+            const items = b.items.map((t, j) => <li key={`${key}-${j}`}>{inline(t, `${key}-${j}`)}</li>);
+            return b.ordered ? (
+              <ol key={key} className="list-decimal pl-5 text-meta text-ink-2">
+                {items}
+              </ol>
+            ) : (
+              <ul key={key} className="list-disc pl-5 text-meta text-ink-2">
+                {items}
+              </ul>
+            );
+          }
+          case "quote":
+            return (
+              <blockquote key={key} className="border-l-2 border-wash-2 pl-2 text-meta text-ink-3">
+                {inline(b.text, key)}
+              </blockquote>
+            );
+          case "rule":
+            return <hr key={key} className="border-wash-2" />;
+          default:
+            return (
+              <p key={key} className="text-meta text-ink-2">
+                {inline(b.text, key)}
+              </p>
+            );
+        }
+      })}
+    </>
+  );
+}

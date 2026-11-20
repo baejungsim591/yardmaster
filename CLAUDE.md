@@ -209,6 +209,14 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   documented. A health check starts only on a click or command,
   hands a server's environment values to that child alone (never to a log, a report,
   or a command line), sends no credentials to a remote server, and stops within 10 s.
+  Skill-repo search (`yardmaster-agents::skill_search`, Config → Skills → Add a skill):
+  one GET to `api.github.com/search/repositories`, sent only for text the user types
+  into that box (at least 2 characters, after a pause of 450 ms, never for text that
+  already reads as `owner/repo`), with no token or credential, through the system
+  `curl` rules of `claude_limits::http` (config on stdin, `https` only, no redirects,
+  10 s timeout). Results are names, descriptions, and star counts; choosing one only
+  fills the source box. A 403 or 429 shows GitHub's rate-limit message and nothing is
+  retried. Tests use a fake `Http`.
 - Keep the core crate free of Tauri, tokio-heavy, or UI dependencies.
 - **One config file.** Labels, pins, hidden ports, extra protected names, and app
   settings live in `yardmaster_core::Config` (OS config dir, `YARDMASTER_CONFIG_DIR` overrides

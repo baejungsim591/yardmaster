@@ -81,11 +81,16 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
     ];
     for (agent, root, folder) in hosts {
         if let Some(dir) = root.map(|r| r.join("skills")) {
-            if dir.is_dir() {
+            // An installed agent (its own folder exists) is a host even before it has
+            // a `skills/` folder: its column shows every skill as missing, or shared
+            // when it reads `~/.agents/skills` itself.
+            if root.is_some_and(Path::is_dir) {
                 inv.skill_hosts.push(SkillHost {
                     agent: agent.clone(),
                     path: dir.clone(),
                 });
+            }
+            if dir.is_dir() {
                 add_installs(
                     &mut skills,
                     &canonical,

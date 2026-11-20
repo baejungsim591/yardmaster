@@ -271,6 +271,8 @@ export interface AppSettings {
   limits_order: string[];
   /** Agent ids whose limits card the user hid. */
   limits_hidden: string[];
+  /** Agents whose column the Config → Skills matrix hides. */
+  skills_hidden_agents: Agent[];
 }
 
 export type LimitsSource = "auto" | "oauth" | "web" | "cli" | "off";
@@ -1047,6 +1049,8 @@ export interface AgentConfigPayload {
   findings: ConfigFinding[];
   mcp: ConfigMcp[];
   skill_hosts: string[];
+  skill_columns: ConfigSkillColumn[];
+  skill_legend: ConfigSkillLegend[];
   skills: ConfigSkill[];
   rules: ConfigRule[];
   drift: ConfigDrift[];
@@ -1174,8 +1178,65 @@ export interface ConfigSkillCell {
   agent: string;
   /** The agent itself, to pass back to the write commands. */
   agent_id: Agent;
-  state: "link" | "copy" | "stale" | "own" | "none";
+  state: SkillCellState;
+  /** The word the cell shows, decided in Rust. */
+  label: string;
+  /** One sentence for the tooltip. */
+  detail: string;
   path: string | null;
+}
+
+export type SkillCellState = "link" | "shared" | "copy" | "stale" | "own" | "none" | "unsupported";
+
+/** Mirrors `config_view::SkillColumn`. */
+export interface ConfigSkillColumn {
+  agent: string;
+  agent_id: Agent;
+  can_link: boolean;
+  reads_shared: boolean;
+}
+
+/** Mirrors `config_view::SkillLegend`. */
+export interface ConfigSkillLegend {
+  state: SkillCellState;
+  label: string;
+  detail: string;
+}
+
+/** Mirrors `skill_view::SkillDetail` (command `get_skill_detail`). */
+export interface SkillDetail {
+  name: string;
+  description: string | null;
+  folder: string;
+  /** SKILL.md without its front matter. */
+  markdown: string;
+  truncated: boolean;
+  front_matter: { key: string; value: string }[];
+  files: { path: string; size: string }[];
+  total: string;
+  /** `~1.1k tokens`, an estimate. */
+  tokens: string;
+  /** What its listing adds to every session. */
+  index_tokens: string;
+  loaded_by: {
+    agent: string;
+    agent_id: Agent;
+    scope: string;
+    state: SkillCellState;
+    label: string;
+    detail: string;
+    path: string;
+  }[];
+  problems: ConfigSkillProblem[];
+}
+
+/** Mirrors `yardmaster_agents::skill_search::SkillRepo`. */
+export interface SkillRepo {
+  name: string;
+  description: string | null;
+  stars: number;
+  stars_label: string;
+  updated: string | null;
 }
 
 export interface ConfigRule {

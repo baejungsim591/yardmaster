@@ -34,6 +34,7 @@ export const defaultSettings: AppSettings = {
   codex_resets: false,
   limits_order: [],
   limits_hidden: [],
+  skills_hidden_agents: [],
 };
 
 const empty: ConfigPayload = {

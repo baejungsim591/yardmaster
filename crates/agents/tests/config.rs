@@ -466,8 +466,14 @@ fn skills_from_fixture() {
     let hosts: Vec<Agent> = inv.skill_hosts.iter().map(|h| h.agent.clone()).collect();
     assert_eq!(
         hosts,
-        vec![Agent::ClaudeCode, Agent::Codex, Agent::OpenCode],
-        "cursor and gemini have no skills folder"
+        vec![
+            Agent::ClaudeCode,
+            Agent::Codex,
+            Agent::Cursor,
+            Agent::GeminiCli,
+            Agent::OpenCode
+        ],
+        "every installed agent is a host; cursor and gemini have no skills folder yet"
     );
 
     let names: Vec<&str> = inv.skills.iter().map(|s| s.name.as_str()).collect();
@@ -545,9 +551,12 @@ fn skills_from_fixture() {
     let missing = finding(&inv, FindingCode::SkillsMissing);
     assert_eq!(
         missing.len(),
-        2,
-        "OpenCode reads the canonical folder itself"
+        4,
+        "OpenCode reads the canonical folder itself; Cursor and Gemini CLI are installed but have no skills folder"
     );
+    assert!(missing
+        .iter()
+        .any(|f| f.message == "Cursor sees 0 of the 3 skills in ~/.agents/skills"));
     assert!(missing
         .iter()
         .any(|f| f.message == "Claude Code sees 2 of the 3 skills in ~/.agents/skills"));
@@ -865,7 +874,15 @@ fn pi_qwen_kimi_skills_from_fixture() {
     use yardmaster_agents::config::SkillLink;
     let inv = agents_inventory();
     let hosts: Vec<Agent> = inv.skill_hosts.iter().map(|h| h.agent.clone()).collect();
-    assert_eq!(hosts, vec![Agent::KimiCode, Agent::Pi, Agent::QwenCode]);
+    assert_eq!(
+        hosts,
+        vec![
+            Agent::GeminiCli,
+            Agent::KimiCode,
+            Agent::Pi,
+            Agent::QwenCode
+        ]
+    );
 
     for (name, agent) in [
         ("pi-own", Agent::Pi),

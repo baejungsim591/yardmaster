@@ -16,6 +16,8 @@ import type {
   AgentConfigPayload,
   AgentConfigRequest,
   ConfigUsage,
+  SkillDetail,
+  SkillRepo,
   AuditPayload,
   AgentRow,
   AgentsPayload,
@@ -271,6 +273,7 @@ const config: Config = {
   codex_resets: false,
   limits_order: [],
   limits_hidden: [],
+  skills_hidden_agents: [],
   },
 };
 let autostart = false;
@@ -1475,7 +1478,28 @@ const AGENT_SKILLS_DIR: Record<string, string> = {
   "Gemini CLI": "/Users/me/.gemini/skills",
 };
 
-type SkillState = "link" | "copy" | "stale" | "own" | "none";
+type SkillState = "link" | "shared" | "copy" | "stale" | "own" | "none" | "unsupported";
+const SKILL_STATES: SkillState[] = ["link", "shared", "copy", "stale", "own", "none", "unsupported"];
+
+/** The word and sentence the Rust side decides for a cell state. */
+function skillStateText(state: SkillState, who: string): [string, string] {
+  switch (state) {
+    case "link":
+      return ["Linked", `${who}'s folder holds a link to the shared skill in ~/.agents/skills`];
+    case "shared":
+      return ["Shared", `${who} reads ~/.agents/skills itself, so it loads the shared skill with no link`];
+    case "copy":
+      return ["Copy", `A separate copy in ${who}'s folder; its SKILL.md matches the shared one today, but the two can drift apart`];
+    case "stale":
+      return ["Differs", `A separate copy in ${who}'s folder whose SKILL.md differs from the shared one`];
+    case "own":
+      return ["Only here", `Only in ${who}'s folder; it is not in ~/.agents/skills`];
+    case "none":
+      return ["Missing", `${who} does not have it; the shared skill can be linked into its folder`];
+    default:
+      return ["Not shared", `It is not in ~/.agents/skills, so there is nothing to link into ${who}`];
+  }
+}
 const MOCK_HOSTS = ["Claude Code", "Codex", "Cursor"];
 
 /** The fixture machine's skills; applying a link or unlink changes them. */
@@ -1553,18 +1577,30 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
       missing: m.missing.filter((a) => keep(a)),
     }))
     .filter((m) => m.agents.length > 0);
-  const hosts = MOCK_HOSTS;
+  const hosts = [...MOCK_HOSTS, "OpenCode"];
+  const skillColumns = hosts.map((h) => ({
+    agent: h,
+    agent_id: agentId(h),
+    can_link: h !== "OpenCode",
+    reads_shared: h === "OpenCode",
+  }));
   const skills = mockSkills.map((s, i) => ({
     key: `s${i}`,
     name: s.name,
     description: s.description,
     canonical: s.canonical,
-    cells: s.states.map((state, c) => ({
-      agent: hosts[c] ?? "",
-      agent_id: agentId(hosts[c] ?? ""),
-      state,
-      path: state === "none" ? null : `/Users/me/.agents/skills/${s.name}`,
-    })),
+    cells: [...s.states, (s.canonical ? "shared" : "unsupported") as SkillState].map((state, c) => {
+      const who = hosts[c] ?? "";
+      const [label, detail] = skillStateText(state, who);
+      return {
+        agent: who,
+        agent_id: agentId(who),
+        state,
+        label,
+        detail,
+        path: state === "none" || state === "unsupported" ? null : `/Users/me/.agents/skills/${s.name}`,
+      };
+    }),
     projects: s.projects,
     problems: [],
   }));
@@ -1604,6 +1640,11 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
     findings,
     mcp,
     skill_hosts: hosts,
+    skill_columns: skillColumns,
+    skill_legend: SKILL_STATES.map((st) => {
+      const [label, detail] = skillStateText(st, "the agent");
+      return { state: st, label, detail };
+    }),
     skills,
     rules,
     drift: [
@@ -2567,6 +2608,49 @@ export const mockBackend = {
   },
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload> {
     return later(agentConfigPayload(request), 250);
+  },
+  getSkillDetail(request: { name: string }): Promise<SkillDetail> {
+    const skill = mockSkills.find((x) => x.name === request.name);
+    if (!skill) return Promise.reject(new Error("that skill is no longer listed; scan again"));
+    const hosts = [...MOCK_HOSTS, "OpenCode"];
+    const states = [...skill.states, (skill.canonical ? "shared" : "unsupported") as SkillState];
+    return later(
+      {
+        name: skill.name,
+        description: skill.description,
+        folder: `~/.agents/skills/${skill.name}`,
+        markdown: `# ${skill.name}\n\n${skill.description ?? "No description."}\n\n## When to use\n\n- Before writing the first line\n- When a bug comes back twice\n\n\`\`\`\nred, green, refactor\n\`\`\`\n`,
+        truncated: false,
+        front_matter: [
+          { key: "name", value: skill.name },
+          { key: "description", value: skill.description ?? "" },
+        ],
+        files: [
+          { path: "SKILL.md", size: "2.4 KB" },
+          { path: "references/checklist.md", size: "1.1 KB" },
+        ],
+        total: "3.5 KB",
+        tokens: "~610 tokens",
+        index_tokens: "~40 tokens",
+        loaded_by: hosts.flatMap((h, c) => {
+          const state = states[c] ?? "none";
+          if (state === "none" || state === "unsupported") return [];
+          const [label, detail] = skillStateText(state, h);
+          return [{ agent: h, agent_id: agentId(h), scope: "user", state, label, detail, path: `/Users/me/.agents/skills/${skill.name}` }];
+        }),
+        problems: [],
+      },
+      200,
+    );
+  },
+  searchSkillRepos(query: string): Promise<SkillRepo[]> {
+    const q = query.trim().toLowerCase();
+    const all: SkillRepo[] = [
+      { name: "anthropics/skills", description: "Public repository for Agent Skills", stars: 41200, stars_label: "41.2k", updated: "9 Nov 2026" },
+      { name: "obra/superpowers", description: "An agentic skills framework and software development methodology", stars: 18300, stars_label: "18.3k", updated: "7 Nov 2026" },
+      { name: "example/agent-skills", description: null, stars: 312, stars_label: "312", updated: "2 Nov 2026" },
+    ];
+    return later(all.filter((r) => r.name.includes(q) || q.includes("skill")), 350);
   },
   getConfigUsage(): Promise<ConfigUsage> {
     return later(configUsagePayload(), 900);
