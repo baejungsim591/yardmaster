@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    The bundle is signed with the hardened runtime (ad-hoc locally, Developer ID for a
+    release). Focus runs `osascript` to bring Terminal or iTerm2 to the front; macOS
+    attributes that Apple Event to Yardmaster and, under the hardened runtime, refuses
+    it without this entitlement. Nothing else is granted: no sandbox, no JIT, no
+    library-validation opt-out.
+  -->
+  <key>com.apple.security.automation.apple-events</key>
+  <true/>
+</dict>
+</plist>

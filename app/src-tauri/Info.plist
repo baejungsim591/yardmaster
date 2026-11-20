@@ -5,5 +5,30 @@
   <!-- Menu-bar app: no Dock icon and no app switcher entry, from the first frame. -->
   <key>LSUIElement</key>
   <true/>
+  <!--
+    Purpose strings for macOS privacy prompts. Yardmaster reads the
+    project folders that running agents and dev servers work in (and writes there only
+    on request, e.g. a rule file saved after a preview), to name the project
+    and show the rules and settings an agent loads from it. Those folders often sit in
+    Desktop, Documents, Downloads, iCloud Drive, or on an external or network volume.
+    Without these keys macOS shows a generic prompt or refuses the access. They only
+    reach macOS when the bundle signature seals this file (`signingIdentity` in
+    tauri.conf.json).
+  -->
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Yardmaster reads the project folders your coding agents and dev servers run in, to name each project and show the rules and settings an agent loads from it. It changes nothing there unless you ask it to, for example by saving a rule file after a preview.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Yardmaster reads the project folders your coding agents and dev servers run in, to name each project and show the rules and settings an agent loads from it. It changes nothing there unless you ask it to, for example by saving a rule file after a preview.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Yardmaster reads the project folders your coding agents and dev servers run in, to name each project and show the rules and settings an agent loads from it. It changes nothing there unless you ask it to, for example by saving a rule file after a preview.</string>
+  <key>NSFileProviderDomainUsageDescription</key>
+  <string>Yardmaster reads the project folders your coding agents and dev servers run in, including folders in iCloud Drive or another cloud folder, to name each project. It changes nothing there unless you ask it to, for example by saving a rule file after a preview.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Yardmaster reads the project folders your coding agents and dev servers run in, including folders on an external drive, to name each project. It changes nothing there unless you ask it to, for example by saving a rule file after a preview.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Yardmaster reads the project folders your coding agents and dev servers run in, including folders on a network drive, to name each project. It changes nothing there unless you ask it to, for example by saving a rule file after a preview.</string>
+  <!-- Focus: bringing an agent's Terminal or iTerm2 window to the front, only on a click. -->
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Yardmaster brings the terminal window of an agent session to the front when you ask it to. It does nothing else in that app.</string>
 </dict>
 </plist>

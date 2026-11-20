@@ -450,7 +450,8 @@ the workspace (CI does this).
 | `dashboard` | The main window (label `dashboard`): created on demand with `WebviewWindowBuilder` (1040×700, min 760×480, decorated, resizable), destroyed on close. While it exists macOS switches to `ActivationPolicy::Regular` (Dock icon, ⌘-Tab) and back to `Accessory` on `Destroyed`. Opening hides the popover and tells the poller someone is watching. A tab requested before the WebView listens is parked in `PendingTab` and fetched once with `take_dashboard_tab`; an open window gets `dashboard://tab`. Only known tabs (`now`, `reclaim`, `history`, `settings`) pass. |
 | `agents_view` | `AgentsPayload` for live sessions: `AgentRow { key: pid:session, display, live }` with title (session title, else project, else agent), status label, `for 4 minutes`, host (`in a terminal`, `in Claude Desktop`, …), `5 processes · 520 MB · 7% CPU` (CPU from 1 %), ports; summary `2 agents · 1 waiting`. `signature` rounds memory to 16 MB and CPU to tens of percent. `notifications`: "<agent> finished" on working → idle and "<agent> needs you" on → waiting, only between two scans, only while the popover is hidden, gated by `notify_agents`, never for `claude-desktop` sessions (the desktop app notifies itself), at most 3 per scan. |
 | `sessions` | `SessionsPayload` for History and Reclaim, built from one `yardmaster_agents::scan_all()`: `SessionRow { key, display, session }` with every label computed here (title or `Untitled`, project, `~`-shortened folder, age at scan time, size, tokens, models, tags, `title` falling back to the first prompt with `from_prompt`, `prompt`, resume command from `yardmaster_agents::resume_command`), and `Storage` grouped by agent and by folder (largest first, tail beyond 12 folded into "N other projects", percent of total). Read-only. |
-| `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS. Window events go to `dashboard::on_window_event` first; the popover keeps hide-on-blur unless pinned and close → hide. |
+| `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS. Window events go to `dashboard::on_window_event` first; the popover keeps hide-on-blur unless pinned and close → hide. The run loop refuses Tauri's "last window closed" exit request (`code: None`); only Quit (`app.exit`) ends the app. |
+| `lifecycle` | `keep_running(code)` (pure, unit-tested) decides the exit request above. One line per launch (version, build), main-window open and close, exit request, exit (Quit, or ended by the system: app-menu ⌘Q, Dock, logout, a quit Apple Event), and panic (thread and source location only, never the message) is appended to `data_dir()/logs/app.log`, rotated at 128 KiB to `app.log.1`; a log that stops without an `exit` line means the process was killed. Local only; never a project path, a setting, or scan output. |
 
 Each poll tick also runs one `LiveScanner` scan with the fresh port snapshot, stores the
 `AgentsPayload` in `Shared`, emits `agents://snapshot` when the signature changes (or on a
@@ -682,7 +683,17 @@ four version fields in sync. Apple signing/notarization is driven by repository 
 and skipped when absent. Details and the pre-launch checklist: `docs/release.md`.
 
 `app/src-tauri/Info.plist` sets `LSUIElement` so the bundled app never shows a Dock
-icon; the runtime `ActivationPolicy::Accessory` covers `tauri dev`.
+icon; the runtime `ActivationPolicy::Accessory` covers `tauri dev`. It also carries the
+purpose strings for macOS privacy prompts: Desktop, Documents, Downloads, File Provider
+(iCloud Drive), removable and network volumes (project folders of running agents and
+servers are read, never written, e.g. by project detection and the Config inventory),
+and Apple Events (focus via `osascript`). The bundle is signed even without a Developer
+ID: `signingIdentity: "-"` (ad-hoc) seals `Info.plist` and the resources with the
+identifier `dev.yardmaster.app`, so macOS reads the purpose strings and can bind the
+user's answer to the app; a binary carrying only the linker's ad-hoc signature has
+neither. The hardened runtime is on, with `Entitlements.plist` granting only
+`com.apple.security.automation.apple-events`. Blocking file checks on a project folder
+run off the main thread (a privacy prompt blocks the caller until answered).
 
 Measured on an Apple Silicon Mac, release build, 2026-09-26: tray app 7.7 MB on disk,
 about 33 MB physical footprint and 0.4 % average CPU while hidden (10 s cadence before

@@ -40,6 +40,20 @@ skips signing when they are absent.
 | `APPLE_PASSWORD` | an app-specific password for that Apple ID |
 | `APPLE_TEAM_ID` | ten-character team id |
 
+Without these secrets `tauri.conf.json` signs the bundle ad-hoc (`signingIdentity:
+"-"`, hardened runtime, `Entitlements.plist`), which is what `scripts/install-local.sh`
+installs. An ad-hoc signature is identified by its code hash, so every build is a new
+app to macOS privacy controls: the Desktop / Documents / Downloads prompts come back
+after each install, and grants for an older build stay listed in System Settings →
+Privacy & Security → Files and Folders. A Developer ID signature keeps the grants
+across updates. To retest the prompts from scratch, reset only Yardmaster's grants:
+`tccutil reset All dev.yardmaster.app` (the bundle id is `identifier` in
+`tauri.conf.json`). Check a bundle with `codesign --verify --strict --verbose=2
+Yardmaster.app` and `codesign -dv Yardmaster.app` (expect `Identifier=dev.yardmaster.app`,
+`Info.plist entries=…`, `Sealed Resources version=2`). Note: GitHub sets an absent
+secret to an empty string and the Tauri CLI lets a set `APPLE_SIGNING_IDENTITY`
+override the config, so check the first unsigned release run's signing step.
+
 Requirements: an Apple Developer Program membership and a Developer ID Application
 certificate created in Xcode or the developer portal. Tauri handles hardened runtime,
 the notarization upload, and stapling. Windows Authenticode signing is not wired up;

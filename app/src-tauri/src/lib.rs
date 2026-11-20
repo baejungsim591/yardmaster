@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 pub mod agents_view;
@@ -22,6 +22,7 @@ pub mod glyph;
 pub mod health_view;
 pub mod history;
 pub mod hygiene_view;
+pub mod lifecycle;
 pub mod menubar;
 pub mod openers;
 pub mod poller;
@@ -58,6 +59,7 @@ fn setup(
 
 /// Build and run the app. Blocks until quit.
 pub fn run() {
+    lifecycle::on_start();
     let shared = Arc::new(poller::Shared::new());
 
     let app = tauri::Builder::default()
@@ -149,11 +151,26 @@ pub fn run() {
         .build(tauri::generate_context!());
 
     match app {
-        Ok(app) => app.run(|_, _| {}),
+        Ok(app) => app.run(|_, event| on_run_event(&event)),
         Err(e) => {
             eprintln!("yardmaster: failed to start: {e}");
+            lifecycle::record("failed to start");
             std::process::exit(1);
         }
+    }
+}
+
+/// Closing the main window must never end a menu-bar app; only Quit does. Both ends
+/// are written to the lifecycle log.
+fn on_run_event(event: &RunEvent) {
+    match event {
+        RunEvent::ExitRequested { code, api, .. } => {
+            if lifecycle::on_exit_requested(*code) {
+                api.prevent_exit();
+            }
+        }
+        RunEvent::Exit => lifecycle::on_exit(),
+        _ => {}
     }
 }
 

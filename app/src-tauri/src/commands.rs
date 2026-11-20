@@ -317,17 +317,23 @@ pub fn list_openers() -> Vec<Opener> {
 
 /// Open the row's working directory in an editor or terminal.
 ///
+/// Async and off the main thread: checking a folder under `~/Desktop`, `~/Documents`,
+/// or `~/Downloads` can raise a macOS privacy prompt that blocks the caller until the
+/// user answers, and on the main thread that would freeze every window meanwhile.
+///
 /// # Errors
 ///
 /// Returns a message when the row is gone, has no directory, or the app cannot be run.
 #[tauri::command]
-pub fn open_in(shared: SharedState<'_>, key: RowKey, opener: &str) -> Result<(), String> {
+pub async fn open_in(shared: SharedState<'_>, key: RowKey, opener: String) -> Result<(), String> {
     let entry = shared.find(key).ok_or("that process is no longer listed")?;
     let cwd = entry
         .cwd
         .filter(|_| entry.cwd_exists)
         .ok_or("no working directory known for that process")?;
-    openers::open(opener, &cwd)
+    tauri::async_runtime::spawn_blocking(move || openers::open(&opener, &cwd))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Stop every dev server shown by default (not hidden, not protected, same user).

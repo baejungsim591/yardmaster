@@ -77,6 +77,7 @@ pub fn open(app: &AppHandle, tab: Option<&str>) -> tauri::Result<()> {
             .center()
             .focused(true)
             .build()?;
+        crate::lifecycle::record("main window opened");
     }
     set_regular_app(app, true);
     if let Some(shared) = app.try_state::<Arc<Shared>>() {
@@ -92,6 +93,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) -> bool {
         return false;
     }
     if let WindowEvent::Destroyed = event {
+        crate::lifecycle::record("main window closed");
         let app = window.app_handle();
         set_regular_app(app, false);
         if let Some(shared) = app.try_state::<Arc<Shared>>() {
