@@ -1,5 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { Level } from "../types";
+import { useSlidingIndicator } from "./Segmented";
+
+export { MENU_AFTER, Segmented, type SegmentOption } from "./Segmented";
 
 /* Primitives shared by every view. Keep them dumb: no port logic, no IPC. */
 
@@ -173,50 +176,6 @@ export function Switch({
   );
 }
 
-export interface SegmentOption<T extends string> {
-  value: T;
-  label: ReactNode;
-  title?: string;
-}
-
-/** Compact segmented control for 2–4 mutually exclusive choices. */
-export function Segmented<T extends string>({
-  value,
-  options,
-  onChange,
-  label,
-}: {
-  value: T;
-  options: SegmentOption<T>[];
-  onChange: (next: T) => void;
-  label: string;
-}) {
-  return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-control bg-wash p-0.5">
-      {options.map((o) => {
-        const active = o.value === value;
-        return (
-          <button
-            key={o.value}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            title={o.title}
-            onClick={() => onChange(o.value)}
-            className={`inline-flex h-6 min-w-[34px] items-center justify-center gap-1 rounded-[4px] px-2 text-fine font-medium transition-[background-color,color,box-shadow] duration-150 ease-out-quick ${
-              active
-                ? "bg-raised text-ink shadow-[0_1px_2px_oklch(0%_0_0/0.18)]"
-                : "text-ink-2 hover:text-ink"
-            }`}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 export interface TabOption<T extends string> {
   value: T;
   label: string;
@@ -226,8 +185,8 @@ export interface TabOption<T extends string> {
 }
 
 /**
- * Text tabs with a 2 px accent rule under the active one (no pills). Arrow keys move
- * between tabs; the parent owns any shortcuts (⌘1…).
+ * Text tabs with a 2 px accent rule that slides under the active one (no pills). Arrow
+ * keys, Home, and End move between tabs; the parent owns any shortcuts (⌘1…).
  */
 export function TabBar<T extends string>({
   value,
@@ -240,29 +199,40 @@ export function TabBar<T extends string>({
   onChange: (next: T) => void;
   label: string;
 }) {
-  const step = (from: number, delta: number) => {
-    const next = tabs[(from + delta + tabs.length) % tabs.length];
-    if (next) onChange(next.value);
+  const index = tabs.findIndex((t) => t.value === value);
+  const { row, ref, place } = useSlidingIndicator(index);
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const go = (to: number) => {
+    const next = tabs[to];
+    if (!next) return;
+    buttons.current[to]?.focus();
+    onChange(next.value);
   };
   return (
-    <div role="tablist" aria-label={label} className="flex items-stretch gap-4 border-b border-line">
+    <div ref={row} role="tablist" aria-label={label} className="relative flex items-stretch gap-4 border-b border-line">
       {tabs.map((t, i) => {
-        const active = t.value === value;
+        const active = i === index;
         return (
           <button
             key={t.value}
+            ref={(el) => {
+              buttons.current[i] = el;
+              ref(i)(el);
+            }}
             type="button"
             role="tab"
             aria-selected={active}
-            tabIndex={active ? 0 : -1}
+            tabIndex={active || (index < 0 && i === 0) ? 0 : -1}
             title={t.title}
             onClick={() => onChange(t.value)}
             onKeyDown={(e) => {
-              if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-                e.preventDefault();
-                e.stopPropagation();
-                step(i, e.key === "ArrowRight" ? 1 : -1);
-              }
+              const n = tabs.length;
+              const to =
+                e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i - 1 + n) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : null;
+              if (to === null) return;
+              e.preventDefault();
+              e.stopPropagation();
+              go(to);
             }}
             className={`relative -mb-px inline-flex h-7 items-center gap-1.5 text-meta font-medium outline-none transition-colors duration-150 ease-out-quick focus-visible:text-ink ${
               active ? "text-ink" : "text-ink-3 hover:text-ink-2"
@@ -270,15 +240,16 @@ export function TabBar<T extends string>({
           >
             {t.label}
             {t.count !== undefined && <span className="tnum font-mono text-fine text-ink-3">{t.count}</span>}
-            <span
-              aria-hidden
-              className={`absolute inset-x-0 bottom-0 h-0.5 rounded-full transition-opacity duration-150 ${
-                active ? "bg-accent opacity-100" : "opacity-0"
-              }`}
-            />
           </button>
         );
       })}
+      {place && (
+        <span
+          aria-hidden
+          className={`pointer-events-none absolute -bottom-px left-0 h-0.5 rounded-full bg-accent ${place.slide ? "seg-slide" : ""}`}
+          style={{ width: place.w, transform: `translateX(${place.x}px)` }}
+        />
+      )}
     </div>
   );
 }

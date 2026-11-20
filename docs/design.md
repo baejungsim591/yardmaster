@@ -25,7 +25,7 @@ Not: gradients, glows, gridlines, 3D, mascots, badge rainbows, colour without wo
 | `panel` | warm paper over blur | cool graphite over blur | popover surface; alpha = `--panel-alpha` (setting, 70–100 %, default 95) |
 | `surface` | warm paper | cool graphite | opaque twin of `panel` for the main window |
 | `ink` / `ink-2` / `ink-3` | 20 % / 40 % / 50 % lightness | 96 % / 78 % / 66 % | text hierarchy; `ink-3` on `panel` stays ≥ 4.5:1 |
-| `line`, `wash`, `wash-2`, `field`, `tile`, `raised` | black at 4.5–9 %, white 92 % | white at 5.5–10 %, white 16 % | separators, hover, inputs, glyph tiles, selected segment |
+| `line`, `wash`, `wash-2`, `field`, `tile`, `raised` | black at 4.5–9 %, white 92 % | white at 5.5–10 %, white 16 % | separators, hover, inputs, glyph tiles, the raised thumb of a `Segmented` |
 | `accent` | `oklch(66% c h)` | `oklch(80% 0.9c h)` | selection wash, focus ring, pin, LAN badge, brand mark |
 | `accent-ink` | `oklch(42% …)` | `oklch(87% …)` | accent text on washes |
 | `danger` | red | red | Stop, refusals |
@@ -68,7 +68,8 @@ never use a literal pixel size.
 
 Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Motion:
 150 ms ease-out on hover and press (`scale 0.97`), 180 ms `rise` for revealed content,
-nothing spring-loaded; `prefers-reduced-motion` turns it all off.
+200 ms `seg-slide` for the thumb or rule of an option switch, nothing spring-loaded;
+`prefers-reduced-motion` turns it all off.
 
 ## Components
 
@@ -89,6 +90,33 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   (`view::safety`) beside the Stop button; Stop confirm → result → optional Force.
 - **Footer**: counts · live dot / "3 s ago" / transient flash · Stop all (⌘⇧K, with
   inline confirm) · Quit.
+- **Option switch** (`Segmented`, `components/Segmented.tsx`, re-exported from
+  `ui.tsx`): one choice out of a few, chosen in place. Props stay
+  `value · options · onChange · label`; all new ones are optional.
+  - `variant="segmented"` (default): a recessed `wash` track with a `line` hairline and
+    a raised `raised` thumb that slides to the choice. The chosen label is `ink` and
+    semibold, the others `ink-3` with a `wash` hover, so the choice reads by position,
+    lift, weight, and contrast, never by colour alone. Labels are rendered twice in one
+    grid cell (an invisible semibold copy sets the width) so nothing shifts when the
+    weight changes. Sizes: `md` 24 px tall, `text-ui`; `size="sm"` 20 px, `text-fine`.
+  - `variant="tabs"`: text tabs on a hairline with the same 2 px accent rule as
+    `TabBar`, sliding. Use it when the switch changes what the page *shows* (a
+    section: Config, Hygiene, History's Show, the Settings tabs); keep `segmented` for
+    filters and values (period, agent, theme).
+  - Long lists: with more than `MENU_AFTER` (7) text options, `overflow="auto"`
+    (default) renders a compact button (`label` muted, the choice semibold, a chevron)
+    over a transparent native `<select>`: the platform menu, typeahead, and screen
+    reader come for free and the row never wraps or scrolls (Usage, Config, Hygiene
+    agents). `overflow="menu"` forces it, `overflow="scroll"` keeps the track and lets
+    it scroll sideways without a bar (arrow keys scroll the focused option into
+    view). Options with icon labels never collapse.
+  - Keyboard: `radiogroup` / `radio` (tabs: `tablist` / `tab`) with a roving tabindex:
+    Tab reaches the chosen option only, ←/→ (and ↑/↓) move and choose, wrapping, Home
+    and End jump to the ends; handled keys do not bubble to page shortcuts. The focus
+    ring is the global accent outline, inset 2 px inside the track.
+  - Motion: the thumb or rule slides 200 ms on `ease-out-quick`; it does not slide on
+    first paint or after the row was hidden, and not at all under
+    `prefers-reduced-motion`.
 - **Settings**: four tabs in a `Segmented` control. *General*: shortcut, notifications,
   list, launch at login, assistant and search engine for "what is this". *Appearance*:
   theme, accent `Swatches`, opacity `Slider` (live preview while dragging, saved on
@@ -102,7 +130,7 @@ nothing spring-loaded; `prefers-reduced-motion` turns it all off.
   Every row is a `Field` (label + hint left, control right); `Switch` is 26×16 with a
   10 px travel.
 - **Popover tabs**: under the brand row, `TabBar` (text tabs, the active one in `ink`
-  with a 2 px accent rule, counts in muted mono; no pills): Limits · Sessions *n* ·
+  with a 2 px accent rule that slides, counts in muted mono; no pills; ←/→, Home, End): Limits · Sessions *n* ·
   Ports *n*, ⌘1–⌘3. The filter field shows on Sessions and Ports only; the eye only on
   Ports; the header drops its count badge. *Limits*: per tool a section label with
   the `VendorDot` and "Updated 2m ago" (or "No local data") right, then a `Meter` per

@@ -367,6 +367,57 @@ input.stepper {
   appearance: textfield;
 }
 
+/*
+  Option switches (`components/Segmented.tsx`). The track is recessed (wash and a
+  hairline), the chosen option sits on a raised thumb that slides; tabs slide a 2 px
+  accent rule instead. Only existing tokens: the thumb is `raised` with a hairline and a
+  small shadow, which is what tells it apart in dark mode, where `raised` alone is close
+  to the track.
+*/
+.seg-track,
+.seg-menu {
+  background: var(--wash);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.seg-menu:hover {
+  background: var(--wash-2);
+}
+.seg-thumb {
+  background: var(--raised);
+  box-shadow:
+    0 0 0 0.5px oklch(0% 0 0 / 0.14),
+    0 1px 2px oklch(0% 0 0 / 0.16),
+    0 1px 1px oklch(0% 0 0 / 0.05);
+}
+:root[data-theme="dark"] .seg-thumb {
+  box-shadow:
+    inset 0 0.5px 0 oklch(100% 0 0 / 0.14),
+    0 0 0 0.5px oklch(0% 0 0 / 0.5),
+    0 1px 3px oklch(0% 0 0 / 0.45);
+}
+.seg-slide {
+  transition:
+    transform 200ms var(--ease-out-quick),
+    width 200ms var(--ease-out-quick);
+}
+/* A row that does not fit scrolls sideways without a bar (arrow keys bring the
+   chosen option into view). */
+.seg-scroll {
+  scrollbar-width: none;
+}
+.seg-scroll::-webkit-scrollbar {
+  display: none;
+}
+/* Inside a scrolling row an outer ring would be clipped; draw it inside the option. */
+.seg-item:focus-visible {
+  outline-offset: -2px;
+}
+/* The menu's select is invisible on top of its button; ring the button instead. */
+.seg-menu:has(select:focus-visible) {
+  outline: 2px solid color-mix(in oklch, var(--accent) 70%, transparent);
+  outline-offset: 1px;
+}
+
 @keyframes rise {
   from {
     opacity: 0;
@@ -437,6 +488,9 @@ input.stepper {
   .working-pulse,
   .tray-pulse {
     animation: none;
+  }
+  .seg-slide {
+    transition: none;
   }
   * {
     transition-duration: 0ms !important;
