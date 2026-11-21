@@ -315,7 +315,7 @@ mod tests {
 
         assert_eq!(entry.pid, std::process::id());
         assert_eq!(entry.scope, crate::BindScope::Loopback);
-        assert!(!entry.process_name.is_empty());
+        assert!(!entry.process_name.is_empty(), "{entry:?}");
         assert!(
             entry.same_user,
             "the test process must be recognised as ours"

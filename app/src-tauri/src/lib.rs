@@ -9,7 +9,6 @@
 use std::sync::Arc;
 
 use tauri::{Manager, RunEvent, WindowEvent};
-use tauri_plugin_autostart::MacosLauncher;
 
 pub mod agents_view;
 pub mod app_icon;
@@ -68,11 +67,9 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .macos_launcher(MacosLauncher::LaunchAgent)
-                .build(),
-        )
+        // The macOS launcher defaults to a LaunchAgent; `macos_launcher` exists only
+        // in the plugin's macOS build, so it is not called here.
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .manage(Arc::clone(&shared))
         .manage(dashboard::PendingTab::default())
         .manage(reclaim::PendingPlan::default())

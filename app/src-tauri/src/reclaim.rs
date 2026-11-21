@@ -460,7 +460,7 @@ mod tests {
         let sel = req.selection();
         assert_eq!(sel.older_than_ms, Some(30 * 86_400_000));
         assert_eq!(sel.agent, Some(Agent::Codex));
-        assert!(sel.ids.is_empty());
+        assert!(sel.ids.is_empty(), "{:?}", sel.ids);
         assert_eq!(sel.scope, Scope::SESSIONS);
         let empty: PruneRequest = serde_json::from_str("{}").unwrap();
         assert_eq!(

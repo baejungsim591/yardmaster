@@ -143,8 +143,10 @@ mod tests {
             codex: Some(home.clone()),
             ..Roots::default()
         };
-        assert!(vendor_archives(&roots, Some(&home.join("nope"))).is_empty());
-        assert!(vendor_archives(&Roots::default(), None).is_empty());
+        let got = vendor_archives(&roots, Some(&home.join("nope")));
+        assert!(got.is_empty(), "{got:?}");
+        let got = vendor_archives(&Roots::default(), None);
+        assert!(got.is_empty(), "{got:?}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

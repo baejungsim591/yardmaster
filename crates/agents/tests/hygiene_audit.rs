@@ -105,7 +105,7 @@ fn audits_a_codex_session() {
         ]
     );
     assert_eq!(a.files_written, vec!["src/a.ts", "src/b.ts"]);
-    assert!(a.files_read.is_empty());
+    assert!(a.files_read.is_empty(), "{:?}", a.files_read);
     assert!(a.urls.is_empty(), "a web search is not a URL");
     assert_eq!(a.risky, vec![0, 1]);
     assert_eq!(a.actions[0].risks, vec![Risk::GitRewrite]);

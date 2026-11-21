@@ -922,7 +922,7 @@ mod tests {
         // Once the new file exists, the legacy one is ignored.
         Config::default().save_to(&new).unwrap();
         let again = Config::load_or_carry_over(&new, Some(&old)).unwrap();
-        assert!(again.protected.is_empty());
+        assert!(again.protected.is_empty(), "{:?}", again.protected);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

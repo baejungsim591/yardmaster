@@ -1065,8 +1065,10 @@ mod tests {
                 Risk::Network
             ]
         );
-        assert!(risks_of(ActionKind::Search, Some("rm -rf"), None).is_empty());
-        assert!(risks_of(ActionKind::Command, None, None).is_empty());
+        let got = risks_of(ActionKind::Search, Some("rm -rf"), None);
+        assert!(got.is_empty(), "{got:?}");
+        let got = risks_of(ActionKind::Command, None, None);
+        assert!(got.is_empty(), "{got:?}");
     }
 
     fn tool(name: &str, detail: &str) -> Entry {

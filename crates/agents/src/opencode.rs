@@ -1098,7 +1098,7 @@ mod tests {
         assert_eq!(scan.sessions.len(), 2, "child folded into its parent");
         let a = scan.sessions.iter().find(|s| s.id == "ses_a").unwrap();
         assert_eq!(a.agent, Agent::OpenCode);
-        assert!(a.paths.is_empty());
+        assert!(a.paths.is_empty(), "{:?}", a.paths);
         assert_eq!(a.store.as_deref(), Some(fx.db().as_path()));
         assert_eq!(a.title.as_deref(), Some("Fix the login bug"));
         assert_eq!(a.first_prompt.as_deref(), Some("Why does login fail?"));
@@ -1319,7 +1319,8 @@ mod tests {
     #[test]
     fn missing_database_is_an_empty_scan() {
         let dir = std::env::temp_dir().join(format!("ym-opencode-none-{}", std::process::id()));
-        assert!(OpenCode::at(&dir).sessions().unwrap().sessions.is_empty());
+        let got = OpenCode::at(&dir).sessions().unwrap().sessions;
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]

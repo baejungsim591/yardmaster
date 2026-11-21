@@ -463,7 +463,8 @@ mod tests {
     #[test]
     fn announces_each_threshold_once_per_window() {
         let a = limits(1, 50.0, Some(1_000_000), 10.0);
-        assert!(alerts("Codex", None, &a).is_empty());
+        let rest = alerts("Codex", None, &a);
+        assert!(rest.is_empty(), "{rest:?}");
         let b = limits(2, 83.0, Some(1_000_000), 10.0);
         let got = alerts("Codex", Some(&a), &b);
         assert_eq!(got.len(), 1);
@@ -471,7 +472,8 @@ mod tests {
         assert_eq!(got[0].threshold, 80);
         assert_eq!(got[0].title, "Codex 5-hour limit at 83 %");
         // Still above 80, nothing new.
-        assert!(alerts("Codex", Some(&b), &limits(3, 90.0, Some(1_000_000), 10.0)).is_empty());
+        let rest = alerts("Codex", Some(&b), &limits(3, 90.0, Some(1_000_000), 10.0));
+        assert!(rest.is_empty(), "{rest:?}");
         // Jumping over both thresholds reports the higher one only.
         let c = limits(4, 97.0, Some(1_000_000), 96.0);
         let got = alerts("Codex", Some(&b), &c);

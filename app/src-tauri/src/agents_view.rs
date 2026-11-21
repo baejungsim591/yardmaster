@@ -823,12 +823,14 @@ mod tests {
             vec!["Claude Code needs you", "Claude Code finished"]
         );
         assert_eq!(n[0].body, "Fix the build · web");
-        assert!(notifications(&prev, &next, &settings, true).is_empty());
+        let got = notifications(&prev, &next, &settings, true);
+        assert!(got.is_empty(), "{got:?}");
         let off = AppSettings {
             notify_agents: false,
             ..AppSettings::default()
         };
-        assert!(notifications(&prev, &next, &off, false).is_empty());
+        let got = notifications(&prev, &next, &off, false);
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]
@@ -896,12 +898,10 @@ mod tests {
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].title, "Claude Code left 2 processes running");
         assert_eq!(n[0].body, "node server.js · :3000");
-        assert!(
-            leftover_notifications(&after.leftovers, &after.leftovers, &settings, false).is_empty()
-        );
-        assert!(
-            leftover_notifications(&before.leftovers, &after.leftovers, &settings, true).is_empty()
-        );
+        let got = leftover_notifications(&after.leftovers, &after.leftovers, &settings, false);
+        assert!(got.is_empty(), "{got:?}");
+        let got = leftover_notifications(&before.leftovers, &after.leftovers, &settings, true);
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]

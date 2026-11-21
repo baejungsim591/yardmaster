@@ -281,8 +281,10 @@ mod tests {
     #[test]
     fn a_short_query_asks_nothing() {
         let http = FakeHttp::new(Err("must not be called".to_owned()));
-        assert!(search_with(&http, "").unwrap().is_empty());
-        assert!(search_with(&http, " a ").unwrap().is_empty());
+        let got = search_with(&http, "").unwrap();
+        assert!(got.is_empty(), "{got:?}");
+        let got = search_with(&http, " a ").unwrap();
+        assert!(got.is_empty(), "{got:?}");
         assert!(http.seen.borrow().is_empty());
     }
 

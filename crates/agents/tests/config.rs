@@ -398,7 +398,7 @@ fn rules_and_drift_from_fixture() {
     let global = &user[0];
     assert_eq!(global.lines, 4);
     assert_eq!(global.readers, vec![Agent::ClaudeCode]);
-    assert!(global.imports.is_empty());
+    assert!(global.imports.is_empty(), "{:?}", global.imports);
     assert_eq!(user[2].readers, vec![Agent::Codex], "~/.codex/AGENTS.md");
     assert!(user[3].path.ends_with(".config/opencode/AGENTS.md"));
     assert_eq!(user[3].readers, vec![Agent::OpenCode]);

@@ -873,7 +873,7 @@ mod tests {
             reading(Agent::Codex, 60.0, Some(9)),
         ];
         let (merged, notices) = next_quota(&first, now, true);
-        assert!(notices.is_empty());
+        assert!(notices.is_empty(), "{notices:?}");
         assert_eq!(merged.len(), 2);
         // Claude crosses 95; Codex has no reading this time and keeps its last one.
         let (merged, notices) = next_quota(
@@ -887,7 +887,7 @@ mod tests {
         assert!(merged.iter().any(|m| m.agent == Agent::Codex));
         // Notifications off: no notices, readings still move on.
         let (_, notices) = next_quota(&first, vec![reading(Agent::Codex, 97.0, Some(9))], false);
-        assert!(notices.is_empty());
+        assert!(notices.is_empty(), "{notices:?}");
     }
 
     #[test]
@@ -964,12 +964,14 @@ mod tests {
         };
         let settings = ports_on();
         assert_eq!(notifications(&[], &diff, &settings, false).len(), 1);
-        assert!(notifications(&[], &diff, &settings, true).is_empty());
+        let got = notifications(&[], &diff, &settings, true);
+        assert!(got.is_empty(), "{got:?}");
         let muted = AppSettings {
             notify_new_ports: false,
             ..AppSettings::default()
         };
-        assert!(notifications(&[], &diff, &muted, false).is_empty());
+        let got = notifications(&[], &diff, &muted, false);
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]
@@ -999,13 +1001,13 @@ mod tests {
         assert_eq!(n.len(), 1);
         assert!(n[0].body.contains("agent session ended"));
         // Already orphaned before: no repeat.
-        assert!(notifications(
+        let got = notifications(
             std::slice::from_ref(&after),
             &diff,
             &AppSettings::default(),
-            true
-        )
-        .is_empty());
+            true,
+        );
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]
@@ -1017,6 +1019,7 @@ mod tests {
             removed: vec![],
             updated: vec![],
         };
-        assert!(notifications(&[], &diff, &AppSettings::default(), false).is_empty());
+        let got = notifications(&[], &diff, &AppSettings::default(), false);
+        assert!(got.is_empty(), "{got:?}");
     }
 }

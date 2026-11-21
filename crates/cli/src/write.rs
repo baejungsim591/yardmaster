@@ -565,7 +565,8 @@ mod tests {
             agents(&[WriteAgent::Gemini, WriteAgent::Claude]),
             vec![Agent::GeminiCli, Agent::ClaudeCode]
         );
-        assert!(agents(&[]).is_empty());
+        let left = agents(&[]);
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
@@ -644,7 +645,8 @@ mod tests {
 
     #[test]
     fn all_means_no_names() {
-        assert!(pick_names(true, vec![]).is_empty());
+        let left = pick_names(true, vec![]);
+        assert!(left.is_empty(), "{left:?}");
         assert_eq!(pick_names(false, vec!["a".to_owned()]), vec!["a"]);
     }
 
@@ -670,7 +672,8 @@ mod tests {
             hints([PathBuf::from("/a")], Some(PathBuf::from("/a"))),
             vec![PathBuf::from("/a")]
         );
-        assert!(hints([], None).is_empty());
+        let left = hints([], None);
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

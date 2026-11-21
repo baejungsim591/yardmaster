@@ -976,7 +976,7 @@ mod tests {
         let fake = Fake::default();
         let report = ClaudeLimitsFetcher::new()
             .fetch_with(&fake, &request(&dir, ClaudeLimitsSource::Off, true));
-        assert!(report.attempts.is_empty());
+        assert!(report.attempts.is_empty(), "{:?}", report.attempts);
         assert!(report.error().unwrap().contains("status line"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -1820,11 +1820,8 @@ mod tests {
         assert!(demo.join(".project_root").is_file());
         assert!(root.join("projects.json").is_file());
         assert!(root.join("settings.json").is_file());
-        assert!(crate::GeminiCli::at(&root)
-            .sessions()
-            .unwrap()
-            .sessions
-            .is_empty());
+        let seen = crate::GeminiCli::at(&root).sessions().unwrap().sessions;
+        assert!(seen.is_empty(), "{seen:?}");
 
         let batch = archive.batches().0.remove(0);
         assert!(archive
@@ -1909,7 +1906,10 @@ mod tests {
     /// Plan, archive, and restore every session of one fixture vendor root.
     fn round_trip(agent: &Agent, roots: &Roots, root: &Path, scan: impl Fn() -> Vec<Session>) {
         let sessions = scan();
-        assert!(!sessions.is_empty());
+        assert!(
+            !sessions.is_empty(),
+            "{agent:?}: the scan found no sessions"
+        );
         let plan = build_plan(roots, &sessions, Vec::new(), &all(), &later());
         assert!(plan.refused().is_empty(), "{agent:?}: {:?}", plan.refused());
         assert_eq!(plan.items().len(), sessions.len());
@@ -1980,7 +1980,8 @@ mod tests {
             .sessions;
         let roots = Roots::default();
         let plan = build_plan(&roots, &kimi, Vec::new(), &all(), &later());
-        assert!(plan.items().is_empty());
+        let seen = plan.items();
+        assert!(seen.is_empty(), "{seen:?}");
         assert_eq!(plan.refused().len(), 1);
     }
 
@@ -2204,7 +2205,7 @@ mod tests {
         assert_eq!(plan.items().len(), sessions.len());
         let report = execute(&plan, &archive, &later());
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        assert!(report.refused.is_empty());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
         assert_eq!(report.archived.len(), sessions.len());
         assert_eq!(report.bytes, plan.bytes());
 

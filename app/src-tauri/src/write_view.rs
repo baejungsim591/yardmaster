@@ -1018,7 +1018,7 @@ mod tests {
         assert_eq!(copy.to, vec![Agent::Codex, Agent::OpenCode]);
         let bare: McpCopyRequest = serde_json::from_str(r#"{"name":"figma","from":null}"#).unwrap();
         assert_eq!(bare.from, None);
-        assert!(bare.to.is_empty());
+        assert!(bare.to.is_empty(), "{:?}", bare.to);
 
         let links: SkillLinkRequest =
             serde_json::from_str(r#"{"names":["tdd"],"agents":["gemini-cli"],"unlink":true}"#)
@@ -1077,7 +1077,7 @@ mod tests {
     fn an_empty_plan_has_nothing_to_apply() {
         let shown = preview(1, "Link skills", &[]);
         assert_eq!(shown.writes, 0);
-        assert!(shown.steps.is_empty());
+        assert!(shown.steps.is_empty(), "{:?}", shown.steps);
     }
 
     #[test]
@@ -1361,7 +1361,7 @@ mod tests {
         );
         assert_eq!(none.file, "~/app/CLAUDE.md");
         assert_eq!(none.folder, "~/data/rule-backups");
-        assert!(none.rows.is_empty());
+        assert!(none.rows.is_empty(), "{:?}", none.rows);
         assert!(none.note.starts_with("No backups yet"));
         let rows = [RuleBackup {
             name: "1700000000000-h_app_CLAUDE.md".into(),

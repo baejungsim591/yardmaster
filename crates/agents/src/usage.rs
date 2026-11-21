@@ -796,8 +796,7 @@ mod tests {
             agent: Some(Agent::Codex),
             ..week
         };
-        assert!(usage_in(&sessions, &codex_only, now, &utc)
-            .untracked
-            .is_empty());
+        let got = usage_in(&sessions, &codex_only, now, &utc).untracked;
+        assert!(got.is_empty(), "{got:?}");
     }
 }

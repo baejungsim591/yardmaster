@@ -149,7 +149,8 @@ mod tests {
             protected: None,
         };
         let unsure = leftover(child.id(), LeftoverReason::SessionUnknown);
-        assert!(sweep([&unsure], &KillOptions::default()).is_empty());
+        let got = sweep([&unsure], &KillOptions::default());
+        assert!(got.is_empty(), "{got:?}");
 
         let ended = leftover(child.id(), LeftoverReason::SessionEnded);
         let reports = sweep([&ended], &KillOptions::default());

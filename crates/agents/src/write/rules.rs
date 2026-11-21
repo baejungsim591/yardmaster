@@ -831,9 +831,8 @@ mod tests {
         let inv = inv(&home, std::slice::from_ref(&project));
 
         // No backup folder yet: nothing to list.
-        assert!(list_rule_backups(&inv, &claude, &backups)
-            .unwrap()
-            .is_empty());
+        let got = list_rule_backups(&inv, &claude, &backups).unwrap();
+        assert!(got.is_empty(), "{got:?}");
 
         let plan = plan_rule_edit(&inv, &claude, "# Rules\nUse spaces.\nWrap at 80.\n").unwrap();
         assert_eq!(apply_rule_edit(&plan, &backups).done(), 1);

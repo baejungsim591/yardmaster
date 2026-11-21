@@ -330,7 +330,7 @@ mod tests {
             999,
         );
         let found = classify(&table, &[10], &[], None, &[]);
-        assert!(found.detached.is_empty());
+        assert!(found.detached.is_empty(), "{:?}", found.detached);
         assert_eq!(found.leftovers.len(), 1);
         let l = &found.leftovers[0];
         assert_eq!(l.agent, Agent::ClaudeCode);
@@ -360,7 +360,7 @@ mod tests {
         )];
         let found = classify(&table, &[10], &live, None, &[]);
         assert_eq!(found.detached, vec![(0, 10)]);
-        assert!(found.leftovers.is_empty());
+        assert!(found.leftovers.is_empty(), "{:?}", found.leftovers);
     }
 
     #[test]
@@ -382,7 +382,7 @@ mod tests {
             vec![4000],
         )];
         let found = classify(&table, &[10], &live, None, &[]);
-        assert!(found.detached.is_empty());
+        assert!(found.detached.is_empty(), "{:?}", found.detached);
         // The recorded agent is gone even though another Claude session is running.
         assert_eq!(found.leftovers[0].reason, LeftoverReason::SessionEnded);
         assert!(found.leftovers[0].sweepable());

@@ -376,7 +376,8 @@ mod tests {
         );
         assert!(!by("empty").has_secrets);
         assert!(by("oauth").has_secrets);
-        assert!(by("oauth").env_keys.is_empty());
+        let got = &by("oauth").env_keys;
+        assert!(got.is_empty(), "{got:?}");
         assert!(!by("oauth_ref").has_secrets);
     }
 
@@ -415,8 +416,10 @@ mod tests {
             rows(&json!({ "permission": "allow" })),
             vec![("permission".to_owned(), vec!["allow".to_owned()])]
         );
-        assert!(rows(&json!({ "permission": 3 })).is_empty());
-        assert!(rows(&json!({})).is_empty());
+        let got = rows(&json!({ "permission": 3 }));
+        assert!(got.is_empty(), "{got:?}");
+        let got = rows(&json!({}));
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]

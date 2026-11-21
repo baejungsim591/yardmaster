@@ -564,7 +564,8 @@ mod tests {
         let mut pids: Vec<u32> = table.descendants(10).iter().map(|f| f.pid).collect();
         pids.sort_unstable();
         assert_eq!(pids, vec![11, 12, 13]);
-        assert!(table.descendants(12).is_empty());
+        let got = table.descendants(12);
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]

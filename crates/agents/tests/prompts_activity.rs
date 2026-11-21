@@ -165,7 +165,7 @@ fn commands_carry_risks_and_never_the_tokens() {
 
     assert_eq!(report.total, 4);
     assert_eq!(report.sessions, 2);
-    assert!(report.untimed.is_empty());
+    assert!(report.untimed.is_empty(), "{:?}", report.untimed);
     for c in &report.commands {
         assert_clean(&c.text);
         assert!(c.timed);

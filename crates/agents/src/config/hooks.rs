@@ -783,7 +783,8 @@ mod tests {
             missing("~/hooks/done.sh", None, &[]),
             vec!["runs ~/hooks/done.sh, which is not there"]
         );
-        assert!(missing("~/hooks/done.sh", None, &["/home/me/hooks/done.sh"]).is_empty());
+        let got = missing("~/hooks/done.sh", None, &["/home/me/hooks/done.sh"]);
+        assert!(got.is_empty(), "{got:?}");
         assert_eq!(
             missing("bash $HOME/x.sh --quiet", None, &[]),
             vec!["runs $HOME/x.sh, which is not there"]
@@ -796,31 +797,39 @@ mod tests {
             ),
             vec!["runs $CLAUDE_PROJECT_DIR/.claude/hooks/lint.sh, which is not there"]
         );
-        assert!(missing(
+        let got = missing(
             "$CLAUDE_PROJECT_DIR/.claude/hooks/lint.sh",
             Some("/w/app"),
-            &["/w/app/.claude/hooks/lint.sh"]
-        )
-        .is_empty());
+            &["/w/app/.claude/hooks/lint.sh"],
+        );
+        assert!(got.is_empty(), "{got:?}");
         // A user hook has no project folder to read the variable against.
-        assert!(missing("$CLAUDE_PROJECT_DIR/x.sh", None, &[]).is_empty());
+        let got = missing("$CLAUDE_PROJECT_DIR/x.sh", None, &[]);
+        assert!(got.is_empty(), "{got:?}");
         // Relative paths: against the project, only before a `cd`.
         assert_eq!(
             missing("node ./scripts/hook.js", Some("/w/app"), &[]),
             vec!["runs ./scripts/hook.js, which is not there"]
         );
-        assert!(missing("cd sub && ./run.sh", Some("/w/app"), &[]).is_empty());
-        assert!(missing("./run.sh", None, &[]).is_empty());
+        let got = missing("cd sub && ./run.sh", Some("/w/app"), &[]);
+        assert!(got.is_empty(), "{got:?}");
+        let got = missing("./run.sh", None, &[]);
+        assert!(got.is_empty(), "{got:?}");
         // Programs on PATH, inline code, and unknown variables are not scripts.
-        assert!(missing("npx prettier --write .", Some("/w/app"), &[]).is_empty());
-        assert!(missing("bash -c 'echo hi'", None, &[]).is_empty());
-        assert!(missing("python3 -m tool", None, &[]).is_empty());
-        assert!(missing("$TOOLS/x.sh", None, &[]).is_empty());
+        let got = missing("npx prettier --write .", Some("/w/app"), &[]);
+        assert!(got.is_empty(), "{got:?}");
+        let got = missing("bash -c 'echo hi'", None, &[]);
+        assert!(got.is_empty(), "{got:?}");
+        let got = missing("python3 -m tool", None, &[]);
+        assert!(got.is_empty(), "{got:?}");
+        let got = missing("$TOOLS/x.sh", None, &[]);
+        assert!(got.is_empty(), "{got:?}");
         assert_eq!(
             missing("/opt/bin/notify --done", None, &[]),
             vec!["runs /opt/bin/notify, which is not there"]
         );
-        assert!(missing("/usr/bin/true", None, &["/usr/bin/true"]).is_empty());
+        let got = missing("/usr/bin/true", None, &["/usr/bin/true"]);
+        assert!(got.is_empty(), "{got:?}");
         assert_eq!(
             missing("FOO=1 deno run ~/h.ts", None, &[]),
             vec!["runs ~/h.ts, which is not there"]
@@ -836,6 +845,6 @@ mod tests {
         assert_eq!(kinds(&f), vec![HookFlagKind::Network]);
         assert_eq!(f[0].reason, "talks to the network (curl)");
         let none = flags(&hook("SessionEnd", None, "echo bye", None), &[]);
-        assert!(none.is_empty());
+        assert!(none.is_empty(), "{none:?}");
     }
 }

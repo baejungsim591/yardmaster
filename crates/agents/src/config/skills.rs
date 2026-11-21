@@ -706,18 +706,20 @@ mod tests {
 
     #[test]
     fn a_valid_skill_has_no_problems() {
-        assert!(check_text("my-skill", &valid_text("my-skill")).is_empty());
-        assert!(codes(
+        let got = check_text("my-skill", &valid_text("my-skill"));
+        assert!(got.is_empty(), "{got:?}");
+        let got = codes(
             "a",
-            "---\nname: \"a\"\ndescription: >\n  Folded\n  text\n---\n"
-        )
-        .is_empty());
-        assert!(codes(
+            "---\nname: \"a\"\ndescription: >\n  Folded\n  text\n---\n",
+        );
+        assert!(got.is_empty(), "{got:?}");
+        let got = codes(
             "a",
-            "---\nname: a # why\ndescription: |-\n  Literal\n---\nbody"
-        )
-        .is_empty());
-        assert!(codes("a", "\u{feff}---\r\nname: a\r\ndescription: x\r\n---\r\n").is_empty());
+            "---\nname: a # why\ndescription: |-\n  Literal\n---\nbody",
+        );
+        assert!(got.is_empty(), "{got:?}");
+        let got = codes("a", "\u{feff}---\r\nname: a\r\ndescription: x\r\n---\r\n");
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]
@@ -805,7 +807,7 @@ mod tests {
         assert!(s.problems[0].path.ends_with(".agents/skills/s/SKILL.md"));
         assert!(s.problems[2].path.ends_with(".claude/skills/s/SKILL.md"));
         let own = inv.skills.iter().find(|s| s.name == "own").unwrap();
-        assert!(own.problems.is_empty());
+        assert!(own.problems.is_empty(), "{:?}", own.problems);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -828,7 +830,8 @@ mod tests {
             }],
             problems: Vec::new(),
         };
-        assert!(problems(&skill).is_empty());
+        let got = problems(&skill);
+        assert!(got.is_empty(), "{got:?}");
         skill.installs[0].link = SkillLink::Copy;
         let found = problems(&skill);
         assert_eq!(found.len(), 1);

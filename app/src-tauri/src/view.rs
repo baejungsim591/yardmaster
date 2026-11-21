@@ -432,7 +432,7 @@ mod tests {
         );
         assert_eq!(d.added.len(), 1);
         assert_eq!(d.removed.len(), 1);
-        assert!(d.updated.is_empty());
+        assert!(d.updated.is_empty(), "{:?}", d.updated);
     }
 
     #[test]

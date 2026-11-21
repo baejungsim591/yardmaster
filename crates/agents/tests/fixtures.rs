@@ -360,17 +360,12 @@ fn usage_slots_add_up() {
 #[test]
 fn missing_roots_are_empty_not_errors() {
     let nowhere = fixture("does-not-exist");
-    assert!(ClaudeCode::at(&nowhere)
-        .sessions()
-        .unwrap()
-        .sessions
-        .is_empty());
-    assert!(Codex::at(&nowhere).sessions().unwrap().sessions.is_empty());
-    assert!(GeminiCli::at(&nowhere)
-        .sessions()
-        .unwrap()
-        .sessions
-        .is_empty());
+    let got = ClaudeCode::at(&nowhere).sessions().unwrap().sessions;
+    assert!(got.is_empty(), "{got:?}");
+    let got = Codex::at(&nowhere).sessions().unwrap().sessions;
+    assert!(got.is_empty(), "{got:?}");
+    let got = GeminiCli::at(&nowhere).sessions().unwrap().sessions;
+    assert!(got.is_empty(), "{got:?}");
     let vendors: [Box<dyn Vendor>; 5] = [
         Box::new(Cursor::at(&nowhere).with_user_dir(None)),
         Box::new(Antigravity::at(&nowhere)),

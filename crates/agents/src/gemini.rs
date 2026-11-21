@@ -851,7 +851,8 @@ mod tests {
             r#"{"id":"a","type":"user","content":"x"}"#,
             r#"{"$rewindTo":"zzz"}"#,
         ]);
-        assert!(texts(&rewound_all).is_empty());
+        let got = texts(&rewound_all);
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]
