@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getUsage } from "../lib/ipc";
+import { getUsage, listSessions } from "../lib/ipc";
 import type { UsagePayload, UsageShare } from "../types";
 import { EmptyState } from "./EmptyState";
 import { AgentTile } from "./icons";
@@ -9,14 +9,25 @@ import { SectionLabel, SkeletonRows } from "./ui";
 const REFRESH_MS = 60_000;
 const TOP = 3;
 
-/** Today's usage, reloaded every minute while mounted (the popover shows it on open). */
+/** A fresh scan when the popover is opened again after this long. */
+const RESCAN_MS = 60_000;
+
+/**
+ * Today's usage, reloaded every minute while mounted (the popover shows it on open).
+ * `get_usage` counts the sessions of the last scan, which only the dashboard used to
+ * make, so this tab scans when it mounts and again when the popover is opened (its
+ * window takes focus) after a minute or more; the minute ticks reuse that scan (it
+ * reads every transcript, so it is not polled while the popover is hidden).
+ */
 function useToday(): { usage: UsagePayload | null; error: string | null } {
   const [usage, setUsage] = useState<UsagePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
-    const load = () =>
-      getUsage({ days: 1 })
+    let scannedAt = 0;
+    const load = (scan: boolean) =>
+      (scan ? listSessions().then(() => void (scannedAt = Date.now())) : Promise.resolve())
+        .then(() => getUsage({ days: 1 }))
         .then((u) => {
           if (alive) {
             setUsage(u);
@@ -26,11 +37,14 @@ function useToday(): { usage: UsagePayload | null; error: string | null } {
         .catch((e: unknown) => {
           if (alive) setError(String(e));
         });
-    void load();
-    const t = setInterval(() => void load(), REFRESH_MS);
+    const onFocus = () => void load(Date.now() - scannedAt >= RESCAN_MS);
+    void load(true);
+    const t = setInterval(() => void load(false), REFRESH_MS);
+    window.addEventListener("focus", onFocus);
     return () => {
       alive = false;
       clearInterval(t);
+      window.removeEventListener("focus", onFocus);
     };
   }, []);
   return { usage, error };

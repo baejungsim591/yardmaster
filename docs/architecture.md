@@ -621,7 +621,9 @@ client sees them; at most 500 rows (200 files per project) are sent. Read-only.
 
 Usage (`usage_view` module): `get_usage {request: {days, agent?}}` runs
 `yardmaster_agents::usage` over the `SessionCache` sessions (so a rescan of the window
-refreshes it) and returns `UsagePayload` with every label made in Rust: total and
+refreshes it; the popover's Tokens tab calls `list_sessions` itself when it mounts and
+when its window takes focus a minute or more after its last scan, so it does not wait
+for the dashboard) and returns `UsagePayload` with every label made in Rust: total and
 "tokens in N sessions · 27 Sep – 3 Oct", the input / output / cache split, bars (per day,
 or per month for all time; none for today) with heights relative to the largest, each
 split into `agents` and `kinds` (`Part { key, label, agent, tokens, value }`: per agent
