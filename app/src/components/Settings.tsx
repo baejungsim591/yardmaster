@@ -350,7 +350,7 @@ function KeychainField({ settings, save }: { settings: AppSettings; save: Save }
   return (
     <Field
       label="Keychain access"
-      hint="Whether Yardmaster may read Claude Code's sign-in, and the key Cursor encrypts its sign-in with, from the macOS Keychain. macOS asks first."
+      hint="Whether Yardmaster may read Claude Code's sign-in, and the key Cursor encrypts its sign-in with, from the macOS Keychain. On open reads it when you open Yardmaster or click Refresh, never in the background. macOS asks first."
       stack
     >
       <Segmented
@@ -359,7 +359,7 @@ function KeychainField({ settings, save }: { settings: AppSettings; save: Save }
         onChange={(v) => void save({ keychain_access: v })}
         options={[
           { value: "never", label: "Never" },
-          { value: "on_click", label: "On click" },
+          { value: "on_click", label: "On open" },
           { value: "always", label: "Always" },
         ]}
       />

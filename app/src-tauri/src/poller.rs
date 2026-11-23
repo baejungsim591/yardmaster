@@ -264,7 +264,16 @@ impl Shared {
         let was = self.visible.swap(visible, Ordering::Relaxed);
         if visible && !was {
             self.request_full_scan();
+            self.opened();
         }
+    }
+
+    /// The user opened the popover or the main window. Under the "On click" Keychain
+    /// setting this counts as a click: a limits fetch that waits on the Keychain runs
+    /// now, while they are looking (macOS may ask), never in the background.
+    pub fn opened(&self) {
+        self.claude_fetch().request_if_waiting();
+        self.vendor_fetch().request_if_waiting();
     }
 
     /// Whether the popover is visible.

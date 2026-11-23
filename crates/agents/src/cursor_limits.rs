@@ -142,6 +142,13 @@ pub struct CursorReport {
 }
 
 impl CursorReport {
+    /// True when the only thing missing is a click: Cursor's key is in the Keychain
+    /// and the "On click" setting kept the background from reading it.
+    #[must_use]
+    pub fn needs_click(&self) -> bool {
+        self.error.as_deref() == Some(SEALED_NEEDS_CLICK)
+    }
+
     fn failed(why: impl Into<String>) -> Self {
         Self {
             reading: None,
@@ -1067,6 +1074,7 @@ mod tests {
         // In the background, "On click" asks nothing of the Keychain and sends nothing.
         let r = f.fetch_with(&http, &keychain, &req);
         assert_eq!(r.error.as_deref(), Some(SEALED_NEEDS_CLICK));
+        assert!(r.needs_click());
         assert_eq!(keychain.reads.get(), 0);
         assert!(http.seen.borrow().is_empty());
         // A click reads it once; the key that opens the token is kept.

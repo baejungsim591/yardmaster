@@ -82,6 +82,7 @@ pub fn open(app: &AppHandle, tab: Option<&str>) -> tauri::Result<()> {
     set_regular_app(app, true);
     if let Some(shared) = app.try_state::<Arc<Shared>>() {
         shared.set_dashboard_open(true);
+        shared.opened();
     }
     Ok(())
 }

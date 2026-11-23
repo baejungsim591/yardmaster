@@ -37,6 +37,8 @@ pub struct SideFetch {
     pub refreshing: bool,
     /// Why the last fetch gave no reading.
     pub error: Option<String>,
+    /// The fetch waits for a click (or the app being opened) to read the Keychain.
+    pub needs_click: bool,
     /// When the last fetch finished, milliseconds since the Unix epoch.
     pub checked_ms: Option<u64>,
 }
@@ -85,6 +87,14 @@ impl VendorFetch {
         self.signal.notify_one();
     }
 
+    /// The user opened Yardmaster: when Cursor waits on the Keychain, fetch as if they
+    /// had clicked Refresh, so the "On click" read happens while they are looking.
+    pub fn request_if_waiting(&self) {
+        if self.status().cursor.needs_click {
+            self.request(true);
+        }
+    }
+
     fn wait(&self, timeout: Duration) -> Option<bool> {
         let wake = self.wake.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut wake, _) = self
@@ -122,7 +132,13 @@ fn fetch_cursor(shared: &Shared, cursor: &mut CursorLimitsFetcher, request: &Cur
     let report = cursor.fetch(request);
     fetch.update(|s| {
         s.cursor.refreshing = false;
-        s.cursor.error = report.error;
+        s.cursor.needs_click = report.needs_click();
+        // Waiting on the Keychain is not a failure; the card says so without an error.
+        s.cursor.error = if s.cursor.needs_click {
+            None
+        } else {
+            report.error
+        };
         s.cursor.checked_ms = Some(now_ms());
     });
     shared.limits_changed();

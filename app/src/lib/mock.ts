@@ -1137,7 +1137,7 @@ let mockRefreshing = false;
 let mockCursorCookie = false;
 
 function mockSide(enabled: boolean): SideFetch {
-  return { enabled, refreshing: false, error: null, checked_ms: enabled ? Date.now() - 60_000 : null };
+  return { enabled, refreshing: false, error: null, needs_click: false, checked_ms: enabled ? Date.now() - 60_000 : null };
 }
 
 function mockVendorStatus(): VendorFetchStatus {

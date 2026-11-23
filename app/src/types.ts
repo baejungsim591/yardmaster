@@ -954,6 +954,8 @@ export interface SideFetch {
   enabled: boolean;
   refreshing: boolean;
   error: string | null;
+  /** Waits for a click, or the app being opened, to read Cursor's key from the Keychain. */
+  needs_click: boolean;
   checked_ms: number | null;
 }
 

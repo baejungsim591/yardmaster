@@ -135,6 +135,13 @@ function ToolLimitsOpen({ limits, now }: { limits: UsageLimits; now: number }) {
   // "Read sign-in" only while there is nothing to show: once any source has read the
   // limits, a click is an ordinary refresh.
   const askClick = fetch?.needs_click === true && limits.windows.length === 0;
+  // Waiting on the Keychain is not an error: opening Yardmaster or a click reads it.
+  const keychainWait =
+    fetch?.needs_click === true
+      ? "Claude Code\u2019s sign-in"
+      : side?.needs_click === true
+        ? "Cursor\u2019s key"
+        : null;
   const fetchError = fetch?.error ?? side?.error ?? error;
   const via =
     limits.source !== null && limits.at_ms !== null ? `via ${limits.source} · updated ${ago(limits.at_ms, now)}` : null;
@@ -173,9 +180,10 @@ function ToolLimitsOpen({ limits, now }: { limits: UsageLimits; now: number }) {
             {via}
           </p>
         )}
-        {askClick && (
+        {keychainWait && (
           <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">
-            Yardmaster reads Claude Code&rsquo;s sign-in from the Keychain only when you click. macOS may ask once.
+            Yardmaster reads {keychainWait} from the Keychain when you open it or click Refresh, never in the
+            background. macOS may ask once; &ldquo;Always Allow&rdquo; keeps it quiet.
           </p>
         )}
         {limits.detail && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.detail}</p>}

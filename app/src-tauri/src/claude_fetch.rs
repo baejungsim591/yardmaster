@@ -35,7 +35,7 @@ pub struct ClaudeFetchStatus {
     pub error: Option<String>,
     /// Each source the last fetch tried.
     pub attempts: Vec<Attempt>,
-    /// True when OAuth waits for a click to read the Keychain.
+    /// True when OAuth waits for a click (or the app being opened) to read the Keychain.
     pub needs_click: bool,
     /// When the last fetch finished, milliseconds since the Unix epoch.
     pub checked_ms: Option<u64>,
@@ -75,6 +75,14 @@ impl ClaudeFetch {
         let mut wake = self.wake.lock().unwrap_or_else(PoisonError::into_inner);
         *wake = Some(wake.unwrap_or(false) || user_action);
         self.signal.notify_one();
+    }
+
+    /// The user opened Yardmaster: when OAuth waits on the Keychain, fetch as if they
+    /// had clicked Refresh, so the "On click" read happens while they are looking.
+    pub fn request_if_waiting(&self) {
+        if self.status().needs_click {
+            self.request(true);
+        }
     }
 
     fn wait(&self, timeout: Duration) -> Option<bool> {
@@ -172,7 +180,13 @@ fn run(shared: &Shared) {
         });
         fetch.update(|s| {
             s.refreshing = false;
-            s.error = report.error();
+            // Waiting on the Keychain is not a failure: opening Yardmaster or Refresh
+            // reads it, and the card says so without an error.
+            s.error = if report.needs_click && report.attempts.is_empty() {
+                None
+            } else {
+                report.error()
+            };
             s.needs_click = report.needs_click;
             s.attempts = report.attempts;
             s.checked_ms = Some(now_ms());

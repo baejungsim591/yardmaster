@@ -164,8 +164,9 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   - OAuth: GET `api.anthropic.com/api/oauth/usage?cedar_ember=1` (also returns the
     free limit resets and each model's weekly limit, e.g. Fable) with Claude Code's own sign-in,
     read from its credentials file or, on macOS, the Keychain through
-    `/usr/bin/security` (Never / On click (default) / Always; in the background "On
-    click" never reads it). The token is held in memory only, never written, logged,
+    `/usr/bin/security` (Never / On open (default, `on_click`) / Always; "On open"
+    reads it on a click or when the user opens the popover or main window while a
+    fetch waits on it, never in the background). The token is held in memory only, never written, logged,
     or refreshed (a refresh would rotate Claude Code's own token); an expired one asks
     the user to run `claude`. HTTP goes through the system `curl` with `-q`, the URL
     and headers on stdin as a config (never on argv), `https` only, no redirects. A
@@ -196,7 +197,7 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
     `cursor.com`, never returned to the UI, never read from a browser. Cursor 3.27+
     encrypts that token (Chromium safe storage); on macOS Yardmaster reads the
     "Cursor Safe Storage" password from the Keychain through `/usr/bin/security` under
-    the same Keychain setting as Claude Code (On click by default), derives the key,
+    the same Keychain setting as Claude Code (On open by default), derives the key,
     decrypts in memory, and keeps only the derived key in memory until the app quits
     (dropped under Never); nothing is written or logged. Tests seal hand-made tokens
     with a hand-made password and use a fake Keychain.
