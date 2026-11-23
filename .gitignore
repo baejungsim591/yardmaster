@@ -4,6 +4,7 @@
 
 # Node / Tauri app (added in week 3)
 node_modules/
+.pnpm-store/
 dist/
 app/src-tauri/target/
 app/src-tauri/gen/
