@@ -14,16 +14,18 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use yardmaster_core::{
-    free_port, kill_safely, AgentOwner, Config, Discovery, KillOptions, KillOutcome, PortEntry,
-    PortProbe, Snapshot, Verdict, VerdictContext,
+    free_port, kill_safely, AgentOwner, Config, Discovery, KillOptions, KillOutcome, McpSettings,
+    PortEntry, PortProbe, Snapshot, Verdict, VerdictContext,
 };
 
+pub mod checks;
 pub mod policy;
 pub mod summary;
 
@@ -47,7 +49,10 @@ wait_for_port after starting a dev server, get_usage for the tokens agents used,
 the processes and ports your session still holds. get_config shows what the agents on this \
 machine load (MCP servers, skills, rule files and their drift, hooks, permissions, findings) \
 and audit_session lists what a session did (tool calls with risk flags, commands, files \
-written; your own session by default); both are read-only. kill_port stops a process gracefully (SIGTERM, \
+written; your own session by default); both are read-only. doctor summarizes what needs \
+attention; check_secrets (before committing or sharing config), check_rules, and check_skills \
+drill down, with the fix for the user to apply; get_limits shows plan limits left; \
+search_history finds how something was done in an earlier session. kill_port stops a process gracefully (SIGTERM, \
 wait, verify); pass force=true only if the graceful attempt reported still_running. It \
 refuses databases, Docker, editors, OS services, other users' processes, and servers that a \
 different, still-running agent session started; in those cases ask the user instead.";
@@ -58,6 +63,8 @@ pub struct YardmasterServer {
     discovery: Arc<Mutex<Discovery>>,
     /// Agent session that launched this server, if any (usually the calling agent).
     self_owner: Option<AgentOwner>,
+    /// The tools on offer: every tool minus the ones `Config.mcp.disabled_tools` names.
+    tool_router: ToolRouter<Self>,
 }
 
 impl std::fmt::Debug for YardmasterServer {
@@ -406,6 +413,10 @@ pub struct WindowOutput {
     pub resets_at: Option<String>,
     /// True when that reset has already happened, so `used_percent` is out of date.
     pub reset_since: bool,
+    /// The models a weekly window is limited to (`Sonnet`, `Opus`); absent for a window
+    /// over every model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// Result of `wait_for_port`.
@@ -685,11 +696,29 @@ impl YardmasterServer {
     /// Create a server and work out which agent session launched it.
     #[must_use]
     pub fn new() -> Self {
+        let settings = match Config::load() {
+            Ok(config) => config.mcp,
+            Err(e) => {
+                eprintln!("yardmaster-mcp: config not read, every tool stays on: {e}");
+                McpSettings::default()
+            }
+        };
+        Self::with_settings(&settings)
+    }
+
+    /// Like [`YardmasterServer::new`], offering only the tools `settings` leaves on.
+    #[must_use]
+    pub fn with_settings(settings: &McpSettings) -> Self {
         let mut discovery = Discovery::new();
         let self_owner = discovery.self_owner();
+        let mut tool_router = Self::tool_router();
+        for name in &settings.disabled_tools {
+            tool_router.remove_route(name);
+        }
         Self {
             discovery: Arc::new(Mutex::new(discovery)),
             self_owner,
+            tool_router,
         }
     }
 
@@ -901,26 +930,7 @@ impl YardmasterServer {
         annotations(read_only_hint = true, idempotent_hint = true)
     )]
     async fn get_usage(&self, Parameters(args): Parameters<UsageArgs>) -> ToolResult<UsageOutput> {
-        let agent = match args.agent.as_deref() {
-            None | Some("") => None,
-            Some("claude" | "claude-code") => Some(yardmaster_core::Agent::ClaudeCode),
-            Some("codex") => Some(yardmaster_core::Agent::Codex),
-            Some("gemini" | "gemini-cli") => Some(yardmaster_core::Agent::GeminiCli),
-            Some("opencode" | "open-code") => Some(yardmaster_core::Agent::OpenCode),
-            Some("cursor") => Some(yardmaster_core::Agent::Cursor),
-            Some("antigravity") => Some(yardmaster_core::Agent::Antigravity),
-            Some("pi") => Some(yardmaster_core::Agent::Pi),
-            Some("qwen" | "qwen-code") => Some(yardmaster_core::Agent::QwenCode),
-            Some("kimi" | "kimi-code") => Some(yardmaster_core::Agent::KimiCode),
-            Some(other) => {
-                return Err(ErrorData::invalid_params(
-                    format!(
-                        "unknown agent `{other}`; use `claude`, `codex`, `gemini`, `opencode`, `cursor`, `antigravity`, `pi`, `qwen`, or `kimi`"
-                    ),
-                    None,
-                ))
-            }
-        };
+        let agent = parse_agent(args.agent.as_deref())?;
         let want_claude = agent
             .as_ref()
             .is_none_or(|a| *a == yardmaster_core::Agent::ClaudeCode);
@@ -1034,6 +1044,243 @@ impl YardmasterServer {
     }
 
     #[tool(
+        name = "check_secrets",
+        description = "Find API keys, tokens, and other credentials left in the agents' config files or in one session transcript. Call it before committing, sharing, or \
+                       publishing config, or when you suspect a key leaked into a transcript. \
+                       scope \"config\" (default) scans the files the agents load (MCP configs, \
+                       settings, rule files); scope \"session\" scans one stored session (yours by \
+                       default, or session_id). Reports each credential's kind, key name, \
+                       confidence, fingerprint, a masked preview, and file:line places; the value \
+                       itself is never returned. Never scans every transcript (that is `yardmaster \
+                       hygiene`). Read-only.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn check_secrets(
+        &self,
+        Parameters(args): Parameters<checks::SecretsArgs>,
+    ) -> ToolResult<checks::SecretsOutput> {
+        let scope = match args.scope.as_deref().map(str::trim) {
+            None | Some("" | "config") => "config",
+            Some("session") => "session",
+            Some(other) => {
+                return Err(ErrorData::invalid_params(
+                    format!("unknown scope `{other}`; use `config` or `session`"),
+                    None,
+                ))
+            }
+        };
+        let wanted = args.session_id.filter(|s| !s.trim().is_empty());
+        let snapshot = if scope == "session" && wanted.is_none() {
+            Some(self.snapshot().await?)
+        } else {
+            None
+        };
+        let protected = Self::load_config().protected;
+        let out = tokio::task::spawn_blocking(move || {
+            use yardmaster_agents::hygiene::{scan_secrets, SecretOptions};
+            if scope == "config" {
+                let roots = yardmaster_agents::ConfigRoots::detect()?;
+                let inv = yardmaster_agents::inventory(&roots, &cwd_hints(None));
+                let files = inv.sources.iter().map(|s| s.path.clone()).collect();
+                let report = scan_secrets(&[], &SecretOptions { files });
+                return Some(checks::secrets_output("config", None, &report));
+            }
+            let id = match wanted {
+                Some(id) => id,
+                None => match own_session_id(protected, snapshot.as_ref()) {
+                    Some(id) => id,
+                    None => return Some(checks::secrets_not_found(NO_OWN_SESSION)),
+                },
+            };
+            let scan = yardmaster_agents::scan_all();
+            let session = match checks::pick_session(&scan.sessions, &id) {
+                Ok(s) => s,
+                Err(hint) => return Some(checks::secrets_not_found(&hint)),
+            };
+            let report = scan_secrets(std::slice::from_ref(session), &SecretOptions::default());
+            Some(checks::secrets_output(
+                "session",
+                Some((session.agent.label(), session.id.clone())),
+                &report,
+            ))
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+        .ok_or_else(|| ErrorData::internal_error("no home directory known", None))?;
+        Ok(Json(out))
+    }
+
+    #[tool(
+        name = "check_rules",
+        description = "Check the rule files (CLAUDE.md, AGENTS.md, GEMINI.md, ...) for the user \
+                       and project: which agents read each, and where two files for one folder \
+                       have drifted apart (what differs, how many lines stop loading if one \
+                       imports the other). Each drift carries a read-only preview of the fix \
+                       (a diff) and the command the user runs to apply it; nothing is changed. \
+                       Call it when instructions seem to be ignored by one agent, or before \
+                       editing CLAUDE.md or AGENTS.md. Pass project to keep user-level files plus \
+                       one folder's.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn check_rules(
+        &self,
+        Parameters(args): Parameters<checks::RulesArgs>,
+    ) -> ToolResult<checks::RulesOutput> {
+        let project = args
+            .project
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from);
+        let out = tokio::task::spawn_blocking(move || {
+            let inv = inventory_here(project.as_deref())?;
+            Some(checks::rules_output(&inv))
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+        .ok_or_else(|| ErrorData::internal_error("no home directory known", None))?;
+        Ok(Json(out))
+    }
+
+    #[tool(
+        name = "check_skills",
+        description = "Check the skills agents load: broken links, stale copies that differ from \
+                       ~/.agents/skills, SKILL.md files that are missing front matter or invalid, \
+                       and skills one agent has that others lack. Each problem comes with the \
+                       command (`yardmaster skills link ...`) or the place in the Yardmaster app \
+                       that fixes it; the user applies it, this tool changes nothing. Call it when \
+                       a skill does not show up in an agent.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn check_skills(&self) -> ToolResult<checks::SkillsCheckOutput> {
+        let out = tokio::task::spawn_blocking(|| {
+            let inv = inventory_here(None)?;
+            Some(checks::skills_output(&inv))
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+        .ok_or_else(|| ErrorData::internal_error("no home directory known", None))?;
+        Ok(Json(out))
+    }
+
+    #[tool(
+        name = "doctor",
+        description = "One cheap health summary of this machine's agent setup: counts and the \
+                       top findings across MCP servers, skills, rule-file drift, hooks, \
+                       permissions, credentials in config files (counts by kind only), processes \
+                       left behind by ended agent sessions, and plan limits above 80 %. Each \
+                       finding has a severity and a fix hint (a command, or \"ask the user to \
+                       open Yardmaster -> ...\"). Call it at the start of a session or when \
+                       something feels off, then drill down with check_secrets, check_rules, \
+                       check_skills, get_limits, or my_footprint. Pass project to scope it. \
+                       Read-only.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn doctor(
+        &self,
+        Parameters(args): Parameters<checks::DoctorArgs>,
+    ) -> ToolResult<checks::DoctorOutput> {
+        let snapshot = self.snapshot().await?;
+        let protected = Self::load_config().protected;
+        let project = args
+            .project
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from);
+        let out = tokio::task::spawn_blocking(move || {
+            use yardmaster_agents::hygiene::{scan_secrets, SecretOptions};
+            let inv = inventory_here(project.as_deref())?;
+            let files = inv.sources.iter().map(|s| s.path.clone()).collect();
+            let secrets = scan_secrets(&[], &SecretOptions { files });
+            let mut scanner = yardmaster_agents::LiveScanner::new();
+            scanner.set_protected(protected);
+            let live = scanner.scan(Some(&snapshot));
+            let limits = stored_limits();
+            Some(checks::doctor_output(
+                &inv,
+                &secrets,
+                &live,
+                &limits,
+                project.as_deref(),
+                now_ms(),
+            ))
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+        .ok_or_else(|| ErrorData::internal_error("no home directory known", None))?;
+        Ok(Json(out))
+    }
+
+    #[tool(
+        name = "get_limits",
+        description = "Every tool's last plan-limit readings on this machine (Claude Code, Codex, \
+                       Cursor, Gemini): used percent per window (5-hour, weekly, ...), when it \
+                       resets, the plan, and free resets. Read from local files only, no network \
+                       and no credentials. `stale` means the reading is over an hour old or a \
+                       window has reset since (`reset_since`), so the percentage is out of date. \
+                       Call it before starting a long or expensive task to see how much room is \
+                       left. Read-only.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn get_limits(&self) -> ToolResult<checks::AllLimitsOutput> {
+        let out = tokio::task::spawn_blocking(|| checks::limits_report(&stored_limits(), now_ms()))
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(Json(out))
+    }
+
+    #[tool(
+        name = "search_history",
+        description = "Full-text search over the user's stored agent sessions (Claude Code, \
+                       Codex, Gemini CLI, OpenCode, ...): prompts and replies, not tool output. \
+                       Call it to find how something was done in an earlier session, or why a \
+                       decision was made. Returns the newest matching sessions with redacted \
+                       snippets (at most 3 each); pass the session_id on to audit_session. Query \
+                       of at least 2 characters; default 10 sessions, at most 30. Filter by agent \
+                       or project folder. The current session can match its own query. Read-only.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn search_history(
+        &self,
+        Parameters(args): Parameters<checks::HistoryArgs>,
+    ) -> ToolResult<checks::HistoryOutput> {
+        let query = args.query.trim().to_owned();
+        if query.chars().count() < checks::HISTORY_MIN_QUERY {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "give at least {} characters to search for",
+                    checks::HISTORY_MIN_QUERY
+                ),
+                None,
+            ));
+        }
+        let agent = parse_agent(args.agent.as_deref())?;
+        let project = args
+            .project
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from);
+        let limit = checks::history_limit(args.limit);
+        let out = tokio::task::spawn_blocking(move || {
+            let mut scan = yardmaster_agents::scan_all();
+            scan.sessions.retain(|s| {
+                agent.as_ref().is_none_or(|a| s.agent == *a)
+                    && project
+                        .as_ref()
+                        .is_none_or(|p| s.cwd.as_ref().is_some_and(|c| c.starts_with(p)))
+            });
+            let result = yardmaster_agents::search(
+                &scan.sessions,
+                &query,
+                yardmaster_agents::SearchOptions {
+                    limit,
+                    snippets: checks::HISTORY_SNIPPETS,
+                },
+            );
+            checks::history_output(&scan.sessions, &result, &query)
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(Json(out))
+    }
+
+    #[tool(
         name = "wait_for_port",
         description = "Block until a TCP port is listening (default) or free (until_free=true), \
                        polling every 250 ms. Use after starting a dev server or after kill_port. \
@@ -1067,7 +1314,7 @@ impl YardmasterServer {
 
 // The macro generates `async fn` trait methods without awaits; that is rmcp's shape.
 #[allow(clippy::unused_async_trait_impl)]
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for YardmasterServer {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -1161,9 +1408,35 @@ fn limits_output(r: &yardmaster_agents::RateLimits, now_ms: u64) -> LimitsOutput
                 used_percent: w.used_percent,
                 resets_at: w.resets_at_ms.map(ms_rfc3339),
                 reset_since: w.resets_at_ms.is_some_and(|at| at <= now_ms),
+                scope: w.scope.clone(),
             })
             .collect(),
     }
+}
+
+/// The agent a tool's `agent` argument names (`None` for no filter).
+fn parse_agent(name: Option<&str>) -> Result<Option<yardmaster_core::Agent>, ErrorData> {
+    use yardmaster_core::Agent;
+    Ok(match name {
+        None | Some("") => None,
+        Some("claude" | "claude-code") => Some(Agent::ClaudeCode),
+        Some("codex") => Some(Agent::Codex),
+        Some("gemini" | "gemini-cli") => Some(Agent::GeminiCli),
+        Some("opencode" | "open-code") => Some(Agent::OpenCode),
+        Some("cursor") => Some(Agent::Cursor),
+        Some("antigravity") => Some(Agent::Antigravity),
+        Some("pi") => Some(Agent::Pi),
+        Some("qwen" | "qwen-code") => Some(Agent::QwenCode),
+        Some("kimi" | "kimi-code") => Some(Agent::KimiCode),
+        Some(other) => {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "unknown agent `{other}`; use `claude`, `codex`, `gemini`, `opencode`, `cursor`, `antigravity`, `pi`, `qwen`, or `kimi`"
+                ),
+                None,
+            ))
+        }
+    })
 }
 
 fn now_ms() -> u64 {
@@ -1406,6 +1679,118 @@ fn filter_project(inv: &mut yardmaster_agents::Inventory, dir: &std::path::Path)
     inv.hooks.retain(|h| keep(h.project.as_ref()));
     inv.permissions.retain(|p| keep(p.project.as_ref()));
     inv.findings.retain(|f| keep(f.project.as_ref()));
+}
+
+/// The folders to look at besides the ones the agents list: the server's own working
+/// directory (usually the calling agent's project) and `project`.
+fn cwd_hints(project: Option<&Path>) -> Vec<std::path::PathBuf> {
+    project
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(std::env::current_dir().ok())
+        .collect()
+}
+
+/// The inventory of what the agents load, narrowed to `project` when given. `None` when
+/// no home directory is known.
+fn inventory_here(project: Option<&Path>) -> Option<yardmaster_agents::Inventory> {
+    let roots = yardmaster_agents::ConfigRoots::detect()?;
+    let mut inv = yardmaster_agents::inventory(&roots, &cwd_hints(project));
+    if let Some(dir) = project {
+        filter_project(&mut inv, dir);
+    }
+    Some(inv)
+}
+
+/// Every plan-limit reading already on disk (no network).
+fn stored_limits() -> Vec<yardmaster_agents::AgentLimits> {
+    let codex = yardmaster_agents::ConfigRoots::detect().and_then(|r| r.codex);
+    let data = yardmaster_core::config::data_dir();
+    yardmaster_agents::all_limits(codex.as_deref(), data.as_deref())
+}
+
+/// The id of the live session whose process tree holds this server, if any.
+fn own_session_id(protected: Vec<String>, snapshot: Option<&Snapshot>) -> Option<String> {
+    let mut scanner = yardmaster_agents::LiveScanner::new();
+    scanner.set_protected(protected);
+    let live = scanner.scan(snapshot);
+    let me = std::process::id();
+    live.sessions
+        .iter()
+        .find(|s| s.footprint.pids.contains(&me))
+        .and_then(|s| s.session_id.clone())
+}
+
+/// One tool the server offers, for the app's and the CLI's tool list.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolInfo {
+    /// The tool's name, as agents call it.
+    pub name: String,
+    /// The first sentence of its description.
+    pub summary: String,
+    /// It only reads.
+    pub read_only: bool,
+    /// It can stop a process or otherwise destroy something.
+    pub destructive: bool,
+}
+
+/// Tools in the order clients show them: ports, then the agent-setup checks, then usage.
+const TOOL_ORDER: [&str; 15] = [
+    "list_ports",
+    "whois",
+    "get_free_port",
+    "wait_for_port",
+    "kill_port",
+    "my_footprint",
+    "doctor",
+    "get_config",
+    "check_secrets",
+    "check_rules",
+    "check_skills",
+    "audit_session",
+    "get_usage",
+    "get_limits",
+    "search_history",
+];
+
+/// The first sentence of `text` (up to a period followed by a space, ignoring `e.g.`).
+fn first_sentence(text: &str) -> String {
+    let text = text.trim();
+    for (i, _) in text.match_indices(". ") {
+        let head = &text[..i];
+        if !(head.ends_with("e.g") || head.ends_with("i.e")) {
+            return text[..=i].to_owned();
+        }
+    }
+    text.to_owned()
+}
+
+/// Every tool the server offers when nothing is turned off, built from the router itself
+/// so it cannot drift from `tools/list`.
+#[must_use]
+pub fn tool_catalog() -> Vec<ToolInfo> {
+    let mut tools = YardmasterServer::tool_router().list_all();
+    tools.sort_by_key(|t| {
+        let rank = TOOL_ORDER
+            .iter()
+            .position(|n| *n == t.name)
+            .unwrap_or(usize::MAX);
+        (rank, t.name.to_string())
+    });
+    tools
+        .into_iter()
+        .map(|t| {
+            let annotations = t.annotations.as_ref();
+            ToolInfo {
+                name: t.name.to_string(),
+                summary: first_sentence(t.description.as_deref().unwrap_or_default()),
+                read_only: annotations.and_then(|a| a.read_only_hint).unwrap_or(false),
+                destructive: annotations
+                    .and_then(|a| a.destructive_hint)
+                    .unwrap_or(false),
+            }
+        })
+        .collect()
 }
 
 fn path_str(p: &std::path::Path) -> String {
@@ -1825,6 +2210,80 @@ mod tests {
 
     fn path(p: &str) -> PathBuf {
         PathBuf::from(p)
+    }
+
+    #[test]
+    fn catalog_lists_every_tool_and_marks_kill_port_destructive() {
+        let catalog = tool_catalog();
+        let names: Vec<&str> = catalog.iter().map(|t| t.name.as_str()).collect();
+        for expected in [
+            "list_ports",
+            "whois",
+            "get_free_port",
+            "kill_port",
+            "wait_for_port",
+            "my_footprint",
+            "get_usage",
+            "get_config",
+            "audit_session",
+            "check_secrets",
+            "check_rules",
+            "check_skills",
+            "doctor",
+            "get_limits",
+            "search_history",
+        ] {
+            assert!(names.contains(&expected), "missing {expected}: {names:?}");
+        }
+        assert_eq!(
+            names.len(),
+            15,
+            "a tool was added: extend TOOL_ORDER and this list"
+        );
+        assert_eq!(names[0], "list_ports");
+        let kill = catalog
+            .iter()
+            .find(|t| t.name == "kill_port")
+            .expect("kill_port");
+        assert!(kill.destructive && !kill.read_only);
+        assert!(catalog
+            .iter()
+            .filter(|t| t.name != "kill_port")
+            .all(|t| !t.destructive));
+        assert!(catalog
+            .iter()
+            .filter(|t| t.name != "kill_port")
+            .all(|t| t.read_only || t.name == "get_free_port" || t.name == "wait_for_port"));
+        assert!(catalog
+            .iter()
+            .all(|t| !t.summary.is_empty() && t.summary.ends_with('.')));
+    }
+
+    #[test]
+    fn first_sentence_skips_abbreviations() {
+        assert_eq!(first_sentence("One. Two."), "One.");
+        assert_eq!(
+            first_sentence("Use e.g. this. Then that."),
+            "Use e.g. this."
+        );
+        assert_eq!(first_sentence("No full stop"), "No full stop");
+    }
+
+    #[test]
+    fn disabled_tools_leave_the_router() {
+        let settings = McpSettings {
+            disabled_tools: ["kill_port".to_owned(), "nope".to_owned()].into(),
+        };
+        let server = YardmasterServer::with_settings(&settings);
+        let names: Vec<String> = server
+            .tool_router
+            .list_all()
+            .iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        assert!(!names.iter().any(|n| n == "kill_port"));
+        assert!(names.iter().any(|n| n == "whois"));
+        assert_eq!(names.len(), tool_catalog().len() - 1);
     }
 
     #[test]
