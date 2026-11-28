@@ -299,10 +299,20 @@ pub(crate) fn project_label(cwd: Option<&Path>) -> String {
         .unwrap_or_else(|| NO_FOLDER.to_owned())
 }
 
+/// `path` with the home folder shown as `~`, written `~/a/b` on every OS like the CLI
+/// (on Windows the `\` after the home folder become `/`). Display only.
 pub(crate) fn tilde(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        Some(rest) => {
+            let rest = rest.display().to_string();
+            let rest = if cfg!(windows) {
+                rest.replace('\\', "/")
+            } else {
+                rest
+            };
+            format!("~/{rest}")
+        }
         None => path.display().to_string(),
     }
 }
@@ -364,10 +374,9 @@ mod tests {
         assert_eq!(s.by_agent[0].percent, 80);
         assert_eq!(s.by_project[0].label, "web");
         assert_eq!(s.by_project[0].sessions, 2);
-        let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(
             s.by_project[0].detail.as_deref(),
-            Some(format!("~{sep}web · Claude Code, Codex").as_str())
+            Some("~/web · Claude Code, Codex")
         );
         assert!(s.by_project.iter().any(|g| g.label == NO_FOLDER));
     }

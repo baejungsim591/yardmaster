@@ -17,6 +17,7 @@ use yardmaster_agents::{Leftover, LeftoverReason, LiveScan, LiveSession, LiveSta
 use yardmaster_core::{Agent, AppSettings, KillOutcome, StopReport};
 
 use crate::poller::Notice;
+use crate::sessions::tilde;
 
 /// Entry point of sessions hosted by the Claude desktop app, which notifies on its own.
 const CLAUDE_DESKTOP_ENTRYPOINT: &str = "claude-desktop";
@@ -476,14 +477,6 @@ fn memory_label(bytes: u64) -> String {
         format!("{:.1} GB", mb / 1024.0)
     } else {
         format!("{mb:.0} MB")
-    }
-}
-
-fn tilde(path: &Path, home: Option<&Path>) -> String {
-    match home.and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-        None => path.display().to_string(),
     }
 }
 

@@ -1602,7 +1602,12 @@ mod tests {
             .expect("drift");
         let fix = drift.fix.as_ref().expect("fix preview");
         assert!(fix.command.starts_with("yardmaster rules fix "));
-        assert!(fix.command.ends_with("CLAUDE.md --yes"));
+        // Quoted when the temp path has `\\` or spaces (Windows): `…/CLAUDE.md' --yes`.
+        let path = fix
+            .command
+            .trim_end_matches(" --yes")
+            .trim_end_matches('\'');
+        assert!(fix.command.ends_with(" --yes") && path.ends_with("CLAUDE.md"));
         assert_eq!(fix.import_line, "@AGENTS.md");
         assert!(fix.diff.iter().any(|l| l.tag == "remove"));
         assert!(drift.lines_dropped.is_some_and(|n| n >= 1));

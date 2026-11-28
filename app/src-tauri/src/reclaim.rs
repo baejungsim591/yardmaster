@@ -580,10 +580,7 @@ mod tests {
             Some(&home),
         );
         assert_eq!(payload.total, "3.0 MB");
-        assert_eq!(
-            payload.dir,
-            format!("~{}archive", std::path::MAIN_SEPARATOR)
-        );
+        assert_eq!(payload.dir, "~/archive");
         let row = &payload.batches[0];
         assert_eq!(row.title, "5 sessions");
         assert_eq!(

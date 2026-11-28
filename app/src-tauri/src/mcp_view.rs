@@ -360,6 +360,8 @@ mod tests {
         }
     }
 
+    // AppImage is Linux only, and `/home/...` has no drive letter on Windows.
+    #[cfg(unix)]
     #[test]
     fn appimage_wins_only_when_absolute() {
         let current = || Ok(PathBuf::from("/mnt/.mount_x/app"));

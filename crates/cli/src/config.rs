@@ -188,7 +188,14 @@ pub(crate) fn tilde(path: &Path, home: Option<&Path>) -> String {
             return "~".to_owned();
         }
         if let Ok(rest) = path.strip_prefix(home) {
-            return format!("~/{}", rest.display());
+            // `~/a/b` on every OS, as the app shows it.
+            let rest = rest.display().to_string();
+            let rest = if cfg!(windows) {
+                rest.replace('\\', "/")
+            } else {
+                rest
+            };
+            return format!("~/{rest}");
         }
     }
     path.display().to_string()
