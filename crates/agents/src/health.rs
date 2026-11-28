@@ -249,7 +249,15 @@ impl Session {
         stdin
             .write_all(line.as_bytes())
             .and_then(|()| stdin.flush())
-            .map_err(|e| Fail::Write(e.to_string()))
+            // A closed pipe means the server is gone (it exited before reading),
+            // which a fast exit reaches before the write finishes on some systems.
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::BrokenPipe {
+                    Fail::Closed
+                } else {
+                    Fail::Write(e.to_string())
+                }
+            })
     }
 
     fn request(&mut self, id: u64, method: &str, params: &Value) -> Result<Value, Fail> {

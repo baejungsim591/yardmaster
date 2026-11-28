@@ -553,15 +553,25 @@ pub(super) fn back_up(
     backups: &Path,
 ) -> std::result::Result<PathBuf, String> {
     fs::create_dir_all(backups).map_err(|e| format!("{}: {e}", backups.display()))?;
-    let ms = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let backup = backups.join(format!("{ms}-{}", flat_name(path)));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&backup)
-        .map_err(|e| format!("{}: {e}", backup.display()))?;
+    let flat = flat_name(path);
+    // Two backups of one file in the same millisecond (fast disks) take the next free
+    // millisecond, so the name keeps its `<ms>-<path>` shape and its order.
+    let mut ms = now;
+    let (backup, mut file) = loop {
+        let backup = backups.join(format!("{ms}-{flat}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+        {
+            Ok(file) => break (backup, file),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && ms - now < 1000 => ms += 1,
+            Err(e) => return Err(format!("{}: {e}", backup.display())),
+        }
+    };
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|e| format!("{}: {e}", backup.display()))?;
@@ -732,6 +742,25 @@ mod tests {
 
     fn inv(home: &Path, projects: &[PathBuf]) -> Inventory {
         inventory(&ConfigRoots::under(home), projects)
+    }
+
+    #[test]
+    fn two_backups_in_the_same_millisecond_both_land() {
+        let dir = temp("same-ms");
+        let path = dir.join("CLAUDE.md");
+        let backups = dir.join("backups");
+        let first = back_up(&path, b"one\n", &backups).unwrap();
+        let second = back_up(&path, b"two\n", &backups).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&first).unwrap(), b"one\n");
+        assert_eq!(fs::read(&second).unwrap(), b"two\n");
+        let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+        let (a, b) = (
+            backup_time(&name(&first), &path).unwrap(),
+            backup_time(&name(&second), &path).unwrap(),
+        );
+        assert!(a < b);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
