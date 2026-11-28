@@ -583,9 +583,9 @@ fn spawn_in_terminal(
     if let Some(dir) = config_dir {
         cmd.env("CLAUDE_CONFIG_DIR", dir);
     }
-    let mut child = cmd.spawn().map_err(|e| {
-        ProbeError::Other(format!("could not open a terminal for Claude Code ({e})"))
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ProbeError::Other(spawn_error_message(e.kind(), &e.to_string())))?;
     let Some(stdin) = child.stdin.take() else {
         let _ = child.kill();
         let _ = child.wait();
@@ -612,6 +612,18 @@ fn spawn_in_terminal(
     Ok((child, stdin, captured))
 }
 
+/// The message for a failed start of `script`. A missing command (Linux minimal installs)
+/// names the package that ships it.
+#[cfg(unix)]
+fn spawn_error_message(kind: std::io::ErrorKind, detail: &str) -> String {
+    if kind == std::io::ErrorKind::NotFound {
+        "could not open a terminal for Claude Code: the `script` command is missing (install util-linux or bsdutils)."
+            .to_owned()
+    } else {
+        format!("could not open a terminal for Claude Code ({detail})")
+    }
+}
+
 /// No pseudo-terminal tool on this platform.
 #[cfg(not(unix))]
 pub(crate) fn capture_usage(
@@ -628,6 +640,15 @@ pub(crate) fn capture_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_script_command_is_named() {
+        let m = spawn_error_message(std::io::ErrorKind::NotFound, "No such file or directory");
+        assert!(m.contains("`script`") && m.contains("util-linux"), "{m}");
+        let m = spawn_error_message(std::io::ErrorKind::PermissionDenied, "denied");
+        assert!(m.contains("denied"), "{m}");
+    }
 
     /// A hand-written `/usage` capture in the shape Claude Code draws it.
     const PANEL: &[u8] = b"\x1b[?25l\x1b[2J\x1b[H> /usage\x1b[2;1H\x1b[2K Opus 4.1 | 0%\r\n\

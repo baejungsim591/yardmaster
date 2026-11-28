@@ -262,10 +262,14 @@ impl ClaudeLimitsFetcher {
             idle: None,
         };
         let mut skipped: Vec<String> = Vec::new();
+        let mut oauth_skip: Option<String> = None;
         for &source in order {
             let outcome = match source {
                 LimitSource::Oauth => self.try_oauth(env, req, &mut report),
-                LimitSource::Cli => self.try_cli(env, req),
+                LimitSource::Cli => match cli_unavailable(cfg!(unix)) {
+                    Some(why) => Step::Skip(why),
+                    None => self.try_cli(env, req),
+                },
                 LimitSource::Web => try_web(env, req),
                 LimitSource::Relay => continue,
             };
@@ -274,6 +278,9 @@ impl ClaudeLimitsFetcher {
                     // In Auto a source that cannot run is passed over quietly; chosen
                     // on its own, why it cannot run is the answer.
                     if auto {
+                        if source == LimitSource::Oauth {
+                            oauth_skip = Some(why.clone());
+                        }
                         skipped.push(why);
                     } else {
                         report.attempts.push(Attempt {
@@ -311,6 +318,18 @@ impl ClaudeLimitsFetcher {
                 }
             }
         }
+        // Something failed after OAuth was passed over: the reason OAuth could not run
+        // (usually "run `claude`, then /login") is the useful one, so it leads.
+        if let Some(why) = oauth_skip.filter(|_| !report.attempts.is_empty() && !report.needs_click)
+        {
+            report.attempts.insert(
+                0,
+                Attempt {
+                    source: LimitSource::Oauth,
+                    error: Some(why),
+                },
+            );
+        }
         if report.attempts.is_empty() {
             report.idle = Some(match req.source {
                 ClaudeLimitsSource::Off => "Only the status line hands over limits.".to_owned(),
@@ -346,7 +365,7 @@ impl ClaudeLimitsFetcher {
                 );
                 }
                 Ok(None) => return Step::Skip(
-                    "Claude Code holds no Claude sign-in (it may be signed out). Run `claude`, then `/login` with your Claude account."
+                    "Claude Code holds no Claude sign-in (it may be signed out). Run `claude`, then `/login` with your Claude account. A custom CLAUDE_CONFIG_DIR set in your shell is not visible to this app; set the folder in Settings > Limits."
                         .to_owned(),
                 ),
                 Err(e) => return Step::Failed(e),
@@ -485,6 +504,12 @@ impl ClaudeLimitsFetcher {
         }
         Step::Failed(last.message())
     }
+}
+
+/// Why the CLI source cannot run on this platform (`unix`: macOS or Linux), if it cannot.
+/// It needs the `script` pseudo-terminal tool, which Windows lacks.
+fn cli_unavailable(unix: bool) -> Option<String> {
+    (!unix).then(|| "The CLI source needs macOS or Linux; pick OAuth or Web.".to_owned())
 }
 
 /// The sign-ins the CLI can try: Claude Code as it starts by default, then, when its
@@ -960,14 +985,24 @@ mod tests {
         }
         fake.http.answers.borrow_mut().push(answer(401, ""));
         let report = f.fetch_with(&fake, &request(&dir, ClaudeLimitsSource::Auto, true));
-        // OAuth found no sign-in (skipped), the CLI is missing (skipped), the web failed.
-        assert_eq!(report.attempts.len(), 1);
-        assert_eq!(report.attempts[0].source, LimitSource::Web);
-        assert!(report.error().unwrap().contains("refused the session key"));
+        // OAuth found no sign-in (skipped), the CLI is missing (skipped), the web failed:
+        // the error names the web failure and the OAuth reason.
+        assert_eq!(report.attempts.len(), 2);
+        assert_eq!(report.attempts[0].source, LimitSource::Oauth);
+        assert_eq!(report.attempts[1].source, LimitSource::Web);
+        let err = report.error().unwrap();
+        assert!(err.contains("refused the session key"), "{err}");
+        assert!(err.contains("/login"), "{err}");
         save_session_key(&dir.join("data"), None).unwrap();
         assert!(!has_session_key(&dir.join("data")));
         assert!(save_session_key(&dir.join("data"), Some("not a key!")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cli_is_unavailable_only_off_unix() {
+        assert!(cli_unavailable(true).is_none());
+        assert!(cli_unavailable(false).unwrap().contains("macOS or Linux"));
     }
 
     #[test]

@@ -196,6 +196,46 @@ fn run(shared: &Shared) {
     }
 }
 
+/// Sets `CLAUDE_CONFIG_DIR` from Settings → Limits when the process has none and the saved
+/// folder exists (a leading `~` expands to the home folder). Must run before any thread
+/// starts: `set_var` is only sound in a single-threaded process.
+pub fn apply_config_dir_setting() {
+    if std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    let Ok(config) = yardmaster_core::Config::load() else {
+        return;
+    };
+    let saved = config.app.claude_config_dir.unwrap_or_default();
+    if let Some(dir) = resolve_config_dir(
+        &saved,
+        yardmaster_agents::paths::home().as_deref(),
+        std::path::Path::is_dir,
+    ) {
+        std::env::set_var("CLAUDE_CONFIG_DIR", dir);
+    }
+}
+
+/// The folder a saved setting names: `~` expanded, and only when `exists` agrees.
+fn resolve_config_dir(
+    saved: &str,
+    home: Option<&std::path::Path>,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    let saved = saved.trim();
+    if saved.is_empty() {
+        return None;
+    }
+    let path = match saved.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            home?.join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => std::path::PathBuf::from(saved),
+    };
+    // A relative folder would resolve against wherever the app was started from.
+    (path.has_root() && exists(&path)).then_some(path)
+}
+
 /// What each source could use right now, for Settings and the hints.
 fn refresh_setup(fetch: &ClaudeFetch, fetcher: &ClaudeLimitsFetcher, source: ClaudeLimitsSource) {
     let data_dir = yardmaster_core::config::data_dir();
@@ -228,6 +268,21 @@ fn relay_is_fresh(data_dir: &std::path::Path, interval_secs: Option<u64>) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saved_folder_expands_tilde_and_must_exist() {
+        let home = std::path::Path::new("/h");
+        let yes = |_: &std::path::Path| true;
+        assert_eq!(
+            resolve_config_dir(" ~/.cl ", Some(home), yes),
+            Some(home.join(".cl"))
+        );
+        assert_eq!(resolve_config_dir("relative/dir", Some(home), yes), None);
+        assert_eq!(resolve_config_dir("/x/y", None, yes), Some("/x/y".into()));
+        assert_eq!(resolve_config_dir("", Some(home), yes), None);
+        assert_eq!(resolve_config_dir("~/a", None, yes), None);
+        assert_eq!(resolve_config_dir("/x", Some(home), |_| false), None);
+    }
 
     #[test]
     fn a_click_outranks_a_settings_wake() {

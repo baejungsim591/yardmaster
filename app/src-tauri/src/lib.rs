@@ -59,6 +59,9 @@ fn setup(
 
 /// Build and run the app. Blocks until quit.
 pub fn run() {
+    // First thing, before any thread or plugin exists: `set_var` is only sound while the
+    // process is single-threaded. A Dock/Finder launch misses a shell's CLAUDE_CONFIG_DIR.
+    claude_fetch::apply_config_dir_setting();
     lifecycle::on_start();
     let shared = Arc::new(poller::Shared::new());
 

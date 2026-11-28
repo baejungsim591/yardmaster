@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { IS_WINDOWS } from "./RelayGuide";
 import { StatusLineSetup } from "./StatusLineSetup";
 import {
   appVersion,
@@ -239,7 +240,7 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
 }
 
 const SOURCE_HINTS: Record<LimitsSource, string> = {
-  auto: "Tries OAuth, then the CLI, then the web session.",
+  auto: IS_WINDOWS ? "Tries OAuth, then the web session." : "Tries OAuth, then the CLI, then the web session.",
   oauth: "Uses Claude Code's sign-in to ask Anthropic for your usage.",
   cli: "Runs `claude` in the background and reads /usage. Limited detail.",
   web: "Uses a claude.ai session key you paste below.",
@@ -269,12 +270,14 @@ function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save 
           options={[
             { value: "auto", label: "Auto", title: "Recommended" },
             { value: "oauth", label: "OAuth" },
-            { value: "cli", label: "CLI" },
+            // The CLI source needs `script` (macOS, Linux); Windows has none.
+            ...(IS_WINDOWS ? [] : [{ value: "cli" as const, label: "CLI" }]),
             { value: "web", label: "Web" },
             { value: "off", label: "Status line only" },
           ]}
         />
       </Field>
+      <ClaudeFolderField settings={settings} save={save} />
       {status?.keychain && <KeychainField settings={settings} save={save} />}
       <Field label="Refresh" stack>
         <Segmented
@@ -335,6 +338,13 @@ function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save 
         <p className="text-fine leading-snug text-ink-3">
           claude command: {status.cli_found ? "found" : "not found"}
           {" · "}Sign-in: {status.credentials_file ? "file" : status.keychain ? "Keychain" : "none found"}
+          {!status.credentials_file && !status.keychain && (
+            <>
+              . Run <span className="font-mono">claude</span>, then <span className="font-mono">/login</span>. On Linux
+              and Windows the sign-in is kept in <span className="font-mono">.credentials.json</span> in the Claude Code
+              folder.
+            </>
+          )}
         </p>
       )}
       {statusError && <Problem>{statusError}</Problem>}
@@ -469,6 +479,39 @@ function OtherVendorLimits({
       />
       {statusError && <Problem>{statusError}</Problem>}
     </>
+  );
+}
+
+/** The Claude Code folder, for a custom `CLAUDE_CONFIG_DIR` a Dock or Finder launch cannot see. */
+function ClaudeFolderField({ settings, save }: { settings: AppSettings; save: Save }) {
+  const saved = settings.claude_config_dir ?? "";
+  const [value, setValue] = useState(saved);
+  useEffect(() => setValue(saved), [saved]);
+  const commit = () => {
+    const next = value.trim();
+    if (next !== saved) void save({ claude_config_dir: next === "" ? null : next });
+  };
+  return (
+    <Field label="Claude Code folder" hint="Applies after restart" stack>
+      <input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter") commit();
+        }}
+        placeholder="~/.claude"
+        autoComplete="off"
+        spellCheck={false}
+        aria-label="Claude Code folder"
+        className="h-7 min-w-0 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+      />
+      <p className="text-fine leading-snug text-ink-3">
+        Only for a custom <span className="font-mono">CLAUDE_CONFIG_DIR</span> set in your shell: an app opened from the
+        Dock or Finder does not see it. Leave empty for the default.
+      </p>
+    </Field>
   );
 }
 

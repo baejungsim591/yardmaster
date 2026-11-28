@@ -11,6 +11,13 @@ import { Button, Segmented } from "./ui";
 
 type Path = "new" | "script";
 
+/** True in a Windows WebView (no platform command exists; the user agent names it). */
+export const IS_WINDOWS = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
+
+/** Windows runs the statusLine command through Git Bash. */
+export const GIT_BASH_NOTE =
+  "On Windows, Claude Code runs the status line command through Git Bash, so Git for Windows must be installed for the relay to work.";
+
 /** Small "?" button that opens and closes the guide. */
 export function HelpButton({ open, onClick, label }: { open: boolean; onClick: () => void; label: string }) {
   return (
@@ -153,6 +160,8 @@ export function RelayGuide({ relay, onClose }: { relay: RelayStatus; onClose: ()
         Claude Code shows the 5-hour and weekly limits only to its status line command. Passing that input through
         Yardmaster&rsquo;s relay lets Yardmaster read them.
       </p>
+
+      {IS_WINDOWS && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{GIT_BASH_NOTE}</p>}
 
       <Segmented<Path>
         value={path}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { applyWrite, copyText, limitsRelay, planStatusline } from "../lib/ipc";
 import type { RelayStatus, WritePreview } from "../types";
-import { HelpButton, RelayGuide } from "./RelayGuide";
+import { GIT_BASH_NOTE, HelpButton, IS_WINDOWS, RelayGuide } from "./RelayGuide";
 import { Button } from "./ui";
 import { WritePanel, type WriteFlow } from "./WritePreview";
 
@@ -89,6 +89,7 @@ export function StatusLineSetup({ withCopy }: { withCopy: boolean }) {
               "Or let Yardmaster add it to your status line, with a preview, a backup, and an undo."
             )}
           </p>
+          {IS_WINDOWS && <p className="text-fine leading-snug text-ink-3">{GIT_BASH_NOTE}</p>}
           <div className="flex flex-wrap items-center gap-1.5">
             {withCopy && (
               <>
