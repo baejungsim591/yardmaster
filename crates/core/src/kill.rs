@@ -861,6 +861,8 @@ mod tests {
         assert!(report.all_gone(), "{report:?}");
     }
 
+    // Zombies are a Unix state; Windows has none (and its `sh` is Git Bash, slow to start).
+    #[cfg(unix)]
     #[test]
     fn an_exited_unreaped_child_is_not_alive() {
         // Exits at once; until `wait` it stays a zombie, which must count as gone, or

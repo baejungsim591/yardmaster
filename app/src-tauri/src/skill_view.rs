@@ -307,7 +307,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, u64)>) {
             }
         } else if meta.is_file() {
             if let Ok(rel) = path.strip_prefix(root) {
-                out.push((rel.display().to_string(), meta.len()));
+                // `scripts/run.sh` on every OS.
+                let shown: Vec<String> = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                out.push((shown.join("/"), meta.len()));
             }
         }
     }
