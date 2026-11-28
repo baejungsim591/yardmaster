@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
+use comfy_table::Cell;
 use yardmaster_agents::activity::{
     command_report, file_report, read_many, select, ActivityOptions, SessionActivity,
 };
@@ -16,7 +16,7 @@ use yardmaster_agents::usage::local_format;
 use yardmaster_agents::Session;
 use yardmaster_core::redact::strip_control;
 
-use super::{config::tilde, plural, truncate, AgentFilter};
+use super::{config::tilde, plural, truncate, ui, AgentFilter};
 
 /// `now - days`, in milliseconds since the Unix epoch; `None` for 0 (everything).
 fn since_ms(days: u32) -> Option<u64> {
@@ -266,11 +266,8 @@ fn commands(
         return Ok(());
     }
     let home = yardmaster_agents::paths::home();
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(["WHEN", "AGENT", "PROJECT", "COMMAND", "FLAGS"]);
+    let mut table = ui::table();
+    table.set_header(["WHEN", "AGENT", "PROJECT", "COMMAND", "FLAGS"]);
     for c in &report.commands {
         let at = if c.timed {
             when(c.at_ms)

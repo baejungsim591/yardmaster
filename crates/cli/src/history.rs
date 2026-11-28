@@ -1,7 +1,7 @@
 //! `yardmaster search` and `yardmaster export`: find a past conversation and take it with you.
 
 use std::fs::OpenOptions;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -11,7 +11,7 @@ use yardmaster_agents::transcript::{self, Entry};
 use yardmaster_agents::{search as search_sessions, SearchOptions, Session, Snippet, Speaker};
 use yardmaster_core::redact::{redact_text, strip_control};
 
-use super::{human_bytes, human_uptime, plural, reclaim::resolve_ids, truncate, AgentFilter};
+use super::{human_bytes, human_uptime, plural, reclaim::resolve_ids, truncate, ui, AgentFilter};
 
 /// Snippet text is masked like an export: a search result is easy to screen-share.
 fn redact_snippet(s: &Snippet) -> Snippet {
@@ -98,7 +98,7 @@ pub(crate) fn search(
                 String::new()
             }
         );
-        let bold = std::io::stdout().is_terminal();
+        let bold = ui::color_enabled();
         for hit in &result.hits {
             let s = &scan.sessions[hit.index];
             println!();
@@ -147,7 +147,7 @@ fn snippet_line(s: &Session, snippet: &Snippet, bold: bool) -> String {
     };
     let matched = strip_control(&snippet.matched);
     let matched = if bold {
-        format!("\x1b[1m{matched}\x1b[0m")
+        ui::paint(ui::Tone::Bold, &matched)
     } else {
         format!("[{matched}]")
     };

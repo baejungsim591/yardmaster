@@ -4,13 +4,15 @@
 //! file in the inventory, prints the diff, and asks for `--yes`.
 
 use std::fmt::Write as _;
-use std::io::{IsTerminal, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
 use clap::Subcommand;
 use yardmaster_agents::config::{inventory, Inventory, RuleKind, Scope};
+use yardmaster_agents::usage::local_format;
 use yardmaster_agents::write::rules::MAX_RULE_BYTES;
+use yardmaster_agents::write::rules::{list_rule_backups, read_rule_backup, RuleBackup};
 use yardmaster_agents::write::{
     apply_rule_edit, plan_drift_fix, plan_rule_edit, read_rule, rule_backup_dir, DiffLine, DiffTag,
     RuleChange, RuleEditPlan,
@@ -19,6 +21,8 @@ use yardmaster_core::redact::strip_control;
 use yardmaster_core::Agent;
 
 use super::config::tilde;
+use super::plural;
+use super::ui;
 use super::write::{
     hints, not_applied, plan_footer, plan_table, report_summary, report_table, roots, Verb,
 };
@@ -56,6 +60,26 @@ pub(crate) enum RulesAction {
         /// The rule file to print
         file: PathBuf,
     },
+    /// List the backups Yardmaster took before changing a rule file
+    ///
+    /// Without a file, every rule file that has backups. Each backup shows when it was
+    /// taken, its size, and the lines restoring it would add and remove.
+    Backups {
+        /// The rule file (default: every rule file that has backups)
+        file: Option<PathBuf>,
+    },
+    /// Put a rule file back to one of its backups (dry run unless --yes)
+    ///
+    /// A restore is an ordinary edit: the diff is shown first, and applying it backs up
+    /// the current text, writes atomically, and reads the file back.
+    Restore {
+        /// The backup, as `rules backups` shows it (its full name, or its leading
+        /// digits when they are unique)
+        backup: String,
+        /// Actually write the file; without this flag only the diff is printed
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 pub(crate) fn run(json: bool, action: RulesAction) -> anyhow::Result<()> {
@@ -86,12 +110,165 @@ pub(crate) fn run(json: bool, action: RulesAction) -> anyhow::Result<()> {
             print!("{}", read_rule(&inv, &path)?);
             Ok(())
         }
+        RulesAction::Backups { file } => {
+            let inv = inventory_here(cwd.as_deref())?;
+            let file = file.map(|f| {
+                resolve(&f, cwd.as_deref(), |p| {
+                    inv.rules.iter().any(|r| r.path == p)
+                })
+            });
+            backups(json, &inv, file.as_deref())
+        }
+        RulesAction::Restore { backup, yes } => {
+            let inv = inventory_here(cwd.as_deref())?;
+            restore(json, &inv, &backup, yes)
+        }
+    }
+}
+
+/// The backup folder, or why there is none.
+fn backup_folder() -> anyhow::Result<PathBuf> {
+    rule_backup_dir().context("no data folder known for the backups")
+}
+
+/// `rules backups`: the rule files that have backups, newest backup first.
+fn backups(json: bool, inv: &Inventory, file: Option<&Path>) -> anyhow::Result<()> {
+    let folder = backup_folder()?;
+    let found = backups_of(inv, &folder, file)?;
+    if json {
+        let rows: Vec<_> = found
+            .iter()
+            .map(|(path, list)| serde_json::json!({ "file": path, "backups": list }))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if found.is_empty() {
+        println!(
+            "{}",
+            match file {
+                Some(path) => format!("No backups of {}.", path.display()),
+                None => "No rule file has backups yet.".to_owned(),
+            }
+        );
+        return Ok(());
+    }
+    let home = yardmaster_agents::paths::home();
+    println!("{}", backups_table(&found, home.as_deref()));
+    println!(
+        "{} in {}. `yardmaster rules restore <backup>` previews putting one back.",
+        plural(
+            found.iter().map(|(_, l)| l.len()).sum(),
+            "backup",
+            "backups"
+        ),
+        tilde(&folder, home.as_deref())
+    );
+    Ok(())
+}
+
+type Found = Vec<(PathBuf, Vec<RuleBackup>)>;
+
+/// The backups of `file`, or of every rule file the inventory has that can be edited.
+fn backups_of(inv: &Inventory, folder: &Path, file: Option<&Path>) -> anyhow::Result<Found> {
+    if let Some(path) = file {
+        let list = list_rule_backups(inv, path, folder)?;
+        return Ok(if list.is_empty() {
+            Vec::new()
+        } else {
+            vec![(path.to_path_buf(), list)]
+        });
+    }
+    let mut out = Vec::new();
+    for rule in &inv.rules {
+        // A file that is not editable (a link, too large) has no backups to list.
+        if let Ok(list) = list_rule_backups(inv, &rule.path, folder) {
+            if !list.is_empty() {
+                out.push((rule.path.clone(), list));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn backups_table(found: &Found, home: Option<&Path>) -> comfy_table::Table {
+    let mut table = ui::table();
+    table.set_header(["FILE", "BACKUP", "TAKEN", "SIZE", "RESTORE ADDS", "REMOVES"]);
+    for column in 3..=5 {
+        if let Some(c) = table.column_mut(column) {
+            c.set_cell_alignment(comfy_table::CellAlignment::Right);
+        }
+    }
+    for (path, list) in found {
+        for b in list {
+            table.add_row([
+                tilde(path, home),
+                b.name.clone(),
+                local_format(b.taken_ms, "%Y-%m-%d %H:%M"),
+                super::human_bytes(b.bytes),
+                format!("+{}", b.added),
+                format!("−{}", b.removed),
+            ]);
+        }
+    }
+    table
+}
+
+/// `rules restore <backup>`: find which rule file the backup belongs to, then plan it
+/// as an edit with the backup's text.
+fn restore(json: bool, inv: &Inventory, wanted: &str, yes: bool) -> anyhow::Result<()> {
+    let folder = backup_folder()?;
+    let (path, name) = find_backup(inv, &folder, wanted)?;
+    let text = read_rule_backup(inv, &path, &folder, &name)?;
+    let plan = plan_rule_edit(inv, &path, &text)?;
+    if !json {
+        let taken = name
+            .split_once('-')
+            .and_then(|(ms, _)| ms.parse::<u64>().ok())
+            .map_or_else(String::new, |ms| {
+                format!(" taken {}", local_format(ms, "%Y-%m-%d %H:%M"))
+            });
+        println!("Restoring from the backup{taken}");
+    }
+    execute(json, yes, &plan, Verb::Edit)
+}
+
+/// The rule file and the full backup name `wanted` means: a full name, or leading
+/// digits (at least 6) that only one backup starts with.
+fn find_backup(inv: &Inventory, folder: &Path, wanted: &str) -> anyhow::Result<(PathBuf, String)> {
+    let wanted = wanted.trim();
+    let mut matches: Vec<(PathBuf, String)> = Vec::new();
+    for (path, list) in backups_of(inv, folder, None)? {
+        for b in list {
+            if b.name == wanted || (wanted.len() >= 6 && b.name.starts_with(wanted)) {
+                matches.push((path.clone(), b.name));
+            }
+        }
+    }
+    match matches.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => {
+            // The listing keeps the newest 20 per file; an exact older name still works.
+            for rule in &inv.rules {
+                if read_rule_backup(inv, &rule.path, folder, wanted).is_ok() {
+                    return Ok((rule.path.clone(), wanted.to_owned()));
+                }
+            }
+            bail!(
+                "no backup matches '{}' (see `yardmaster rules backups`)",
+                strip_control(wanted)
+            )
+        }
+        _ => bail!(
+            "'{}' matches several backups; give more of its name",
+            strip_control(wanted)
+        ),
     }
 }
 
 /// The inventory with the folders sessions ran in and the current folder (as given and
 /// resolved) as project hints, so a project's rule files are found.
-fn inventory_here(cwd: Option<&Path>) -> anyhow::Result<Inventory> {
+pub(crate) fn inventory_here(cwd: Option<&Path>) -> anyhow::Result<Inventory> {
     let roots = roots()?;
     let scan = yardmaster_agents::scan_all();
     let canonical = cwd.and_then(|c| c.canonicalize().ok());
@@ -174,9 +351,7 @@ fn execute(json: bool, yes: bool, plan: &RuleEditPlan, verb: Verb) -> anyhow::Re
             println!("{}", header(plan, home.as_deref()));
             if !plan.diff.is_empty() {
                 println!();
-                let color =
-                    std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-                println!("{}", render_diff(&plan.diff, color));
+                println!("{}", render_diff(&plan.diff, ui::color_enabled()));
             }
             println!("{}", counts(plan));
             println!("{}", plan_table(std::slice::from_ref(&plan.step), verb));
@@ -264,7 +439,7 @@ const RESET: &str = "\u{1b}[0m";
 
 /// A unified-style diff: both line numbers, a `-`, `+`, or space, then the line; `…`
 /// where unchanged lines were left out. Colored only when asked to.
-fn render_diff(diff: &[DiffLine], color: bool) -> String {
+pub(crate) fn render_diff(diff: &[DiffLine], color: bool) -> String {
     let width = diff
         .iter()
         .flat_map(|l| [l.old, l.new])

@@ -82,6 +82,7 @@ yardmaster list                      # listening ports with project, framework, 
 yardmaster whois 3000                # what holds a port and what to do about it
 yardmaster kill 3000                 # SIGTERM, wait, verify; --force to escalate
 yardmaster free-port --stable        # the same free port for this folder every time
+yardmaster label 3000 "web"          # name a port; pin, unpin, hide, unhide work the same way
 
 # Reclaim
 yardmaster prune                     # dry run of what can go; --what caches,worktrees; --yes moves it to the archive
@@ -93,15 +94,19 @@ yardmaster search "migration"        # full-text search across transcripts
 yardmaster export <session-id>       # one session as Markdown
 yardmaster usage --by model          # tokens per day, agent, project, model, or session
 yardmaster limits                    # Claude Code's and Codex's plan limits, no scan
+yardmaster limits relay --install   # set up Claude Code's status line relay (dry run; --yes applies)
 
 # Config
 yardmaster config                    # MCP servers, skills, rules and drift, hooks, permissions, findings
 yardmaster mcp check figma           # start the server once, list its tools, stop it; --all
 yardmaster mcp copy figma            # add a server to the other agents via their own `mcp add`
 yardmaster skills add anthropics/skills/pdf   # preview a skill from GitHub; --yes installs it
+yardmaster skills search pdf          # find skill repositories on GitHub; `skills show <name>` for an installed one
 yardmaster skills link --all         # share ~/.agents/skills with each agent as symlinks
 yardmaster rules fix ./CLAUDE.md     # make CLAUDE.md import AGENTS.md, with a backup
 yardmaster rules edit ./AGENTS.md --from new.md   # replace a rule file, with a diff and a backup
+
+yardmaster settings set theme dark  # app settings from the CLI; `settings keys` lists them
 
 # Hygiene
 yardmaster hygiene                   # credentials left on disk (masked); exits 2 on a high-confidence one

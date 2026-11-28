@@ -14,8 +14,8 @@ use yardmaster_core::redact::strip_control;
 use yardmaster_core::Agent;
 
 use super::config::tilde;
-use super::plural;
 use super::write::{grid, hints, roots, WriteAgent};
+use super::{plural, ui};
 
 /// Tool names listed under the table for one server.
 const MAX_LISTED_TOOLS: usize = 12;
@@ -214,7 +214,7 @@ fn tool_line(check: &HealthCheck) -> Option<String> {
         shown.join(", ")
     );
     if hidden > 0 {
-        let _ = write!(line, " … {hidden} more");
+        let _ = write!(line, " {}", ui::more(hidden, "", ""));
         if check.more_tools {
             line.push('+');
         }
@@ -415,9 +415,9 @@ mod tests {
         ok.tools = (0..15).map(|i| format!("t{i}")).collect();
         let line = tool_line(&ok).expect("line");
         assert!(line.contains("t11") && !line.contains("t12"), "{line}");
-        assert!(line.ends_with("… 3 more"), "{line}");
+        assert!(line.ends_with("… and 3 more"), "{line}");
         ok.more_tools = true;
-        assert!(tool_line(&ok).expect("line").ends_with("… 3 more+"));
+        assert!(tool_line(&ok).expect("line").ends_with("… and 3 more+"));
         assert!(tool_line(&check(HealthOutcome::Failed)).is_none());
         assert!(tool_line(&check(HealthOutcome::Ok)).is_none());
     }

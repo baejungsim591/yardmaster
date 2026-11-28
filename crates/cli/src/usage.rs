@@ -1,15 +1,17 @@
 //! `yardmaster usage`: tokens per day, project, model, or session; `yardmaster limits`:
 //! each tool's plan limits, and the relay that keeps Claude Code's.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::{Subcommand, ValueEnum};
-use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, CellAlignment, ContentArrangement, Table};
+use comfy_table::{Cell, CellAlignment, Table};
 use yardmaster_agents::usage::{local_format, window_label};
 use yardmaster_agents::{usage, AgentLimits, RateLimits, TokenTotals, UsageOptions, UsageReport};
-use yardmaster_core::Agent;
+use yardmaster_core::config::ClaudeLimitsSource;
+use yardmaster_core::{Agent, Config};
 
-use super::{human_count, plural, truncate, AgentFilter};
+use super::{human_count, plural, settings, truncate, ui, AgentFilter};
 
 /// How `yardmaster usage` breaks the period down.
 #[derive(Clone, Copy, Default, ValueEnum)]
@@ -46,10 +48,7 @@ pub(crate) fn run(
 
     println!("{}", heading(&report, days));
     if report.session_count > 0 {
-        let mut table = Table::new();
-        table
-            .load_preset(UTF8_FULL_CONDENSED)
-            .set_content_arrangement(ContentArrangement::Dynamic);
+        let mut table = ui::table();
         let first = match by {
             By::Day => "DAY",
             By::Agent => "AGENT",
@@ -75,7 +74,7 @@ pub(crate) fn run(
         right_align(&mut table);
         println!("{table}");
         if rows.len() > shown {
-            println!("… and {} more, smaller", rows.len() - shown);
+            println!("{}", ui::more(rows.len() - shown, "", "smaller"));
         }
         if report.agents.len() > 1 {
             let split = report
@@ -106,7 +105,7 @@ pub(crate) fn run(
         (Agent::Codex, report.rate_limits.as_ref()),
     ] {
         if let Some(limits) = limits {
-            println!("{}", limits_line(&agent.label(), limits, now_ms()));
+            println!("{}", limits_lines(&agent.label(), limits, now_ms()));
         }
     }
     for note in &scan.notes {
@@ -154,12 +153,11 @@ fn rows(report: &UsageReport, sessions: &[yardmaster_agents::Session], by: By) -
             .iter()
             .rev()
             .map(|d| {
-                let count = if d.sessions == 0 {
-                    String::new()
-                } else {
-                    d.sessions.to_string()
-                };
-                (format!("{} {}", d.weekday, d.date), d.tokens, count)
+                (
+                    format!("{} {}", d.weekday, d.date),
+                    d.tokens,
+                    d.sessions.to_string(),
+                )
             })
             .collect(),
         By::Agent => groups(&report.agents, "unknown"),
@@ -195,7 +193,7 @@ fn rows(report: &UsageReport, sessions: &[yardmaster_agents::Session], by: By) -
 fn token_row(label: String, t: &TokenTotals, sessions: &str) -> Vec<Cell> {
     let count = |n: u64| {
         if n == 0 {
-            String::new()
+            "–".to_owned()
         } else {
             human_count(n)
         }
@@ -207,7 +205,7 @@ fn token_row(label: String, t: &TokenTotals, sessions: &str) -> Vec<Cell> {
         Cell::new(count(t.output)),
         Cell::new(count(t.cache_read)),
         Cell::new(count(t.cache_write)),
-        Cell::new(sessions),
+        Cell::new(if sessions == "0" { "–" } else { sessions }),
     ]
 }
 
@@ -219,50 +217,63 @@ fn right_align(table: &mut Table) {
     }
 }
 
-/// `Codex limits (plus plan, as of Sat 3 Oct 14:05): 5-hour 12% used, resets 16:00 · …`.
+/// One tool's limits over several short lines (so they fit 80 columns):
+///
+/// ```text
+/// Codex limits (plus plan, as of Sat 3 Oct 14:05)
+///   5-hour           12% used  resets 16:00
+///   weekly (Sonnet)   4% used  resets Thu 5 Nov
+///   1 free reset, soonest expires Mon 7 Dec
+/// ```
+///
 /// A window past its reset reads 0 %: any use since would have brought a newer reading.
-pub(crate) fn limits_line(agent: &str, limits: &RateLimits, now_ms: u64) -> String {
+pub(crate) fn limits_lines(agent: &str, limits: &RateLimits, now_ms: u64) -> String {
     let plan = limits
         .plan
         .as_deref()
-        .map(|p| format!("{p} plan, "))
+        .map(|p| format!("{} plan, ", yardmaster_core::redact::strip_control(p)))
         .unwrap_or_default();
-    let windows = limits
+    let mut out = format!(
+        "{agent} limits ({plan}as of {})",
+        local_format(limits.at_ms, "%a %-d %b %H:%M")
+    );
+    let labels: Vec<String> = limits
         .windows
         .iter()
         .map(|w| {
-            let (used, reset) = match w.resets_at_ms {
-                Some(at) if at <= now_ms => (0.0, format!(", reset {}", when(at, now_ms))),
-                Some(at) => (w.used_percent, format!(", resets {}", when(at, now_ms))),
-                None => (w.used_percent, String::new()),
-            };
             let scope = w
                 .scope
                 .as_deref()
-                .map(|s| format!(" ({s})"))
+                .map(|s| format!(" ({})", yardmaster_core::redact::strip_control(s)))
                 .unwrap_or_default();
-            format!(
-                "{}{scope} {used:.0}% used{reset}",
-                window_label(w.window_minutes)
-            )
+            format!("{}{scope}", window_label(w.window_minutes))
         })
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let resets = limits
-        .resets
-        .as_ref()
-        .map(|r| {
-            let expiry = r
-                .next_expiry_ms
-                .map(|at| format!(", soonest expires {}", when(at, now_ms)))
-                .unwrap_or_default();
-            format!(" · {} free reset(s){expiry}", r.available)
-        })
-        .unwrap_or_default();
-    format!(
-        "{agent} limits ({plan}as of {}): {windows}{resets}",
-        local_format(limits.at_ms, "%a %-d %b %H:%M")
-    )
+        .collect();
+    let width = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    for (w, label) in limits.windows.iter().zip(&labels) {
+        let reset = match w.resets_at_ms {
+            Some(at) if at <= now_ms => format!("  reset {}", when(at, now_ms)),
+            Some(at) => format!("  resets {}", when(at, now_ms)),
+            None => String::new(),
+        };
+        let _ = write!(
+            out,
+            "\n  {label:<width$}  {:>3.0}% used{reset}",
+            w.used_at(now_ms)
+        );
+    }
+    if let Some(r) = limits.resets.as_ref() {
+        let expiry = r
+            .next_expiry_ms
+            .map(|at| format!(", soonest expires {}", when(at, now_ms)))
+            .unwrap_or_default();
+        let _ = write!(
+            out,
+            "\n  {}{expiry}",
+            plural(r.available as usize, "free reset", "free resets")
+        );
+    }
+    out
 }
 
 /// `16:00` within a day of now, else `Thu 5 Nov`.
@@ -280,21 +291,46 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// `yardmaster limits relay`.
+/// `yardmaster limits <what>`.
 #[derive(Subcommand)]
 pub(crate) enum LimitsAction {
-    /// Keep Claude Code's plan limits from the JSON its statusLine command gets on
-    /// stdin. Add `printf '%s' "$input" | yardmaster limits relay` to your statusLine
-    /// script (after `input=$(cat)`); Yardmaster never edits Claude Code's settings.
-    /// Only the limit numbers are kept; prints nothing unless --print
+    /// Keep Claude Code's plan limits from its status line input
+    ///
+    /// Claude Code hands its statusLine command a JSON line on stdin; this keeps the
+    /// limit numbers from it and nothing else (prints nothing unless --print). Add
+    /// `printf '%s' "$input" | yardmaster limits relay` to your statusLine script
+    /// (after `input=$(cat)`), or let `--install` set it up: a dry run with a diff
+    /// first, then --yes edits `statusLine.command` in Claude Code's user
+    /// settings.json (backup kept, your own command kept inside and restored by
+    /// `--uninstall`).
     Relay {
         /// Print a short line (`5h 13% · 7d 12%`) for a statusLine with nothing else
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["install", "uninstall"])]
         print: bool,
+        /// Show (and with --yes make) the status line change that feeds this relay
+        #[arg(long, conflicts_with = "uninstall")]
+        install: bool,
+        /// Show (and with --yes make) the change that takes the relay out again
+        #[arg(long)]
+        uninstall: bool,
+        /// With --install or --uninstall: make the change instead of only showing it
+        #[arg(long)]
+        yes: bool,
     },
-    /// Ask for Gemini's quota now: the Gemini app's local agent server (on
-    /// 127.0.0.1, while the app runs) and, with --web, gemini.google.com with the
-    /// cookie saved in the app's Settings. The reading is kept for `limits` and the app
+    /// Pick where Claude Code's limits are read from
+    ///
+    /// Without --source, prints the current choice. `web` needs a claude.ai session key
+    /// saved in the app's Settings; this command never takes a secret.
+    Claude {
+        /// auto (OAuth, then CLI, then web), oauth, cli, web, or off (status line only)
+        #[arg(long, value_enum)]
+        source: Option<ClaudeSource>,
+    },
+    /// Ask for Gemini's quota now
+    ///
+    /// Asks the Gemini app's local agent server (on 127.0.0.1, while the app runs) and,
+    /// with --web, gemini.google.com with the cookie saved in the app's Settings. The
+    /// reading is kept for `limits` and the app.
     Gemini {
         /// Also ask gemini.google.com (needs a cookie saved in Settings → Limits)
         #[arg(long)]
@@ -303,6 +339,90 @@ pub(crate) enum LimitsAction {
         #[arg(long, conflicts_with = "web")]
         web_only: bool,
     },
+}
+
+/// Where Claude Code's limits come from; the app's Settings → Limits has the same five.
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum ClaudeSource {
+    Auto,
+    Oauth,
+    Cli,
+    Web,
+    Off,
+}
+
+impl ClaudeSource {
+    fn setting(self) -> ClaudeLimitsSource {
+        match self {
+            Self::Auto => ClaudeLimitsSource::Auto,
+            Self::Oauth => ClaudeLimitsSource::Oauth,
+            Self::Cli => ClaudeLimitsSource::Cli,
+            Self::Web => ClaudeLimitsSource::Web,
+            Self::Off => ClaudeLimitsSource::Off,
+        }
+    }
+}
+
+/// `yardmaster limits ...`.
+#[allow(clippy::needless_pass_by_value)] // the parsed command is consumed by dispatch
+pub(crate) fn limits_command(json: bool, action: Option<LimitsAction>) -> anyhow::Result<()> {
+    match action {
+        None => limits(json),
+        Some(LimitsAction::Relay {
+            print,
+            install,
+            uninstall,
+            yes,
+        }) => {
+            if install || uninstall {
+                let direction = if install {
+                    super::relay::Direction::Install
+                } else {
+                    super::relay::Direction::Uninstall
+                };
+                return super::relay::run(json, direction, yes);
+            }
+            if yes {
+                anyhow::bail!("--yes goes with --install or --uninstall");
+            }
+            relay(print)
+        }
+        Some(LimitsAction::Claude { source }) => claude_source(json, source),
+        Some(LimitsAction::Gemini { web, web_only }) => gemini(json, web, web_only),
+    }
+}
+
+/// Show or set `claude_limits_source` (the same setting the app's Settings changes).
+fn claude_source(json: bool, source: Option<ClaudeSource>) -> anyhow::Result<()> {
+    let mut config = Config::load()?;
+    let current = settings::get_from(&config.app, "claude_limits_source")?;
+    let name = current.as_str().unwrap_or("auto").to_owned();
+    let Some(source) = source else {
+        if json {
+            println!("{}", serde_json::json!({ "claude_limits_source": name }));
+        } else {
+            println!("Claude Code limits are read from: {name}");
+        }
+        return Ok(());
+    };
+    let before = config.app.claude_limits_source;
+    config.app.claude_limits_source = source.setting();
+    if config.app.claude_limits_source != before {
+        config.save()?;
+    }
+    let now = settings::get_from(&config.app, "claude_limits_source")?;
+    let now = now.as_str().unwrap_or("auto");
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "claude_limits_source": now, "previous": name })
+        );
+    } else if now == name {
+        println!("Claude Code limits are already read from: {now}");
+    } else {
+        println!("Claude Code limits are now read from: {now} (was {name})");
+    }
+    Ok(())
 }
 
 /// `yardmaster limits`: every tool's plan limits kept on this machine, without a
@@ -318,21 +438,25 @@ pub fn limits(json: bool) -> anyhow::Result<()> {
     let now = now_ms();
     for agent in [Agent::ClaudeCode, Agent::Codex] {
         match all.iter().find(|l| l.agent == agent) {
-            Some(AgentLimits { limits, .. }) => println!("{}", limits_line(&agent.label(), limits, now)),
+            Some(AgentLimits { limits, .. }) => {
+                println!("{}", limits_lines(&agent.label(), limits, now));
+            }
             None if agent == Agent::ClaudeCode => println!(
-                "Claude Code: no reading yet. Pipe your statusLine input to `yardmaster limits relay` (see its --help)."
+                "Claude Code: no reading yet. `yardmaster limits relay --install` sets up the\n  status line relay; `yardmaster limits claude` shows the other sources."
             ),
-            None => println!("Codex: no limits found (no recent rollout under ~/.codex/sessions)."),
+            None => println!(
+                "Codex: no limits found (no recent rollout under ~/.codex/sessions)."
+            ),
         }
     }
     if let Some(cursor) = all.iter().find(|l| l.agent == Agent::Cursor) {
         // Asked of cursor.com only when the app's Settings turn it on.
-        println!("{}", limits_line("Cursor", &cursor.limits, now));
+        println!("{}", limits_lines("Cursor", &cursor.limits, now));
     }
     match all.iter().find(|l| l.agent == Agent::GeminiCli) {
-        Some(gemini) => println!("{}", limits_line("Gemini", &gemini.limits, now)),
+        Some(gemini) => println!("{}", limits_lines("Gemini", &gemini.limits, now)),
         None => println!(
-            "Gemini: no reading yet. Run `yardmaster limits gemini` while the Gemini app is open, or turn it on in the app's Settings."
+            "Gemini: no reading yet. Run `yardmaster limits gemini` while the Gemini app\n  is open, or turn it on in the app's Settings."
         ),
     }
     println!("OpenCode, Pi, Qwen Code, Kimi Code, and Copilot CLI keep no limits on disk.");
@@ -366,7 +490,7 @@ pub fn gemini(json: bool, web: bool, web_only: bool) -> anyhow::Result<()> {
         }
     }
     match &report.reading {
-        Some(limits) => println!("{}", limits_line("Gemini", limits, now_ms())),
+        Some(limits) => println!("{}", limits_lines("Gemini", limits, now_ms())),
         None => println!("Gemini: no reading."),
     }
     Ok(())
@@ -419,10 +543,45 @@ mod tests {
     }
 
     #[test]
-    fn limits_line_names_the_tool() {
-        let line = limits_line("Claude Code", &reading(), 6_000);
-        assert!(line.starts_with("Claude Code limits (as of "), "{line}");
-        assert!(line.contains("5-hour 0% used, reset "), "{line}");
-        assert!(line.contains("weekly 12% used, resets "), "{line}");
+    fn limits_take_one_line_per_window() {
+        let text = limits_lines("Claude Code", &reading(), 6_000);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert!(lines[0].starts_with("Claude Code limits (as of "), "{text}");
+        assert!(
+            lines[1].contains("5-hour") && lines[1].contains("  0% used  reset "),
+            "{text}"
+        );
+        assert!(
+            lines[2].contains("weekly") && lines[2].contains(" 12% used  resets "),
+            "{text}"
+        );
+        assert!(text.lines().all(|l| l.chars().count() < 80), "{text}");
+    }
+
+    #[test]
+    fn scoped_windows_and_free_resets_have_their_own_lines() {
+        let mut r = reading();
+        r.windows[1].scope = Some("Sonnet".to_owned());
+        r.resets = Some(yardmaster_agents::ResetCredits {
+            available: 1,
+            next_expiry_ms: None,
+            expiring: 0,
+        });
+        let text = limits_lines("Claude Code", &r, 6_000);
+        assert!(text.contains("weekly (Sonnet)"), "{text}");
+        assert!(text.ends_with("\n  1 free reset"), "{text}");
+    }
+
+    #[test]
+    fn empty_counts_read_as_dashes() {
+        let row = token_row("Mon".to_owned(), &TokenTotals::default(), "0");
+        assert!(row.iter().skip(1).all(|c| c.content() == "–"));
+    }
+
+    #[test]
+    fn the_source_names_map_to_the_setting() {
+        assert_eq!(ClaudeSource::Cli.setting(), ClaudeLimitsSource::Cli);
+        assert_eq!(ClaudeSource::Off.setting(), ClaudeLimitsSource::Off);
     }
 }

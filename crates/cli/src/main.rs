@@ -6,18 +6,25 @@ mod config;
 mod history;
 mod hygiene;
 mod install;
+mod portmeta;
 mod reclaim;
+mod relay;
 mod rules;
+mod selfmcp;
+mod settings;
+mod skills;
+mod ui;
 mod usage;
 mod write;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
-use clap::{Parser, Subcommand, ValueEnum};
-use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use comfy_table::{Cell, CellAlignment, Table};
 use yardmaster_core::{
     free_port, kill_safely, BindScope, Confidence, Config, Discovery, KillOptions, KillOutcome,
     OrphanReason, PortEntry, Protocol, Snapshot, Verdict, VerdictContext,
@@ -27,7 +34,12 @@ use yardmaster_core::{
 #[command(
     name = "yardmaster",
     version,
-    about = "See what is listening on your local ports"
+    about = "Mission control for the AI coding agents on your machine",
+    long_about = "Mission control for the AI coding agents on your machine.\n\n\
+Which sessions run and what they hold, what their data takes on disk and how to\n\
+reclaim it, past conversations, tokens and plan limits, what each agent loads,\n\
+and credentials left behind. Local ports are one view of it. Nothing is sent\n\
+anywhere unless a command says so; nothing is stopped or deleted without --yes."
 )]
 struct Cli {
     /// Emit JSON instead of human-readable output
@@ -40,7 +52,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List listening ports (default when no subcommand is given)
+    /// List listening ports (the default command)
+    ///
+    /// Each port with its process, project, framework, git branch, and agent. Ports you
+    /// hid with `yardmaster hide` are left out unless --all.
     List {
         /// Include system daemons, editors, and other users' processes
         #[arg(long)]
@@ -49,13 +64,18 @@ enum Command {
         #[arg(long)]
         udp: bool,
     },
-    /// Show everything known about the process on a port, and what to do about it
-    /// (a verdict: bind, reuse, stop then retry, or use another port)
+    /// Who holds a port, and what to do about it
+    ///
+    /// Everything known about the process on a port, with a verdict: bind, reuse,
+    /// stop then retry, or use another port.
     Whois {
         /// TCP port number
         port: u16,
     },
-    /// Stop the process listening on a port (graceful; add --force to escalate)
+    /// Stop the process listening on a port
+    ///
+    /// Graceful (SIGTERM, wait, verify); add --force to escalate. Protected processes
+    /// are refused unless --allow-protected.
     Kill {
         /// TCP port number
         port: u16,
@@ -73,6 +93,8 @@ enum Command {
         allow_protected: bool,
     },
     /// Print a port nobody is listening on
+    ///
+    /// With --stable, the folder's own port: the same one every run while it is free.
     FreePort {
         /// Start of the search range
         #[arg(long, default_value_t = free_port::DEFAULT_RANGE.0)]
@@ -88,10 +110,69 @@ enum Command {
         #[arg(long, requires = "stable", value_name = "PATH")]
         dir: Option<PathBuf>,
     },
-    /// Print Yardmaster's own config file path and contents (labels, pins, protected names)
-    Settings,
-    /// Show what the agents load from disk: MCP servers, skills, rule files, hooks,
-    /// permissions, and what deserves a look (read-only, no network)
+    /// Show or change Yardmaster's own settings
+    ///
+    /// Without a subcommand, prints the config file path and contents (labels, pins,
+    /// hidden ports, protected names, app settings). `get` and `set` take the same
+    /// scalar settings as the app's Settings; `protect` edits the extra protected
+    /// process names.
+    Settings {
+        #[command(subcommand)]
+        action: Option<settings::SettingsAction>,
+    },
+    /// Give a port a name of your own (shown in `list` and in the app)
+    ///
+    /// The label is kept in Yardmaster's config under the same key the app uses.
+    /// `--clear` removes it.
+    Label {
+        /// Port number
+        port: u16,
+        /// The label text
+        #[arg(conflicts_with = "clear", required_unless_present = "clear")]
+        text: Option<String>,
+        /// Remove the label instead
+        #[arg(long)]
+        clear: bool,
+        /// A UDP port instead of TCP
+        #[arg(long)]
+        udp: bool,
+    },
+    /// Pin a port so the app keeps it on top
+    Pin {
+        /// Port number
+        port: u16,
+        /// A UDP port instead of TCP
+        #[arg(long)]
+        udp: bool,
+    },
+    /// Remove a port's pin
+    Unpin {
+        /// Port number
+        port: u16,
+        /// A UDP port instead of TCP
+        #[arg(long)]
+        udp: bool,
+    },
+    /// Hide a port from `list` and the app
+    Hide {
+        /// Port number
+        port: u16,
+        /// A UDP port instead of TCP
+        #[arg(long)]
+        udp: bool,
+    },
+    /// Show a hidden port again
+    Unhide {
+        /// Port number
+        port: u16,
+        /// A UDP port instead of TCP
+        #[arg(long)]
+        udp: bool,
+    },
+    /// What the agents load from disk
+    ///
+    /// MCP servers, skills, rule files, hooks, permissions, and what deserves a look
+    /// (read-only, no network).
     Config {
         /// Only these sections (repeatable or comma-separated; default is everything)
         #[arg(long, value_enum, value_delimiter = ',')]
@@ -110,8 +191,10 @@ enum Command {
         #[arg(long)]
         usage: bool,
     },
-    /// Find credentials agents left in transcripts, tool output, edit snapshots, and
-    /// config files (previews are masked; exits 2 when a high-confidence credential is found)
+    /// Find credentials agents left on disk (masked)
+    ///
+    /// Looks in transcripts, tool output, edit snapshots, and config files. Previews
+    /// are masked, never the value; exits 2 when a high-confidence credential is found.
     Hygiene {
         /// Only this agent's sessions
         #[arg(long, value_enum)]
@@ -129,7 +212,10 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// What one session did: commands run, files written and read, URLs fetched, risky actions
+    /// What one session did
+    ///
+    /// Commands run, files written and read, URLs fetched, and risky actions, with the
+    /// command that resumes it.
     Audit {
         /// The start of a session id (as shown by `yardmaster sessions`)
         session: String,
@@ -137,26 +223,33 @@ enum Command {
         #[arg(long)]
         risky: bool,
     },
-    /// Copy an MCP server from one agent to the others (dry run unless --yes), or check
-    /// that the configured MCP servers start and answer
+    /// Copy MCP servers between agents, or check that they start
+    ///
+    /// A copy is a dry run unless --yes and runs each agent's own CLI.
     Mcp {
         #[command(subcommand)]
         action: write::McpAction,
     },
-    /// Install a skill from GitHub into ~/.agents/skills, and share skills with the
-    /// agents as symbolic links
+    /// Search, install, and share agent skills
+    ///
+    /// Install a skill from GitHub into ~/.agents/skills (previewed first), and share
+    /// skills with the agents as symbolic links.
     Skills {
         #[command(subcommand)]
         action: write::SkillsAction,
     },
-    /// Show, edit, or fix the instruction files agents load (CLAUDE.md, AGENTS.md,
-    /// GEMINI.md); every change is a dry run first and backs the file up
+    /// Show, edit, restore, or fix agent instruction files
+    ///
+    /// CLAUDE.md, AGENTS.md, GEMINI.md: every change is a dry run first and backs the
+    /// file up.
     Rules {
         #[command(subcommand)]
         action: rules::RulesAction,
     },
-    /// List orphaned dev servers (agent session ended, working directory deleted) and
-    /// optionally stop them
+    /// Stop orphaned dev servers
+    ///
+    /// Orphans: the agent session ended or the working directory was deleted. A dry
+    /// run unless --yes.
     Clean {
         /// Actually stop them; without this flag only a dry run is printed
         #[arg(long)]
@@ -168,11 +261,13 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         grace: u64,
     },
-    /// Show the AI agent sessions running right now, what they hold, and what ended
-    /// sessions left behind
+    /// Agent sessions running right now
+    ///
+    /// What each holds (processes, memory, ports), and what ended sessions left behind.
     Now,
-    /// List processes left behind by agent sessions that have ended, and optionally
-    /// stop them
+    /// Stop processes left behind by ended agent sessions
+    ///
+    /// A dry run unless --yes.
     Sweep {
         /// Actually stop them; without this flag only a dry run is printed
         #[arg(long)]
@@ -184,8 +279,9 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         grace: u64,
     },
-    /// End a running agent session and every process it started (graceful; add
-    /// --force to escalate)
+    /// End a running agent session and its processes
+    ///
+    /// Graceful; add --force to escalate.
     End {
         /// The agent's PID or the start of its session id (as shown by `yardmaster now`)
         session: String,
@@ -196,13 +292,16 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         grace: u64,
     },
-    /// Bring the terminal of a running agent session to the front (the exact tab when
-    /// the terminal can be asked, else its window)
+    /// Bring a running session's terminal to the front
+    ///
+    /// The exact tab when the terminal can be asked, else its window.
     Focus {
         /// The agent's PID or the start of its session id (as shown by `yardmaster now`)
         target: String,
     },
-    /// List AI agent sessions stored on this machine, newest first
+    /// List stored agent sessions, newest first
+    ///
+    /// The ID column is what `export`, `audit`, and `prune --session` take.
     Sessions {
         /// Only sessions of this agent
         #[arg(long, value_enum)]
@@ -210,10 +309,14 @@ enum Command {
         /// Show at most this many sessions (0 shows all)
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// Add a RESUME column with the command that reopens each session
+        #[arg(long)]
+        resume: bool,
     },
-    /// Move stored agent sessions, leftover caches, and agent worktrees into yardmaster's
-    /// archive (dry run unless --yes). Anything running or recently written is never
-    /// touched; a worktree moves only when git has all of its work
+    /// Move old sessions, caches, and worktrees to the archive
+    ///
+    /// A dry run unless --yes. Anything running or recently written is never touched; a
+    /// worktree moves only when git has all of its work.
     Prune {
         /// Items whose newest file is older than this (e.g. 30d, 2w, 12h)
         #[arg(long, value_parser = reclaim::parse_age)]
@@ -235,13 +338,16 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// List, restore, or empty the archive of pruned items
+    /// List, restore, or empty the archive
+    ///
+    /// Items pruned by Yardmaster, and what the agents archived themselves.
     Archive {
         #[command(subcommand)]
         action: Option<reclaim::ArchiveAction>,
     },
-    /// Find stored agent conversations that mention some text (prompts and replies,
-    /// not tool output); matching is case-insensitive
+    /// Find stored conversations that mention some text
+    ///
+    /// Prompts and replies, not tool output; matching is case-insensitive.
     Search {
         /// The text to look for
         #[arg(required = true, num_args = 1..)]
@@ -253,8 +359,10 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Show the tokens agents used, per day, agent, project, model, or session, and
-    /// Codex's last reported rate limits (read from local files, no network)
+    /// Tokens agents used, and plan limits
+    ///
+    /// Per day, agent, project, model, or session, from local files (no network),
+    /// followed by the last known limits.
     Usage {
         /// Local calendar days to cover, today included (0 covers everything)
         #[arg(long, default_value_t = 7)]
@@ -272,14 +380,17 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Show each tool's plan limits (5-hour and weekly windows) kept on this machine:
-    /// Codex from its latest rollout, Claude Code from what `limits relay` kept,
-    /// Cursor and Gemini from their last reading
+    /// Plan limits kept on this machine
+    ///
+    /// The 5-hour and weekly windows: Codex from its latest rollout, Claude Code from
+    /// what its source kept, Cursor and Gemini from their last reading.
     Limits {
         #[command(subcommand)]
         action: Option<usage::LimitsAction>,
     },
-    /// Print one stored session as Markdown (secrets masked unless --no-redact)
+    /// Print one stored session as Markdown
+    ///
+    /// Secrets are masked unless --no-redact.
     Export {
         /// The session id or its first characters (as shown by `yardmaster sessions`)
         session: String,
@@ -290,8 +401,10 @@ enum Command {
         #[arg(long)]
         no_redact: bool,
     },
-    /// List what you typed into agents, newest first, across agents and projects
-    /// (secrets masked); agents without a prompt history show each session's first prompt
+    /// List what you typed into agents
+    ///
+    /// Newest first, across agents and projects, secrets masked. Agents without a
+    /// prompt history show each session's first prompt.
     Prompts {
         /// Only prompts containing this text (case-insensitive)
         query: Vec<String>,
@@ -308,8 +421,10 @@ enum Command {
         #[arg(long, default_value_t = 30)]
         limit: usize,
     },
-    /// List the shell commands agents ran (with risk flags) or the files they wrote and
-    /// edited, across sessions (secrets masked)
+    /// Shell commands and files agents touched
+    ///
+    /// The commands agents ran (with risk flags) or the files they wrote and edited,
+    /// across sessions, secrets masked.
     Activity {
         /// Shell commands, newest first (the default)
         #[arg(long, conflicts_with = "files")]
@@ -373,9 +488,89 @@ impl AgentFilter {
     }
 }
 
+/// The groups `--help` lists the commands under, in this order.
+const HELP_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Ports",
+        &[
+            "list",
+            "whois",
+            "kill",
+            "free-port",
+            "clean",
+            "label",
+            "pin",
+            "unpin",
+            "hide",
+            "unhide",
+        ],
+    ),
+    ("Agents now", &["now", "sweep", "end", "focus"]),
+    ("Reclaim", &["prune", "archive"]),
+    (
+        "History",
+        &["sessions", "search", "export", "prompts", "activity"],
+    ),
+    ("Usage and limits", &["usage", "limits"]),
+    ("Config and writes", &["config", "mcp", "skills", "rules"]),
+    ("Hygiene", &["hygiene", "audit"]),
+    ("Settings", &["settings"]),
+];
+
+/// The command list for `--help`: clap prints subcommands in one flat list, so the
+/// groups are written out here from each command's own one-line summary.
+fn grouped_help(command: &clap::Command) -> String {
+    let width = command
+        .get_subcommands()
+        .map(|c| c.get_name().len())
+        .max()
+        .unwrap_or(0);
+    let mut out = String::new();
+    for (group, names) in HELP_GROUPS {
+        let _ = writeln!(out, "{group}:");
+        for name in *names {
+            let about = command
+                .find_subcommand(name)
+                .and_then(|c| c.get_about())
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            let _ = writeln!(out, "  {name:<width$}  {about}");
+        }
+        out.push('\n');
+    }
+    out.push_str("Run `yardmaster <command> --help` for the details of one command.");
+    out
+}
+
+/// The parsed command line, with the grouped command list in the top-level help.
+fn parse_cli() -> Cli {
+    let command = Cli::command();
+    let groups = grouped_help(&command);
+    let command = command
+        .help_template(
+            "{about-with-newline}\n{usage-heading} {usage}\n\nOptions:\n{options}{after-help}",
+        )
+        .after_help(groups);
+    let mut matches = command.get_matches();
+    Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|e| e.exit())
+}
+
+fn main() -> ExitCode {
+    ui::exit_quietly_on_closed_pipe();
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        // A reader that went away (`yardmaster config | head`) is not a failure.
+        Err(error) if ui::is_broken_pipe(&error) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)] // one flat dispatch arm per command
-fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+fn run() -> anyhow::Result<()> {
+    let cli = parse_cli();
     let json = cli.json;
     match cli.command.unwrap_or(Command::List {
         all: false,
@@ -414,8 +609,12 @@ fn main() -> anyhow::Result<()> {
             grace,
         } => end(json, &session, force, grace),
         Command::Focus { target } => focus(json, &target),
-        Command::Sessions { agent, limit } => {
-            sessions(json, agent, limit);
+        Command::Sessions {
+            agent,
+            limit,
+            resume,
+        } => {
+            sessions(json, agent, limit, resume);
             Ok(())
         }
         Command::Prune {
@@ -482,13 +681,7 @@ fn main() -> anyhow::Result<()> {
             project,
             limit,
         } => usage::run(json, days, by, agent, project, limit),
-        Command::Limits { action: None } => usage::limits(json),
-        Command::Limits {
-            action: Some(usage::LimitsAction::Relay { print }),
-        } => usage::relay(print),
-        Command::Limits {
-            action: Some(usage::LimitsAction::Gemini { web, web_only }),
-        } => usage::gemini(json, web, web_only),
+        Command::Limits { action } => usage::limits_command(json, action),
         Command::Config {
             what,
             project,
@@ -513,7 +706,19 @@ fn main() -> anyhow::Result<()> {
         Command::Mcp { action } => write::run_mcp(json, action),
         Command::Skills { action } => write::run_skills(json, action),
         Command::Rules { action } => rules::run(json, action),
-        Command::Settings => settings(json),
+        Command::Settings { action } => settings::run(json, action),
+        Command::Label {
+            port,
+            text,
+            clear,
+            udp,
+        } => portmeta::label(json, port, udp, text.as_deref(), clear),
+        Command::Pin { port, udp } => portmeta::flag(json, port, udp, portmeta::Flag::Pin, true),
+        Command::Unpin { port, udp } => portmeta::flag(json, port, udp, portmeta::Flag::Pin, false),
+        Command::Hide { port, udp } => portmeta::flag(json, port, udp, portmeta::Flag::Hide, true),
+        Command::Unhide { port, udp } => {
+            portmeta::flag(json, port, udp, portmeta::Flag::Hide, false)
+        }
     }
 }
 
@@ -557,18 +762,6 @@ fn free_port_command(
     Ok(())
 }
 
-fn settings(json: bool) -> anyhow::Result<()> {
-    let config = Config::load()?;
-    if !json {
-        match yardmaster_core::config::config_path() {
-            Some(path) => println!("# {}", path.display()),
-            None => println!("# no config directory known"),
-        }
-    }
-    println!("{}", serde_json::to_string_pretty(&config)?);
-    Ok(())
-}
-
 /// One live scan with ports joined in. `cpu` primes a first scan so CPU percentages
 /// mean something (they are deltas between two refreshes).
 fn live_scan(cpu: bool) -> anyhow::Result<yardmaster_agents::LiveScan> {
@@ -605,14 +798,10 @@ fn now(json: bool) -> anyhow::Result<()> {
 }
 
 fn print_sessions(live: &yardmaster_agents::LiveScan) {
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header([
-            "AGENT", "PID", "PROJECT", "TERMINAL", "TITLE", "STATUS", "PROCS", "MEM", "CPU",
-            "PORTS",
-        ]);
+    let mut table = ui::table();
+    table.set_header([
+        "AGENT", "PID", "PROJECT", "TERMINAL", "TITLE", "STATUS", "PROCS", "MEM", "CPU", "PORTS",
+    ]);
     for s in &live.sessions {
         let project = s
             .cwd
@@ -679,13 +868,10 @@ fn print_sessions(live: &yardmaster_agents::LiveScan) {
 }
 
 fn print_leftovers(leftovers: &[yardmaster_agents::Leftover]) {
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header([
-            "FROM", "PID", "COMMAND", "PROJECT", "PROCS", "MEM", "PORTS", "STATE",
-        ]);
+    let mut table = ui::table();
+    table.set_header([
+        "FROM", "PID", "COMMAND", "PROJECT", "PROCS", "MEM", "PORTS", "STATE",
+    ]);
     for l in leftovers {
         let project = l
             .cwd
@@ -909,7 +1095,7 @@ fn status_label(status: yardmaster_agents::LiveStatus) -> &'static str {
     }
 }
 
-fn sessions(json: bool, agent: Option<AgentFilter>, limit: usize) {
+fn sessions(json: bool, agent: Option<AgentFilter>, limit: usize, resume: bool) {
     let mut scan = yardmaster_agents::scan_all();
     if let Some(filter) = agent {
         scan.sessions.retain(|s| filter.matches(&s.agent));
@@ -938,15 +1124,21 @@ fn sessions(json: bool, agent: Option<AgentFilter>, limit: usize) {
     if total == 0 {
         println!("No agent sessions found.");
     } else {
-        let mut table = Table::new();
-        table
-            .load_preset(UTF8_FULL_CONDENSED)
-            .set_content_arrangement(ContentArrangement::Dynamic)
-            .set_header([
-                "AGENT", "PROJECT", "TITLE", "ACTIVE", "TURNS", "TOKENS", "SIZE",
-            ]);
+        let mut table = ui::table();
+        let mut header = vec![
+            "AGENT", "ID", "PROJECT", "TITLE", "ACTIVE", "TURNS", "TOKENS", "SIZE",
+        ];
+        if resume {
+            header.push("RESUME");
+        }
+        table.set_header(header);
         for s in &scan.sessions {
-            table.add_row(session_row(s));
+            table.add_row(session_row(s, resume));
+        }
+        for i in [5, 6, 7] {
+            if let Some(column) = table.column_mut(i) {
+                column.set_cell_alignment(CellAlignment::Right);
+            }
         }
         println!("{table}");
         let split = by_agent
@@ -966,7 +1158,7 @@ fn sessions(json: bool, agent: Option<AgentFilter>, limit: usize) {
     }
 }
 
-fn session_row(s: &yardmaster_agents::Session) -> Vec<Cell> {
+fn session_row(s: &yardmaster_agents::Session, resume: bool) -> Vec<Cell> {
     let project = s
         .cwd
         .as_deref()
@@ -996,15 +1188,24 @@ fn session_row(s: &yardmaster_agents::Session) -> Vec<Cell> {
         .modified_ms
         .map(|ms| format!("{} ago", human_uptime(ms / 1000)))
         .unwrap_or_default();
-    vec![
+    let mut cells = vec![
         Cell::new(s.agent.label()),
+        Cell::new(s.id.chars().take(8).collect::<String>()),
         Cell::new(project),
         Cell::new(title),
         Cell::new(active),
         Cell::new(s.turns),
         Cell::new(human_count(s.tokens.total())),
         Cell::new(human_bytes(s.bytes)),
-    ]
+    ];
+    if resume {
+        cells.push(Cell::new(
+            yardmaster_agents::resume_command(s)
+                .map(|c| yardmaster_core::redact::strip_control(&c))
+                .unwrap_or_default(),
+        ));
+    }
+    cells
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
@@ -1032,8 +1233,11 @@ fn take_snapshot() -> anyhow::Result<Snapshot> {
 
 fn list(json: bool, all: bool, udp: bool) -> anyhow::Result<()> {
     let mut snapshot = take_snapshot()?;
+    let config = Config::load()?;
     snapshot.entries.retain(|e| {
-        (udp || e.protocol == Protocol::Tcp) && (all || !e.classification.hidden_by_default)
+        (udp || e.protocol == Protocol::Tcp)
+            && (all
+                || (!e.classification.hidden_by_default && !config.is_hidden(e.protocol, e.port)))
     });
 
     if json {
@@ -1044,7 +1248,7 @@ fn list(json: bool, all: bool, udp: bool) -> anyhow::Result<()> {
             if all { "" } else { " (try --all)" }
         );
     } else {
-        println!("{}", render_table(&snapshot, &Config::load()?));
+        println!("{}", render_table(&snapshot, &config));
     }
     if !json {
         for note in &snapshot.notes {
@@ -1180,9 +1384,37 @@ fn whois(json: bool, port: u16) -> anyhow::Result<()> {
         }
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        print!("{}{}", describe(entry), describe_verdict(&verdict));
+        print!(
+            "{}{}{}",
+            describe(entry),
+            describe_kept(&config, entry),
+            describe_verdict(&verdict)
+        );
     }
     Ok(())
+}
+
+/// The label, pin, and hidden flag the user keeps for this port (empty when none).
+fn describe_kept(config: &Config, entry: &PortEntry) -> String {
+    let mut out = String::new();
+    if let Some(label) = config.label(entry.protocol, entry.port) {
+        let _ = writeln!(
+            out,
+            "label     {}",
+            yardmaster_core::redact::strip_control(label)
+        );
+    }
+    let mut flags = Vec::new();
+    if config.is_pinned(entry.protocol, entry.port) {
+        flags.push("pinned");
+    }
+    if config.is_hidden(entry.protocol, entry.port) {
+        flags.push("hidden");
+    }
+    if !flags.is_empty() {
+        let _ = writeln!(out, "kept      {}", flags.join(", "));
+    }
+    out
 }
 
 /// The "Verdict:" block `whois` prints: who holds the port, what to do, and why.
@@ -1366,21 +1598,18 @@ fn describe(entry: &PortEntry) -> String {
 }
 
 fn render_table(snapshot: &Snapshot, config: &Config) -> Table {
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header([
-            "PORT",
-            "PID",
-            "PROCESS",
-            "PROJECT",
-            "FRAMEWORK",
-            "BRANCH",
-            "AGENT",
-            "MEM",
-            "SCOPE",
-        ]);
+    let mut table = ui::table();
+    table.set_header([
+        "PORT",
+        "PID",
+        "PROCESS",
+        "PROJECT",
+        "FRAMEWORK",
+        "BRANCH",
+        "AGENT",
+        "MEM",
+        "SCOPE",
+    ]);
     for entry in &snapshot.entries {
         table.add_row(row(entry, config));
     }
@@ -1489,8 +1718,40 @@ fn human_uptime(started_at: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{human_bytes, human_count, human_uptime, truncate, AgentFilter};
-    use clap::ValueEnum;
+    use super::{
+        grouped_help, human_bytes, human_count, human_uptime, truncate, AgentFilter, Cli,
+        HELP_GROUPS,
+    };
+    use clap::{CommandFactory, ValueEnum};
+
+    #[test]
+    fn every_command_is_in_exactly_one_help_group() {
+        let command = Cli::command();
+        for sub in command.get_subcommands() {
+            let name = sub.get_name();
+            let n = HELP_GROUPS
+                .iter()
+                .flat_map(|(_, names)| names.iter())
+                .filter(|g| **g == name)
+                .count();
+            assert_eq!(n, 1, "{name} is in {n} help groups");
+        }
+        for (_, names) in HELP_GROUPS {
+            for name in *names {
+                assert!(
+                    command.find_subcommand(name).is_some(),
+                    "{name} is no command"
+                );
+            }
+        }
+        let text = grouped_help(&command);
+        assert!(text.contains("Ports:") && text.contains("  kill"), "{text}");
+    }
+
+    #[test]
+    fn the_command_line_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
 
     #[test]
     fn agent_filter_spellings() {

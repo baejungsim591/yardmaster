@@ -20,7 +20,7 @@ use super::config::tilde;
 use super::write::{
     grid, not_applied, plan_footer, plan_table, report_summary, report_table, roots, Verb,
 };
-use super::{human_bytes, plural};
+use super::{human_bytes, plural, ui};
 
 /// Lines of `SKILL.md` shown in the dry run.
 const PREVIEW_LINES: usize = 40;
@@ -330,8 +330,12 @@ fn preview(text: &str, cut: bool) -> String {
     if hidden > 0 {
         let _ = writeln!(
             out,
-            "  … {hidden} more {}, full text with --json",
-            if hidden == 1 { "line" } else { "lines" }
+            "  {}",
+            ui::more(
+                hidden,
+                if hidden == 1 { "line" } else { "lines" },
+                "full text with --json"
+            )
         );
     } else if cut {
         out.push_str("  … cut here, full text with --json\n");
@@ -362,7 +366,7 @@ mod tests {
         let out = preview(&long, false);
         assert!(out.contains("line 39") && !out.contains("line 40"), "{out}");
         assert!(
-            out.ends_with("  … 5 more lines, full text with --json\n"),
+            out.ends_with("  … and 5 more lines (full text with --json)\n"),
             "{out}"
         );
         assert!(preview("x\n", true).contains("cut here"));

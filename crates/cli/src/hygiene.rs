@@ -5,12 +5,13 @@ use std::time::Instant;
 
 use anyhow::bail;
 use clap::ValueEnum;
-use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, CellAlignment, ContentArrangement, Table};
+use comfy_table::{Cell, CellAlignment};
 use yardmaster_agents::hygiene::{
     audit as audit_session, scan_secrets, Audit, Confidence, SecretGroup, SecretOptions,
     SecretReport,
 };
 
+use super::ui::{self, Tone};
 use super::{config::tilde, plural, reclaim::resolve_ids, truncate, AgentFilter};
 
 /// What `yardmaster hygiene` scans.
@@ -96,10 +97,7 @@ fn print_report(report: &SecretReport, seconds: f64, limit: usize, all: bool) {
         println!("Nothing that looks like a credential was found.");
         return;
     }
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic);
+    let mut table = ui::table();
     table.set_header([
         "KIND",
         "WHAT",
@@ -124,7 +122,10 @@ fn print_report(report: &SecretReport, seconds: f64, limit: usize, all: bool) {
         table.add_row(vec![
             Cell::new(g.kind.label()),
             Cell::new(truncate(&what_label(g), 40)),
-            Cell::new(confidence_label(g.confidence)),
+            ui::cell(
+                confidence_label(g.confidence),
+                Some(confidence_tone(g.confidence)),
+            ),
             Cell::new(g.hits.len()).set_alignment(CellAlignment::Right),
             Cell::new(g.sessions).set_alignment(CellAlignment::Right),
             Cell::new(g.files).set_alignment(CellAlignment::Right),
@@ -151,13 +152,13 @@ fn print_report(report: &SecretReport, seconds: f64, limit: usize, all: bool) {
             );
         }
         if g.hits.len() > 5 {
-            println!("  … and {} more", g.hits.len() - 5);
+            println!("  {}", ui::more(g.hits.len() - 5, "", ""));
         }
     }
     if report.groups.len() > shown {
         println!(
-            "\n… and {} more (--all shows every one)",
-            report.groups.len() - shown
+            "\n{}",
+            ui::more(report.groups.len() - shown, "", "--all shows every one")
         );
     }
     println!("\nPreviews mask the credential; nothing here is the value itself.");
@@ -167,6 +168,13 @@ fn what_label(g: &SecretGroup) -> String {
     match &g.key {
         Some(key) if *key != g.label => format!("{} ({key})", g.label),
         _ => g.label.clone(),
+    }
+}
+
+fn confidence_tone(c: Confidence) -> Tone {
+    match c {
+        Confidence::High => Tone::Bad,
+        Confidence::Medium => Tone::Warn,
     }
 }
 
@@ -204,6 +212,12 @@ pub(crate) fn audit(json: bool, session: &str, risky_only: bool) -> anyhow::Resu
     header.push(plural(audit.turns as usize, "turn", "turns"));
     println!("{}", header.join(" · "));
     println!("{}", counts_line(&audit));
+    if let Some(resume) = yardmaster_agents::resume_command(found) {
+        println!(
+            "resume: {}",
+            yardmaster_core::redact::strip_control(&resume)
+        );
+    }
 
     let risky: Vec<_> = audit
         .risky
@@ -233,10 +247,7 @@ pub(crate) fn audit(json: bool, session: &str, risky_only: bool) -> anyhow::Resu
 
     if !audit.commands.is_empty() {
         println!("\nCOMMANDS");
-        let mut table = Table::new();
-        table
-            .load_preset(UTF8_FULL_CONDENSED)
-            .set_content_arrangement(ContentArrangement::Dynamic);
+        let mut table = ui::table();
         table.set_header(["COUNT", "COMMAND"]);
         for c in &audit.commands {
             table.add_row(vec![

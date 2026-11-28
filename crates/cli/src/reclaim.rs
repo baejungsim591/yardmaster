@@ -5,14 +5,16 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
 use clap::{Subcommand, ValueEnum};
-use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
+use comfy_table::{Cell, CellAlignment, Table};
 use yardmaster_agents::prune::{Archive, PruneItem};
+use yardmaster_agents::VendorArchive;
 use yardmaster_agents::{
     kinds_label, plan_prune, prune_safely, ItemKind, PrunePlan, PruneReport, Roots, Scope,
     Selection,
 };
 
-use super::{human_bytes, human_uptime, plural, truncate, AgentFilter};
+use super::config::tilde;
+use super::{human_bytes, human_uptime, plural, truncate, ui, AgentFilter};
 
 /// Rows of a plan printed before folding the rest into "… and N more".
 const SHOWN: usize = 20;
@@ -190,11 +192,8 @@ fn print_plan(plan: &PrunePlan, archive: &Path) {
         if kinds {
             header.insert(0, "KIND");
         }
-        let mut table = Table::new();
-        table
-            .load_preset(UTF8_FULL_CONDENSED)
-            .set_content_arrangement(ContentArrangement::Dynamic)
-            .set_header(header);
+        let mut table = ui::table();
+        table.set_header(header);
         let mut items: Vec<&PruneItem> = plan.items().iter().collect();
         items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
         for item in items.into_iter().take(SHOWN) {
@@ -206,7 +205,7 @@ fn print_plan(plan: &PrunePlan, archive: &Path) {
         }
         println!("{table}");
         if plan.items().len() > SHOWN {
-            println!("… and {} more, smaller", plan.items().len() - SHOWN);
+            println!("{}", ui::more(plan.items().len() - SHOWN, "", ""));
         }
     }
     print_refused(plan.refused());
@@ -312,18 +311,68 @@ pub(crate) fn archive(json: bool, action: Option<ArchiveAction>) -> anyhow::Resu
     }
 }
 
+/// The chats the agents archived themselves (Codex, OpenCode), read-only: Yardmaster
+/// only counts them and never moves or deletes them.
+fn vendor_archives() -> Vec<VendorArchive> {
+    let roots = Roots::default_locations();
+    let opencode = yardmaster_agents::paths::opencode_root();
+    yardmaster_agents::vendor_archives(&roots, opencode.as_deref())
+}
+
+fn vendor_json(archives: &[VendorArchive]) -> Vec<serde_json::Value> {
+    archives
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "agent": a.agent,
+                "sessions": a.sessions,
+                "bytes": a.bytes,
+                "dir": a.dir,
+                "newest_ms": a.newest_ms,
+            })
+        })
+        .collect()
+}
+
+/// A table of what each agent archived itself, with a line saying who owns it.
+fn vendor_table(archives: &[VendorArchive], now_ms: u64, home: Option<&Path>) -> Table {
+    let mut table = ui::table();
+    table.set_header(["AGENT", "CHATS", "SIZE", "NEWEST", "WHERE"]);
+    for column in 1..=3 {
+        if let Some(c) = table.column_mut(column) {
+            c.set_cell_alignment(CellAlignment::Right);
+        }
+    }
+    for a in archives {
+        table.add_row([
+            a.agent.label(),
+            a.sessions.to_string(),
+            human_bytes(a.bytes),
+            a.newest_ms.map_or_else(String::new, |ms| {
+                format!("{} ago", human_uptime(ms.min(now_ms) / 1000))
+            }),
+            tilde(&a.dir, home),
+        ]);
+    }
+    table
+}
+
 fn list(json: bool, archive: &Archive) -> anyhow::Result<()> {
     let (batches, notes) = archive.batches();
+    let vendor = vendor_archives();
     if json {
-        println!("{}", serde_json::to_string_pretty(&batches)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "batches": batches,
+                "vendor_archives": vendor_json(&vendor),
+            }))?
+        );
     } else if batches.is_empty() {
         println!("The archive is empty ({}).", archive.root().display());
     } else {
-        let mut table = Table::new();
-        table
-            .load_preset(UTF8_FULL_CONDENSED)
-            .set_content_arrangement(ContentArrangement::Dynamic)
-            .set_header(["BATCH", "ARCHIVED", "HOLDS", "SIZE"]);
+        let mut table = ui::table();
+        table.set_header(["BATCH", "ARCHIVED", "HOLDS", "SIZE"]);
         for b in &batches {
             table.add_row([
                 Cell::new(&b.id),
@@ -335,6 +384,14 @@ fn list(json: bool, archive: &Archive) -> anyhow::Result<()> {
         println!("{table}");
         let total = batches.iter().fold(0u64, |a, b| a.saturating_add(b.bytes));
         println!("{} in {}.", human_bytes(total), archive.root().display());
+    }
+    if !json && !vendor.is_empty() {
+        let home = yardmaster_agents::paths::home();
+        println!("\nArchived by the agents themselves (Yardmaster only counts these):");
+        println!(
+            "{}",
+            vendor_table(&vendor, super::usage::now_ms(), home.as_deref())
+        );
     }
     for note in notes {
         eprintln!("note: {note}");

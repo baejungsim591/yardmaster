@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use clap::{Subcommand, ValueEnum};
-use comfy_table::{presets::UTF8_FULL_CONDENSED, ContentArrangement, Table};
+use comfy_table::{Cell, Table};
 use yardmaster_agents::config::{McpServer, Scope, Transport};
 use yardmaster_agents::write::{
     apply_mcp_copy, apply_skill_links, plan_mcp_copy, plan_skill_links, plan_skill_unlinks,
@@ -19,6 +19,7 @@ use yardmaster_core::Agent;
 
 use super::config::tilde;
 use super::plural;
+use super::ui::{self, Tone};
 
 /// The agents `--to` and `--from` name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -93,6 +94,51 @@ pub(crate) enum McpAction {
         #[arg(long, value_enum)]
         agent: Option<WriteAgent>,
     },
+    /// Connect Yardmaster's own MCP server to your agents (dry run unless --yes)
+    ///
+    /// Adds `yardmaster-mcp` to each installed agent through the agent's own `mcp add`
+    /// command, so agents can list ports, stop a server safely, and check secrets,
+    /// rules, skills, and limits. Agents without an add command are listed with where
+    /// to add it by hand.
+    Connect {
+        /// Only these agents (comma-separated; default: every installed agent that is
+        /// not connected)
+        #[arg(long, value_enum, value_delimiter = ',')]
+        to: Vec<WriteAgent>,
+        /// The server binary agents should start: `yardmaster-mcp`, or the Yardmaster
+        /// app binary (started with --mcp). Default: yardmaster-mcp on PATH
+        #[arg(long)]
+        program: Option<PathBuf>,
+        /// Actually make the changes; without this flag only a dry run is printed
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Remove Yardmaster's own MCP server from your agents (dry run unless --yes)
+    ///
+    /// Runs each agent's own `mcp remove`, and only for entries that start Yardmaster;
+    /// no other server is ever removed.
+    Disconnect {
+        /// Only these agents (comma-separated; default: every agent that has it)
+        #[arg(long, value_enum, value_delimiter = ',')]
+        from: Vec<WriteAgent>,
+        /// Actually make the changes; without this flag only a dry run is printed
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Which agents start Yardmaster's MCP server, and from where
+    Status,
+    /// List the tools Yardmaster's MCP server offers, and turn them on or off
+    ///
+    /// A tool turned off is not offered to agents; the change applies the next time an
+    /// agent starts the server.
+    Tools {
+        /// Turn these tools on (comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        enable: Vec<String>,
+        /// Turn these tools off (comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        disable: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -110,6 +156,22 @@ pub(crate) enum SkillsAction {
         /// Actually install it; without this flag only a dry run is printed
         #[arg(long)]
         yes: bool,
+    },
+    /// Find skill repositories on GitHub (one request, sent only when you run this)
+    ///
+    /// Searches repository names, descriptions, and topics through GitHub's public
+    /// search, without signing in (10 searches a minute). Prints the best matches;
+    /// nothing is installed. `skills add` previews one.
+    Search {
+        /// What to look for (at least 2 characters)
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
+    /// Show one installed skill: its description, where each agent loads it from, and
+    /// the start of its SKILL.md
+    Show {
+        /// The skill (folder name, as `yardmaster config --what skills` shows it)
+        name: String,
     },
     /// Check which installed skills have a newer version at their GitHub source
     ///
@@ -191,7 +253,7 @@ impl Verb {
 }
 
 /// A dry run that can be applied: both plans of the library, seen the same way.
-trait Plan {
+pub(crate) trait Plan {
     fn steps(&self) -> &[Planned];
     fn writes(&self) -> usize;
     fn apply(&self) -> WriteReport;
@@ -239,12 +301,18 @@ pub(crate) fn run_mcp(json: bool, action: McpAction) -> anyhow::Result<()> {
         McpAction::Check { name, all, agent } => {
             super::check::run(json, name.as_deref(), all, agent)
         }
+        McpAction::Connect { to, program, yes } => super::selfmcp::connect(json, &to, program, yes),
+        McpAction::Disconnect { from, yes } => super::selfmcp::disconnect(json, &from, yes),
+        McpAction::Status => super::selfmcp::status(json),
+        McpAction::Tools { enable, disable } => super::selfmcp::tools(json, &enable, &disable),
     }
 }
 
 pub(crate) fn run_skills(json: bool, action: SkillsAction) -> anyhow::Result<()> {
     match action {
         SkillsAction::Add { spec, yes } => super::install::run(json, &spec, yes),
+        SkillsAction::Search { text } => super::skills::search(json, &text),
+        SkillsAction::Show { name } => super::skills::show(json, &name),
         SkillsAction::Check { names } => super::install::check(json, &names),
         SkillsAction::Update { name, yes } => super::install::update(json, &name, yes),
         SkillsAction::Link {
@@ -310,7 +378,7 @@ fn skills_unlink(
 
 /// The dry run, or (with `yes` and something to write) the apply. Exits 1 when a step
 /// failed.
-fn execute<P: Plan>(
+pub(crate) fn execute<P: Plan>(
     json: bool,
     yes: bool,
     plan: &P,
@@ -434,11 +502,8 @@ fn outcome_word(outcome: Outcome) -> &'static str {
 }
 
 pub(crate) fn grid<const N: usize>(header: [&str; N]) -> Table {
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(header);
+    let mut table = ui::table();
+    table.set_header(header);
     table
 }
 
@@ -447,11 +512,15 @@ pub(crate) fn grid<const N: usize>(header: [&str; N]) -> Table {
 pub(crate) fn plan_table(steps: &[Planned], verb: Verb) -> Table {
     let mut table = grid(["AGENT", "ITEM", "ACTION", "DETAIL"]);
     for step in steps {
+        let tone = match step.kind {
+            PlanKind::Refuse => Some(Tone::Warn),
+            PlanKind::Write | PlanKind::Skip => None,
+        };
         table.add_row([
-            step.agent.label(),
-            step.item.clone(),
-            plan_word(step.kind, verb).to_owned(),
-            step.detail.clone(),
+            Cell::new(step.agent.label()),
+            Cell::new(&step.item),
+            ui::cell(plan_word(step.kind, verb), tone),
+            Cell::new(&step.detail),
         ]);
     }
     table
@@ -461,11 +530,16 @@ pub(crate) fn plan_table(steps: &[Planned], verb: Verb) -> Table {
 pub(crate) fn report_table(results: &[Applied]) -> Table {
     let mut table = grid(["AGENT", "ITEM", "RESULT", "DETAIL"]);
     for result in results {
+        let tone = match result.outcome {
+            Outcome::Failed => Some(Tone::Bad),
+            Outcome::Refused => Some(Tone::Warn),
+            Outcome::Done | Outcome::Skipped => None,
+        };
         table.add_row([
-            result.agent.label(),
-            result.item.clone(),
-            outcome_word(result.outcome).to_owned(),
-            result.detail.clone(),
+            Cell::new(result.agent.label()),
+            Cell::new(&result.item),
+            ui::cell(outcome_word(result.outcome), tone),
+            Cell::new(&result.detail),
         ]);
     }
     table

@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use clap::ValueEnum;
-use comfy_table::{presets::UTF8_FULL_CONDENSED, ContentArrangement, Table};
+use comfy_table::Table;
 use yardmaster_agents::config::{
     tokens_label, ConfigUsage, DriftState, Finding, Inventory, ProjectBudget, RuleFile, Scope,
     Severity, Skill, SkillLink, Transport,
 };
 use yardmaster_core::Agent;
 
+use super::ui::{self, Tone};
 use super::{human_bytes, plural, truncate, AgentFilter};
 
 /// A section of the report.
@@ -194,10 +195,7 @@ pub(crate) fn tilde(path: &Path, home: Option<&Path>) -> String {
 }
 
 fn table(header: &[&str]) -> Table {
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic);
+    let mut table = ui::table();
     table.set_header(header.iter().copied());
     table
 }
@@ -215,7 +213,7 @@ fn finish(table: &Table, total: usize, shown: usize) {
     }
     println!("{table}");
     if total > shown {
-        println!("… and {} more", total - shown);
+        println!("{}", ui::more(total - shown, "", ""));
     }
     println!();
 }
@@ -245,15 +243,15 @@ fn findings(inv: &Inventory, home: Option<&Path>, limit: usize) {
         }
     }
     if inv.findings.len() > shown {
-        println!("… and {} more", inv.findings.len() - shown);
+        println!("{}", ui::more(inv.findings.len() - shown, "", ""));
     }
     println!();
 }
 
 fn finding_line(f: &Finding, home: Option<&Path>) -> String {
     let level = match f.severity {
-        Severity::Warn => "WARN",
-        Severity::Info => "info",
+        Severity::Warn => ui::paint(Tone::Warn, "WARN"),
+        Severity::Info => "info".to_owned(),
     };
     format!("{level}  {}  {}", f.message, tilde(&f.source, home))
 }
@@ -312,9 +310,7 @@ fn skills(inv: &Inventory, limit: usize) {
     header.extend(inv.skill_hosts.iter().map(|h| h.agent.label()));
     header.push("CANONICAL".to_owned());
     header.push("PROBLEMS".to_owned());
-    let mut t = Table::new();
-    t.load_preset(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic);
+    let mut t = ui::table();
     t.set_header(header);
     for s in inv.skills.iter().take(shown) {
         let mut row = vec![
@@ -388,7 +384,7 @@ fn rules(inv: &Inventory, home: Option<&Path>, limit: usize) {
     } else {
         println!("{t}");
         if inv.rules.len() > shown {
-            println!("… and {} more", inv.rules.len() - shown);
+            println!("{}", ui::more(inv.rules.len() - shown, "", ""));
         }
     }
     for d in &inv.drift {
