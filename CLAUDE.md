@@ -308,6 +308,19 @@ time. Rules:
   within the same task; nothing placeholder-shaped is ever left in the tree.
 - Verify the agents' claims before reporting done: run the workspace checks yourself,
   try the result on real data once, and read the sensitive parts.
+- Disk hygiene (each worktree with its own `target/` costs 1–10 GB):
+  - Give a worktree agent a build folder outside the repo (`CARGO_TARGET_DIR=$TMPDIR/target-<name>`)
+    and the shared `CARGO_HOME=$TMPDIR/cargo-home`. When it is done, it deletes its
+    build folder and says so in its report.
+  - Prefer no worktree when the agents' files do not overlap; file ownership already
+    keeps them apart.
+  - Once a worktree's work is in `main`, the main session saves anything uncommitted as
+    a patch under `notes/` and gives the maintainer the cleanup commands. The sandbox
+    cannot write `.git/worktrees`, so the maintainer runs them:
+    `git worktree remove --force .claude/worktrees/<name>`, `git branch -D worktree-<name>`,
+    `git worktree prune`.
+  - At the end of a multi-agent task, list `.claude/worktrees` and `$TMPDIR/target-*`.
+    Nothing from that task stays behind unless the maintainer asked for it.
 
 ## Workflow expectations
 
