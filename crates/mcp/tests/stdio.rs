@@ -478,10 +478,7 @@ fn check_tools_read_an_isolated_home_and_never_return_values() {
     let session = result(6);
     assert_eq!(session["scope"], json!("session"));
     assert_eq!(session["found"], json!(false));
-    assert!(session["credentials"]
-        .as_array()
-        .expect("credentials")
-        .is_empty());
+    assert_eq!(session["credentials"], json!([]));
 
     let limits = result(7);
     assert!(limits["agents"].is_array());
@@ -489,7 +486,7 @@ fn check_tools_read_an_isolated_home_and_never_return_values() {
 
     let history = result(8);
     assert_eq!(history["total"], json!(0));
-    assert!(history["sessions"].as_array().expect("sessions").is_empty());
+    assert_eq!(history["sessions"], json!([]));
     assert!(
         by_id(&responses, 9).get("error").is_some(),
         "query too short"

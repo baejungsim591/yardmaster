@@ -450,7 +450,7 @@ mod tests {
             name: "MY-DAEMON".into(),
         };
         assert!(protect_in(&mut config, &remove).unwrap().changed);
-        assert!(config.protected.is_empty());
+        assert_eq!(config.protected, Vec::<String>::new());
         assert!(!protect_in(&mut config, &remove).unwrap().changed);
     }
 

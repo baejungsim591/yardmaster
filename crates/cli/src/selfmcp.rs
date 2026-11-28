@@ -280,7 +280,7 @@ mod tests {
     fn a_program_named_yardmaster_mcp_is_the_standalone_server() {
         let dir = std::env::temp_dir();
         let standalone = self_command(Some(dir.join(binary_name()))).unwrap();
-        assert!(standalone.args.is_empty());
+        assert_eq!(standalone.args, Vec::<String>::new());
         let app = self_command(Some(dir.join("yardmaster-app"))).unwrap();
         assert_eq!(app.args, vec!["--mcp".to_owned()]);
     }
