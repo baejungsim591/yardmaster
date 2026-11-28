@@ -22,6 +22,7 @@ pub mod health_view;
 pub mod history;
 pub mod hygiene_view;
 pub mod lifecycle;
+pub mod mcp_view;
 pub mod menubar;
 pub mod openers;
 pub mod poller;
@@ -159,6 +160,11 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::plan_mcp_copy,
         commands::plan_skill_links,
         commands::check_mcp_servers,
+        mcp_view::get_mcp_overview,
+        mcp_view::plan_mcp_connect,
+        mcp_view::plan_mcp_disconnect,
+        mcp_view::set_mcp_tool_enabled,
+        mcp_view::test_mcp_server,
         commands::plan_skill_install,
         commands::skill_sources,
         commands::check_skill_updates,

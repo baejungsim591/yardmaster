@@ -1449,6 +1449,54 @@ export interface ConfigFile {
 
 /* --- writing config (yardmaster-agents::write, app `write_view.rs`) -------------------------- */
 
+/** Mirrors `mcp_view::McpOverview` (command `get_mcp_overview`): Yardmaster's own MCP server in the agents. */
+export interface McpOverview {
+  /** The command line agents will run. */
+  command: string;
+  /** Why agents cannot be pointed at it; connecting is off while set. */
+  problem: string | null;
+  /** The JSON an agent without an add command takes by hand. */
+  snippet: string;
+  agents: McpAgentRow[];
+  tools: McpToolRow[];
+}
+
+/** Mirrors `mcp_view::McpAgentRow`. */
+export interface McpAgentRow {
+  agent: string;
+  agent_id: Agent;
+  state: "connected" | "broken" | "taken" | "missing";
+  label: string;
+  command: string | null;
+  file: string | null;
+  /** Yardmaster can add it with the agent's own `mcp add`. */
+  can_add: boolean;
+  /** Yardmaster can remove it with the agent's own `mcp remove`. */
+  can_remove: boolean;
+  /** Where to add or remove it by hand, for what the agent has no command for. */
+  manual: string | null;
+}
+
+/** Mirrors `mcp_view::McpToolRow`. */
+export interface McpToolRow {
+  name: string;
+  summary: string;
+  read_only: boolean;
+  destructive: boolean;
+  enabled: boolean;
+}
+
+/** Mirrors `mcp_view::McpTestResult` (command `test_mcp_server`). */
+export interface McpTestResult {
+  outcome: HealthOutcome;
+  label: string;
+  summary: string;
+  tool_count: number;
+  server: string | null;
+  elapsed: string;
+  detail: string;
+}
+
 /** Mirrors `write_view::McpCopyRequest` (command `plan_mcp_copy`). */
 export interface McpCopyRequest {
   name: string;

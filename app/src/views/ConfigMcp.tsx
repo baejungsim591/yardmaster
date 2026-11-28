@@ -1,7 +1,8 @@
 import { Icon } from "../components/icons";
 import { Button, VendorDot } from "../components/ui";
-import type { ConfigMcp, ConfigMcpUsage, ConfigUsage, HealthOutcome, HealthRow, McpCopyRequest } from "../types";
+import type { Agent, ConfigMcp, ConfigMcpUsage, ConfigUsage, HealthOutcome, HealthRow, McpCopyRequest } from "../types";
 import { Chevron, Empty, Row, RowActions, UsageBar, agentKey, useOpenSet } from "./ConfigParts";
+import { YardmasterMcp } from "./ConfigYardmasterMcp";
 
 export const CHECK_NOTE = "Starts the server once with its configured command, asks for its tools, then stops it.";
 
@@ -47,6 +48,9 @@ export function McpList({
   onCount,
   onCheck,
   onCopy,
+  reload,
+  onConnectSelf,
+  onDisconnectSelf,
 }: {
   rows: ConfigMcp[];
   busy: boolean;
@@ -57,14 +61,26 @@ export function McpList({
   onCount: () => void;
   onCheck: (identities: string[]) => void;
   onCopy: (request: McpCopyRequest) => void;
+  /** Bumped after a change, so Yardmaster's own panel reads the agents again. */
+  reload: number;
+  onConnectSelf: (to: Agent[]) => void;
+  onDisconnectSelf: (to: Agent[]) => void;
 }) {
   const [open, toggle] = useOpenSet();
-  if (rows.length === 0) return <Empty title="No MCP servers" hint="None of the agents list an MCP server in the files read." />;
+  const own = <YardmasterMcp busy={busy} reload={reload} onConnect={onConnectSelf} onDisconnect={onDisconnectSelf} />;
+  if (rows.length === 0)
+    return (
+      <div className="pt-2">
+        {own}
+        <Empty title="No MCP servers" hint="None of the agents list an MCP server in the files read." />
+      </div>
+    );
   const pending = rows.filter((m) => checkable(m) && !checking.has(m.identity)).map((m) => m.identity);
   const running = rows.some((m) => checking.has(m.identity));
   const use = (m: ConfigMcp): ConfigMcpUsage | undefined => usage?.mcp_groups.find((u) => u.identity === m.identity);
   return (
     <div className="pt-2">
+      {own}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
         <span className="text-ui font-semibold text-ink-2">{rows.length} servers</span>
         <Button size="sm" disabled={pending.length === 0} title="Check every server that is switched on, a few at a time" onClick={() => onCheck(pending)}>

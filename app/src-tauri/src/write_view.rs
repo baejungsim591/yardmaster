@@ -11,10 +11,11 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::write::{
-    apply_mcp_copy, apply_rule_edit, apply_skill_install, apply_skill_links, apply_skill_update,
-    apply_statusline, Applied, DiffLine, DiffTag, McpCopyPlan, OriginKind, Outcome, PlanKind,
-    Planned, RuleChange, RuleEditPlan, SkillInstallPlan, SkillLinkPlan, SkillOrigin,
-    SkillUpdateCheck, SkillUpdatePlan, StatusLineChange, StatusLinePlan, UpdateState, WriteReport,
+    apply_mcp_copy, apply_mcp_disconnect, apply_rule_edit, apply_skill_install, apply_skill_links,
+    apply_skill_update, apply_statusline, Applied, DiffLine, DiffTag, McpCopyPlan, McpRemovePlan,
+    OriginKind, Outcome, PlanKind, Planned, RuleChange, RuleEditPlan, SkillInstallPlan,
+    SkillLinkPlan, SkillOrigin, SkillUpdateCheck, SkillUpdatePlan, StatusLineChange,
+    StatusLinePlan, UpdateState, WriteReport,
 };
 use yardmaster_core::Agent;
 
@@ -36,6 +37,8 @@ pub fn next_plan_id() -> u64 {
 pub enum WritePlan {
     /// Copy an MCP server to other agents (their own `mcp add` commands).
     Mcp(Box<McpCopyPlan>),
+    /// Remove Yardmaster's own MCP server from agents (their own `mcp remove` commands).
+    McpDisconnect(Box<McpRemovePlan>),
     /// Link or unlink skills.
     Skills(SkillLinkPlan),
     /// Install a skill from GitHub into `~/.agents/skills`.
@@ -73,6 +76,7 @@ impl WritePlan {
     pub fn apply(&self) -> WriteReport {
         match self {
             Self::Mcp(plan) => apply_mcp_copy(plan),
+            Self::McpDisconnect(plan) => apply_mcp_disconnect(plan),
             Self::Skills(plan) => apply_skill_links(plan),
             Self::SkillInstall(plan) => {
                 apply_skill_install(plan, yardmaster_core::config::data_dir().as_deref())

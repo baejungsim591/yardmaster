@@ -11,7 +11,9 @@ import {
   getAgentConfig,
   getConfigUsage,
   planDriftFix,
+  planMcpConnect,
   planMcpCopy,
+  planMcpDisconnect,
   planRuleEdit,
   planRuleRestore,
   planSkillInstall,
@@ -27,6 +29,7 @@ import type {
   ConfigPermission,
   ConfigUsage,
   HealthRow,
+  Agent,
   McpCopyRequest,
   SkillLinkRequest,
   SkillUpdateRow,
@@ -126,6 +129,8 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
       .catch((err: unknown) => setFlow({ phase: "failed", message: messageOf(err) }));
   };
   const copyMcp = (request: McpCopyRequest) => plan(MCP_NOTE, () => planMcpCopy(request));
+  const connectSelf = (to: Agent[]) => plan(MCP_NOTE, () => planMcpConnect(to));
+  const disconnectSelf = (to: Agent[]) => plan(MCP_NOTE, () => planMcpDisconnect(to));
   const linkSkills = (request: SkillLinkRequest) => plan(SKILL_NOTE, () => planSkillLinks(request));
   const installSkill = (spec: string) =>
     plan(INSTALL_NOTE, () => planSkillInstall({ spec }), "Fetching the skill from GitHub…");
@@ -290,6 +295,9 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
                 onCount={countUsage}
                 onCheck={check}
                 onCopy={copyMcp}
+                reload={reload}
+                onConnectSelf={connectSelf}
+                onDisconnectSelf={disconnectSelf}
               />
             )}
             {section === "skills" && (

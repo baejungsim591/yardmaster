@@ -8,6 +8,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  Agent,
   AppVersion,
   ActivityRequest,
   CommandsPayload,
@@ -36,6 +37,9 @@ import type {
   HealthRequest,
   KillReport,
   McpCopyRequest,
+  McpOverview,
+  McpTestResult,
+  McpToolRow,
   NavigatePayload,
   Opener,
   PrunePreview,
@@ -196,6 +200,16 @@ interface Backend {
   restoreArchive(id: string): Promise<ReclaimResult>;
   /** Delete batches for good: the given ones, or all when `ids` is null. */
   emptyArchive(ids: string[] | null): Promise<ReclaimResult>;
+  /** Yardmaster's own MCP server: the command, each installed agent's state, and its tools. */
+  getMcpOverview(): Promise<McpOverview>;
+  /** Dry run of adding Yardmaster's server to agents (every one without it when empty); nothing changes until `applyWrite`. */
+  planMcpConnect(to: Agent[]): Promise<WritePreview>;
+  /** Dry run of removing Yardmaster's server from agents (every one that has it when empty). */
+  planMcpDisconnect(to: Agent[]): Promise<WritePreview>;
+  /** Turn one tool on or off in the config file; resolves with the new tool list. */
+  setMcpToolEnabled(tool: string, enabled: boolean): Promise<McpToolRow[]>;
+  /** Start the server once, ask for its tools, stop it. */
+  testMcpServer(): Promise<McpTestResult>;
   /** Dry run of copying an MCP server to other agents; nothing changes until `applyWrite`. */
   planMcpCopy(request: McpCopyRequest): Promise<WritePreview>;
   /** Dry run of linking skills into agents, or removing those links. */
@@ -300,6 +314,11 @@ const tauriBackend: Backend = {
   vendorArchives: () => invoke<VendorArchivesPayload>("vendor_archives"),
   restoreArchive: (id) => invoke<ReclaimResult>("restore_archive", { id }),
   emptyArchive: (ids) => invoke<ReclaimResult>("empty_archive", { ids }),
+  getMcpOverview: () => invoke<McpOverview>("get_mcp_overview"),
+  planMcpConnect: (to) => invoke<WritePreview>("plan_mcp_connect", { to }),
+  planMcpDisconnect: (to) => invoke<WritePreview>("plan_mcp_disconnect", { to }),
+  setMcpToolEnabled: (tool, enabled) => invoke<McpToolRow[]>("set_mcp_tool_enabled", { tool, enabled }),
+  testMcpServer: () => invoke<McpTestResult>("test_mcp_server"),
   planMcpCopy: (request) => invoke<WritePreview>("plan_mcp_copy", { request }),
   planSkillLinks: (request) => invoke<WritePreview>("plan_skill_links", { request }),
   checkMcpServers: (request) => invoke<HealthPayload>("check_mcp_servers", { request }),
@@ -382,6 +401,11 @@ export const {
   vendorArchives,
   restoreArchive,
   emptyArchive,
+  getMcpOverview,
+  planMcpConnect,
+  planMcpDisconnect,
+  setMcpToolEnabled,
+  testMcpServer,
   planMcpCopy,
   planSkillLinks,
   checkMcpServers,

@@ -42,7 +42,11 @@ import type {
   MenuModule,
   MenuSlot,
   LeftoverRow,
+  McpAgentRow,
   McpCopyRequest,
+  McpOverview,
+  McpTestResult,
+  McpToolRow,
   PortRow,
   PrunePreview,
   PruneRequest,
@@ -1922,6 +1926,82 @@ function mcpCommand(agent: string, server: (typeof mockMcp)[number]): string {
   }
 }
 
+/* --- Yardmaster's own MCP server in the agents (`mcp_view.rs`) -------------------------------- */
+
+const SELF_COMMAND = "/Applications/Yardmaster.app/Contents/MacOS/yardmaster-app --mcp";
+
+/** Where each fixture agent stands; connecting and disconnecting change it. */
+const selfAgents: McpAgentRow[] = [
+  { agent: "Claude Code", agent_id: "claude-code", state: "connected", label: "Connected", command: SELF_COMMAND, file: "~/.claude.json", can_add: true, can_remove: true, manual: null },
+  { agent: "Codex", agent_id: "codex", state: "missing", label: "Not connected", command: null, file: null, can_add: true, can_remove: true, manual: null },
+  { agent: "Gemini CLI", agent_id: "gemini-cli", state: "missing", label: "Not connected", command: null, file: null, can_add: true, can_remove: true, manual: null },
+  { agent: "Cursor", agent_id: "cursor", state: "missing", label: "Not connected", command: null, file: null, can_add: false, can_remove: false, manual: "Cursor Settings → MCP" },
+];
+
+const selfTools: McpToolRow[] = [
+  ["list_ports", "Lists everything listening on this machine and which project owns it.", true, false],
+  ["whois", "Says which process and project owns one port.", true, false],
+  ["get_free_port", "Finds a free port, near the one asked for.", true, false],
+  ["kill_port", "Stops the process that owns a port, gracefully unless forced.", false, true],
+  ["wait_for_port", "Waits until a port is listening or a timeout passes.", true, false],
+  ["get_usage", "Tokens per day, project, and model from the agents' own files.", true, false],
+].map(([name, summary, read_only, destructive]) => ({
+  name: String(name),
+  summary: String(summary),
+  read_only: Boolean(read_only),
+  destructive: Boolean(destructive),
+  enabled: true,
+}));
+
+function mcpOverview(): McpOverview {
+  return {
+    command: SELF_COMMAND,
+    problem: null,
+    snippet: JSON.stringify({ mcpServers: { yardmaster: { command: SELF_COMMAND.replace(" --mcp", ""), args: ["--mcp"] } } }, null, 2),
+    agents: structuredClone(selfAgents),
+    tools: structuredClone(selfTools),
+  };
+}
+
+function mcpSelfPreview(to: Agent[], connect: boolean): WritePreview {
+  const wanted = to.length > 0 ? to.map(agentLabel) : selfAgents.filter((a) => (a.state === "connected") !== connect).map((a) => a.agent);
+  const verb = connect ? "Connect" : "Disconnect";
+  const steps: MockStep[] = wanted.flatMap((label): MockStep[] => {
+    const row = selfAgents.find((a) => a.agent === label);
+    const step = { agent: label, item: "yardmaster" };
+    if (!row) return [{ ...step, kind: "skip", detail: "not installed here" }];
+    if (!(connect ? row.can_add : row.can_remove)) return [{ ...step, kind: "refuse", detail: `${label} has no command that ${connect ? "adds" : "removes"} a server; use ${row.manual ?? "its settings"}` }];
+    if ((row.state === "connected") === connect) return [{ ...step, kind: "skip", detail: connect ? "already connected" : "not connected" }];
+    const bin = row.agent === "Claude Code" ? "claude" : row.agent === "Codex" ? "codex" : "gemini";
+    return [
+      {
+        ...step,
+        kind: "write",
+        detail: connect ? `${bin} mcp add --scope user yardmaster -- ${SELF_COMMAND}` : `${bin} mcp remove --scope user yardmaster`,
+        run: () => {
+          const file = AGENT_MCP_FILE[label] ?? "~/.config/agent.json";
+          Object.assign(row, connect ? { state: "connected", label: "Connected", command: SELF_COMMAND, file } : { state: "missing", label: "Not connected", command: null, file: null });
+          return connect ? `added to ${file}` : `removed from ${file}`;
+        },
+      },
+    ];
+  });
+  return keepPlan(wanted.length === 1 && wanted[0] ? `${verb} Yardmaster ${connect ? "to" : "from"} ${wanted[0]}` : `${verb} Yardmaster ${connect ? "to" : "from"} your agents`, steps);
+}
+
+function mcpTestResult(): McpTestResult {
+  const enabled = selfTools.filter((t) => t.enabled).length;
+  return {
+    outcome: "ok",
+    label: "ok",
+    summary: `ok · ${enabled} tools · 410 ms · yardmaster 0.1.0`,
+    tool_count: enabled,
+    server: "yardmaster 0.1.0",
+    elapsed: "410 ms",
+    detail: "",
+  };
+}
+
 function keepPlan(title: string, steps: MockStep[]): WritePreview {
   const id = nextWriteId++;
   const ordered = steps.map((s, i) => ({ ...s, key: `${i}:${s.agent}:${s.item}` })).sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind]);
@@ -2958,6 +3038,24 @@ export const mockBackend = {
   },
   getConfigUsage(): Promise<ConfigUsage> {
     return later(configUsagePayload(), 900);
+  },
+  getMcpOverview(): Promise<McpOverview> {
+    return later(mcpOverview(), 250);
+  },
+  planMcpConnect(to: Agent[]): Promise<WritePreview> {
+    return later(mcpSelfPreview(to, true), 300);
+  },
+  planMcpDisconnect(to: Agent[]): Promise<WritePreview> {
+    return later(mcpSelfPreview(to, false), 300);
+  },
+  setMcpToolEnabled(tool: string, enabled: boolean): Promise<McpToolRow[]> {
+    const row = selfTools.find((t) => t.name === tool);
+    if (!row) return Promise.reject(new Error(`the server has no tool named ${tool}`));
+    row.enabled = enabled;
+    return later(structuredClone(selfTools), 120);
+  },
+  testMcpServer(): Promise<McpTestResult> {
+    return later(mcpTestResult(), 1200);
   },
   planMcpCopy(request: McpCopyRequest): Promise<WritePreview> {
     try {
