@@ -160,11 +160,13 @@ fn local_config_text(request: &LocalPost<'_>) -> Result<String, String> {
 }
 
 fn run(program: &Path, config: &str, timeout: Duration) -> Result<Response, String> {
-    let mut child = Command::new(program)
-        .args(["-q", "--config", "-"])
+    let mut cmd = Command::new(program);
+    cmd.args(["-q", "--config", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    yardmaster_core::no_console_window(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not start curl ({e})"))?;
     if let Some(mut stdin) = child.stdin.take() {

@@ -193,13 +193,35 @@ const AGENT_SCRIPTS: &[(&str, Agent)] = &[
 /// Interpreters that may be running an agent script.
 const INTERPRETERS: &[&str] = &["node", "bun", "deno", "ruby"];
 
-/// Lower-cased executable path fragments of editor app bundles.
+/// Lower-cased, forward-slash executable path fragments of editor installs: macOS app
+/// bundles first, then the usual Windows (`%LOCALAPPDATA%\Programs`, `Program Files`)
+/// and Linux (`/usr/share`, `/opt`, snap, AppImage mount) locations.
 const EDITOR_BUNDLES: &[(&str, Agent)] = &[
     ("/cursor.app/", Agent::Cursor),
     ("/antigravity.app/", Agent::Antigravity),
     ("/visual studio code.app/", Agent::VsCode),
     ("/windsurf.app/", Agent::Windsurf),
     ("/zed.app/", Agent::Zed),
+    ("/programs/cursor/cursor.exe", Agent::Cursor),
+    ("/opt/cursor/", Agent::Cursor),
+    ("/usr/share/cursor/", Agent::Cursor),
+    ("/.mount_cursor", Agent::Cursor),
+    ("/programs/antigravity/antigravity.exe", Agent::Antigravity),
+    ("/usr/share/antigravity/", Agent::Antigravity),
+    ("/opt/antigravity/", Agent::Antigravity),
+    ("/microsoft vs code/code", Agent::VsCode),
+    ("/microsoft vs code insiders/code", Agent::VsCode),
+    ("/usr/share/code/", Agent::VsCode),
+    ("/usr/share/code-insiders/", Agent::VsCode),
+    ("/opt/visual studio code/", Agent::VsCode),
+    ("/snap/code/", Agent::VsCode),
+    ("/programs/windsurf/windsurf.exe", Agent::Windsurf),
+    ("/windsurf/windsurf.exe", Agent::Windsurf),
+    ("/usr/share/windsurf/", Agent::Windsurf),
+    ("/opt/windsurf/", Agent::Windsurf),
+    ("/programs/zed/zed.exe", Agent::Zed),
+    ("/usr/lib/zed/", Agent::Zed),
+    ("/opt/zed/", Agent::Zed),
     ("com.conductor.app", Agent::Conductor),
 ];
 
@@ -529,6 +551,35 @@ mod tests {
 
     fn table(all: Vec<ProcessFacts>) -> ProcessTable {
         ProcessTable::from_facts(all, 999)
+    }
+
+    #[test]
+    fn editors_by_windows_and_linux_install_paths() {
+        for (exe, agent) in [
+            (
+                r"C:\Users\me\AppData\Local\Programs\cursor\Cursor.exe",
+                Agent::Cursor,
+            ),
+            (
+                r"C:\Program Files\Microsoft VS Code\Code.exe",
+                Agent::VsCode,
+            ),
+            ("/usr/share/code/code", Agent::VsCode),
+            ("/opt/Windsurf/windsurf", Agent::Windsurf),
+            (
+                r"C:\Users\me\AppData\Local\Programs\Zed\zed.exe",
+                Agent::Zed,
+            ),
+            ("/usr/lib/zed/zed-editor", Agent::Zed),
+        ] {
+            let mut f = facts(1, None, "x", &["x"], &[]);
+            f.exe = Some(PathBuf::from(exe));
+            assert_eq!(
+                signature(&f),
+                Some((agent, Confidence::EditorTerminal)),
+                "{exe}"
+            );
+        }
     }
 
     #[test]

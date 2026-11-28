@@ -69,6 +69,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
+      - name: Clippy (lints the cfg(windows) and cfg(macos) code the Linux job skips)
+        if: runner.os != 'Linux'
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: Smoke-run the CLI
         run: cargo run -p yardmaster-cli -- list --json

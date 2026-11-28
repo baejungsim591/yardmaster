@@ -218,7 +218,7 @@ fn kind_from_name(name: &str, facts: &ProcessFacts) -> Option<TerminalKind> {
     let exe = facts
         .exe
         .as_ref()
-        .map(|p| p.to_string_lossy().to_ascii_lowercase())
+        .map(|p| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
         .unwrap_or_default();
     let lower = name.to_ascii_lowercase();
     let lower = lower.trim_end_matches(".exe");
@@ -356,5 +356,28 @@ mod tests {
         assert_eq!(kind_from_name("zsh", &facts), None);
         assert_eq!(TerminalKind::ITerm.mac_app(), Some("iTerm"));
         assert_eq!(TerminalKind::ConHost.mac_app(), None);
+    }
+
+    #[test]
+    fn vs_code_by_windows_path() {
+        let facts = ProcessFacts {
+            pid: 1,
+            parent_pid: None,
+            name: "Code.exe".into(),
+            exe: Some(std::path::PathBuf::from(
+                r"C:\Users\me\AppData\Local\Programs\Code\Code.exe",
+            )),
+            cmdline: Vec::new(),
+            cwd: None,
+            started_at: None,
+            user: None,
+            cpu_percent: 0.0,
+            memory_bytes: 0,
+            markers: BTreeMap::new(),
+        };
+        assert_eq!(
+            kind_from_name("Electron", &facts),
+            Some(TerminalKind::VsCode)
+        );
     }
 }

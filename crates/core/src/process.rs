@@ -11,6 +11,23 @@ use std::path::PathBuf;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+/// Keep a child process from opening a console window.
+///
+/// The release app is a Windows GUI-subsystem program, so every console child (`git`,
+/// `curl`, `powershell`, a `.cmd` shim) would flash a window. On Windows this sets
+/// `CREATE_NO_WINDOW`; elsewhere it does nothing. Piped stdio works without a console.
+pub fn no_console_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000)
+    }
+    #[cfg(not(windows))]
+    {
+        cmd
+    }
+}
+
 /// Maximum number of parent hops followed when building the table.
 pub const MAX_ANCESTOR_DEPTH: usize = 24;
 

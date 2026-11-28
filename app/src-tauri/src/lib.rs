@@ -194,6 +194,7 @@ fn popover_event(window: &tauri::Window, event: &WindowEvent) {
                 .try_state::<Arc<poller::Shared>>()
                 .is_some_and(|s| s.is_pinned());
             if !pinned {
+                tray::note_hidden_by_blur();
                 tray::hide(app);
             }
         }

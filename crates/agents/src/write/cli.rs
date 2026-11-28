@@ -87,7 +87,10 @@ impl Invocation {
                 None => cmd.env_remove(key),
             };
         }
-        let mut child = cmd.spawn().map_err(|e| format!("cannot run {name}: {e}"))?;
+        yardmaster_core::no_console_window(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| spawn_error(&name, &self.program, &e))?;
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());
         let deadline = Instant::now() + timeout;
@@ -127,6 +130,22 @@ impl Invocation {
     }
 }
 
+/// Why a vendor CLI could not start. On Windows, Rust refuses to pass some characters
+/// to a `.cmd`/`.bat` script (`InvalidInput`), which needs a plainer explanation.
+fn spawn_error(name: &str, program: &Path, e: &std::io::Error) -> String {
+    let batch = program
+        .extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| x.eq_ignore_ascii_case("cmd") || x.eq_ignore_ascii_case("bat"));
+    if batch && e.kind() == std::io::ErrorKind::InvalidInput {
+        format!(
+            "this command has characters Windows cannot pass to a .cmd script; run it in a terminal instead ({name}: {e})"
+        )
+    } else {
+        format!("cannot run {name}: {e}")
+    }
+}
+
 /// Read a pipe to the end on its own thread, so a chatty child never blocks on a full
 /// pipe while we wait for it.
 pub(crate) fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
@@ -146,9 +165,11 @@ pub(crate) fn find(name: &str, home: &Path) -> Option<PathBuf> {
     } else {
         vec![name.to_owned()]
     };
-    search_dirs(home)
+    // Name-major: a native `.exe` anywhere beats a `.cmd` shim.
+    let dirs = search_dirs(home);
+    names
         .iter()
-        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .flat_map(|n| dirs.iter().map(move |dir| dir.join(n)))
         .find(|candidate| is_program(candidate))
 }
 
@@ -165,7 +186,11 @@ fn search_dirs(home: &Path) -> Vec<PathBuf> {
 fn extra_dirs(home: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if cfg!(windows) {
-        dirs.push(home.join("AppData").join("Roaming").join("npm"));
+        let roaming = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"));
+        dirs.push(roaming.join("npm"));
         dirs.push(home.join("scoop").join("shims"));
     } else {
         dirs.extend(

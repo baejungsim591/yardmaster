@@ -9,10 +9,10 @@
 //! as the indicator label (Linux) and in the tooltip.
 
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::image::Image;
@@ -55,6 +55,51 @@ const MENU_AUTOSTART: &str = "autostart";
 const MENU_SETTINGS: &str = "settings";
 const MENU_WINDOW: &str = "window";
 const MENU_QUIT: &str = "quit";
+
+/// A tray click this soon after the popover hid on blur is the click that caused the
+/// blur; honouring it would reopen the popover the user just closed.
+const BLUR_CLICK_WINDOW: Duration = Duration::from_millis(300);
+/// Milliseconds since [`blur_epoch`] of the last blur-hide, plus one (0 = never).
+static LAST_BLUR_HIDE: AtomicU64 = AtomicU64::new(0);
+
+fn blur_epoch() -> Instant {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// Record that the popover was just hidden because it lost focus. Call it from the
+/// window's blur handler next to [`hide`].
+pub fn note_hidden_by_blur() {
+    let ms = u64::try_from(blur_epoch().elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+    LAST_BLUR_HIDE.store(ms.saturating_add(1), Ordering::Relaxed);
+}
+
+/// Whether a tray click now is the one that just blurred the popover. Only off macOS:
+/// there the system tray click does not arrive after the blur.
+fn click_follows_blur() -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    let last = LAST_BLUR_HIDE.load(Ordering::Relaxed);
+    if last == 0 {
+        return false;
+    }
+    let now = u64::try_from(blur_epoch().elapsed().as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(now.saturating_sub(last - 1)) < BLUR_CLICK_WINDOW
+}
+
+/// Windows shows at most 127 characters of a tooltip (a longer one is cut mid-word or
+/// dropped); cut at a character boundary there.
+fn fit_tooltip(text: String) -> String {
+    const WINDOWS_MAX: usize = 127;
+    if cfg!(windows) && text.chars().count() > WINDOWS_MAX {
+        let mut cut: String = text.chars().take(WINDOWS_MAX - 1).collect();
+        cut.push('…');
+        cut
+    } else {
+        text
+    }
+}
 
 /// Gap between the icon and the popover, in logical pixels.
 const GAP: f64 = 6.0;
@@ -356,6 +401,9 @@ pub fn build(app: &AppHandle, settings: &AppSettings) -> tauri::Result<()> {
             } = event
             {
                 let app = tray.app_handle();
+                if click_follows_blur() {
+                    return;
+                }
                 if let Some(shared) = app.try_state::<std::sync::Arc<Shared>>() {
                     shared.set_anchor(rect);
                 }
@@ -497,11 +545,11 @@ pub fn refresh(
     let quota_text = shared
         .map(|shared| quota_summary(&shared.quota(), crate::poller::now_ms()))
         .unwrap_or_default();
-    let _ = tray.set_tooltip(Some(tooltip(
+    let _ = tray.set_tooltip(Some(fit_tooltip(tooltip(
         listening,
         noun,
         &[&agents.summary, &agents.leftover_summary, &quota_text],
-    )));
+    ))));
 
     let Some(state) = app.try_state::<TrayState>() else {
         return;
@@ -880,5 +928,17 @@ mod tests {
         };
         let (x, _) = popover_origin(icon, (400.0, 520.0), work);
         assert_eq!(x, 1448.0);
+    }
+
+    #[test]
+    fn tooltip_fits_windows_limit_on_a_char_boundary() {
+        let long = "é".repeat(300);
+        let fit = fit_tooltip(long.clone());
+        if cfg!(windows) {
+            assert_eq!(fit.chars().count(), 127);
+        } else {
+            assert_eq!(fit, long);
+        }
+        assert_eq!(fit_tooltip("short".to_owned()), "short");
     }
 }

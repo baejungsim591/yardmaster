@@ -218,17 +218,17 @@ fn parse_status(out: &str) -> (bool, bool) {
 /// Run git read-only in `dir` and return its output. Our own child is ended when it
 /// takes longer than [`GIT_TIMEOUT`]; no other process is touched here.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let mut child = Command::new("git")
-        .arg("-C")
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot run git: {e}"))?;
+        .stderr(Stdio::null());
+    yardmaster_core::no_console_window(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| format!("cannot run git: {e}"))?;
     let stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
         let mut text = String::new();

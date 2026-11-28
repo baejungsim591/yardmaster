@@ -28,6 +28,7 @@ import {
   togglePin,
 } from "./lib/ipc";
 import { rowId, type ConfigPayload, type Opener, type PortRow } from "./types";
+import { keys } from "./lib/keys";
 
 /** Placeholder brand name; one place to change before launch. */
 export const APP_NAME = "Yardmaster";
@@ -370,10 +371,10 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
                 value={tab}
                 onChange={setTab}
                 tabs={[
-                  { value: "limits", label: "Limits", title: "Plan limits per tool (⌘1)" },
-                  { value: "sessions", label: "Sessions", count: live, title: "Agent sessions (⌘2)" },
-                  { value: "ports", label: "Ports", count: rows.filter((r) => showAll || isShown(r)).length, title: "Listening ports (⌘3)" },
-                  { value: "tokens", label: "Tokens", title: "Tokens used today (⌘4)" },
+                  { value: "limits", label: "Limits", title: keys("Plan limits per tool (⌘1)") },
+                  { value: "sessions", label: "Sessions", count: live, title: keys("Agent sessions (⌘2)") },
+                  { value: "ports", label: "Ports", count: rows.filter((r) => showAll || isShown(r)).length, title: keys("Listening ports (⌘3)") },
+                  { value: "tokens", label: "Tokens", title: keys("Tokens used today (⌘4)") },
                 ]}
               />
             ) : undefined
@@ -485,11 +486,11 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
                   )}
                   <div className="flex-1" />
                   {tab === "limits" && (
-                    <Button variant="ghost" title="Read the limits again (⌘R)" onClick={() => void rescan()}>
+                    <Button variant="ghost" title={keys("Read the limits again (⌘R)")} onClick={() => void rescan()}>
                       Refresh
                     </Button>
                   )}
-                  <Button onClick={() => void quitApp()} title="Quit (⌘Q)">
+                  <Button onClick={() => void quitApp()} title={keys("Quit (⌘Q)")}>
                     Quit
                   </Button>
                 </>
@@ -503,12 +504,12 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
                   {flash ? <span className="rise text-accent-ink">{flash}</span> : <UpdatedAgo at={takenAtMs} />}
                   <div className="flex-1" />
                   {stoppable.length > 1 && (
-                    <Button variant="ghost" title="Stop all dev servers (⌘⇧K)" onClick={() => setStopAll("confirm")}>
+                    <Button variant="ghost" title={keys("Stop all dev servers (⌘⇧K)")} onClick={() => setStopAll("confirm")}>
                       Stop all
                     </Button>
                   )}
                   {popover && (
-                    <Button onClick={() => void quitApp()} title="Quit (⌘Q)">
+                    <Button onClick={() => void quitApp()} title={keys("Quit (⌘Q)")}>
                       Quit
                     </Button>
                   )}

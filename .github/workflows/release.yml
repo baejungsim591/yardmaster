@@ -79,7 +79,9 @@ jobs:
             args: ""
             targets: ""
           - os: windows-latest
-            args: ""
+            # NSIS only: WiX (the MSI) rejects a non-numeric pre-release version such
+            # as 0.1.0-rc.1, and the NSIS installer is per-user (no admin prompt).
+            args: --bundles nsis
             targets: ""
     runs-on: ${{ matrix.os }}
     steps:

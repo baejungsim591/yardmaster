@@ -14,6 +14,7 @@ import { HistoryView } from "./views/HistoryView";
 import { HygieneView } from "./views/HygieneView";
 import { ReclaimView } from "./views/ReclaimView";
 import { UsageView } from "./views/UsageView";
+import { keys } from "./lib/keys";
 
 /** ⌘1 … ⌘6 in this order. */
 const PILLARS: DashboardTab[] = ["now", "reclaim", "history", "usage", "config", "hygiene"];
@@ -118,12 +119,12 @@ export function Dashboard() {
           </span>
           <span className="text-title font-semibold tracking-[-0.01em]">{APP_NAME}</span>
         </div>
-        <NavItem label="Now" hint="⌘1" icon={<Icon.Bolt />} active={tab === "now"} onClick={() => setTab("now")}>
+        <NavItem label="Now" hint={keys("⌘1")} icon={<Icon.Bolt />} active={tab === "now"} onClick={() => setTab("now")}>
           {ports.ready ? String(shownPorts) : null}
         </NavItem>
         <NavItem
           label="Reclaim"
-          hint="⌘2"
+          hint={keys("⌘2")}
           icon={<Icon.Disk />}
           active={tab === "reclaim"}
           onClick={() => setTab("reclaim")}
@@ -132,17 +133,17 @@ export function Dashboard() {
         </NavItem>
         <NavItem
           label="History"
-          hint="⌘3"
+          hint={keys("⌘3")}
           icon={<Icon.Clock />}
           active={tab === "history"}
           onClick={() => setTab("history")}
         >
           {storage ? String(storage.sessions) : null}
         </NavItem>
-        <NavItem label="Usage" hint="⌘4" icon={<Icon.Chart />} active={tab === "usage"} onClick={() => setTab("usage")} />
+        <NavItem label="Usage" hint={keys("⌘4")} icon={<Icon.Chart />} active={tab === "usage"} onClick={() => setTab("usage")} />
         <NavItem
           label="Config"
-          hint="⌘5"
+          hint={keys("⌘5")}
           icon={<Icon.Sliders />}
           active={tab === "config"}
           onClick={() => setTab("config")}
@@ -151,7 +152,7 @@ export function Dashboard() {
         </NavItem>
         <NavItem
           label="Hygiene"
-          hint="⌘6"
+          hint={keys("⌘6")}
           icon={<Icon.Shield />}
           active={tab === "hygiene"}
           onClick={() => setTab("hygiene")}
@@ -159,7 +160,7 @@ export function Dashboard() {
         <div className="flex-1" />
         <NavItem
           label="Settings"
-          hint="⌘,"
+          hint={keys("⌘,")}
           icon={<Icon.Gear />}
           active={tab === "settings"}
           onClick={() => setTab("settings")}

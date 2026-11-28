@@ -42,7 +42,7 @@ pub use kill::{
     ProcessTarget, RefuseReason, StopReport,
 };
 pub use model::{BindScope, PortEntry, Protocol, Snapshot};
-pub use process::{ProcessFacts, ProcessScanner, ProcessTable};
+pub use process::{no_console_window, ProcessFacts, ProcessScanner, ProcessTable};
 pub use project::framework::{Framework, FrameworkTag};
 pub use project::git::{GitInfo, Head, WorktreeInfo};
 pub use project::{ProjectInfo, ProjectKind};

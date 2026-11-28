@@ -191,6 +191,18 @@ fn read_transcript(id: &str, path: &Path) -> std::io::Result<Session> {
 /// Cursor's project slug for a folder.
 pub(crate) fn slug(folder: &Path) -> String {
     let text = folder.to_string_lossy();
+    // A verbatim prefix (`\\?\C:\...`) is how `canonicalize` spells a Windows path;
+    // Cursor never sees it.
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    // Windows: `C:\Users\me` is `c-Users-me` (lower-case drive letter, no colon).
+    let drive = match text.as_bytes() {
+        [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic() => Some(d.to_ascii_lowercase()),
+        _ => None,
+    };
+    let text = match drive {
+        Some(d) => format!("{}-{}", char::from(d), &text[3..]),
+        None => text.to_string(),
+    };
     text.trim_start_matches(['/', '\\'])
         .chars()
         .map(|c| {
@@ -277,7 +289,15 @@ fn folder_for(slug: &str, known: &mut HashMap<String, Option<PathBuf>>) -> Optio
 /// of what is left of `slug`. Unix only: a Windows slug starts with a drive letter.
 fn probe(slug: &str) -> Option<PathBuf> {
     if cfg!(windows) {
-        return None;
+        // The slug starts with the lower-case drive letter: `c-Users-me-proj`.
+        let (letter, rest) = slug.split_once('-')?;
+        let mut chars = letter.chars();
+        let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+        if chars.next().is_some() {
+            return None;
+        }
+        let root = PathBuf::from(format!("{}:\\", drive.to_ascii_uppercase()));
+        return probe_in(&root, rest, 0);
     }
     probe_in(Path::new("/"), slug, 0)
 }
@@ -483,6 +503,12 @@ mod tests {
     }
 
     #[test]
+    fn windows_slugs() {
+        assert_eq!(slug(Path::new(r"C:\Users\me\my_app")), "c-Users-me-my-app");
+        assert_eq!(slug(Path::new(r"\\?\D:\w\p")), "d-w-p");
+    }
+
+    #[test]
     fn prompts_tools_and_injected_context() {
         let e = entries(&[
             r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Today</timestamp>\n<attached_files>a.rs</attached_files>\n<user_query>\nfix the build\n</user_query>"}]}}"#,
@@ -524,9 +550,10 @@ mod tests {
 
     #[test]
     fn probe_walks_matching_names() {
-        let dir = fs::canonicalize(std::env::temp_dir())
-            .unwrap()
-            .join(format!("ym-cursor-probe-{}", std::process::id()));
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+        // `canonicalize` returns a verbatim `\\?\C:\...` path on Windows.
+        let base = PathBuf::from(base.to_string_lossy().trim_start_matches(r"\\?\"));
+        let dir = base.join(format!("ym-cursor-probe-{}", std::process::id()));
         let target = dir.join("my_app").join("web.v2");
         fs::create_dir_all(&target).unwrap();
         fs::create_dir_all(dir.join("my")).unwrap();

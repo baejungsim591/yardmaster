@@ -156,17 +156,17 @@ fn window(label: &str) -> Focused {
 
 /// Run a helper and return its stdout; a non-zero exit is a [`FocusError::Command`].
 fn run(program: &str, args: &[&str]) -> Result<String, FocusError> {
-    let output = Command::new(program)
-        .args(args)
-        .output()
-        .map_err(|e| FocusError::Command {
-            program: program.to_owned(),
-            message: if e.kind() == std::io::ErrorKind::NotFound {
-                "not found".to_owned()
-            } else {
-                e.to_string()
-            },
-        })?;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    yardmaster_core::no_console_window(&mut cmd);
+    let output = cmd.output().map_err(|e| FocusError::Command {
+        program: program.to_owned(),
+        message: if e.kind() == std::io::ErrorKind::NotFound {
+            "not found".to_owned()
+        } else {
+            e.to_string()
+        },
+    })?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {

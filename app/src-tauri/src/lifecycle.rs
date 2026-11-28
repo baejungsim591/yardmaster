@@ -36,7 +36,10 @@ pub fn keep_running(code: Option<i32>) -> bool {
 pub fn on_exit_requested(code: Option<i32>) -> bool {
     let keep = keep_running(code);
     if keep {
-        record("exit requested because no window is left; staying in the menu bar");
+        record(&format!(
+            "exit requested because no window is left; staying in the {}",
+            tray_area()
+        ));
     } else {
         EXIT_REQUESTED.store(true, Ordering::Relaxed);
         record(&format!(
@@ -45,6 +48,16 @@ pub fn on_exit_requested(code: Option<i32>) -> bool {
         ));
     }
     keep
+}
+
+/// Where the app keeps living with no window: the menu bar on macOS, the system tray
+/// (notification area) elsewhere.
+const fn tray_area() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "menu bar"
+    } else {
+        "system tray"
+    }
 }
 
 /// Note the end of the run loop.
@@ -61,8 +74,10 @@ pub fn on_exit() {
 pub fn exit_note(requested: bool) -> &'static str {
     if requested {
         "exit: Quit"
-    } else {
+    } else if cfg!(target_os = "macos") {
         "exit: ended by the system (app menu ⌘Q, Dock Quit, logout, or a quit Apple Event), not by Yardmaster's Quit"
+    } else {
+        "exit: ended by the system (a session logoff, shutdown, or an end-task request), not by Yardmaster's Quit"
     }
 }
 
@@ -134,10 +149,7 @@ mod tests {
 
     #[test]
     fn only_an_explicit_quit_ends_the_app() {
-        assert!(
-            keep_running(None),
-            "last window closed: stay in the menu bar"
-        );
+        assert!(keep_running(None), "last window closed: stay in the tray");
         assert!(!keep_running(Some(0)));
         assert!(!keep_running(Some(1)));
     }

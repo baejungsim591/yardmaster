@@ -18,7 +18,7 @@ The workflow builds:
 | Job | Output |
 |---|---|
 | `cli` × 5 targets | `yardmaster-vX.Y.Z-<target>.tar.gz` (`.zip` on Windows) with `yardmaster`, `yardmaster-mcp`, LICENSE, README, plus a `.sha256` |
-| `app` × 3 OSes | macOS universal `.dmg` + `.app.tar.gz`, Windows `.msi` + `.exe` (NSIS), Linux `.deb` + `.AppImage` |
+| `app` × 3 OSes | macOS universal `.dmg` + `.app.tar.gz`, Windows `.exe` (NSIS, per-user; WiX rejects pre-release tags), Linux `.deb` + `.AppImage` |
 | `publish` | attaches the CLI archives and rendered `yardmaster.rb` / `yardmaster-app.rb` to the same draft release |
 
 Everything lands on a **draft** GitHub Release named after the tag. Review the assets,

@@ -214,14 +214,24 @@ pub fn open(id: &str, dir: &Path) -> Result<(), String> {
     if let Some(bundle) = mac_bundle(candidate) {
         return spawn(Command::new("open").arg("-a").arg(bundle).arg(dir));
     }
-    if let Some(bin) = candidate.binaries.iter().find(|b| on_path(b, &path_dirs)) {
-        return spawn(&mut binary_command(candidate, bin, dir));
+    if let Some((bin, full)) = candidate
+        .binaries
+        .iter()
+        .find_map(|b| resolve(b, &path_dirs).map(|full| (*b, full)))
+    {
+        return spawn(&mut binary_command(candidate, bin, &full, dir));
     }
     Err(format!("{} is not installed", candidate.name))
 }
 
-fn binary_command(candidate: &Candidate, bin: &str, dir: &Path) -> Command {
-    let mut cmd = Command::new(bin);
+/// `bin` is the short name that picks the arguments; `program` is the resolved file
+/// (Windows cannot run a bare `code` that is really `code.cmd`).
+fn binary_command(candidate: &Candidate, bin: &str, program: &Path, dir: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    if candidate.kind == OpenerKind::Editor {
+        // `code.cmd` is a console script; a terminal opener must keep its own window.
+        yardmaster_core::no_console_window(&mut cmd);
+    }
     match (candidate.kind, bin) {
         (OpenerKind::Editor, _) => {
             cmd.arg(dir);
@@ -229,8 +239,12 @@ fn binary_command(candidate: &Candidate, bin: &str, dir: &Path) -> Command {
         (OpenerKind::Terminal, "wt") => {
             cmd.arg("-d").arg(dir);
         }
-        (OpenerKind::Terminal, "gnome-terminal" | "x-terminal-emulator") => {
+        (OpenerKind::Terminal, "gnome-terminal") => {
             cmd.arg(format!("--working-directory={}", dir.display()));
+        }
+        (OpenerKind::Terminal, "x-terminal-emulator") => {
+            // A Debian alternative: it forwards no common flag for the folder.
+            cmd.current_dir(dir);
         }
         (OpenerKind::Terminal, "konsole") => {
             cmd.arg("--workdir").arg(dir);
@@ -262,7 +276,7 @@ fn spawn(cmd: &mut Command) -> Result<(), String> {
 }
 
 fn is_installed(c: &Candidate, path_dirs: &[PathBuf]) -> bool {
-    mac_bundle(c).is_some() || c.binaries.iter().any(|b| on_path(b, path_dirs))
+    mac_bundle(c).is_some() || c.binaries.iter().any(|b| resolve(b, path_dirs).is_some())
 }
 
 /// On macOS, the first bundle of the candidate that exists in an Applications folder.
@@ -297,14 +311,25 @@ fn path_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn on_path(bin: &str, dirs: &[PathBuf]) -> bool {
+/// The file `bin` resolves to in `dirs`. On Windows a native `.exe` wins over a `.cmd`
+/// shim, and an App Execution Alias (`wt.exe` in `WindowsApps`, a reparse point that
+/// `is_file` can report as false) counts as present.
+fn resolve(bin: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         vec![format!("{bin}.exe"), format!("{bin}.cmd"), bin.to_string()]
     } else {
         vec![bin.to_string()]
     };
-    dirs.iter()
-        .any(|d| names.iter().any(|n| d.join(n).is_file()))
+    names
+        .iter()
+        .flat_map(|n| dirs.iter().map(move |d| d.join(n)))
+        .find(|p| {
+            if cfg!(windows) {
+                std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir())
+            } else {
+                p.is_file()
+            }
+        })
 }
 
 #[cfg(test)]
@@ -337,7 +362,7 @@ mod tests {
             .iter()
             .find(|c| c.id == "windows-terminal")
             .expect("wt");
-        let args: Vec<String> = binary_command(wt, "wt", dir)
+        let args: Vec<String> = binary_command(wt, "wt", Path::new("wt"), dir)
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();

@@ -507,6 +507,7 @@ fn spawn(
     for (key, value) in launch.env() {
         cmd.env(key, value);
     }
+    yardmaster_core::no_console_window(&mut cmd);
     #[cfg(unix)]
     {
         // Its own process group: a Ctrl-C meant for Yardmaster's terminal is not its.
@@ -844,6 +845,7 @@ fn curl_run(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    yardmaster_core::no_console_window(&mut cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| CurlFail::Other(format!("cannot run curl: {e}")))?;

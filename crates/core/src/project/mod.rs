@@ -156,6 +156,9 @@ pub struct ProjectInput<'a> {
 /// titles such as nine Docker ports called "Data").
 const THROWAWAY_PREFIXES: &[&str] = &[
     "/tmp",
+    "/var/tmp",
+    "/run",
+    "/snap",
     "/private/tmp",
     "/var/folders",
     "/private/var/folders",
@@ -168,7 +171,26 @@ const THROWAWAY_PREFIXES: &[&str] = &[
     "C:\\Windows",
     "C:\\Program Files",
     "C:\\Program Files (x86)",
+    "C:\\ProgramData",
 ];
+
+/// Folders under the home directory that never hold a project: `Library` on macOS,
+/// `AppData` (which holds `%TEMP%`, `%LOCALAPPDATA%`, `%APPDATA%`) on Windows.
+const HOME_THROWAWAY: &[&str] = &["Library", "AppData"];
+
+/// `path` starts with `prefix`, comparing components without regard to case when `fold`
+/// is set (Windows paths are case-insensitive: `c:\windows` is `C:\Windows`).
+fn starts_with_fold(path: &Path, prefix: &Path, fold: bool) -> bool {
+    if !fold {
+        return path.starts_with(prefix);
+    }
+    let lower = |c: std::path::Component<'_>| c.as_os_str().to_string_lossy().to_lowercase();
+    let mut have = path.components().map(lower);
+    prefix
+        .components()
+        .map(lower)
+        .all(|want| have.next() == Some(want))
+}
 
 /// Directory basenames that must not become a project name.
 const IGNORED_BASENAMES: &[&str] = &[
@@ -313,11 +335,15 @@ fn is_project_worthy(dir: &Path, home: Option<&Path>) -> bool {
     }
     // Anything under the home directory is the user's own work, except Library.
     if let Some(home) = home {
-        if dir.starts_with(home) {
-            return !dir.starts_with(home.join("Library"));
+        if starts_with_fold(dir, home, cfg!(windows)) {
+            return !HOME_THROWAWAY
+                .iter()
+                .any(|d| starts_with_fold(dir, &home.join(d), cfg!(windows)));
         }
     }
-    !THROWAWAY_PREFIXES.iter().any(|p| dir.starts_with(p))
+    !THROWAWAY_PREFIXES
+        .iter()
+        .any(|p| starts_with_fold(dir, Path::new(p), cfg!(windows)))
 }
 
 fn choose_start_dir(input: &ProjectInput<'_>) -> Option<PathBuf> {
@@ -867,4 +893,43 @@ mod tests {
     }
 
     use super::framework::Framework;
+
+    #[test]
+    fn throwaway_folders_are_not_projects() {
+        let home = Path::new("/home/me");
+        assert!(is_project_worthy(
+            Path::new("/home/me/code/api"),
+            Some(home)
+        ));
+        assert!(!is_project_worthy(
+            Path::new("/home/me/AppData/Local/Temp/x"),
+            Some(home)
+        ));
+        assert!(!is_project_worthy(
+            Path::new("/home/me/Library/Caches/x"),
+            Some(home)
+        ));
+        for dir in ["/var/tmp/x", "/run/user/1000/x", "/snap/code/1/x", "/tmp/x"] {
+            assert!(!is_project_worthy(Path::new(dir), Some(home)), "{dir}");
+        }
+    }
+
+    #[test]
+    fn folded_prefix_ignores_case() {
+        assert!(starts_with_fold(
+            Path::new("/Tmp/x"),
+            Path::new("/tmp"),
+            true
+        ));
+        assert!(!starts_with_fold(
+            Path::new("/Tmp/x"),
+            Path::new("/tmp"),
+            false
+        ));
+        assert!(!starts_with_fold(
+            Path::new("/tmpx"),
+            Path::new("/tmp"),
+            true
+        ));
+    }
 }

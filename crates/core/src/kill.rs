@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
 use crate::error::{Error, Result};
 use crate::model::{PortEntry, Protocol};
@@ -649,6 +649,11 @@ fn alive(system: &mut System, targets: &[Target]) -> BTreeSet<u32> {
         .iter()
         .filter(|t| {
             system.process(Pid::from_u32(t.pid)).is_some_and(|p| {
+                // A zombie has exited and holds nothing (no sockets, no memory); only
+                // its parent can reap it, and that parent is not ours to wait on.
+                if p.status() == ProcessStatus::Zombie {
+                    return false;
+                }
                 let start = Some(p.start_time()).filter(|s| *s > 0);
                 match (t.started_at, start) {
                     (Some(a), Some(b)) => a == b,
@@ -854,6 +859,30 @@ mod tests {
             "{report:?}"
         );
         assert!(report.all_gone(), "{report:?}");
+    }
+
+    #[test]
+    fn an_exited_unreaped_child_is_not_alive() {
+        // Exits at once; until `wait` it stays a zombie, which must count as gone, or
+        // stopping a process whose parent never reaps it would always time out.
+        let Ok(mut child) = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+        else {
+            eprintln!("sh unavailable; skipping");
+            return;
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        let mut system = System::new();
+        let target = Target {
+            pid: child.id(),
+            name: String::new(),
+            started_at: None,
+        };
+        let survivors = alive(&mut system, &[target]);
+        let _ = child.wait();
+        assert!(survivors.is_empty(), "{survivors:?}");
     }
 
     #[test]

@@ -392,11 +392,17 @@ pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
     pub(super) fn new() -> Result<Self> {
+        // The clock is only microsecond-precise on macOS: a counter keeps two scratch
+        // folders made in the same instant apart.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("yardmaster-skill-{}-{nanos}", std::process::id()));
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "yardmaster-skill-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
         fs::create_dir(&dir)
             .map_err(|e| Error::SkillSource(format!("cannot create a temporary folder: {e}")))?;
         Ok(Self(dir))
@@ -478,6 +484,18 @@ pub(super) fn fetch_as(
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
+    if cfg!(windows) {
+        // `GIT_CONFIG_NOSYSTEM` also drops Git for Windows' own system config, which is
+        // where its TLS backend and CA bundle are set. Name the backend here instead
+        // (the Windows certificate store), so HTTPS clones work while the user's and
+        // the system's configuration, hooks and credential helpers stay off.
+        if let Some(at) = args.iter().position(|a| a == "clone") {
+            args.splice(
+                at..at,
+                ["-c".to_owned(), "http.sslBackend=schannel".to_owned()],
+            );
+        }
+    }
     if depth == Depth::TreesOnly {
         args.push("--filter=blob:none".into());
         args.push("--no-checkout".into());
