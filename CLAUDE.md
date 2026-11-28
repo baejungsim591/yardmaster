@@ -210,6 +210,22 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
     Stored readings hold percentages, counts, and dates only, never dollar amounts
     or a token; turning a source off removes its reading. Tests use temporary
     files and fake backends.
+- **Gemini limits** (`yardmaster-agents::gemini_limits`, run by `vendor_fetch`;
+  CodexBar, MIT, ideas only). One "Gemini" card from two sources, both off by default
+  (Settings → Limits):
+  - Gemini app: while Google's Gemini app (its Antigravity agent) runs, the CSRF token
+    and ports in its own `~/.gemini/antigravity/daemon/hub_<port>.json` are used for
+    a Connect JSON POST to `127.0.0.1` only (`Http::post_local`: loopback, no proxy,
+    self-signed certificate accepted only there). Quota and plan name are read; the
+    account e-mail is never read. No Google OAuth file, Keychain item, or encrypted
+    client store is opened.
+  - gemini.google.com: a `Cookie` header the user pastes, stored in
+    `data_dir()/secrets/gemini-cookie` (0600, atomic), sent only to
+    `gemini.google.com`, never returned to the UI, never read from a browser.
+  - Same `curl` rules as above (stdin config, no redirects, 429 hold). Background
+    fetches follow the refresh setting, at most every 5 min (app) and 15 min (web),
+    none under Manual. A failed source keeps its last windows; a source turned off
+    loses them. Tests use fake backends.
 - **Secret values never leave the scanner.** `yardmaster-agents::hygiene` reports a
   credential as a kind, a key name, a fingerprint, and a preview with the value masked;
   no client, log, test, or report may carry the value itself. Purging or redacting a
@@ -217,7 +233,7 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   are vendor files).
 - **No telemetry, no network calls** except features the user explicitly triggers
   or chooses in Settings (an MCP health check of a remote server, fetching a skill
-  from GitHub, the Claude Code limits source, Cursor limits, and Codex reset credits
+  from GitHub, the Claude Code limits source, Cursor limits, Gemini limits, and Codex reset credits
   above; later an update check), each
   documented. A health check starts only on a click or command,
   hands a server's environment values to that child alone (never to a log, a report,

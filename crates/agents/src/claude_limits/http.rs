@@ -36,10 +36,29 @@ pub(crate) struct Response {
     pub body: Vec<u8>,
 }
 
+/// One POST to a server on this machine (`127.0.0.1` only), such as the Gemini app's
+/// local agent server. The body is JSON Yardmaster wrote itself.
+pub(crate) struct LocalPost<'a> {
+    pub port: u16,
+    /// The path, `/` and letters, digits, `.`, `_`, `-` only.
+    pub path: &'a str,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: &'a str,
+    pub timeout: Duration,
+    /// HTTPS with the server's self-signed certificate accepted. Only ever on
+    /// `127.0.0.1`, where the certificate cannot be checked against anything.
+    pub tls: bool,
+}
+
 /// Something that can send a GET. Tests use canned responses.
 pub(crate) trait Http {
     /// The response, or why there is none (no curl, timeout, network error).
     fn get(&self, request: &Request<'_>) -> Result<Response, String>;
+
+    /// A POST to this machine; see [`LocalPost`].
+    fn post_local(&self, _request: &LocalPost<'_>) -> Result<Response, String> {
+        Err("local requests are not supported here".to_owned())
+    }
 }
 
 /// The system's `curl`.
@@ -49,6 +68,12 @@ impl Http for Curl {
     fn get(&self, request: &Request<'_>) -> Result<Response, String> {
         let program = curl_path().ok_or_else(|| "curl is not installed".to_owned())?;
         let config = config_text(request)?;
+        run(&program, &config, request.timeout)
+    }
+
+    fn post_local(&self, request: &LocalPost<'_>) -> Result<Response, String> {
+        let program = curl_path().ok_or_else(|| "curl is not installed".to_owned())?;
+        let config = local_config_text(request)?;
         run(&program, &config, request.timeout)
     }
 }
@@ -80,6 +105,52 @@ fn config_text(request: &Request<'_>) -> Result<String, String> {
     }
     // The status, Retry-After, and Cloudflare's marker after the body. `%header{}`
     // needs curl 7.84; an older curl leaves it empty or literal, which parses as none.
+    let _ = writeln!(
+        text,
+        "write-out = \"{}%{{http_code}} %header{{retry-after}} %header{{cf-mitigated}}\"",
+        STATUS_MARK.replace('\n', "\\n")
+    );
+    Ok(text)
+}
+
+fn local_config_text(request: &LocalPost<'_>) -> Result<String, String> {
+    let path_ok = request.path.starts_with('/')
+        && request
+            .path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'));
+    if !path_ok || request.port == 0 {
+        return Err("refused an unexpected address".to_owned());
+    }
+    // The body goes in a quoted config string: `\` and `"` escaped, nothing else
+    // outside printable ASCII.
+    if !request.body.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return Err("refused an unexpected request body".to_owned());
+    }
+    let body = request.body.replace('\\', "\\\\").replace('"', "\\\"");
+    let scheme = if request.tls { "https" } else { "http" };
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "url = \"{scheme}://127.0.0.1:{}{}\"",
+        request.port, request.path
+    );
+    text.push_str("silent\nshow-error\n");
+    let _ = writeln!(text, "proto = \"={scheme}\"");
+    // Never through a proxy from the environment: the request stays on this machine.
+    text.push_str("noproxy = \"*\"\n");
+    if request.tls {
+        text.push_str("insecure\n");
+    }
+    let _ = writeln!(text, "max-time = {}", request.timeout.as_secs().max(1));
+    let _ = writeln!(text, "max-filesize = {MAX_BODY}");
+    for (name, value) in &request.headers {
+        if !header_ok(value) {
+            return Err(format!("refused an unexpected {name} value"));
+        }
+        let _ = writeln!(text, "header = \"{name}: {value}\"");
+    }
+    let _ = writeln!(text, "data-binary = \"{body}\"");
     let _ = writeln!(
         text,
         "write-out = \"{}%{{http_code}} %header{{retry-after}} %header{{cf-mitigated}}\"",
@@ -236,6 +307,36 @@ mod tests {
         assert!(text.contains("proto = \"=https\"\n"));
         assert!(text.contains("max-time = 30\n"));
         assert!(text.contains("write-out = \"\\n@@yardmaster-status@@ %{http_code}"));
+    }
+
+    #[test]
+    fn a_local_post_stays_on_loopback_and_escapes_its_body() {
+        let post = |path: &'static str, body: &'static str, tls: bool| LocalPost {
+            port: 51902,
+            path,
+            headers: vec![("X-Codeium-Csrf-Token", "abc-123".to_owned())],
+            body,
+            timeout: Duration::from_secs(5),
+            tls,
+        };
+        let text =
+            local_config_text(&post("/svc.Service/Method", r#"{"a":"b\c"}"#, false)).unwrap();
+        assert!(text.contains("url = \"http://127.0.0.1:51902/svc.Service/Method\"\n"));
+        assert!(text.contains("proto = \"=http\"\n"));
+        assert!(text.contains("noproxy = \"*\"\n"));
+        assert!(!text.contains("insecure"));
+        assert!(text.contains(r#"data-binary = "{\"a\":\"b\\c\"}""#));
+        assert!(text.contains("header = \"X-Codeium-Csrf-Token: abc-123\"\n"));
+        let tls = local_config_text(&post("/m", "{}", true)).unwrap();
+        assert!(tls.contains("url = \"https://127.0.0.1:51902/m\""));
+        assert!(tls.contains("proto = \"=https\"\ninsecure") || tls.contains("insecure\n"));
+        for bad in ["/a b", "x/y", "/@evil.com", "/a?b"] {
+            assert!(local_config_text(&post(bad, "{}", false)).is_err(), "{bad}");
+        }
+        assert!(local_config_text(&post("/m", "{\n}", false)).is_err());
+        let mut zero = post("/m", "{}", false);
+        zero.port = 0;
+        assert!(local_config_text(&zero).is_err());
     }
 
     #[test]

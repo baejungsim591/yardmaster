@@ -414,6 +414,12 @@ pub struct AppSettings {
     /// Ask ChatGPT, with Codex's own sign-in, how many limit resets are left. Off by
     /// default.
     pub codex_resets: bool,
+    /// Ask the Gemini app's local agent server (Antigravity, on `127.0.0.1`) for its
+    /// quota while it runs. Off by default.
+    pub gemini_local_limits: bool,
+    /// Ask gemini.google.com for the Gemini app's usage with a cookie the user pasted.
+    /// Off by default.
+    pub gemini_web_limits: bool,
     /// Tools in the order the user arranged their limits cards, by agent id
     /// (`claude-code`, `codex`, `cursor`, …). Unknown ids are ignored; tools not listed
     /// keep their default order after the listed ones.
@@ -458,6 +464,8 @@ impl Default for AppSettings {
             show_pace: true,
             cursor_limits_source: CursorLimitsSource::Off,
             codex_resets: false,
+            gemini_local_limits: false,
+            gemini_web_limits: false,
             limits_order: Vec::new(),
             limits_hidden: Vec::new(),
             skills_hidden_agents: Vec::new(),

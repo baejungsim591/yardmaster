@@ -273,7 +273,8 @@ enum Command {
         limit: usize,
     },
     /// Show each tool's plan limits (5-hour and weekly windows) kept on this machine:
-    /// Codex from its latest rollout, Claude Code from what `limits relay` kept
+    /// Codex from its latest rollout, Claude Code from what `limits relay` kept,
+    /// Cursor and Gemini from their last reading
     Limits {
         #[command(subcommand)]
         action: Option<usage::LimitsAction>,
@@ -485,6 +486,9 @@ fn main() -> anyhow::Result<()> {
         Command::Limits {
             action: Some(usage::LimitsAction::Relay { print }),
         } => usage::relay(print),
+        Command::Limits {
+            action: Some(usage::LimitsAction::Gemini { web, web_only }),
+        } => usage::gemini(json, web, web_only),
         Command::Config {
             what,
             project,

@@ -292,6 +292,17 @@ pub(crate) enum LimitsAction {
         #[arg(long)]
         print: bool,
     },
+    /// Ask for Gemini's quota now: the Gemini app's local agent server (on
+    /// 127.0.0.1, while the app runs) and, with --web, gemini.google.com with the
+    /// cookie saved in the app's Settings. The reading is kept for `limits` and the app
+    Gemini {
+        /// Also ask gemini.google.com (needs a cookie saved in Settings → Limits)
+        #[arg(long)]
+        web: bool,
+        /// Only ask gemini.google.com, not the local app
+        #[arg(long, conflicts_with = "web")]
+        web_only: bool,
+    },
 }
 
 /// `yardmaster limits`: every tool's plan limits kept on this machine, without a
@@ -318,7 +329,46 @@ pub fn limits(json: bool) -> anyhow::Result<()> {
         // Asked of cursor.com only when the app's Settings turn it on.
         println!("{}", limits_line("Cursor", &cursor.limits, now));
     }
-    println!("Gemini CLI, OpenCode, Antigravity, Pi, Qwen Code, Kimi Code, and Copilot CLI keep no limits on disk.");
+    match all.iter().find(|l| l.agent == Agent::GeminiCli) {
+        Some(gemini) => println!("{}", limits_line("Gemini", &gemini.limits, now)),
+        None => println!(
+            "Gemini: no reading yet. Run `yardmaster limits gemini` while the Gemini app is open, or turn it on in the app's Settings."
+        ),
+    }
+    println!("OpenCode, Pi, Qwen Code, Kimi Code, and Copilot CLI keep no limits on disk.");
+    Ok(())
+}
+
+/// `yardmaster limits gemini`: ask the sources now and print the reading, or why
+/// there is none.
+pub fn gemini(json: bool, web: bool, web_only: bool) -> anyhow::Result<()> {
+    use yardmaster_agents::gemini_limits::{hub_dir, GeminiLimitsFetcher, GeminiRequest};
+    let data_dir =
+        yardmaster_core::config::data_dir().ok_or_else(|| anyhow::anyhow!("no data directory"))?;
+    let request = GeminiRequest {
+        local: !web_only,
+        web: web || web_only,
+        data_dir,
+        hub_dir: yardmaster_agents::paths::antigravity_root().map(|r| hub_dir(&r)),
+        now_ms: now_ms(),
+    };
+    let report = GeminiLimitsFetcher::new().fetch(&request);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    for (name, error) in [
+        ("Gemini app", &report.local_error),
+        ("gemini.google.com", &report.web_error),
+    ] {
+        if let Some(why) = error {
+            eprintln!("{name}: {why}");
+        }
+    }
+    match &report.reading {
+        Some(limits) => println!("{}", limits_line("Gemini", limits, now_ms())),
+        None => println!("Gemini: no reading."),
+    }
     Ok(())
 }
 

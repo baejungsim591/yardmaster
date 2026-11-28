@@ -12,8 +12,8 @@
 //! numbers under Yardmaster's data directory, where [`claude_limits`] reads them
 //! (the active sources in [`crate::claude_limits`] write the same file). Cursor keeps
 //! none either; when the user turns it on, [`crate::cursor_limits`] asks cursor.com and
-//! stores the reading beside Claude's. Gemini CLI, OpenCode, and Copilot keep none
-//! anywhere local.
+//! stores the reading beside Claude's, and so does [`crate::gemini_limits`] for the
+//! Gemini app. OpenCode and Copilot keep none anywhere local.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -252,9 +252,10 @@ pub fn claude_limits(data_dir: &Path) -> Option<RateLimits> {
 
 /// Every tool's plan limits that this machine keeps: Claude Code's last reading
 /// under `data_dir` (relay or active source), Codex from its newest rollout under
-/// `codex_root` with the reset credits last read under `data_dir`, and Cursor's last
-/// reading under `data_dir` (see [`crate::cursor_limits`]). Other tools keep no limits
-/// and are absent.
+/// `codex_root` with the reset credits last read under `data_dir`, and Cursor's and
+/// Gemini's last readings under `data_dir` (see [`crate::cursor_limits`] and
+/// [`crate::gemini_limits`]; Gemini's under [`Agent::GeminiCli`]). Other tools keep no
+/// limits and are absent.
 #[must_use]
 pub fn all_limits(codex_root: Option<&Path>, data_dir: Option<&Path>) -> Vec<AgentLimits> {
     let now_ms = crate::live::now_ms();
@@ -275,7 +276,20 @@ pub fn all_limits(codex_root: Option<&Path>, data_dir: Option<&Path>) -> Vec<Age
             agent: Agent::Cursor,
             limits,
         });
-    claude.into_iter().chain(codex).chain(cursor).collect()
+    // One "Gemini" entry for the Gemini app's agent and chat quota (keyed on Gemini
+    // CLI, the agent id the clients draw Gemini's icon for).
+    let gemini = data_dir
+        .and_then(crate::gemini_limits::gemini_limits)
+        .map(|limits| AgentLimits {
+            agent: Agent::GeminiCli,
+            limits,
+        });
+    claude
+        .into_iter()
+        .chain(codex)
+        .chain(cursor)
+        .chain(gemini)
+        .collect()
 }
 
 const FIVE_HOURS: u64 = 300;
