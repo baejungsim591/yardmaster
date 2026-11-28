@@ -155,6 +155,10 @@ pub(crate) trait Backends {
     fn find_claude(&self, home: Option<&Path>) -> Option<PathBuf>;
     /// Claude Code's version (`2.1.30`).
     fn claude_version(&self, claude: &Path) -> Option<String>;
+    /// Whether the CLI source can run here (it needs `script`: macOS or Linux).
+    fn cli_supported(&self) -> bool {
+        cfg!(unix)
+    }
 }
 
 struct System;
@@ -266,7 +270,7 @@ impl ClaudeLimitsFetcher {
         for &source in order {
             let outcome = match source {
                 LimitSource::Oauth => self.try_oauth(env, req, &mut report),
-                LimitSource::Cli => match cli_unavailable(cfg!(unix)) {
+                LimitSource::Cli => match cli_unavailable(env.cli_supported()) {
                     Some(why) => Step::Skip(why),
                     None => self.try_cli(env, req),
                 },
@@ -708,6 +712,10 @@ mod tests {
     impl Backends for Fake {
         fn http(&self) -> &dyn Http {
             &self.http
+        }
+        // The fake `claude` answers on every OS, Windows included.
+        fn cli_supported(&self) -> bool {
+            true
         }
         fn keychain(&self, _wait: Duration, _now: u64) -> Result<Option<OAuthToken>, String> {
             *self.keychain_reads.borrow_mut() += 1;
