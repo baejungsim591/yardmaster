@@ -116,6 +116,15 @@ pub fn antigravity_root() -> Option<PathBuf> {
     home().map(|h| h.join(".gemini").join("antigravity"))
 }
 
+/// The settings folder the Gemini app's Antigravity agent, `agy`, and the Antigravity
+/// IDE share: `~/.gemini/config` (`skills/`, `mcp_config.json`, `config.json`; checked
+/// 2026-11-28 against the paths in the shipped `agy` binary). Not moved by
+/// `GEMINI_CLI_HOME`.
+#[must_use]
+pub fn antigravity_config_root() -> Option<PathBuf> {
+    home().map(|h| h.join(".gemini").join("config"))
+}
+
 /// Pi's agent directory: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent` (`mcp.json`,
 /// `AGENTS.md`, skills, and by default the sessions).
 #[must_use]

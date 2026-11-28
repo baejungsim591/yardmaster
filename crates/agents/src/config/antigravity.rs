@@ -1,9 +1,12 @@
-//! Antigravity (Google's agent IDE and `agy`): MCP servers only, from `mcp_config.json` in
-//! `~/.gemini/antigravity` and in a workspace's `.agents`, key `mcpServers`. The
-//! folder sits inside Gemini CLI's `~/.gemini`, but the two share no files: Gemini
-//! CLI's reader never looks in `antigravity/`, and this one never reads Gemini's
-//! `settings.json`. Skills and rules are not read.
+//! Antigravity (the agent in Google's Gemini app, `agy`, and the Antigravity IDE): MCP
+//! servers from `mcp_config.json` in `~/.gemini/config` (before its 2026 move it was
+//! `~/.gemini/antigravity/mcp_config.json`, read only while the new file is absent) and
+//! in a workspace's `.agents`, key `mcpServers`. The folders sit inside Gemini CLI's
+//! `~/.gemini`, but the two share no files: Gemini CLI's reader never looks in
+//! `config/` or `antigravity/`, and this one never reads Gemini's `settings.json`.
+//! Skills (`~/.gemini/config/skills`) are read by `skills`; rules are not read.
 
+use std::fs;
 use std::path::PathBuf;
 
 use yardmaster_core::Agent;
@@ -20,14 +23,21 @@ pub fn known_projects(_roots: &ConfigRoots) -> Vec<PathBuf> {
 
 /// Read this agent's files into the inventory.
 pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventory) {
-    if let Some(root) = &roots.antigravity {
-        common::read_mcp_servers_file(
-            &root.join("mcp_config.json"),
-            &Agent::Antigravity,
-            Scope::User,
-            None,
-            inv,
-        );
+    let current = roots
+        .antigravity_config
+        .as_ref()
+        .map(|dir| dir.join("mcp_config.json"));
+    let legacy = roots
+        .antigravity
+        .as_ref()
+        .map(|dir| dir.join("mcp_config.json"));
+    let user_file = match current {
+        Some(file) if file.exists() => Some(file),
+        _ => legacy,
+    };
+    // Antigravity creates the file empty; that is no servers, not a broken file.
+    if let Some(file) = user_file.filter(|f| fs::metadata(f).is_ok_and(|m| m.len() > 0)) {
+        common::read_mcp_servers_file(&file, &Agent::Antigravity, Scope::User, None, inv);
     }
     for project in projects {
         common::read_mcp_servers_file(
@@ -44,7 +54,6 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
 mod tests {
     use super::*;
     use crate::config::Transport;
-    use std::fs;
 
     fn tmp(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -86,6 +95,33 @@ mod tests {
         assert!(matches!(docs.transport, Transport::Http { .. }));
         assert!(!format!("{inv:?}").contains("secret-value-123"));
         assert_eq!(inv.sources.len(), 2);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_config_folder_wins_over_the_old_place_and_empty_is_nothing() {
+        let home = tmp("moved");
+        fs::create_dir_all(home.join(".gemini/antigravity")).unwrap();
+        fs::create_dir_all(home.join(".gemini/config")).unwrap();
+        fs::write(
+            home.join(".gemini/antigravity/mcp_config.json"),
+            r#"{"mcpServers":{"old":{"command":"old"}}}"#,
+        )
+        .unwrap();
+        fs::write(home.join(".gemini/config/mcp_config.json"), "").unwrap();
+        let roots = ConfigRoots::under(&home);
+        let mut inv = Inventory::default();
+        read(&roots, &[], &mut inv);
+        assert!(inv.mcp.is_empty() && inv.sources.is_empty(), "{inv:?}");
+        fs::write(
+            home.join(".gemini/config/mcp_config.json"),
+            r#"{"mcpServers":{"new":{"command":"new"}}}"#,
+        )
+        .unwrap();
+        let mut inv = Inventory::default();
+        read(&roots, &[], &mut inv);
+        let names: Vec<&str> = inv.mcp.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["new"]);
         let _ = fs::remove_dir_all(&home);
     }
 

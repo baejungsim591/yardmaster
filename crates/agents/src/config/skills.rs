@@ -4,11 +4,12 @@
 //!
 //! | Where | Who reads it |
 //! |---|---|
-//! | `~/.agents/skills/<name>` | canonical; OpenCode, Pi, Qwen Code, and Kimi Code read it directly |
+//! | `~/.agents/skills/<name>` | canonical; OpenCode, Gemini CLI (0.26+), Pi, Qwen Code, and Kimi Code read it directly |
 //! | `~/.claude/skills/<name>`, `<project>/.claude/skills/<name>` | Claude Code |
 //! | `~/.codex/skills/<name>`, `<project>/.codex/skills/<name>` | Codex |
 //! | `~/.cursor/skills/<name>`, `<project>/.cursor/skills/<name>` | Cursor |
-//! | `~/.gemini/skills/<name>`, `<project>/.gemini/skills/<name>` | Gemini CLI |
+//! | `~/.gemini/skills/<name>`, `<project>/.gemini/skills/<name>` | Gemini CLI (also reads `~/.agents/skills`) |
+//! | `~/.gemini/config/skills/<name>`, `<project>/.agents/skills/<name>` | Antigravity: the agent in Google's Gemini app, `agy`, and the IDE (never `~/.agents/skills`) |
 //! | `~/.pi/agent/skills/<name>`, `<project>/.pi/skills/<name>` | Pi (also reads `~/.agents/skills`) |
 //! | `~/.qwen/skills/<name>`, `<project>/.qwen/skills/<name>` | Qwen Code (also reads `~/.agents/skills`) |
 //! | `~/.kimi-code/skills/<name>` | Kimi Code (also reads `~/.agents/skills`; only the `<name>/SKILL.md` form, not a flat `<name>.md`) |
@@ -74,6 +75,9 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
         (Agent::Codex, roots.codex.as_deref(), ".codex"),
         (Agent::Cursor, roots.cursor.as_deref(), ".cursor"),
         (Agent::GeminiCli, roots.gemini.as_deref(), ".gemini"),
+        // Antigravity's project folder is the canonical `.agents/skills`, read below
+        // only when Antigravity is installed.
+        (Agent::Antigravity, roots.antigravity_config.as_deref(), ""),
         (Agent::OpenCode, roots.opencode.as_deref(), ".opencode"),
         (Agent::Pi, roots.pi.as_deref(), ".pi"),
         (Agent::QwenCode, roots.qwen.as_deref(), ".qwen"),
@@ -102,7 +106,7 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
                 );
             }
         }
-        for project in projects {
+        for project in projects.iter().filter(|_| !folder.is_empty()) {
             let dir = project.join(folder).join("skills");
             if dir.is_dir() {
                 add_installs(
@@ -118,27 +122,54 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
         }
     }
 
-    // Pi, Qwen Code, and Kimi Code read `~/.agents/skills` themselves.
+    add_shared_readers(roots, projects, &canonical, &mut skills);
+
+    for skill in skills.values_mut() {
+        skill.problems = problems(skill);
+    }
+    inv.skills.extend(skills.into_values());
+}
+
+/// Installs for the agents that read the canonical folders themselves: Gemini CLI
+/// (0.26 and later), Pi, Qwen Code, and Kimi Code read `~/.agents/skills`; OpenCode
+/// reads it and each project's `.agents/skills`; Antigravity only the project's.
+fn add_shared_readers(
+    roots: &ConfigRoots,
+    projects: &[PathBuf],
+    canonical: &BTreeMap<String, PathBuf>,
+    skills: &mut BTreeMap<String, Skill>,
+) {
     for (agent, root) in [
+        (Agent::GeminiCli, roots.gemini.as_deref()),
         (Agent::Pi, roots.pi.as_deref()),
         (Agent::QwenCode, roots.qwen.as_deref()),
         (Agent::KimiCode, roots.kimi.as_deref()),
     ] {
         if root.is_some_and(Path::is_dir) {
-            add_canonical_links(&mut skills, &canonical, &agent);
+            add_canonical_links(skills, canonical, &agent);
         }
     }
-    // OpenCode reads `~/.agents/skills` and each project's `.agents/skills` itself.
+    // OpenCode reads `~/.agents/skills` and each project's `.agents/skills` itself;
+    // Antigravity reads only the project's.
+    let project_readers = [
+        (Agent::OpenCode, roots.opencode.as_deref()),
+        (Agent::Antigravity, roots.antigravity_config.as_deref()),
+    ];
     if roots.opencode.as_deref().is_some_and(Path::is_dir) {
-        add_canonical_links(&mut skills, &canonical, &Agent::OpenCode);
+        add_canonical_links(skills, canonical, &Agent::OpenCode);
+    }
+    for (agent, root) in project_readers {
+        if !root.is_some_and(Path::is_dir) {
+            continue;
+        }
         for project in projects {
             let dir = project.join(".agents").join("skills");
             if dir.is_dir() {
                 add_installs(
-                    &mut skills,
-                    &canonical,
-                    canonical_dir,
-                    &Agent::OpenCode,
+                    skills,
+                    canonical,
+                    roots.skills.as_deref(),
+                    &agent,
                     Scope::Project,
                     Some(project),
                     &dir,
@@ -146,11 +177,6 @@ pub(super) fn read(roots: &ConfigRoots, projects: &[PathBuf], inv: &mut Inventor
             }
         }
     }
-
-    for skill in skills.values_mut() {
-        skill.problems = problems(skill);
-    }
-    inv.skills.extend(skills.into_values());
 }
 
 /// Give `agent` an install of every canonical skill that its own skills folder does

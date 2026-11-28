@@ -84,8 +84,11 @@ pub struct ConfigRoots {
     /// OpenCode's user configuration folder (`$XDG_CONFIG_HOME/opencode`, else
     /// `~/.config/opencode`, on every OS).
     pub opencode: Option<PathBuf>,
-    /// Antigravity's folder (`~/.gemini/antigravity`).
+    /// Antigravity's data folder (`~/.gemini/antigravity`).
     pub antigravity: Option<PathBuf>,
+    /// Antigravity's settings folder (`~/.gemini/config`): user skills in `skills/`,
+    /// MCP servers in `mcp_config.json`. The Gemini app's agent reads it too.
+    pub antigravity_config: Option<PathBuf>,
     /// Pi's agent folder (`$PI_CODING_AGENT_DIR` or `~/.pi/agent`).
     pub pi: Option<PathBuf>,
     /// Qwen Code's folder (`$QWEN_HOME` or `~/.qwen`).
@@ -115,6 +118,7 @@ impl ConfigRoots {
             gemini: paths::gemini_root(),
             opencode: paths::opencode_config_dir(),
             antigravity: paths::antigravity_root(),
+            antigravity_config: paths::antigravity_config_root(),
             pi: paths::pi_root(),
             qwen: paths::qwen_root(),
             kimi: paths::kimi_root(),
@@ -137,6 +141,7 @@ impl ConfigRoots {
             gemini: Some(home.join(".gemini")),
             opencode: Some(home.join(".config").join("opencode")),
             antigravity: Some(home.join(".gemini").join("antigravity")),
+            antigravity_config: Some(home.join(".gemini").join("config")),
             pi: Some(home.join(".pi").join("agent")),
             qwen: Some(home.join(".qwen")),
             kimi: Some(home.join(".kimi-code")),
@@ -666,6 +671,7 @@ fn is_project_folder(roots: &ConfigRoots, path: &Path) -> bool {
         roots.gemini.as_deref(),
         roots.opencode.as_deref(),
         roots.antigravity.as_deref(),
+        roots.antigravity_config.as_deref(),
         roots.pi.as_deref(),
         roots.qwen.as_deref(),
         roots.kimi.as_deref(),

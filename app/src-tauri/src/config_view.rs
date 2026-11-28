@@ -1398,11 +1398,11 @@ fn skill_columns(inv: &Inventory) -> Vec<SkillColumn> {
             agent_id: h.agent.clone(),
             can_link: matches!(
                 h.agent,
-                Agent::ClaudeCode | Agent::Codex | Agent::Cursor | Agent::GeminiCli
+                Agent::ClaudeCode | Agent::Codex | Agent::Cursor | Agent::Antigravity
             ),
             reads_shared: matches!(
                 h.agent,
-                Agent::OpenCode | Agent::Pi | Agent::QwenCode | Agent::KimiCode
+                Agent::GeminiCli | Agent::OpenCode | Agent::Pi | Agent::QwenCode | Agent::KimiCode
             ),
         })
         .collect()

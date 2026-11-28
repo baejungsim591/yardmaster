@@ -5,8 +5,8 @@
 //! | Claude Code | `<claude>/skills/<name>` (`$CLAUDE_CONFIG_DIR` or `~/.claude`) |
 //! | Codex | `<codex>/skills/<name>` (`$CODEX_HOME` or `~/.codex`) |
 //! | Cursor | `~/.cursor/skills/<name>` |
-//! | Gemini CLI | `~/.gemini/skills/<name>` |
-//! | OpenCode, Pi, Qwen Code, Kimi Code | none: each reads `~/.agents/skills` itself |
+//! | Antigravity (the Gemini app's agent, `agy`) | `~/.gemini/config/skills/<name>` |
+//! | Gemini CLI, OpenCode, Pi, Qwen Code, Kimi Code | none: each reads `~/.agents/skills` itself |
 //!
 //! A link is absolute (`~/.claude/skills/x -> /Users/me/.agents/skills/x`), the shape
 //! `npx skills` makes. It is created only where nothing exists: a real folder, a file,
@@ -34,7 +34,7 @@ const HOSTS: [Agent; 4] = [
     Agent::ClaudeCode,
     Agent::Codex,
     Agent::Cursor,
-    Agent::GeminiCli,
+    Agent::Antigravity,
 ];
 
 /// The dry run of linking or unlinking skills. Built only by [`plan_skill_links`] or
@@ -215,7 +215,7 @@ fn dedup_agents(agents: &[Agent]) -> Vec<Agent> {
 fn reads_canonical(agent: &Agent) -> bool {
     matches!(
         agent,
-        Agent::OpenCode | Agent::Pi | Agent::QwenCode | Agent::KimiCode
+        Agent::GeminiCli | Agent::OpenCode | Agent::Pi | Agent::QwenCode | Agent::KimiCode
     )
 }
 
@@ -225,7 +225,7 @@ fn host_root(roots: &ConfigRoots, agent: &Agent) -> Option<PathBuf> {
         Agent::ClaudeCode => roots.claude.clone(),
         Agent::Codex => roots.codex.clone(),
         Agent::Cursor => roots.cursor.clone(),
-        Agent::GeminiCli => roots.gemini.clone(),
+        Agent::Antigravity => roots.antigravity_config.clone(),
         _ => None,
     }
 }
@@ -685,6 +685,26 @@ mod tests {
     }
 
     #[test]
+    fn the_gemini_app_gets_links_in_its_config_folder() {
+        let (home, roots) = home("antigravity");
+        fs::create_dir_all(home.join(".gemini/config")).unwrap();
+        let plan = plan_skill_links(&roots, &["a".to_owned()], &[Agent::Antigravity]).unwrap();
+        assert_eq!(kinds(&plan), vec![row("a", "Antigravity", PlanKind::Write)]);
+        let report = apply_skill_links(&plan);
+        assert_eq!(report.results[0].outcome, Outcome::Done);
+        assert!(resolves_to(
+            &home.join(".gemini/config/skills/a"),
+            &home.join(".agents/skills/a")
+        ));
+        assert!(!home.join(".gemini/skills").exists());
+        let undo = plan_skill_unlinks(&roots, &["a".to_owned()], &[Agent::Antigravity]).unwrap();
+        assert_eq!(apply_skill_links(&undo).results[0].outcome, Outcome::Done);
+        assert!(!home.join(".gemini/config/skills/a").exists());
+        assert!(home.join(".agents/skills/a/SKILL.md").is_file());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn explicit_agents_and_unknown_skills() {
         let (home, roots) = home("explicit");
         let names = vec!["a".to_owned()];
@@ -695,6 +715,7 @@ mod tests {
                 Agent::Cursor,
                 Agent::OpenCode,
                 Agent::GeminiCli,
+                Agent::Antigravity,
                 Agent::Aider,
             ],
         )
@@ -704,7 +725,8 @@ mod tests {
             vec![
                 row("a", "Cursor", PlanKind::Write),
                 row("a", "OpenCode", PlanKind::Skip),
-                row("a", "Gemini CLI", PlanKind::Refuse),
+                row("a", "Gemini CLI", PlanKind::Skip),
+                row("a", "Antigravity", PlanKind::Refuse),
                 row("a", "Aider", PlanKind::Refuse),
             ]
         );

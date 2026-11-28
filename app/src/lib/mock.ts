@@ -1483,7 +1483,7 @@ const AGENT_SKILLS_DIR: Record<string, string> = {
   "Claude Code": "/Users/me/.claude/skills",
   Codex: "/Users/me/.codex/skills",
   Cursor: "/Users/me/.cursor/skills",
-  "Gemini CLI": "/Users/me/.gemini/skills",
+  Antigravity: "/Users/me/.gemini/config/skills",
 };
 
 type SkillState = "link" | "shared" | "copy" | "stale" | "own" | "none" | "unsupported";

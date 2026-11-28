@@ -493,27 +493,21 @@ fn skills_from_fixture() {
     let alpha = skill("alpha");
     assert_eq!(alpha.description.as_deref(), Some("Alpha skill"));
     assert!(alpha.canonical.is_some());
-    assert_eq!(alpha.installs.len(), 3);
+    assert_eq!(alpha.installs.len(), 4);
     let copies: Vec<_> = alpha
         .installs
         .iter()
-        .filter(|i| i.agent != Agent::OpenCode)
+        .filter(|i| !matches!(i.agent, Agent::OpenCode | Agent::GeminiCli))
         .collect();
     assert_eq!(copies.len(), 2);
     assert!(copies
         .iter()
         .all(|i| i.link == SkillLink::Copy && i.in_sync == Some(true) && i.scope == Scope::User));
-    let opencode_link = alpha
-        .installs
-        .iter()
-        .find(|i| i.agent == Agent::OpenCode)
-        .unwrap();
-    assert_eq!(
-        opencode_link.link,
-        SkillLink::Link,
-        "it reads ~/.agents/skills"
-    );
-    assert_eq!(Some(&opencode_link.path), alpha.canonical.as_ref());
+    for reader in [Agent::OpenCode, Agent::GeminiCli] {
+        let link = alpha.installs.iter().find(|i| i.agent == reader).unwrap();
+        assert_eq!(link.link, SkillLink::Link, "it reads ~/.agents/skills");
+        assert_eq!(Some(&link.path), alpha.canonical.as_ref());
+    }
 
     let beta = skill("beta");
     assert_eq!(
@@ -521,14 +515,18 @@ fn skills_from_fixture() {
         Some("Beta skill, version 2"),
         "canonical wins"
     );
-    assert_eq!(beta.installs.len(), 2);
+    assert_eq!(beta.installs.len(), 3);
     assert_eq!(beta.installs[0].agent, Agent::ClaudeCode);
     assert_eq!(beta.installs[0].in_sync, Some(false));
 
     let gamma = skill("gamma");
     assert!(gamma.canonical.is_some());
-    assert_eq!(gamma.installs.len(), 1, "canonical, read by OpenCode only");
-    assert_eq!(gamma.installs[0].agent, Agent::OpenCode);
+    assert_eq!(
+        gamma.installs.len(),
+        2,
+        "canonical, read by OpenCode and Gemini CLI"
+    );
+    assert!(gamma.installs.iter().any(|i| i.agent == Agent::OpenCode));
 
     let helper = skill("opencode-helper");
     assert!(helper.canonical.is_none());
@@ -551,8 +549,8 @@ fn skills_from_fixture() {
     let missing = finding(&inv, FindingCode::SkillsMissing);
     assert_eq!(
         missing.len(),
-        4,
-        "OpenCode reads the canonical folder itself; Cursor and Gemini CLI are installed but have no skills folder"
+        3,
+        "OpenCode and Gemini CLI read the canonical folder themselves; Cursor is installed but has no skills folder"
     );
     assert!(missing
         .iter()
@@ -899,7 +897,12 @@ fn pi_qwen_kimi_skills_from_fixture() {
     agents.sort_by_key(Agent::label);
     assert_eq!(
         agents,
-        vec![Agent::KimiCode, Agent::Pi, Agent::QwenCode],
+        vec![
+            Agent::GeminiCli,
+            Agent::KimiCode,
+            Agent::Pi,
+            Agent::QwenCode
+        ],
         "sorted by label"
     );
     assert!(shared.installs.iter().all(|i| i.link == SkillLink::Link));
