@@ -844,6 +844,10 @@ fn set_mode(path: &Path, executable: bool) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the Unix version, which can fail"
+)]
 fn set_mode(_path: &Path, _executable: bool) -> std::io::Result<()> {
     Ok(())
 }

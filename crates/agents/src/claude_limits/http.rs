@@ -249,8 +249,7 @@ fn curl_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let system = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
             .join("System32")
             .join("curl.exe");
         if system.is_file() {
