@@ -277,6 +277,14 @@ export interface AppSettings {
   limits_hidden: string[];
   /** Agents whose column the Config → Skills matrix hides. */
   skills_hidden_agents: Agent[];
+  /** Claude Code's folder when the app cannot see the shell's `CLAUDE_CONFIG_DIR`; null follows it, else `~/.claude`. */
+  claude_config_dir: string | null;
+}
+
+/** Mirrors `yardmaster_core::McpSettings`: what Yardmaster's own MCP server offers. */
+export interface McpSettings {
+  /** Tool names the server does not offer. */
+  disabled_tools: string[];
 }
 
 export type LimitsSource = "auto" | "oauth" | "web" | "cli" | "off";
@@ -315,6 +323,7 @@ export interface Config {
   pins: string[];
   hidden: string[];
   app: AppSettings;
+  mcp: McpSettings;
 }
 
 export interface AnchorPayload {

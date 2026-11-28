@@ -37,10 +37,11 @@ export const defaultSettings: AppSettings = {
   limits_order: [],
   limits_hidden: [],
   skills_hidden_agents: [],
+  claude_config_dir: null,
 };
 
 const empty: ConfigPayload = {
-  config: { protected: [], labels: {}, pins: [], hidden: [], app: defaultSettings },
+  config: { protected: [], labels: {}, pins: [], hidden: [], app: defaultSettings, mcp: { disabled_tools: [] } },
   path: null,
   error: null,
 };

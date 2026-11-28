@@ -283,7 +283,9 @@ const config: Config = {
   limits_order: [],
   limits_hidden: [],
   skills_hidden_agents: [],
+  claude_config_dir: null,
   },
+  mcp: { disabled_tools: [] },
 };
 let autostart = false;
 

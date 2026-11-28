@@ -430,6 +430,11 @@ pub struct AppSettings {
     /// Agents whose column the Config → Skills matrix hides. Empty (every installed
     /// agent that loads skills is shown) by default.
     pub skills_hidden_agents: Vec<Agent>,
+    /// Claude Code's data folder when it is not `~/.claude` and the app cannot see the
+    /// `CLAUDE_CONFIG_DIR` the user's shell sets (an app opened from the Dock or a
+    /// desktop launcher gets no shell profile). `None` (the default) follows
+    /// `CLAUDE_CONFIG_DIR`, else `~/.claude`. A `CLAUDE_CONFIG_DIR` the app inherits wins.
+    pub claude_config_dir: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -469,6 +474,7 @@ impl Default for AppSettings {
             limits_order: Vec::new(),
             limits_hidden: Vec::new(),
             skills_hidden_agents: Vec::new(),
+            claude_config_dir: None,
         }
     }
 }
@@ -537,6 +543,25 @@ pub struct Config {
     pub hidden: BTreeSet<String>,
     /// Tray-app settings.
     pub app: AppSettings,
+    /// What the `yardmaster-mcp` server offers agents.
+    pub mcp: McpSettings,
+}
+
+/// Settings of Yardmaster's own MCP server, read once when it starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpSettings {
+    /// Tool names the server does not offer (e.g. `kill_port`). Empty (every tool on)
+    /// by default; unknown names are ignored.
+    pub disabled_tools: BTreeSet<String>,
+}
+
+impl McpSettings {
+    /// Whether the server offers `tool`.
+    #[must_use]
+    pub fn enabled(&self, tool: &str) -> bool {
+        !self.disabled_tools.contains(tool)
+    }
 }
 
 /// Key used for labels, pins, and hidden entries, e.g. `tcp:3000`.
