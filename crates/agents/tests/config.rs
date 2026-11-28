@@ -823,7 +823,10 @@ fn pi_qwen_kimi_rules_and_drift_from_fixture() {
         .collect();
     let readers = |kind: RuleKind, name: &str| {
         user.iter()
-            .find(|r| r.kind == kind && r.path.to_string_lossy().contains(name))
+            .find(|r| {
+                // `/` in `name`, `\` on Windows paths.
+                r.kind == kind && r.path.to_string_lossy().replace('\\', "/").contains(name)
+            })
             .unwrap_or_else(|| panic!("no {name}"))
             .readers
             .clone()
