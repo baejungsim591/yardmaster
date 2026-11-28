@@ -98,8 +98,8 @@ pub use stop::{end_session, stop_leftover, sweep, EndRefused};
 pub use terminal::{Terminal, TerminalKind};
 pub use transcript::{Entry, Speaker};
 pub use usage::{
-    usage, vendor_order, AgentTokens, DayUsage, GroupUsage, SessionUsage, UntrackedAgent,
-    UsageOptions, UsageReport,
+    usage, usage_agent, usage_label, vendor_order, AgentTokens, DayUsage, GroupUsage, SessionUsage,
+    UntrackedAgent, UsageOptions, UsageReport,
 };
 pub use vendor_archive::{vendor_archives, VendorArchive};
 

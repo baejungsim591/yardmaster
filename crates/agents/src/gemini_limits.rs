@@ -25,7 +25,8 @@
 //!
 //! Both land in one reading, `limits/gemini.json`, shown as one "Gemini" card: the
 //! local windows scoped by model group, the web ones as [`APP_SCOPE`]. A source that
-//! fails keeps its last windows; a source turned off loses them.
+//! fails or is not asked keeps its last windows; [`keep_sources`] drops those of a
+//! source turned off.
 //!
 //! Rules (CLAUDE.md, "Gemini limits"): the CSRF token and the cookie travel only on
 //! stdin to `curl`, the token only to `127.0.0.1` and the cookie only to
@@ -234,8 +235,8 @@ impl GeminiLimitsFetcher {
 }
 
 /// The new reading from the previous one and what each turned-on source gave
-/// (`None`: the source is off). A source that failed keeps its previous windows; one
-/// that is off loses them. Returns the reading and each source's error.
+/// (`None`: not asked this time). A source that failed or was not asked keeps its
+/// previous windows. Returns the reading and each source's error.
 fn merge(
     previous: Option<&RateLimits>,
     local: Option<Result<Answer, String>>,
@@ -250,7 +251,9 @@ fn merge(
     let mut fresh = false;
     let mut plans: Vec<Option<String>> = Vec::new();
     let mut part = |result: Option<Result<Answer, String>>, old: Vec<RateWindow>| match result {
-        None => (Vec::new(), None),
+        // Not asked this time: its last windows stay (turning a source off goes
+        // through `keep_sources`).
+        None => (old, None),
         Some(Ok(answer)) => {
             fresh = true;
             plans.push(answer.plan);
@@ -1151,6 +1154,19 @@ mod tests {
         let kept = report.reading.unwrap();
         assert_eq!(kept.windows, first.windows);
         assert_eq!(kept.at_ms, NOW, "nothing new");
+
+        // Only the web source is asked (the app asks it less often): the local windows
+        // stay.
+        let http = FakeHttp::default();
+        http.gets.borrow_mut().push(ok(PAGE));
+        let web_only = GeminiRequest {
+            local: false,
+            now_ms: NOW + 120_000,
+            ..req.clone()
+        };
+        let report = fetcher.fetch_with(&http, &web_only);
+        assert!(report.local_error.is_none() && report.web_error.is_none());
+        assert_eq!(report.reading.unwrap().windows.len(), 5);
 
         // The web source turned off: its windows go.
         keep_sources(&dir, true, false).unwrap();

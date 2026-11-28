@@ -21,7 +21,8 @@ pub struct UsageOptions {
     /// Local calendar days to cover, today included (1 = today, 7 = this week so far
     /// and the six days before); 0 covers everything on disk.
     pub days: u32,
-    /// Only this agent's sessions.
+    /// Only this agent's sessions (Gemini CLI and Antigravity count as one, see
+    /// [`usage_agent`]).
     pub agent: Option<Agent>,
     /// Only sessions that ran in this folder or below it.
     pub project: Option<PathBuf>,
@@ -242,6 +243,7 @@ pub fn usage_in<Tz: TimeZone>(
         if !selected(s, options) {
             continue;
         }
+        let group = usage_agent(&s.agent);
         if let Some(r) = &s.rate_limits {
             if rate_limits.is_none_or(|best| r.at_ms > best.at_ms) {
                 rate_limits = Some(r);
@@ -260,11 +262,11 @@ pub fn usage_in<Tz: TimeZone>(
             last_ms = last_ms.max(slot.start_ms);
             days.entry(date)
                 .or_default()
-                .add(&s.agent, &slot.tokens, index);
+                .add(&group, &slot.tokens, index);
             add(
                 &mut models,
                 slot.model.clone().unwrap_or_default(),
-                &s.agent,
+                &group,
                 &slot.tokens,
                 index,
             );
@@ -275,7 +277,7 @@ pub fn usage_in<Tz: TimeZone>(
                     .and_then(provider_of)
                     .unwrap_or_default()
                     .to_owned(),
-                &s.agent,
+                &group,
                 &slot.tokens,
                 index,
             );
@@ -284,12 +286,12 @@ pub fn usage_in<Tz: TimeZone>(
             continue;
         }
         total.add(&tokens);
-        add(&mut agents, s.agent.label(), &s.agent, &tokens, index);
+        add(&mut agents, usage_label(&group), &group, &tokens, index);
         let folder = s.cwd.as_deref().map(|c| c.display().to_string());
         add(
             &mut projects,
             folder.unwrap_or_default(),
-            &s.agent,
+            &group,
             &tokens,
             index,
         );
@@ -486,8 +488,32 @@ fn ranked(groups: Groups) -> Vec<GroupUsage> {
     out
 }
 
+/// The agent a session's tokens count under: the Gemini app's Antigravity agent and
+/// Gemini CLI draw on one Gemini quota, so their use is one Gemini item, listed under
+/// [`Agent::GeminiCli`]. Session lists keep each session's own agent.
+#[must_use]
+pub fn usage_agent(agent: &Agent) -> Agent {
+    match agent {
+        Agent::Antigravity => Agent::GeminiCli,
+        a => a.clone(),
+    }
+}
+
+/// The name of a [`usage_agent`] group: "Gemini" for Gemini CLI and the Gemini app
+/// together, else the agent's label.
+#[must_use]
+pub fn usage_label(agent: &Agent) -> String {
+    match usage_agent(agent) {
+        Agent::GeminiCli => "Gemini".to_owned(),
+        a => a.label(),
+    }
+}
+
 fn selected(s: &Session, options: &UsageOptions) -> bool {
-    options.agent.as_ref().is_none_or(|a| *a == s.agent)
+    options
+        .agent
+        .as_ref()
+        .is_none_or(|a| usage_agent(a) == usage_agent(&s.agent))
         && options.project.as_deref().is_none_or(|p| {
             s.cwd
                 .as_deref()
@@ -647,6 +673,43 @@ mod tests {
             vendor_order(&Agent::OpenCode, &Agent::Aider),
             std::cmp::Ordering::Less
         );
+    }
+
+    #[test]
+    fn the_gemini_app_and_gemini_cli_are_one_gemini_item() {
+        let sessions = [
+            session(Agent::GeminiCli, "g", "/w/app", &[(OCT_3, "gemini", 5)]),
+            session(Agent::Antigravity, "a", "/w/app", &[(OCT_3, "", 7)]),
+            session(Agent::Codex, "c", "/w/app", &[(OCT_3, "gpt", 20)]),
+        ];
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let report = usage_in(&sessions, &UsageOptions::default(), OCT_3 + HOUR, &utc);
+        let gemini = report.agents.iter().find(|a| a.key == "Gemini").unwrap();
+        assert_eq!((gemini.tokens.input, gemini.sessions), (12, 2));
+        assert!(report.agents.iter().all(|a| a.key != "Antigravity"));
+        assert_eq!(
+            report.days[0]
+                .agents
+                .iter()
+                .map(|p| p.agent.clone())
+                .collect::<Vec<_>>(),
+            [Agent::Codex, Agent::GeminiCli]
+        );
+        // Each session keeps its own agent; either filter picks both.
+        assert!(report
+            .sessions
+            .iter()
+            .any(|s| s.agent == Agent::Antigravity));
+        for agent in [Agent::GeminiCli, Agent::Antigravity] {
+            let only = UsageOptions {
+                agent: Some(agent),
+                ..UsageOptions::default()
+            };
+            let r = usage_in(&sessions, &only, OCT_3 + HOUR, &utc);
+            assert_eq!(r.total.input, 12);
+        }
+        assert_eq!(usage_label(&Agent::Antigravity), "Gemini");
+        assert_eq!(usage_label(&Agent::Codex), "Codex");
     }
 
     #[test]
