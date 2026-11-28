@@ -1,12 +1,14 @@
-//! Cursor's plan usage and ChatGPT's reset credits for Codex, each asked for only when
-//! Settings → Limits turn it on (both off by default): one worker thread that owns
-//! both fetchers (their 429 holds), wakes on the limits refresh cadence, a settings
-//! change, or Refresh, and never blocks the poll loop. Readings land under
+//! Cursor's plan usage, ChatGPT's reset credits for Codex, and Gemini's quota (from the
+//! Gemini app and from gemini.google.com), each asked for only when Settings → Limits
+//! turn it on (all off by default): one worker thread that owns the fetchers (their 429
+//! holds), wakes on the limits refresh cadence, a settings change, or Refresh, and
+//! never blocks the poll loop. Readings land under
 //! `data_dir()/limits`, where the poll loop's `all_limits` picks them up.
 //!
 //! Turning a source off removes its stored reading, so nothing asked for earlier
 //! lingers in the popover.
 
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,7 +18,10 @@ use yardmaster_agents::codex_resets::{forget_resets, CodexResetsFetcher};
 use yardmaster_agents::cursor_limits::{
     app_state_found, forget_reading, has_cookie, CursorLimitsFetcher, CursorRequest,
 };
-use yardmaster_core::config::CursorLimitsSource;
+use yardmaster_agents::gemini_limits::{
+    self, app_running, hub_dir, GeminiLimitsFetcher, GeminiRequest,
+};
+use yardmaster_core::config::{AppSettings, CursorLimitsSource};
 
 use crate::poller::{now_ms, Shared};
 
@@ -24,6 +29,10 @@ use crate::poller::{now_ms, Shared};
 const CURSOR_FLOOR: Duration = Duration::from_secs(5 * 60);
 /// Reset credits change rarely: at most every half hour in the background.
 const RESETS_FLOOR: Duration = Duration::from_secs(30 * 60);
+/// The Gemini app answers on this machine: at most every five minutes.
+const GEMINI_LOCAL_FLOOR: Duration = Duration::from_secs(5 * 60);
+/// gemini.google.com at most every quarter hour in the background.
+const GEMINI_WEB_FLOOR: Duration = Duration::from_secs(15 * 60);
 /// How often the worker checks whether a fetch is due.
 const TICK: Duration = Duration::from_secs(5);
 
@@ -61,6 +70,16 @@ pub struct VendorFetchStatus {
     pub codex_signed_in: bool,
     /// The reset credits' fetch.
     pub codex_resets: SideFetch,
+    /// Google's Gemini app (Antigravity) has its folder here.
+    pub gemini_app_found: bool,
+    /// The Gemini app's agent server is running (its hub file is there).
+    pub gemini_app_running: bool,
+    /// A gemini.google.com cookie is saved.
+    pub gemini_cookie_saved: bool,
+    /// The Gemini app source's fetch.
+    pub gemini_local: SideFetch,
+    /// The gemini.google.com source's fetch.
+    pub gemini_web: SideFetch,
 }
 
 /// Wakes the worker: `true` for a user's Refresh.
@@ -113,7 +132,7 @@ impl VendorFetch {
 pub fn spawn(shared: Arc<Shared>) {
     let builder = thread::Builder::new().name("yardmaster-vendor-limits".into());
     if let Err(e) = builder.spawn(move || run(&shared)) {
-        eprintln!("yardmaster: could not start the Cursor and Codex limits worker: {e}");
+        eprintln!("yardmaster: could not start the vendor limits worker: {e}");
     }
 }
 
@@ -144,26 +163,183 @@ fn fetch_cursor(shared: &Shared, cursor: &mut CursorLimitsFetcher, request: &Cur
     shared.limits_changed();
 }
 
+/// Which Gemini sources to ask on this pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct GeminiAsk {
+    local: bool,
+    web: bool,
+}
+
+/// One Gemini fetch of the sources `request` asks, each one's row marked as refreshing.
+fn fetch_gemini(shared: &Shared, gemini: &mut GeminiLimitsFetcher, request: &GeminiRequest) {
+    let fetch = shared.vendor_fetch();
+    fetch.update(|s| {
+        s.gemini_local.refreshing = request.local;
+        s.gemini_web.refreshing = request.web;
+    });
+    shared.limits_changed();
+    let report = gemini.fetch(request);
+    let now = now_ms();
+    fetch.update(|s| {
+        if request.local {
+            s.gemini_local.refreshing = false;
+            s.gemini_local.error = report.local_error;
+            s.gemini_local.checked_ms = Some(now);
+        }
+        if request.web {
+            s.gemini_web.refreshing = false;
+            s.gemini_web.error = report.web_error;
+            s.gemini_web.checked_ms = Some(now);
+        }
+    });
+    shared.limits_changed();
+}
+
+/// After the Gemini settings change: drop the windows of a source turned off and
+/// reset its row. Returns the sources just turned on, to ask at once.
+fn gemini_setting_changed(
+    shared: &Shared,
+    old: Option<(bool, bool)>,
+    app: &AppSettings,
+    data_dir: Option<&Path>,
+) -> GeminiAsk {
+    let (local, web) = (app.gemini_local_limits, app.gemini_web_limits);
+    if old == Some((local, web)) {
+        return GeminiAsk::default();
+    }
+    if let Some(d) = data_dir {
+        let _ = gemini_limits::keep_sources(d, local, web);
+    }
+    shared.vendor_fetch().update(|s| {
+        if !local {
+            s.gemini_local = SideFetch::default();
+        }
+        if !web {
+            s.gemini_web = SideFetch::default();
+        }
+    });
+    let (old_local, old_web) = old.unwrap_or((false, false));
+    GeminiAsk {
+        local: local && !old_local,
+        web: web && !old_web,
+    }
+}
+
+/// What Settings and the Gemini row need to know about Gemini's sources.
+fn gemini_flags(
+    s: &mut VendorFetchStatus,
+    app: &AppSettings,
+    antigravity: Option<&Path>,
+    data_dir: Option<&Path>,
+) {
+    s.gemini_app_found = antigravity.is_some_and(Path::is_dir);
+    s.gemini_app_running = antigravity.is_some_and(|r| app_running(&hub_dir(r)));
+    s.gemini_cookie_saved = data_dir.is_some_and(gemini_limits::has_cookie);
+    s.gemini_local.enabled = app.gemini_local_limits;
+    s.gemini_web.enabled = app.gemini_web_limits;
+}
+
+/// One fetch of Codex's reset credits, with the row marked as refreshing.
+fn fetch_resets(
+    shared: &Shared,
+    resets: &mut CodexResetsFetcher,
+    codex_root: Option<&Path>,
+    data_dir: &Path,
+) {
+    let fetch = shared.vendor_fetch();
+    let Some(root) = codex_root else {
+        fetch.update(|s| {
+            s.codex_resets.error = Some("Codex's folder was not found.".to_owned());
+        });
+        return;
+    };
+    fetch.update(|s| s.codex_resets.refreshing = true);
+    shared.limits_changed();
+    let report = resets.fetch(root, data_dir, now_ms());
+    fetch.update(|s| {
+        s.codex_resets.refreshing = false;
+        s.codex_resets.error = report.error;
+        s.codex_resets.checked_ms = Some(now_ms());
+    });
+    shared.limits_changed();
+}
+
+/// Gemini's fetcher and when each source was last asked.
+#[derive(Default)]
+struct GeminiWorker {
+    fetcher: GeminiLimitsFetcher,
+    last_local: Option<Instant>,
+    last_web: Option<Instant>,
+}
+
+impl GeminiWorker {
+    /// Ask whichever source is on and due (or forced, or woken), once.
+    fn tick(
+        &mut self,
+        shared: &Shared,
+        app: &AppSettings,
+        data_dir: &Path,
+        hub: Option<&Path>,
+        wake: Option<bool>,
+        force: GeminiAsk,
+    ) {
+        let interval = app.limits_refresh.seconds();
+        let ask = GeminiAsk {
+            local: app.gemini_local_limits
+                && (force.local
+                    || wake.is_some()
+                    || due(self.last_local, interval, GEMINI_LOCAL_FLOOR)),
+            web: app.gemini_web_limits
+                && (force.web || wake.is_some() || due(self.last_web, interval, GEMINI_WEB_FLOOR)),
+        };
+        if ask == GeminiAsk::default() {
+            return;
+        }
+        if ask.local {
+            self.last_local = Some(Instant::now());
+        }
+        if ask.web {
+            self.last_web = Some(Instant::now());
+        }
+        fetch_gemini(
+            shared,
+            &mut self.fetcher,
+            &GeminiRequest {
+                local: ask.local,
+                web: ask.web,
+                data_dir: data_dir.to_path_buf(),
+                hub_dir: hub.map(Path::to_path_buf),
+                now_ms: now_ms(),
+            },
+        );
+    }
+}
+
 fn run(shared: &Shared) {
     let fetch = shared.vendor_fetch();
     let mut cursor = CursorLimitsFetcher::new();
     let mut resets = CodexResetsFetcher::new();
+    let mut gemini = GeminiWorker::default();
     let mut last_cursor: Option<Instant> = None;
     let mut last_resets: Option<Instant> = None;
-    let mut setting: Option<(CursorLimitsSource, bool)> = None;
+    let mut setting: Option<(CursorLimitsSource, bool, (bool, bool))> = None;
     loop {
         let app = shared.config().app;
         let data_dir = yardmaster_core::config::data_dir();
         let codex_root = yardmaster_agents::paths::codex_root();
         let user_dir = yardmaster_agents::paths::cursor_user_dir();
-        let now_setting = (app.cursor_limits_source, app.codex_resets);
+        let antigravity = yardmaster_agents::paths::antigravity_root();
+        let gemini_setting = (app.gemini_local_limits, app.gemini_web_limits);
+        let now_setting = (app.cursor_limits_source, app.codex_resets, gemini_setting);
         // A changed setting fetches at once (even under Manual); one turned off drops
         // its stored reading.
         let mut force_cursor = false;
         let mut force_resets = false;
+        let mut force_gemini = GeminiAsk::default();
         if setting != Some(now_setting) {
-            let (old_cursor, old_resets) =
-                setting.map_or((None, None), |(c, r)| (Some(c), Some(r)));
+            let (old_cursor, old_resets, old_gemini) =
+                setting.map_or((None, None, None), |(c, r, g)| (Some(c), Some(r), Some(g)));
+            force_gemini = gemini_setting_changed(shared, old_gemini, &app, data_dir.as_deref());
             if old_cursor != Some(app.cursor_limits_source) {
                 last_cursor = None;
                 force_cursor = app.cursor_limits_source != CursorLimitsSource::Off;
@@ -198,8 +374,9 @@ fn run(shared: &Shared) {
             s.codex_signed_in = codex_root
                 .as_deref()
                 .is_some_and(|r| r.join("auth.json").is_file());
+            gemini_flags(s, &app, antigravity.as_deref(), data_dir.as_deref());
         });
-        let wake = if force_cursor || force_resets {
+        let wake = if force_cursor || force_resets || force_gemini != GeminiAsk::default() {
             None
         } else {
             fetch.wait(TICK)
@@ -226,25 +403,19 @@ fn run(shared: &Shared) {
                 },
             );
         }
+        gemini.tick(
+            shared,
+            &app,
+            &data_dir,
+            antigravity.as_deref().map(hub_dir).as_deref(),
+            wake,
+            force_gemini,
+        );
         if app.codex_resets
             && (force_resets || wake.is_some() || due(last_resets, interval, RESETS_FLOOR))
         {
             last_resets = Some(Instant::now());
-            let Some(root) = codex_root else {
-                fetch.update(|s| {
-                    s.codex_resets.error = Some("Codex's folder was not found.".to_owned());
-                });
-                continue;
-            };
-            fetch.update(|s| s.codex_resets.refreshing = true);
-            shared.limits_changed();
-            let report = resets.fetch(&root, &data_dir, now_ms());
-            fetch.update(|s| {
-                s.codex_resets.refreshing = false;
-                s.codex_resets.error = report.error;
-                s.codex_resets.checked_ms = Some(now_ms());
-            });
-            shared.limits_changed();
+            fetch_resets(shared, &mut resets, codex_root.as_deref(), &data_dir);
         }
     }
 }

@@ -278,6 +278,8 @@ const config: Config = {
   show_pace: true,
   cursor_limits_source: "off",
   codex_resets: false,
+  gemini_local_limits: false,
+  gemini_web_limits: false,
   limits_order: [],
   limits_hidden: [],
   skills_hidden_agents: [],
@@ -1021,7 +1023,7 @@ function usagePayload(request: UsageRequest): UsagePayload {
       [
         ["Claude Code", "Claude Code", null, [claude, 0, 0], plural(Math.ceil(sessions * 0.7), "session", "sessions")],
         ["Codex", "Codex", null, [0, codex, 0], plural(Math.ceil(sessions * 0.2), "session", "sessions")],
-        ["Gemini CLI", "Gemini CLI", null, [0, 0, gemini], plural(Math.ceil(sessions * 0.1), "session", "sessions")],
+        ["Gemini", "Gemini CLI", null, [0, 0, gemini], plural(Math.ceil(sessions * 0.1), "session", "sessions")],
       ],
       total,
     ),
@@ -1135,6 +1137,7 @@ function statuslinePreview(undo: boolean): WritePreview {
 let mockSessionKey = false;
 let mockRefreshing = false;
 let mockCursorCookie = false;
+let mockGeminiCookie = false;
 
 function mockSide(enabled: boolean): SideFetch {
   return { enabled, refreshing: false, error: null, needs_click: false, checked_ms: enabled ? Date.now() - 60_000 : null };
@@ -1149,6 +1152,11 @@ function mockVendorStatus(): VendorFetchStatus {
     cursor: mockSide(config.app.cursor_limits_source !== "off"),
     codex_signed_in: true,
     codex_resets: mockSide(config.app.codex_resets),
+    gemini_app_found: true,
+    gemini_app_running: true,
+    gemini_cookie_saved: mockGeminiCookie,
+    gemini_local: mockSide(config.app.gemini_local_limits),
+    gemini_web: mockSide(config.app.gemini_web_limits),
   };
 }
 
@@ -1263,19 +1271,24 @@ function limitsFixtureRaw(): UsageLimits[] {
     claude,
     {
       agent: "gemini-cli",
-      title: "Gemini CLI",
+      title: "Gemini · Google AI Pro plan",
       as_of: "",
-      at_ms: null,
+      at_ms: Date.now() - 60_000,
       stale: null,
-      windows: [],
-      missing: "Keeps no limit data on disk.",
-      source: null,
+      windows: [
+        { label: "5-hour · Gemini models", used: "22% used", percent: 22, fill: 22, pace: null, reset: "Resets in 3h 10m", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "Weekly · Gemini models", used: "41% used", percent: 41, fill: 41, pace: null, reset: "Resets Thu 3 Dec", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "5-hour · Claude + GPT", used: "5% used", percent: 5, fill: 5, pace: null, reset: "Resets in 4h 2m", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "Weekly · Claude + GPT", used: "12% used", percent: 12, fill: 12, pace: null, reset: "Resets Thu 3 Dec", reset_since: false, level: "ok" as const, level_label: null },
+      ],
+      missing: null,
+      source: "Gemini app",
       detail: null,
       fetch: null,
       last_used_ms: Date.now() - 3_600_000,
       collapsed: false,
       resets: null,
-      side: null,
+      side: mockSide(config.app.gemini_local_limits || config.app.gemini_web_limits),
     },
     cursor,
     {
@@ -3081,6 +3094,13 @@ export const mockBackend = {
       return later(undefined, 200).then(() => Promise.reject("That does not look like a WorkosCursorSessionToken cookie."));
     }
     mockCursorCookie = cookie !== null;
+    return later(undefined, 200);
+  },
+  setGeminiCookie(cookie: string | null): Promise<void> {
+    if (cookie !== null && !cookie.includes("SID=")) {
+      return later(undefined, 200).then(() => Promise.reject("That does not look like a gemini.google.com cookie header."));
+    }
+    mockGeminiCookie = cookie !== null;
     return later(undefined, 200);
   },
   listSessions(): Promise<SessionsPayload> {

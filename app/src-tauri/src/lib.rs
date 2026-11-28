@@ -144,6 +144,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::vendor_limits_status,
         commands::refresh_vendor_limits,
         commands::set_cursor_cookie,
+        commands::set_gemini_cookie,
         commands::end_agent_session,
         commands::focus_session,
         commands::stop_leftovers,

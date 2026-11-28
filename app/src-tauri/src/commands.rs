@@ -488,9 +488,10 @@ pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePay
         let sessions = app.state::<SessionCache>().get();
         let report = yardmaster_agents::usage(&sessions, &usage_view::options(&request));
         let home = yardmaster_agents::paths::home();
-        let claude = yardmaster_core::config::data_dir()
-            .as_deref()
-            .and_then(yardmaster_agents::claude_limits);
+        // Claude Code's, Cursor's, and Gemini's stored readings; Codex's comes with the
+        // report.
+        let stored =
+            yardmaster_agents::all_limits(None, yardmaster_core::config::data_dir().as_deref());
         let settings = app.state::<Arc<Shared>>().config().app;
         let display = usage_view::Display::of(&settings);
         let mut payload = usage_view::payload(
@@ -499,7 +500,7 @@ pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePay
             &request,
             now_ms(),
             home.as_deref(),
-            claude.as_ref(),
+            &stored,
             display,
         );
         payload.limits = usage_view::order_limits(payload.limits, &settings.limits_order);
@@ -745,6 +746,22 @@ pub fn set_cursor_cookie(shared: SharedState<'_>, cookie: Option<String>) -> Res
     let dir = yardmaster_core::config::data_dir()
         .ok_or_else(|| "No data folder to keep the cookie in.".to_owned())?;
     yardmaster_agents::cursor_limits::save_cookie(&dir, cookie.as_deref())
+        .map_err(|e| e.to_string())?;
+    shared.vendor_fetch().request(false);
+    Ok(())
+}
+
+/// Save a pasted gemini.google.com cookie for Gemini's web source, or remove it with
+/// `None`. The cookie is never sent back.
+///
+/// # Errors
+///
+/// Returns a message when the text holds no cookie or the file cannot be written.
+#[tauri::command]
+pub fn set_gemini_cookie(shared: SharedState<'_>, cookie: Option<String>) -> Result<(), String> {
+    let dir = yardmaster_core::config::data_dir()
+        .ok_or_else(|| "No data folder to keep the cookie in.".to_owned())?;
+    yardmaster_agents::gemini_limits::save_cookie(&dir, cookie.as_deref())
         .map_err(|e| e.to_string())?;
     shared.vendor_fetch().request(false);
     Ok(())

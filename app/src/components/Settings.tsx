@@ -10,6 +10,7 @@ import {
   setAutostart,
   setClaudeSessionKey,
   setCursorCookie,
+  setGeminiCookie,
   updateSettings,
   vendorLimitsStatus,
 } from "../lib/ipc";
@@ -374,8 +375,8 @@ const CURSOR_HINTS: Record<CursorLimitsSource, string> = {
 };
 
 /**
- * Cursor's plan usage and Codex's free limit resets: both live only on the vendor's
- * site, so both are off until picked here. Rust fetches (`vendor_fetch`); this only picks.
+ * Cursor's plan usage, Gemini's quota (the Gemini app, gemini.google.com) and Codex's
+ * free limit resets: all live only on the vendor's side, so all are off until picked here. Rust fetches (`vendor_fetch`); this only picks.
  */
 function OtherVendorLimits({
   settings,
@@ -425,6 +426,35 @@ function OtherVendorLimits({
         >
           In cursor.com, open the browser&rsquo;s developer tools &rarr; Application &rarr; Cookies &rarr;
           WorkosCursorSessionToken. Sent only to cursor.com, stored only on this computer, readable by you alone.
+        </PastedSecret>
+      )}
+      <Switch
+        label="Gemini app"
+        hint={
+          status && !status.gemini_app_found
+            ? "The Gemini app was not found on this computer."
+            : "Asks the Gemini app on this computer, while it is open, for its 5-hour and weekly quota (Gemini models, and Claude + GPT). Nothing leaves this computer."
+        }
+        checked={settings.gemini_local_limits}
+        onChange={(v) => void save({ gemini_local_limits: v }).then(load)}
+      />
+      <Switch
+        label="gemini.google.com"
+        hint="Asks gemini.google.com for the Gemini app's chat quota with a cookie you paste below."
+        checked={settings.gemini_web_limits}
+        onChange={(v) => void save({ gemini_web_limits: v }).then(load)}
+      />
+      {settings.gemini_web_limits && (
+        <PastedSecret
+          label="gemini.google.com cookie"
+          placeholder="SID=…; __Secure-1PSID=…"
+          saved={status?.gemini_cookie_saved === true}
+          store={setGeminiCookie}
+          onSaved={load}
+        >
+          In gemini.google.com, open the browser&rsquo;s developer tools &rarr; Network, pick any request to
+          gemini.google.com, and copy its Cookie request header. Sent only to gemini.google.com, stored only on
+          this computer, readable by you alone.
         </PastedSecret>
       )}
       <Switch

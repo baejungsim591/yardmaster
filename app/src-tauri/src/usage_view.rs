@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use yardmaster_agents::usage::{local_format, window_label};
+use yardmaster_agents::usage::{local_format, usage_agent, usage_label, window_label};
 use yardmaster_agents::{
     vendor_order, AgentLimits, AgentTokens, GroupUsage, LimitSource, RateLimits, ResetCredits,
     Session, TokenTotals, UsageOptions, UsageReport,
@@ -299,8 +299,9 @@ pub fn options(request: &UsageRequest) -> UsageOptions {
     }
 }
 
-/// Labels for a report over `sessions` (the slice it was computed from). `claude` is
-/// Claude Code's last relayed reading; Codex's comes with the report.
+/// Labels for a report over `sessions` (the slice it was computed from). `stored` are
+/// the readings kept under `data_dir()/limits` (Claude Code, Cursor, Gemini); Codex's
+/// comes with the report.
 #[must_use]
 pub fn payload(
     report: &UsageReport,
@@ -308,7 +309,7 @@ pub fn payload(
     request: &UsageRequest,
     now_ms: u64,
     home: Option<&Path>,
-    claude: Option<&RateLimits>,
+    stored: &[AgentLimits],
     display: Display,
 ) -> UsagePayload {
     let days = request.days;
@@ -398,7 +399,7 @@ pub fn payload(
         limits: all_limits(
             sessions,
             request.agent.as_ref(),
-            claude,
+            stored,
             report.rate_limits.as_ref(),
             now_ms,
             display,
@@ -451,34 +452,36 @@ fn session_shares(report: &UsageReport, sessions: &[Session], total: u64) -> Vec
 }
 
 /// Claude Code and Codex (with a reading, or with sessions), then every other agent
-/// that has sessions, each with its reading or a note; only `only` when given.
+/// that has sessions (Gemini CLI and Antigravity as one Gemini), each with its reading
+/// or a note; only `only` when given.
 fn all_limits(
     sessions: &[Session],
     only: Option<&Agent>,
-    claude: Option<&RateLimits>,
+    stored: &[AgentLimits],
     codex: Option<&RateLimits>,
     now_ms: u64,
     display: Display,
 ) -> Vec<Limits> {
     let mut agents: Vec<Agent> = vec![Agent::ClaudeCode, Agent::Codex];
     for s in sessions {
-        if !agents.contains(&s.agent) {
-            agents.push(s.agent.clone());
+        let agent = usage_agent(&s.agent);
+        if !agents.contains(&agent) {
+            agents.push(agent);
         }
     }
+    let only = only.map(usage_agent);
     agents
         .into_iter()
-        .filter(|a| only.is_none_or(|o| o == a))
+        .filter(|a| only.as_ref().is_none_or(|o| o == a))
         .filter_map(|agent| {
             let reading = match agent {
-                Agent::ClaudeCode => claude,
                 Agent::Codex => codex,
-                _ => None,
+                _ => stored.iter().find(|r| r.agent == agent).map(|r| &r.limits),
             };
             if let Some(r) = reading {
                 return Some(limits(&agent, r, now_ms, display));
             }
-            if !sessions.iter().any(|s| s.agent == agent) {
+            if !sessions.iter().any(|s| usage_agent(&s.agent) == agent) {
                 return None;
             }
             Some(without_reading(agent))
@@ -504,6 +507,16 @@ pub fn live_limits(
     if cursor_known {
         agents.push(Agent::Cursor);
     }
+    // Gemini (the CLI and the Gemini app's Antigravity agent share one quota, listed
+    // under Gemini CLI) once it can have a reading: one stored, a source on, or the
+    // Gemini app here.
+    let gemini_known = readings.iter().any(|r| r.agent == Agent::GeminiCli)
+        || vendor
+            .is_some_and(|v| v.gemini_local.enabled || v.gemini_web.enabled || v.gemini_app_found);
+    if gemini_known {
+        agents.push(Agent::GeminiCli);
+    }
+    let running: Vec<Agent> = running.iter().map(usage_agent).collect();
     let mut others: Vec<Agent> = running
         .iter()
         .filter(|a| !agents.contains(a))
@@ -539,6 +552,15 @@ pub fn live_limits(
                 }
                 Agent::Codex => {
                     l.side = vendor.map(|v| v.codex_resets.clone()).filter(|s| s.enabled);
+                }
+                Agent::GeminiCli => {
+                    if let Some(v) = vendor {
+                        let side = gemini_side(v);
+                        if l.windows.is_empty() {
+                            l.missing = Some(gemini_missing(v, &side));
+                        }
+                        l.side = Some(side);
+                    }
                 }
                 _ => {}
             }
@@ -601,6 +623,43 @@ fn cursor_missing(side: &SideFetch) -> String {
     }
 }
 
+/// Gemini's two sources as one fetch row: on when either is, refreshing while either
+/// runs, each error named by its source, the latest check.
+fn gemini_side(v: &VendorFetchStatus) -> SideFetch {
+    let (local, web) = (&v.gemini_local, &v.gemini_web);
+    let errors: Vec<String> = [("Gemini app", local), ("gemini.google.com", web)]
+        .into_iter()
+        .filter(|(_, s)| s.enabled)
+        .filter_map(|(name, s)| s.error.as_ref().map(|e| format!("{name}: {e}")))
+        .collect();
+    SideFetch {
+        enabled: local.enabled || web.enabled,
+        refreshing: local.refreshing || web.refreshing,
+        error: (!errors.is_empty()).then(|| errors.join(" ")),
+        needs_click: false,
+        checked_ms: local.checked_ms.max(web.checked_ms),
+    }
+}
+
+/// Why Gemini has no reading, given what its sources last did.
+fn gemini_missing(v: &VendorFetchStatus, side: &SideFetch) -> String {
+    if !side.enabled {
+        if v.gemini_app_found {
+            "Gemini keeps its quota in the Gemini app. Turn this on to ask the app while it is open."
+                .to_owned()
+        } else {
+            "Gemini keeps its quota in the Gemini app and on gemini.google.com. Turn a source on in Settings."
+                .to_owned()
+        }
+    } else if side.refreshing {
+        "Reading Gemini's quota…".to_owned()
+    } else if let Some(e) = &side.error {
+        e.clone()
+    } else {
+        "No reading yet.".to_owned()
+    }
+}
+
 /// `3 free resets · 2 expire Thu 20 Nov`; `None` without any, or once the soonest
 /// expiry has passed (the count is stale until the next read).
 fn resets_line(r: &ResetCredits, now_ms: u64) -> Option<String> {
@@ -633,10 +692,13 @@ fn without_reading(agent: Agent) -> Limits {
         }
         Agent::Codex => "No reading yet. Codex records its limits while you use it.",
         Agent::Cursor => "No reading yet.",
+        Agent::GeminiCli => {
+            "No reading yet. Gemini's quota comes from the Gemini app or gemini.google.com (Settings → Limits)."
+        }
         _ => "Keeps no limit data on disk.",
     };
     Limits {
-        title: agent.label(),
+        title: usage_label(&agent),
         agent,
         as_of: String::new(),
         at_ms: None,
@@ -657,7 +719,10 @@ fn without_reading(agent: Agent) -> Limits {
 fn mark_use(l: &mut Limits, running: bool, now_ms: u64) {
     l.last_used_ms = if running {
         Some(now_ms)
-    } else if matches!(l.agent, Agent::ClaudeCode | Agent::Cursor) {
+    } else if matches!(
+        l.agent,
+        Agent::ClaudeCode | Agent::Cursor | Agent::GeminiCli
+    ) {
         None // their readings are fetched on a timer; the time says nothing about use
     } else {
         l.at_ms
@@ -831,7 +896,7 @@ fn agent_parts(parts: &[AgentTokens]) -> Vec<Part> {
         .filter(|p| p.tokens.total() > 0)
         .map(|p| Part {
             key: p.agent.label(),
-            label: p.agent.label(),
+            label: usage_label(&p.agent),
             agent: Some(p.agent.clone()),
             tokens: p.tokens.total(),
             value: count_label(p.tokens.total()),
@@ -860,7 +925,7 @@ fn kind_parts(t: &TokenTotals) -> Vec<Part> {
 
 fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limits {
     const DAY_MS: u64 = 24 * 3_600_000;
-    let name = agent.label();
+    let name = usage_label(agent);
     let title = match r.plan.as_deref().filter(|p| !p.is_empty()) {
         Some(plan) => format!("{name} · {} plan", capitalize(plan)),
         None => name.clone(),
@@ -871,6 +936,7 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
     let stale = match agent {
         Agent::ClaudeCode => "Claude Code reports this only while a session is open.".to_owned(),
         Agent::Cursor => "cursor.com has not answered since.".to_owned(),
+        Agent::GeminiCli => "Gemini has not answered since.".to_owned(),
         _ => format!("{name} records this only while you use it."),
     };
     Limits {
@@ -884,6 +950,18 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
             // Cursor's two sources are its app's sign-in and a pasted cookie.
             (Agent::Cursor, LimitSource::Oauth) => "Cursor app".to_owned(),
             (Agent::Cursor, LimitSource::Web) => "cookie".to_owned(),
+            // Gemini's are the Gemini app (with gemini.google.com too when both
+            // answered) and gemini.google.com alone.
+            (Agent::GeminiCli, LimitSource::Oauth) => {
+                if r.windows.iter().any(|w| {
+                    w.scope.as_deref() == Some(yardmaster_agents::gemini_limits::APP_SCOPE)
+                }) {
+                    "Gemini app + gemini.google.com".to_owned()
+                } else {
+                    "Gemini app".to_owned()
+                }
+            }
+            (Agent::GeminiCli, LimitSource::Web) => "gemini.google.com".to_owned(),
             _ => s.label().to_owned(),
         }),
         detail,
@@ -1128,13 +1206,17 @@ mod tests {
             source: None,
             resets: None,
         };
+        let stored = [AgentLimits {
+            agent: Agent::ClaudeCode,
+            limits: claude,
+        }];
         let sessions = [
             Session::new(Agent::GeminiCli, "g".into(), PathBuf::from("g")),
             Session::new(Agent::Codex, "c".into(), PathBuf::from("c")),
         ];
-        let all = all_limits(&sessions, None, Some(&claude), None, 0, Display::default());
+        let all = all_limits(&sessions, None, &stored, None, 0, Display::default());
         let names: Vec<_> = all.iter().map(|l| l.title.as_str()).collect();
-        assert_eq!(names, ["Claude Code", "Codex", "Gemini CLI"]);
+        assert_eq!(names, ["Claude Code", "Codex", "Gemini"]);
         assert_eq!(all[0].windows[0].used, "13% used");
         assert!(all[0].missing.is_none());
         assert!(all[1].windows.is_empty());
@@ -1143,20 +1225,21 @@ mod tests {
             .as_deref()
             .unwrap()
             .starts_with("No reading yet"));
-        assert_eq!(
-            all[2].missing.as_deref(),
-            Some("Keeps no limit data on disk.")
-        );
+        assert!(all[2]
+            .missing
+            .as_deref()
+            .unwrap()
+            .contains("gemini.google.com"));
         // No Claude sessions and no reading: not listed; a filter keeps one tool.
         assert!(
-            all_limits(&sessions, None, None, None, 0, Display::default())
+            all_limits(&sessions, None, &[], None, 0, Display::default())
                 .iter()
                 .all(|l| l.agent != Agent::ClaudeCode)
         );
         let only = all_limits(
             &sessions,
-            Some(&Agent::GeminiCli),
-            Some(&claude),
+            Some(&Agent::Antigravity),
+            &stored,
             None,
             0,
             Display::default(),
@@ -1212,6 +1295,72 @@ mod tests {
         // Codex carries its reset fetch only when that is on.
         let codex = failed.iter().find(|l| l.agent == Agent::Codex).unwrap();
         assert!(codex.side.is_none());
+    }
+
+    #[test]
+    fn gemini_is_one_card_for_the_cli_and_the_gemini_app() {
+        let mut vendor = VendorFetchStatus::default();
+        let none = live_limits(&[], &[], 0, Display::default(), None, Some(&vendor));
+        assert!(none.iter().all(|l| l.agent != Agent::GeminiCli));
+        // The Gemini app's agent running lists Gemini, not Antigravity.
+        let running = live_limits(
+            &[],
+            &[Agent::Antigravity, Agent::GeminiCli],
+            0,
+            Display::default(),
+            None,
+            Some(&vendor),
+        );
+        assert_eq!(
+            running
+                .iter()
+                .filter(|l| matches!(l.agent, Agent::GeminiCli | Agent::Antigravity))
+                .map(|l| l.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Gemini"]
+        );
+        vendor.gemini_app_found = true;
+        let off = live_limits(&[], &[], 0, Display::default(), None, Some(&vendor));
+        let gemini = off.iter().find(|l| l.agent == Agent::GeminiCli).unwrap();
+        assert!(gemini.missing.as_deref().unwrap().contains("Turn this on"));
+        vendor.gemini_local.enabled = true;
+        vendor.gemini_local.error = Some("The Gemini app is not running.".to_owned());
+        vendor.gemini_web.enabled = true;
+        vendor.gemini_web.error = Some("Signed out.".to_owned());
+        vendor.gemini_web.checked_ms = Some(5);
+        let failed = live_limits(&[], &[], 0, Display::default(), None, Some(&vendor));
+        let gemini = failed.iter().find(|l| l.agent == Agent::GeminiCli).unwrap();
+        let side = gemini.side.as_ref().unwrap();
+        assert!(side.enabled);
+        assert_eq!(side.checked_ms, Some(5));
+        assert_eq!(
+            gemini.missing.as_deref(),
+            Some("Gemini app: The Gemini app is not running. gemini.google.com: Signed out.")
+        );
+        // With a reading from both sources, the card names both.
+        let reading = AgentLimits {
+            agent: Agent::GeminiCli,
+            limits: RateLimits {
+                at_ms: 0,
+                plan: Some("Google AI Pro".to_owned()),
+                source: Some(LimitSource::Oauth),
+                windows: vec![yardmaster_agents::RateWindow {
+                    used_percent: 10.0,
+                    window_minutes: Some(300),
+                    resets_at_ms: None,
+                    scope: Some(yardmaster_agents::gemini_limits::APP_SCOPE.to_owned()),
+                }],
+                resets: None,
+            },
+        };
+        let read = live_limits(&[reading], &[], 0, Display::default(), None, Some(&vendor));
+        let gemini = read.iter().find(|l| l.agent == Agent::GeminiCli).unwrap();
+        assert_eq!(gemini.title, "Gemini · Google AI Pro plan");
+        assert_eq!(
+            gemini.source.as_deref(),
+            Some("Gemini app + gemini.google.com")
+        );
+        assert!(gemini.missing.is_none());
     }
 
     #[test]
@@ -1302,8 +1451,13 @@ mod tests {
         assert_eq!(all[0].at_ms, None);
         assert_eq!(all[3].windows[0].percent, 44);
         assert_eq!(all[3].at_ms, Some(5));
+        assert!(all[1]
+            .missing
+            .as_deref()
+            .unwrap()
+            .contains("gemini.google.com"));
         assert_eq!(
-            all[1].missing.as_deref(),
+            all[2].missing.as_deref(),
             Some("Keeps no limit data on disk.")
         );
         assert_eq!(
@@ -1382,7 +1536,7 @@ mod tests {
             &request(2),
             0,
             Some(&home),
-            None,
+            &[],
             Display::default(),
         );
         assert_eq!(p.total, "3.0k");
@@ -1412,7 +1566,7 @@ mod tests {
             &request(1),
             0,
             None,
-            None,
+            &[],
             Display::default(),
         );
         assert!(today.bars.is_empty());
@@ -1424,7 +1578,7 @@ mod tests {
             &request(0),
             0,
             None,
-            None,
+            &[],
             Display::default(),
         );
         assert_eq!(all.chart_title, "Per month");
@@ -1443,7 +1597,7 @@ mod tests {
         let mut r = report();
         r.total.cache_read = 1_000;
         r.days[1].tokens.cache_read = 1_000;
-        let p = payload(&r, &[], &request(2), 0, None, None, Display::default());
+        let p = payload(&r, &[], &request(2), 0, None, &[], Display::default());
         assert_eq!(p.chart_agents.len(), 1);
         assert_eq!(p.chart_agents[0].label, "Codex");
         assert_eq!(p.chart_agents[0].agent, Some(Agent::Codex));
@@ -1462,7 +1616,7 @@ mod tests {
         assert_eq!(p.sessions[0].agent, Some(Agent::Codex));
         assert_eq!(p.sessions[0].parts[0].tokens, 2_000);
         // Months merge each agent's days into one part.
-        let all = payload(&r, &[], &request(0), 0, None, None, Display::default());
+        let all = payload(&r, &[], &request(0), 0, None, &[], Display::default());
         assert_eq!(all.bars[1].agents.len(), 1);
         assert_eq!(all.bars[1].agents[0].tokens, 3_000);
     }

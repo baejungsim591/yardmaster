@@ -32,6 +32,8 @@ export const defaultSettings: AppSettings = {
   show_pace: true,
   cursor_limits_source: "off",
   codex_resets: false,
+  gemini_local_limits: false,
+  gemini_web_limits: false,
   limits_order: [],
   limits_hidden: [],
   skills_hidden_agents: [],

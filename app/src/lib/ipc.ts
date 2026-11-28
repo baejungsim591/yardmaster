@@ -157,6 +157,7 @@ interface Backend {
   refreshVendorLimits(): Promise<void>;
   /** Save (or with null remove) a cursor.com session cookie. Rejects with a message on a bad cookie; never returns it. */
   setCursorCookie(cookie: string | null): Promise<void>;
+  setGeminiCookie(cookie: string | null): Promise<void>;
   /** Dry run of setting up (or with `undo`, removing) the relay in Claude Code's status line; nothing changes until `applyWrite`. */
   planStatusline(undo: boolean): Promise<WritePreview>;
   /** What each agent loads from disk: MCP servers, skills, rules, hooks, permissions. */
@@ -282,6 +283,7 @@ const tauriBackend: Backend = {
   vendorLimitsStatus: () => invoke<VendorFetchStatus>("vendor_limits_status"),
   refreshVendorLimits: () => invoke<void>("refresh_vendor_limits"),
   setCursorCookie: (cookie) => invoke<void>("set_cursor_cookie", { cookie }),
+  setGeminiCookie: (cookie) => invoke<void>("set_gemini_cookie", { cookie }),
   planStatusline: (undo) => invoke<WritePreview>("plan_statusline", { undo }),
   getAgentConfig: (request) => invoke<AgentConfigPayload>("get_agent_config", { request }),
   getConfigUsage: () => invoke<ConfigUsage>("get_config_usage"),
@@ -363,6 +365,7 @@ export const {
   vendorLimitsStatus,
   refreshVendorLimits,
   setCursorCookie,
+  setGeminiCookie,
   planStatusline,
   getAgentConfig,
   getConfigUsage,

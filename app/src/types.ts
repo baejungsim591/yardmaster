@@ -267,6 +267,10 @@ export interface AppSettings {
   cursor_limits_source: CursorLimitsSource;
   /** Ask chatgpt.com for Codex's free limit resets. */
   codex_resets: boolean;
+  /** Ask the Gemini app (its built-in Antigravity agent) for its quota over loopback while it runs. */
+  gemini_local_limits: boolean;
+  /** Ask gemini.google.com for the Gemini app's quota with a cookie the user pasted. */
+  gemini_web_limits: boolean;
   /** Agent ids in the order the user arranged the limits cards; the rest follow. */
   limits_order: string[];
   /** Agent ids whose limits card the user hid. */
@@ -971,6 +975,16 @@ export interface VendorFetchStatus {
   /** Codex keeps a ChatGPT sign-in file. */
   codex_signed_in: boolean;
   codex_resets: SideFetch;
+  /** The Gemini app's Antigravity folder exists on this computer. */
+  gemini_app_found: boolean;
+  /** The Gemini app's agent server is running now. */
+  gemini_app_running: boolean;
+  /** A gemini.google.com cookie is saved. */
+  gemini_cookie_saved: boolean;
+  /** The Gemini app source's fetch state. */
+  gemini_local: SideFetch;
+  /** The gemini.google.com source's fetch state. */
+  gemini_web: SideFetch;
 }
 
 /** Mirrors `claude_fetch::Attempt`. */

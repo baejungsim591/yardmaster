@@ -87,16 +87,21 @@ function ToolLimits({ limits, now, settings }: { limits: UsageLimits; now: numbe
 }
 
 /**
- * Cursor before Settings turn its fetch on: one quiet line. Its usage lives on
- * cursor.com, so nothing is asked until the user clicks Turn on (or picks a source in
- * Settings → Limits).
+ * Cursor or Gemini before Settings turn their fetch on: one quiet line. Cursor's usage
+ * lives on cursor.com and Gemini's on the Gemini app, so nothing is asked until the user
+ * clicks Turn on (Cursor: the app source; Gemini: the Gemini app source) or picks a
+ * source in Settings → Limits.
  */
 function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSettings }) {
   const agent = typeof limits.agent === "string" ? limits.agent : limits.agent.other;
   const [problem, setProblem] = useState<string | null>(null);
   const turnOn = () => {
     setProblem(null);
-    updateSettings({ ...settings, cursor_limits_source: "app" }).catch((e: unknown) => setProblem(String(e)));
+    updateSettings(
+      agent === "gemini-cli"
+        ? { ...settings, gemini_local_limits: true }
+        : { ...settings, cursor_limits_source: "app" },
+    ).catch((e: unknown) => setProblem(String(e)));
   };
   return (
     <div className="flex flex-col gap-1 px-2.5 py-1.5">
@@ -107,7 +112,15 @@ function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSetti
         </span>
         <span className="inline-flex items-center gap-1">
           <CardMenu title={limits.title} />
-          <Button size="sm" onClick={turnOn} title="Ask cursor.com with Cursor's own sign-in">
+          <Button
+            size="sm"
+            onClick={turnOn}
+            title={
+              agent === "gemini-cli"
+                ? "Ask the Gemini app on this computer for its quota"
+                : "Ask cursor.com with Cursor's own sign-in"
+            }
+          >
             Turn on
           </Button>
         </span>
@@ -140,7 +153,9 @@ function ToolLimitsOpen({ limits, now }: { limits: UsageLimits; now: number }) {
     fetch?.needs_click === true
       ? "Claude Code\u2019s sign-in"
       : side?.needs_click === true
-        ? "Cursor\u2019s key"
+        ? agent === "cursor"
+          ? "Cursor\u2019s key"
+          : `${limits.title}\u2019s sign-in`
         : null;
   const fetchError = fetch?.error ?? side?.error ?? error;
   const via =
