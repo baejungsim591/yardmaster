@@ -18,6 +18,7 @@ tauri-build = { version = "2.6", features = [] }
 [dependencies]
 yardmaster-core.workspace = true
 yardmaster-agents.workspace = true
+yardmaster-mcp.workspace = true
 # Already a core dependency; used here only for the network interface table (LAN URL).
 sysinfo = "0.38"
 serde.workspace = true

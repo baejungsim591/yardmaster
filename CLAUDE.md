@@ -127,7 +127,12 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   Configuration changes run the vendor's own CLI (`claude mcp add`, `codex mcp add`,
   `gemini mcp add`, `opencode mcp add`); Yardmaster never edits `~/.claude.json`,
   `config.toml`, `settings.json`, `opencode.json`, or any other vendor config itself, and refuses agents without such
-  a command. The one exception is Claude Code's `statusLine.command` in
+  a command. The one removal is Yardmaster's own server (`write::connect`):
+  disconnect runs the vendor's `mcp remove` only for an entry that starts Yardmaster
+  (`yardmaster-mcp`, or the app binary with `--mcp`), re-checked before it runs and
+  verified after; agents without a remove command are refused with where to do it by
+  hand. Connect is an MCP copy whose source is the running binary (never a
+  translocated or disk-image path). The one exception is Claude Code's `statusLine.command` in
   `~/.claude/settings.json` (`write::statusline`), changed only when the user clicks
   "Set up" or "Undo setup": a dry run with a diff, a text edit of that one value (every
   other byte kept, the result must parse to the expected JSON), a backup in

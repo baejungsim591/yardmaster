@@ -14,6 +14,10 @@
 //!   its user `settings.json` ([`statusline`]), because Claude Code has no command
 //!   for it and hands its plan limits only to that command. Only that one value (or
 //!   member) changes, with a diff preview, a backup, and an undo.
+//! - **One server is ever removed: Yardmaster's own** ([`connect`]). Connecting adds
+//!   it like a copy; disconnecting runs the vendor's own `mcp remove`, only for an
+//!   entry that starts Yardmaster ([`connect::is_self_entry`]), and is refused for
+//!   agents without that command.
 //! - **Transcripts are never edited.**
 //!
 //! Every change is a dry run first ([`mcp::plan_mcp_copy`], [`skills::plan_skill_links`],
@@ -29,6 +33,7 @@ use serde::Serialize;
 use yardmaster_core::Agent;
 
 pub(crate) mod cli;
+pub mod connect;
 pub mod install;
 pub mod mcp;
 pub mod rules;
@@ -36,6 +41,10 @@ pub mod skills;
 pub mod statusline;
 pub mod update;
 
+pub use connect::{
+    apply_mcp_disconnect, is_self_entry, plan_mcp_connect, plan_mcp_disconnect, self_status,
+    McpRemovePlan, SelfCommand, SelfConnection, SelfState, MCP_FLAG, SELF_SERVER_NAME,
+};
 pub use install::{
     apply_skill_install, parse_skill_source, plan_skill_install, SkillFile, SkillInstallPlan,
     SkillSource,

@@ -59,6 +59,10 @@ pub struct McpCopyPlan {
     roots: ConfigRoots,
     #[serde(skip)]
     hints: Vec<PathBuf>,
+    /// The source is Yardmaster's own server ([`super::connect`]), built rather than
+    /// read from an agent's file, so there is no entry to re-check before applying.
+    #[serde(skip)]
+    own: bool,
 }
 
 impl McpCopyPlan {
@@ -81,6 +85,16 @@ impl McpCopyPlan {
             .iter()
             .filter(|s| s.kind == PlanKind::Write)
             .count()
+    }
+
+    /// Replace the steps `change` returns a new step for; a replaced step runs nothing.
+    pub(super) fn retarget(&mut self, change: impl Fn(&Planned) -> Option<Planned>) {
+        for (step, run) in self.steps.iter_mut().zip(self.runs.iter_mut()) {
+            if let Some(new) = change(step) {
+                *step = new;
+                *run = None;
+            }
+        }
     }
 }
 
@@ -115,28 +129,47 @@ fn plan_with(
     let targets = if to.is_empty() {
         default_targets(roots, &inv, &source)
     } else {
-        let mut seen: Vec<Agent> = Vec::new();
-        for agent in to {
-            if !seen.contains(agent) {
-                seen.push(agent.clone());
-            }
-        }
-        seen
+        dedup(to)
     };
+    Ok(plan_for(roots, hints, &inv, source, &targets, find, false))
+}
+
+/// `to` without repeats, in order.
+pub(super) fn dedup(to: &[Agent]) -> Vec<Agent> {
+    let mut seen: Vec<Agent> = Vec::new();
+    for agent in to {
+        if !seen.contains(agent) {
+            seen.push(agent.clone());
+        }
+    }
+    seen
+}
+
+/// The plan for copying `source` to `targets`, given the inventory it was planned on.
+pub(super) fn plan_for(
+    roots: &ConfigRoots,
+    hints: &[PathBuf],
+    inv: &Inventory,
+    source: McpServer,
+    targets: &[Agent],
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+    own: bool,
+) -> McpCopyPlan {
     let problem = source_problem(&source);
     let (steps, runs) = targets
         .iter()
-        .map(|agent| plan_step(agent, &source, problem.as_deref(), &inv, roots, find))
+        .map(|agent| plan_step(agent, &source, problem.as_deref(), inv, roots, find))
         .unzip();
     let mut hints = hints.to_vec();
     hints.extend(source.project.clone());
-    Ok(McpCopyPlan {
+    McpCopyPlan {
         source,
         steps,
         runs,
         roots: roots.clone(),
         hints,
-    })
+        own,
+    }
 }
 
 /// Apply a plan: re-read the configuration, check that the copied entry and each
@@ -145,7 +178,7 @@ fn plan_with(
 #[must_use]
 pub fn apply_mcp_copy(plan: &McpCopyPlan) -> WriteReport {
     let before = inventory(&plan.roots, &plan.hints);
-    let source_ok = before.mcp.iter().any(|s| same_entry(s, &plan.source));
+    let source_ok = plan.own || before.mcp.iter().any(|s| same_entry(s, &plan.source));
     let name = &plan.source.name;
     let mut results: Vec<Applied> = Vec::with_capacity(plan.steps.len());
     let mut written = Vec::new();
@@ -249,24 +282,29 @@ fn pick_source<'a>(inv: &'a Inventory, pick: &McpPick) -> Result<&'a McpServer> 
 /// entry is the source (an entry in the second Claude Code state file does not count:
 /// Claude Code is then still a target, written to `~/.claude.json`).
 fn default_targets(roots: &ConfigRoots, inv: &Inventory, source: &McpServer) -> Vec<Agent> {
-    [
-        Agent::ClaudeCode,
-        Agent::Codex,
-        Agent::OpenCode,
-        Agent::Cursor,
-        Agent::GeminiCli,
-        Agent::QwenCode,
-        Agent::Pi,
-        Agent::KimiCode,
-        Agent::Antigravity,
-    ]
-    .into_iter()
-    .filter(|a| installed(a, roots))
-    .filter(|a| !(source.scope == Scope::User && &source.agent == a && inv.in_written_file(source)))
-    .collect()
+    MCP_AGENTS
+        .into_iter()
+        .filter(|a| installed(a, roots))
+        .filter(|a| {
+            !(source.scope == Scope::User && &source.agent == a && inv.in_written_file(source))
+        })
+        .collect()
 }
 
-fn installed(agent: &Agent, roots: &ConfigRoots) -> bool {
+/// Every agent that holds MCP servers, in the order plans list them.
+pub(super) const MCP_AGENTS: [Agent; 9] = [
+    Agent::ClaudeCode,
+    Agent::Codex,
+    Agent::OpenCode,
+    Agent::Cursor,
+    Agent::GeminiCli,
+    Agent::QwenCode,
+    Agent::Pi,
+    Agent::KimiCode,
+    Agent::Antigravity,
+];
+
+pub(super) fn installed(agent: &Agent, roots: &ConfigRoots) -> bool {
     match agent {
         Agent::ClaudeCode => {
             is_dir(roots.claude.as_deref())
@@ -286,7 +324,7 @@ fn installed(agent: &Agent, roots: &ConfigRoots) -> bool {
 
 /// Whether `agent` takes `a` and `b` for the same server name: Pi treats names that
 /// differ only in `-` and `_` as one; every other agent compares them exactly.
-fn same_name(agent: &Agent, a: &str, b: &str) -> bool {
+pub(super) fn same_name(agent: &Agent, a: &str, b: &str) -> bool {
     if *agent == Agent::Pi {
         a.len() == b.len()
             && a.bytes()
@@ -299,7 +337,10 @@ fn same_name(agent: &Agent, a: &str, b: &str) -> bool {
 
 /// `agent`'s user-level servers in the file its command writes; what a second Claude
 /// Code state file holds neither blocks a copy nor confirms one.
-fn user_level<'a>(inv: &'a Inventory, agent: &'a Agent) -> impl Iterator<Item = &'a McpServer> {
+pub(super) fn user_level<'a>(
+    inv: &'a Inventory,
+    agent: &'a Agent,
+) -> impl Iterator<Item = &'a McpServer> {
     inv.mcp
         .iter()
         .filter(move |s| &s.agent == agent && s.scope == Scope::User && inv.in_written_file(s))
@@ -417,13 +458,7 @@ fn invocation(
     };
     match agent {
         Agent::ClaudeCode => {
-            let json = roots.claude_json.as_ref()?;
-            let dir = if *json == roots.home.join(".claude.json") {
-                None
-            } else {
-                Some(json.parent()?.to_path_buf())
-            };
-            env.push(("CLAUDE_CONFIG_DIR".into(), dir));
+            env.push(claude_env(roots)?);
             args.extend(["--scope".into(), "user".into()]);
             match &source.transport {
                 Transport::Http { url } => {
@@ -503,6 +538,29 @@ fn invocation(
     })
 }
 
+/// `CLAUDE_CONFIG_DIR` for a `claude` command that must write the `.claude.json`
+/// Yardmaster reads: removed when that is `~/.claude.json` (the default), else the
+/// file's folder.
+pub(super) fn claude_env(roots: &ConfigRoots) -> Option<(String, Option<PathBuf>)> {
+    let json = roots.claude_json.as_ref()?;
+    let dir = if *json == roots.home.join(".claude.json") {
+        None
+    } else {
+        Some(json.parent()?.to_path_buf())
+    };
+    Some(("CLAUDE_CONFIG_DIR".into(), dir))
+}
+
+/// `GEMINI_CLI_HOME` for the `.gemini` folder Yardmaster reads (it stands in for the
+/// home folder, so the folder must be named `.gemini`).
+pub(super) fn gemini_home(roots: &ConfigRoots) -> Option<PathBuf> {
+    let dir = roots.gemini.as_ref()?;
+    if dir.file_name()? != ".gemini" {
+        return None;
+    }
+    Some(dir.parent()?.to_path_buf())
+}
+
 /// The words after `pi mcp add` for `source`. User level is Pi's default (`--local`
 /// would write the project's file); remote servers are streamable HTTP only.
 fn pi_words(source: &McpServer) -> Option<Vec<String>> {
@@ -522,11 +580,7 @@ fn pi_words(source: &McpServer) -> Option<Vec<String>> {
 /// `GEMINI_CLI_HOME` stands in for the home folder (`.gemini` is appended), so the
 /// folder Yardmaster reads must be named `.gemini`.
 fn gemini_args(source: &McpServer, roots: &ConfigRoots) -> Option<(PathBuf, Vec<String>)> {
-    let dir = roots.gemini.as_ref()?;
-    if dir.file_name()? != ".gemini" {
-        return None;
-    }
-    Some((dir.parent()?.to_path_buf(), gemini_words(source)?))
+    Some((gemini_home(roots)?, gemini_words(source)?))
 }
 
 /// The words after `mcp add` for Gemini CLI and Qwen Code (a Gemini CLI fork with the
@@ -842,7 +896,12 @@ mod tests {
 
     #[test]
     fn qwen_and_pi_invocations() {
-        let home = PathBuf::from("/h");
+        // Qwen Code and Pi need an absolute folder, and `/h` is not one on Windows.
+        let home = if cfg!(windows) {
+            PathBuf::from(r"C:\h")
+        } else {
+            PathBuf::from("/h")
+        };
         let mut roots = ConfigRoots::under(&home);
         let pw = server(Agent::Codex, "pw", stdio("npx", &["-y", "@playwright/mcp"]));
         let figma = server(Agent::Codex, "figma", http("https://mcp.figma.com/mcp"));

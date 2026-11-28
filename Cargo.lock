@@ -5976,6 +5976,7 @@ dependencies = [
  "tauri-plugin-opener",
  "yardmaster-agents",
  "yardmaster-core",
+ "yardmaster-mcp",
 ]
 
 [[package]]
@@ -5988,6 +5989,7 @@ dependencies = [
  "serde_json",
  "yardmaster-agents",
  "yardmaster-core",
+ "yardmaster-mcp",
 ]
 
 [[package]]
