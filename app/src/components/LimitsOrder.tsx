@@ -60,6 +60,70 @@ export function useLimitsLayout(limits: UsageLimits[] | null, settings: AppSetti
   return { shown, hidden, reorder, hide, show, error };
 }
 
+/**
+ * The user's arrangement of one card's bars: the order of the shown ones (Rust already
+ * applied it) and the hidden ones. Window ids are `<agent id>/<window key>`; a change
+ * writes this card's whole order and leaves every other card's entries alone.
+ */
+export function useBarLayout(limits: UsageLimits, settings: AppSettings) {
+  const [error, setError] = useState<string | null>(null);
+  const agent = limitKey(limits);
+  const prefix = `${agent}/`;
+  const shown = limits.windows;
+  const hidden = limits.hidden_windows;
+
+  const save = useCallback(
+    (order: string[], hide: string[]) => {
+      setError(null);
+      updateSettings({ ...settings, limits_windows_order: order, limits_windows_hidden: hide }).catch((e: unknown) =>
+        setError(String(e)),
+      );
+    },
+    [settings],
+  );
+
+  /** Move the shown bar at `from` to `to`; hidden bars keep their slots. */
+  const reorder = useCallback(
+    (from: number, to: number) => {
+      if (from === to || from < 0 || to < 0 || from >= shown.length || to >= shown.length) return;
+      const next = shown.map((m) => m.key);
+      const [moved] = next.splice(from, 1);
+      if (moved === undefined) return;
+      next.splice(to, 0, moved);
+      const visible = new Set(shown.map((m) => m.key));
+      const known = new Set([...visible, ...hidden.map((h) => h.key)]);
+      // This card's current order: the saved entries still in use, then the rest.
+      const current: string[] = [];
+      for (const id of settings.limits_windows_order) {
+        const key = id.startsWith(prefix) ? id.slice(prefix.length) : null;
+        if (key !== null && known.has(key) && !current.includes(key)) current.push(key);
+      }
+      for (const key of [...visible, ...hidden.map((h) => h.key)]) if (!current.includes(key)) current.push(key);
+      let i = 0;
+      const mine = current.map((key) => (visible.has(key) ? (next[i++] ?? key) : key));
+      const others = settings.limits_windows_order.filter((id) => !id.startsWith(prefix));
+      save([...others, ...mine.map((key) => prefix + key)], settings.limits_windows_hidden);
+    },
+    [shown, hidden, prefix, settings.limits_windows_order, settings.limits_windows_hidden, save],
+  );
+  const hide = useCallback(
+    (key: string) => {
+      const id = prefix + key;
+      save(settings.limits_windows_order, [...settings.limits_windows_hidden.filter((k) => k !== id), id]);
+    },
+    [prefix, settings.limits_windows_order, settings.limits_windows_hidden, save],
+  );
+  const show = useCallback(
+    (key: string) =>
+      save(
+        settings.limits_windows_order,
+        settings.limits_windows_hidden.filter((k) => k !== prefix + key),
+      ),
+    [prefix, settings.limits_windows_order, settings.limits_windows_hidden, save],
+  );
+  return { shown, hidden, reorder, hide, show, error };
+}
+
 interface CardControls {
   index: number;
   count: number;
@@ -68,7 +132,8 @@ interface CardControls {
   move: (delta: -1 | 1) => void;
   hide: () => void;
 }
-const ControlsContext = createContext<CardControls | null>(null);
+const CardContext = createContext<CardControls | null>(null);
+const BarContext = createContext<CardControls | null>(null);
 
 const SVG = {
   width: 12,
@@ -82,27 +147,31 @@ const SVG = {
   "aria-hidden": true,
 } as const;
 
-/**
- * Drag handle, move up / down, and hide for the card it sits in. Shows on hover or
- * keyboard focus; renders nothing outside a [`SortableCards`].
- */
-export function CardMenu({ title }: { title: string }) {
-  const c = useContext(ControlsContext);
-  if (!c) return null;
-  const btn =
-    "grid h-5 w-5 place-items-center rounded-control text-ink-3 transition-colors hover:bg-wash hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent";
+const BTN =
+  "grid h-5 w-5 place-items-center rounded-control text-ink-3 transition-colors hover:bg-wash hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent";
+
+/** Drag handle, move up / down, and hide; the two menus below only differ in wording and reveal. */
+function Controls({
+  c,
+  what,
+  title,
+  hideTitle,
+  className,
+}: {
+  c: CardControls;
+  what: string;
+  title: string;
+  hideTitle: string;
+  className: string;
+}) {
   return (
-    <span
-      role="group"
-      aria-label={`${title} card`}
-      className="inline-flex items-center opacity-0 transition-opacity duration-150 group-hover/card:opacity-100 group-focus-within/card:opacity-100"
-    >
+    <span role="group" aria-label={`${title} ${what}`} className={className}>
       <button
         type="button"
         title="Drag to reorder"
         aria-label={`Drag ${title} to reorder`}
         onPointerDown={c.onHandleDown}
-        className={`${btn} touch-none ${c.dragging ? "cursor-grabbing" : "cursor-grab"}`}
+        className={`${BTN} touch-none ${c.dragging ? "cursor-grabbing" : "cursor-grab"}`}
       >
         <svg {...SVG}>
           <path d="M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01" strokeWidth={2.4} />
@@ -114,7 +183,7 @@ export function CardMenu({ title }: { title: string }) {
         aria-label={`Move ${title} up`}
         disabled={c.index === 0}
         onClick={() => c.move(-1)}
-        className={btn}
+        className={BTN}
       >
         <svg {...SVG}>
           <path d="M4 10l4-4 4 4" />
@@ -126,17 +195,56 @@ export function CardMenu({ title }: { title: string }) {
         aria-label={`Move ${title} down`}
         disabled={c.index === c.count - 1}
         onClick={() => c.move(1)}
-        className={btn}
+        className={BTN}
       >
         <svg {...SVG}>
           <path d="M4 6l4 4 4-4" />
         </svg>
       </button>
-      <button type="button" title="Hide this tool" aria-label={`Hide ${title}`} onClick={c.hide} className={btn}>
+      <button type="button" title={hideTitle} aria-label={`Hide ${title}`} onClick={c.hide} className={BTN}>
         <svg {...SVG}>
           <path d="M4 4l8 8M12 4l-8 8" />
         </svg>
       </button>
+    </span>
+  );
+}
+
+/**
+ * Drag handle, move up / down, and hide for the card it sits in. Shows on hover or
+ * keyboard focus; renders nothing outside a [`SortableCards`].
+ */
+export function CardMenu({ title }: { title: string }) {
+  const c = useContext(CardContext);
+  if (!c) return null;
+  return (
+    <Controls
+      c={c}
+      what="card"
+      title={title}
+      hideTitle="Hide this tool"
+      className="inline-flex items-center opacity-0 transition-opacity duration-150 group-hover/card:opacity-100 group-focus-within/card:opacity-100"
+    />
+  );
+}
+
+/**
+ * The same for one limit bar, at the right end of its label row. It floats over the
+ * reset note on hover or focus instead of taking room, so the row never shifts. Renders
+ * nothing outside a `SortableCards level="bar"`.
+ */
+export function BarMenu({ title }: { title: string }) {
+  const c = useContext(BarContext);
+  if (!c) return null;
+  return (
+    <span className="relative -my-1 h-0 w-0 shrink-0 self-center">
+      <Controls
+        c={c}
+        what="bar"
+        title={title}
+        hideTitle="Hide this bar"
+        className="absolute top-1/2 right-0 inline-flex -translate-y-1/2 items-center rounded-control bg-surface opacity-0 transition-opacity duration-150 group-hover/bar:opacity-100 group-focus-within/bar:opacity-100"
+      />
     </span>
   );
 }
@@ -151,12 +259,17 @@ export function SortableCards({
   onReorder,
   onHide,
   className,
+  level = "card",
 }: {
   items: { key: string; node: ReactNode }[];
   onReorder: (from: number, to: number) => void;
   onHide: (key: string) => void;
   className?: string;
+  /** `bar` for a list nested in a card: its own context and hover group, so the card's menu keeps working. */
+  level?: "card" | "bar";
 }) {
+  const Context = level === "bar" ? BarContext : CardContext;
+  const group = level === "bar" ? "group/bar" : "group/card";
   const refs = useRef<(HTMLDivElement | null)[]>([]);
   const [drag, setDrag] = useState<{ from: number; over: number } | null>(null);
   const dragRef = useRef<{ from: number; over: number } | null>(null);
@@ -230,7 +343,7 @@ export function SortableCards({
             ref={(el) => {
               refs.current[i] = el;
             }}
-            className={`group/card relative min-w-0 ${drag?.from === i ? "opacity-50" : ""}`}
+            className={`${group} relative min-w-0 ${drag?.from === i ? "opacity-50" : ""}`}
           >
             {target && drag && (
               <span
@@ -238,7 +351,7 @@ export function SortableCards({
                 className={`pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded bg-accent ${drag.over < drag.from ? "-top-0.5" : "-bottom-0.5"}`}
               />
             )}
-            <ControlsContext.Provider value={controls}>{item.node}</ControlsContext.Provider>
+            <Context.Provider value={controls}>{item.node}</Context.Provider>
           </div>
         );
       })}
@@ -262,6 +375,35 @@ export function HiddenDrawer({ hidden, onShow }: { hidden: UsageLimits[]; onShow
             className="rounded-control text-ink-2 underline-offset-2 hover:text-ink hover:underline"
           >
             {l.title}
+          </button>
+        </span>
+      ))}
+    </p>
+  );
+}
+
+/** "Hidden: Weekly · Fable": one quiet line inside a card; a click on a name shows that bar again. */
+export function HiddenBars({
+  hidden,
+  onShow,
+}: {
+  hidden: { key: string; label: string }[];
+  onShow: (key: string) => void;
+}) {
+  if (hidden.length === 0) return null;
+  return (
+    <p className="text-fine text-ink-3">
+      Hidden:{" "}
+      {hidden.map((h, i) => (
+        <span key={h.key}>
+          {i > 0 && ", "}
+          <button
+            type="button"
+            title={`Show ${h.label}`}
+            onClick={() => onShow(h.key)}
+            className="rounded-control text-ink-2 underline-offset-2 hover:text-ink hover:underline"
+          >
+            {h.label}
           </button>
         </span>
       ))}

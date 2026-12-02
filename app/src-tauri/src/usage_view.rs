@@ -13,8 +13,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::usage::{local_format, usage_agent, usage_label, window_label};
 use yardmaster_agents::{
-    vendor_order, AgentLimits, AgentTokens, GroupUsage, LimitSource, RateLimits, ResetCredits,
-    Session, TokenTotals, UsageOptions, UsageReport,
+    vendor_order, AgentLimits, AgentTokens, GroupUsage, LimitSource, RateLimits, RateWindow,
+    ResetCredits, Session, TokenTotals, UsageOptions, UsageReport,
 };
 use yardmaster_core::config::{AppSettings, LimitsShow, ResetStyle};
 use yardmaster_core::Agent;
@@ -182,6 +182,18 @@ pub struct Limits {
     /// Cursor, and Codex when its reset credits are on: what that optional fetch last
     /// did (Settings → Limits).
     pub side: Option<SideFetch>,
+    /// Windows the user hid (Settings `limits_windows_hidden`), in arranged order: the
+    /// card lists them on one quiet line so each can be shown again.
+    pub hidden_windows: Vec<HiddenWindow>,
+}
+
+/// A window the user hid, kept so the card can offer to show it again.
+#[derive(Debug, Clone, Serialize)]
+pub struct HiddenWindow {
+    /// The window's [`window_key`].
+    pub key: String,
+    /// The label its bar would have had: `Weekly · Fable`.
+    pub label: String,
 }
 
 /// A tool unused this long collapses to one line in the Limits tab.
@@ -223,6 +235,8 @@ impl Display {
 /// One rate-limit window.
 #[derive(Debug, Clone, Serialize)]
 pub struct Meter {
+    /// Stable id inside the card, see [`window_key`]: `300`, `10080:Fable`.
+    pub key: String,
     /// `5-hour`, `Weekly`.
     pub label: String,
     /// `43% used`, or `57% left` when the settings show what is left.
@@ -511,8 +525,12 @@ pub fn live_limits(
     // under Gemini CLI) once it can have a reading: one stored, a source on, or the
     // Gemini app here.
     let gemini_known = readings.iter().any(|r| r.agent == Agent::GeminiCli)
-        || vendor
-            .is_some_and(|v| v.gemini_local.enabled || v.gemini_web.enabled || v.gemini_app_found);
+        || vendor.is_some_and(|v| {
+            v.gemini_local.enabled
+                || v.gemini_web.enabled
+                || v.gemini_cli.enabled
+                || v.gemini_app_found
+        });
     if gemini_known {
         agents.push(Agent::GeminiCli);
     }
@@ -602,6 +620,51 @@ pub fn order_limits(mut rows: Vec<Limits>, order: &[String]) -> Vec<Limits> {
     rows
 }
 
+/// The id of a window inside its tool's card, used in `limits_windows_order` and
+/// `limits_windows_hidden` as `<tool id>/<key>`: the window length in minutes (`usage`
+/// when none is reported), then `:<scope>` for a scoped window. `300`, `10080:Fable`,
+/// `usage:Gemini app`.
+#[must_use]
+pub fn window_key(w: &RateWindow) -> String {
+    let base = match w.window_minutes {
+        Some(m) if m > 0 => m.to_string(),
+        _ => "usage".to_owned(),
+    };
+    match &w.scope {
+        Some(scope) => format!("{base}:{scope}"),
+        None => base,
+    }
+}
+
+/// Order each tool's windows as the user asked and move the hidden ones to
+/// `hidden_windows`. Ids in `order` come first in that sequence; the rest keep their
+/// default order after them. Ids that match no window are ignored, other tools are
+/// untouched.
+#[must_use]
+pub fn arrange_windows(mut rows: Vec<Limits>, order: &[String], hidden: &[String]) -> Vec<Limits> {
+    for row in &mut rows {
+        let agent = limits_key(&row.agent);
+        let id = |m: &Meter| format!("{agent}/{}", m.key);
+        // Stable: unlisted windows share one rank and keep their default order.
+        row.windows.sort_by_key(|m| {
+            let id = id(m);
+            order.iter().position(|k| *k == id).unwrap_or(usize::MAX)
+        });
+        let (gone, shown): (Vec<Meter>, Vec<Meter>) = std::mem::take(&mut row.windows)
+            .into_iter()
+            .partition(|m| hidden.contains(&id(m)));
+        row.windows = shown;
+        row.hidden_windows = gone
+            .into_iter()
+            .map(|m| HiddenWindow {
+                key: m.key,
+                label: m.label,
+            })
+            .collect();
+    }
+    rows
+}
+
 /// Drop the tools the user hid.
 #[must_use]
 pub fn without_hidden(mut rows: Vec<Limits>, hidden: &[String]) -> Vec<Limits> {
@@ -623,21 +686,25 @@ fn cursor_missing(side: &SideFetch) -> String {
     }
 }
 
-/// Gemini's two sources as one fetch row: on when either is, refreshing while either
-/// runs, each error named by its source, the latest check.
+/// Gemini's three sources as one fetch row: on when any is, refreshing while any runs,
+/// each error named by its source, the latest check.
 fn gemini_side(v: &VendorFetchStatus) -> SideFetch {
-    let (local, web) = (&v.gemini_local, &v.gemini_web);
-    let errors: Vec<String> = [("Gemini app", local), ("gemini.google.com", web)]
-        .into_iter()
+    let sources = [
+        ("Gemini app", &v.gemini_local),
+        ("agy CLI", &v.gemini_cli),
+        ("gemini.google.com", &v.gemini_web),
+    ];
+    let errors: Vec<String> = sources
+        .iter()
         .filter(|(_, s)| s.enabled)
         .filter_map(|(name, s)| s.error.as_ref().map(|e| format!("{name}: {e}")))
         .collect();
     SideFetch {
-        enabled: local.enabled || web.enabled,
-        refreshing: local.refreshing || web.refreshing,
+        enabled: sources.iter().any(|(_, s)| s.enabled),
+        refreshing: sources.iter().any(|(_, s)| s.refreshing),
         error: (!errors.is_empty()).then(|| errors.join(" ")),
         needs_click: false,
-        checked_ms: local.checked_ms.max(web.checked_ms),
+        checked_ms: sources.iter().filter_map(|(_, s)| s.checked_ms).max(),
     }
 }
 
@@ -645,7 +712,7 @@ fn gemini_side(v: &VendorFetchStatus) -> SideFetch {
 fn gemini_missing(v: &VendorFetchStatus, side: &SideFetch) -> String {
     if !side.enabled {
         if v.gemini_app_found {
-            "Gemini keeps its quota in the Gemini app. Turn this on to ask the app while it is open."
+            "Gemini keeps its quota in the Gemini app. Turn this on to ask the app while it is open, or its agy CLI while it is closed (Settings → Limits)."
                 .to_owned()
         } else {
             "Gemini keeps its quota in the Gemini app and on gemini.google.com. Turn a source on in Settings."
@@ -712,6 +779,7 @@ fn without_reading(agent: Agent) -> Limits {
         collapsed: false,
         resets: None,
         side: None,
+        hidden_windows: Vec::new(),
     }
 }
 
@@ -923,6 +991,39 @@ fn kind_parts(t: &TokenTotals) -> Vec<Part> {
     .collect()
 }
 
+/// Where a reading came from, as the card says it.
+fn source_label(agent: &Agent, r: &RateLimits, s: LimitSource) -> String {
+    match (agent, s) {
+        // Cursor's two sources are its app's sign-in and a pasted cookie.
+        (Agent::Cursor, LimitSource::Oauth) => "Cursor app".to_owned(),
+        (Agent::Cursor, LimitSource::Web) => "cookie".to_owned(),
+        // Gemini's are the Gemini app (with gemini.google.com too when both
+        // answered) and gemini.google.com alone.
+        (Agent::GeminiCli, LimitSource::Oauth) => {
+            if r.windows
+                .iter()
+                .any(|w| w.scope.as_deref() == Some(yardmaster_agents::gemini_limits::APP_SCOPE))
+            {
+                "Gemini app + gemini.google.com".to_owned()
+            } else {
+                "Gemini app".to_owned()
+            }
+        }
+        (Agent::GeminiCli, LimitSource::Cli) => {
+            if r.windows
+                .iter()
+                .any(|w| w.scope.as_deref() == Some(yardmaster_agents::gemini_limits::APP_SCOPE))
+            {
+                "agy CLI + gemini.google.com".to_owned()
+            } else {
+                "agy CLI".to_owned()
+            }
+        }
+        (Agent::GeminiCli, LimitSource::Web) => "gemini.google.com".to_owned(),
+        _ => s.label().to_owned(),
+    }
+}
+
 fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limits {
     const DAY_MS: u64 = 24 * 3_600_000;
     let name = usage_label(agent);
@@ -930,7 +1031,7 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
         Some(plan) => format!("{name} · {} plan", capitalize(plan)),
         None => name.clone(),
     };
-    let detail = (r.source == Some(LimitSource::Cli)).then(|| {
+    let detail = (*agent == Agent::ClaudeCode && r.source == Some(LimitSource::Cli)).then(|| {
         "Limited detail: read from Claude Code's /usage screen, without the plan.".to_owned()
     });
     let stale = match agent {
@@ -946,30 +1047,14 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
         at_ms: Some(r.at_ms),
         stale: (now_ms.saturating_sub(r.at_ms) > DAY_MS).then_some(stale),
         missing: None,
-        source: r.source.map(|s| match (agent, s) {
-            // Cursor's two sources are its app's sign-in and a pasted cookie.
-            (Agent::Cursor, LimitSource::Oauth) => "Cursor app".to_owned(),
-            (Agent::Cursor, LimitSource::Web) => "cookie".to_owned(),
-            // Gemini's are the Gemini app (with gemini.google.com too when both
-            // answered) and gemini.google.com alone.
-            (Agent::GeminiCli, LimitSource::Oauth) => {
-                if r.windows.iter().any(|w| {
-                    w.scope.as_deref() == Some(yardmaster_agents::gemini_limits::APP_SCOPE)
-                }) {
-                    "Gemini app + gemini.google.com".to_owned()
-                } else {
-                    "Gemini app".to_owned()
-                }
-            }
-            (Agent::GeminiCli, LimitSource::Web) => "gemini.google.com".to_owned(),
-            _ => s.label().to_owned(),
-        }),
+        source: r.source.map(|s| source_label(agent, r, s)),
         detail,
         fetch: None,
         last_used_ms: None,
         collapsed: false,
         resets: r.resets.as_ref().and_then(|x| resets_line(x, now_ms)),
         side: None,
+        hidden_windows: Vec::new(),
         windows: r
             .windows
             .iter()
@@ -1004,6 +1089,7 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
                     (format!("{used:.0}% used"), percent)
                 };
                 Meter {
+                    key: window_key(w),
                     label,
                     used: shown,
                     percent,
@@ -1746,5 +1832,85 @@ mod tests {
         assert!(m.pace.is_none());
         assert_eq!(l.source.as_deref(), Some("CLI"));
         assert!(l.detail.is_some());
+    }
+
+    fn window(minutes: Option<u64>, scope: Option<&str>) -> RateWindow {
+        RateWindow {
+            used_percent: 10.0,
+            window_minutes: minutes,
+            resets_at_ms: None,
+            scope: scope.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn window_keys_name_length_and_scope() {
+        assert_eq!(window_key(&window(Some(300), None)), "300");
+        assert_eq!(
+            window_key(&window(Some(10_080), Some("Fable"))),
+            "10080:Fable"
+        );
+        assert_eq!(
+            window_key(&window(None, Some("Gemini app"))),
+            "usage:Gemini app"
+        );
+        assert_eq!(window_key(&window(Some(0), None)), "usage");
+    }
+
+    fn arranged_rows() -> Vec<Limits> {
+        let claude = RateLimits {
+            at_ms: 1,
+            plan: None,
+            windows: vec![
+                window(Some(300), None),
+                window(Some(10_080), None),
+                window(Some(10_080), Some("Fable")),
+            ],
+            source: None,
+            resets: None,
+        };
+        let gemini = RateLimits {
+            windows: vec![window(Some(300), Some("Gemini models"))],
+            ..claude.clone()
+        };
+        vec![
+            limits(&Agent::ClaudeCode, &claude, 2, Display::default()),
+            limits(&Agent::GeminiCli, &gemini, 2, Display::default()),
+        ]
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn meter_keys(l: &Limits) -> Vec<&str> {
+        l.windows.iter().map(|m| m.key.as_str()).collect()
+    }
+
+    #[test]
+    fn windows_follow_the_order_and_unlisted_keep_theirs() {
+        let rows = arrange_windows(
+            arranged_rows(),
+            &ids(&["claude-code/10080:Fable", "nope/1", "claude-code/10080"]),
+            &[],
+        );
+        assert_eq!(meter_keys(&rows[0]), ["10080:Fable", "10080", "300"]);
+        // Another tool is untouched.
+        assert_eq!(meter_keys(&rows[1]), ["300:Gemini models"]);
+    }
+
+    #[test]
+    fn hidden_windows_move_to_the_hidden_list() {
+        let rows = arrange_windows(
+            arranged_rows(),
+            &[],
+            &ids(&["claude-code/10080:Fable", "gemini-cli/missing", "codex/300"]),
+        );
+        assert_eq!(meter_keys(&rows[0]), ["300", "10080"]);
+        assert_eq!(rows[0].hidden_windows.len(), 1);
+        assert_eq!(rows[0].hidden_windows[0].key, "10080:Fable");
+        assert_eq!(rows[0].hidden_windows[0].label, "Weekly · Fable");
+        assert_eq!(meter_keys(&rows[1]), ["300:Gemini models"]);
+        assert!(rows[1].hidden_windows.is_empty());
     }
 }

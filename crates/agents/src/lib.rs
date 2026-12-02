@@ -40,6 +40,7 @@ pub mod export;
 pub mod focus;
 mod fsutil;
 pub mod gemini;
+pub mod gemini_agy;
 pub mod gemini_limits;
 pub mod health;
 pub mod hygiene;

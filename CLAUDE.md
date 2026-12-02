@@ -227,10 +227,21 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   - gemini.google.com: a `Cookie` header the user pastes, stored in
     `data_dir()/secrets/gemini-cookie` (0600, atomic), sent only to
     `gemini.google.com`, never returned to the UI, never read from a browser.
+  - agy CLI (`yardmaster-agents::gemini_agy`, off by default): while the Gemini app is
+    closed, runs the `agy` binary that ships inside it (`Gemini.app/Contents/Helpers/agy`,
+    else `agy` on PATH) as `agy -p /usage --output-format json`, in its own folder
+    `data_dir()/gemini-probe`, with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, stdin closed,
+    and `open`/`xdg-open`/`BROWSER` stubbed so a failed sign-in can never open a
+    browser; output capped at 1 MiB, ended by handle after 90 s. agy uses its own
+    sign-in, which Yardmaster never reads; a signed-out agy asks the user to run it
+    once in Terminal. The report's text is never echoed. Unix only; Windows is
+    reported, not faked. Tests use a fake runner and a fake `agy` script.
+  - A bucket that is full with no reset time is a group the plan lacks (Google lists
+    Claude + GPT for every account) and is left out, also from a stored reading.
   - Same `curl` rules as above (stdin config, no redirects, 429 hold). Background
-    fetches follow the refresh setting, at most every 5 min (app) and 15 min (web),
-    none under Manual. A failed source keeps its last windows; a source turned off
-    loses them. Tests use fake backends.
+    fetches follow the refresh setting, at most every 5 min (app), 15 min (web), and
+    15 min (agy, only while the app is closed), none under Manual. A failed source
+    keeps its last windows; a source turned off loses them. Tests use fake backends.
 - **Secret values never leave the scanner.** `yardmaster-agents::hygiene` reports a
   credential as a kind, a key name, a fingerprint, and a preview with the value masked;
   no client, log, test, or report may carry the value itself. Purging or redacting a

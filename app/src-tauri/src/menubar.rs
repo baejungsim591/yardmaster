@@ -125,11 +125,21 @@ pub struct Readings {
 
 impl Readings {
     /// Each tool's windows from the poller's readings, as used at `now_ms` (0 % once a
-    /// window has reset).
-    pub fn set_limits(&mut self, limits: &[AgentLimits], now_ms: u64) {
+    /// window has reset). Windows whose `<tool id>/<window key>` is in `hidden` are
+    /// skipped.
+    pub fn set_limits(&mut self, limits: &[AgentLimits], hidden: &[String], now_ms: u64) {
         let windows = |agent: &Agent| {
             limits.iter().find(|l| &l.agent == agent).map(|l| {
-                let mut w: Vec<_> = l.limits.windows.iter().collect();
+                let id = crate::usage_view::limits_key(agent);
+                let mut w: Vec<_> = l
+                    .limits
+                    .windows
+                    .iter()
+                    .filter(|w| {
+                        let key = format!("{id}/{}", crate::usage_view::window_key(w));
+                        !hidden.contains(&key)
+                    })
+                    .collect();
                 w.sort_by_key(|w| w.window_minutes.unwrap_or(u64::MAX));
                 w.iter()
                     .map(|w| {
@@ -824,8 +834,13 @@ mod tests {
             },
         }];
         let mut r = Readings::default();
-        r.set_limits(&limits, 1_000);
+        r.set_limits(&limits, &[], 1_000);
         // The 5-hour window reset at 500, so it reads 0 %; shortest first.
+        assert_eq!(r.claude, Some(vec![0, 42]));
+        // A hidden window leaves the numbers.
+        r.set_limits(&limits, &["claude-code/300".to_owned()], 1_000);
+        assert_eq!(r.claude, Some(vec![42]));
+        r.set_limits(&limits, &["codex/300".to_owned()], 1_000);
         assert_eq!(r.claude, Some(vec![0, 42]));
         assert_eq!(r.codex, None);
     }

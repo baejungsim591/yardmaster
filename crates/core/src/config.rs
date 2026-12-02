@@ -420,6 +420,9 @@ pub struct AppSettings {
     /// Ask gemini.google.com for the Gemini app's usage with a cookie the user pasted.
     /// Off by default.
     pub gemini_web_limits: bool,
+    /// Run the `agy` CLI that ships with the Gemini app (`agy -p /usage`) for the same
+    /// quota while the Gemini app is closed. Off by default.
+    pub gemini_cli_limits: bool,
     /// Tools in the order the user arranged their limits cards, by agent id
     /// (`claude-code`, `codex`, `cursor`, …). Unknown ids are ignored; tools not listed
     /// keep their default order after the listed ones.
@@ -427,6 +430,14 @@ pub struct AppSettings {
     /// Tools whose limits card the user hid, by agent id; they collapse into a
     /// "Hidden" line from which they can be shown again.
     pub limits_hidden: Vec<String>,
+    /// Limit bars in the order the user arranged them inside their card, as
+    /// `<agent id>/<window key>` (`claude-code/10080:Fable`, `gemini-cli/300:Gemini
+    /// models`). Within a card, listed bars come first in this order, the rest after in
+    /// their default order; unknown ids are ignored.
+    pub limits_windows_order: Vec<String>,
+    /// Limit bars the user hid, by the same ids; the card lists them on one "Hidden"
+    /// line from which they can be shown again.
+    pub limits_windows_hidden: Vec<String>,
     /// Agents whose column the Config → Skills matrix hides. Empty (every installed
     /// agent that loads skills is shown) by default.
     pub skills_hidden_agents: Vec<Agent>,
@@ -471,8 +482,11 @@ impl Default for AppSettings {
             codex_resets: false,
             gemini_local_limits: false,
             gemini_web_limits: false,
+            gemini_cli_limits: false,
             limits_order: Vec::new(),
             limits_hidden: Vec::new(),
+            limits_windows_order: Vec::new(),
+            limits_windows_hidden: Vec::new(),
             skills_hidden_agents: Vec::new(),
             claude_config_dir: None,
         }

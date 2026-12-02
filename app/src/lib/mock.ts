@@ -25,6 +25,7 @@ import type {
   AgentsPayload,
   EndedRow,
   UsageLimits,
+  UsageMeter,
   AppSettings,
   ArchivePayload,
   VendorArchivesPayload,
@@ -284,8 +285,11 @@ const config: Config = {
   codex_resets: false,
   gemini_local_limits: false,
   gemini_web_limits: false,
+  gemini_cli_limits: false,
   limits_order: [],
   limits_hidden: [],
+  limits_windows_order: [],
+  limits_windows_hidden: [],
   skills_hidden_agents: [],
   claude_config_dir: null,
   },
@@ -1163,6 +1167,8 @@ function mockVendorStatus(): VendorFetchStatus {
     gemini_cookie_saved: mockGeminiCookie,
     gemini_local: mockSide(config.app.gemini_local_limits),
     gemini_web: mockSide(config.app.gemini_web_limits),
+    gemini_cli_found: true,
+    gemini_cli: mockSide(config.app.gemini_cli_limits),
   };
 }
 
@@ -1185,19 +1191,51 @@ function mockFetchStatus(): ClaudeFetchStatus {
 /** The tools in the user's `limits_order`, the rest after them (as `usage_view::order_limits`). */
 function limitsFixture(): UsageLimits[] {
   const order = config.app.limits_order;
-  const rank = (l: UsageLimits) => {
+  const rank = (l: RawLimits) => {
     const i = order.indexOf(typeof l.agent === "string" ? l.agent : l.agent.other);
     return i < 0 ? order.length : i;
   };
   return limitsFixtureRaw()
     .map((l, i) => ({ l, i }))
     .sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i)
-    .map(({ l }) => l);
+    .map(({ l }) => arrangeMockWindows(l));
+}
+
+type RawMeter = Omit<UsageMeter, "key">;
+type RawLimits = Omit<UsageLimits, "windows" | "hidden_windows"> & { windows: RawMeter[] };
+
+/** `5-hour · Gemini models` → `300:Gemini models` (as `usage_view::window_key`). */
+function mockWindowKey(label: string): string {
+  const [length = "", scope] = label.split(" · ");
+  const minutes: Record<string, string> = { "5-hour": "300", Weekly: "10080", Monthly: "43200" };
+  const base = minutes[length] ?? "usage";
+  return scope ? `${base}:${scope}` : base;
+}
+
+/** Key the bars, then order and hide them as `limits_windows_order/hidden` ask (as `usage_view::arrange_windows`). */
+function arrangeMockWindows(l: RawLimits): UsageLimits {
+  const agent = typeof l.agent === "string" ? l.agent : l.agent.other;
+  const { limits_windows_order: order, limits_windows_hidden: hidden } = config.app;
+  const rank = (m: UsageMeter) => {
+    const i = order.indexOf(`${agent}/${m.key}`);
+    return i < 0 ? order.length : i;
+  };
+  const meters = l.windows
+    .map((m): UsageMeter => ({ ...m, key: mockWindowKey(m.label) }))
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => rank(a.m) - rank(b.m) || a.i - b.i)
+    .map(({ m }) => m);
+  const isHidden = (m: UsageMeter) => hidden.includes(`${agent}/${m.key}`);
+  return {
+    ...l,
+    windows: meters.filter((m) => !isHidden(m)),
+    hidden_windows: meters.filter(isHidden).map((m) => ({ key: m.key, label: m.label })),
+  };
 }
 
 /** Every tool's last reading, as `usage_view` labels it; Gemini CLI keeps none. */
-function limitsFixtureRaw(): UsageLimits[] {
-  const claude: UsageLimits = mockRelay.reading
+function limitsFixtureRaw(): RawLimits[] {
+  const claude: RawLimits = mockRelay.reading
     ? {
         agent: "claude-code",
       title: "Claude Code",
@@ -1236,7 +1274,7 @@ function limitsFixtureRaw(): UsageLimits[] {
         side: null,
       };
   const cursorOn = config.app.cursor_limits_source !== "off";
-  const cursor: UsageLimits = cursorOn
+  const cursor: RawLimits = cursorOn
     ? {
         agent: "cursor",
         title: "Cursor · Pro plan",

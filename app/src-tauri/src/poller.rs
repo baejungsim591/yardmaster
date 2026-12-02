@@ -177,7 +177,13 @@ impl Shared {
             Some(&self.vendor_fetch.status()),
         );
         // The user's order; hidden tools stay in so the UI can offer to show them.
-        usage_view::order_limits(rows, &config.app.limits_order)
+        let rows = usage_view::order_limits(rows, &config.app.limits_order);
+        // Hidden bars leave the tray menu too; the card keeps a line to show them.
+        usage_view::arrange_windows(
+            rows,
+            &config.app.limits_windows_order,
+            &config.app.limits_windows_hidden,
+        )
     }
 
     /// The Claude limits worker's wake-up and status.

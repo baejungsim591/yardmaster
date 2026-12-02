@@ -3,7 +3,16 @@ import { refreshClaudeLimits, refreshVendorLimits, updateSettings } from "../lib
 import type { AppSettings, UsageLimits } from "../types";
 import { AgentTile } from "./icons";
 import { StatusLineSetup } from "./StatusLineSetup";
-import { CardMenu, HiddenDrawer, SortableCards, limitKey, useLimitsLayout } from "./LimitsOrder";
+import {
+  BarMenu,
+  CardMenu,
+  HiddenBars,
+  HiddenDrawer,
+  SortableCards,
+  limitKey,
+  useBarLayout,
+  useLimitsLayout,
+} from "./LimitsOrder";
 import { Button, Meter, SectionLabel, SkeletonRows } from "./ui";
 
 /** `just now`, `2m ago`, `3h ago`, `39d ago`. */
@@ -83,7 +92,7 @@ function ToolLimits({ limits, now, settings }: { limits: UsageLimits; now: numbe
       </div>
     );
   }
-  return <ToolLimitsOpen limits={limits} now={now} />;
+  return <ToolLimitsOpen limits={limits} now={now} settings={settings} />;
 }
 
 /**
@@ -131,7 +140,8 @@ function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSetti
   );
 }
 
-function ToolLimitsOpen({ limits, now }: { limits: UsageLimits; now: number }) {
+function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: number; settings: AppSettings }) {
+  const bars = useBarLayout(limits, settings);
   const agent = typeof limits.agent === "string" ? limits.agent : limits.agent.other;
   const noReading = limits.at_ms === null && limits.windows.length === 0;
   const fetch = limits.fetch;
@@ -207,24 +217,36 @@ function ToolLimitsOpen({ limits, now }: { limits: UsageLimits; now: number }) {
           <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.missing}</p>
         )}
         {noReading && agent === "claude-code" && (!fetch || fetch.source === "off") && <StatusLineSetup withCopy />}
-        {limits.windows.map((w) => (
-          <div key={w.label} className="flex flex-col gap-1">
-            <Meter
-              label={`${w.label} limit`}
-              value={`${w.fill}%`}
-              percent={w.fill}
-              note={w.reset}
-              level={w.level}
-              levelLabel={w.level_label}
-              dim={w.reset_since}
-            />
-            {w.pace && (
-              <p className={`text-fine ${w.pace.deficit ? "text-level-warn" : "text-ink-3"}`}>
-                {w.pace.label} · {w.pace.detail}
-              </p>
-            )}
-          </div>
-        ))}
+        <SortableCards
+          level="bar"
+          className="flex flex-col gap-2.5"
+          items={limits.windows.map((w) => ({
+            key: w.key,
+            node: (
+              <div className="flex flex-col gap-1">
+                <Meter
+                  label={`${w.label} limit`}
+                  value={`${w.fill}%`}
+                  percent={w.fill}
+                  note={w.reset}
+                  level={w.level}
+                  levelLabel={w.level_label}
+                  dim={w.reset_since}
+                  actions={<BarMenu title={w.label} />}
+                />
+                {w.pace && (
+                  <p className={`text-fine ${w.pace.deficit ? "text-level-warn" : "text-ink-3"}`}>
+                    {w.pace.label} · {w.pace.detail}
+                  </p>
+                )}
+              </div>
+            ),
+          }))}
+          onReorder={bars.reorder}
+          onHide={bars.hide}
+        />
+        <HiddenBars hidden={bars.hidden} onShow={bars.show} />
+        {bars.error && <p className="text-fine text-danger">{bars.error}</p>}
         {limits.resets && <p className="tnum text-fine text-ink-3">{limits.resets}</p>}
         {limits.stale && <p className="text-fine text-ink-3">{limits.stale}</p>}
       </div>

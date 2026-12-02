@@ -187,7 +187,11 @@ fn readings_from(rows: &[PortRow], agents: &AgentsPayload, shared: Option<&Share
         ..Readings::default()
     };
     if let Some(shared) = shared {
-        readings.set_limits(&shared.quota(), crate::poller::now_ms());
+        readings.set_limits(
+            &shared.quota(),
+            &shared.config().app.limits_windows_hidden,
+            crate::poller::now_ms(),
+        );
     }
     readings
 }
@@ -228,6 +232,9 @@ struct MenuContent {
 fn limit_line(l: &Limits) -> String {
     let name = l.agent.label();
     if l.windows.is_empty() {
+        if !l.hidden_windows.is_empty() {
+            return format!("{name}: bars hidden");
+        }
         return format!("{name}: no local data");
     }
     let windows: Vec<String> = l

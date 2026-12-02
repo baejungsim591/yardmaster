@@ -503,7 +503,11 @@ pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePay
             &stored,
             display,
         );
-        payload.limits = usage_view::order_limits(payload.limits, &settings.limits_order);
+        payload.limits = usage_view::arrange_windows(
+            usage_view::order_limits(payload.limits, &settings.limits_order),
+            &settings.limits_windows_order,
+            &settings.limits_windows_hidden,
+        );
         payload
     })
     .await

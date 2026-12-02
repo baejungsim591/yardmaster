@@ -329,15 +329,20 @@ pub(crate) enum LimitsAction {
     /// Ask for Gemini's quota now
     ///
     /// Asks the Gemini app's local agent server (on 127.0.0.1, while the app runs) and,
-    /// with --web, gemini.google.com with the cookie saved in the app's Settings. The
-    /// reading is kept for `limits` and the app.
+    /// with --web, gemini.google.com with the cookie saved in the app's Settings. With
+    /// --cli, runs the `agy` CLI inside the Gemini app (`agy -p /usage`) when the app is
+    /// closed; agy needs its own sign-in once. The reading is kept for `limits` and the
+    /// app.
     Gemini {
         /// Also ask gemini.google.com (needs a cookie saved in Settings → Limits)
         #[arg(long)]
         web: bool,
         /// Only ask gemini.google.com, not the local app
-        #[arg(long, conflicts_with = "web")]
+        #[arg(long, conflicts_with_all = ["web", "cli"])]
         web_only: bool,
+        /// Run agy when the Gemini app is not running
+        #[arg(long)]
+        cli: bool,
     },
 }
 
@@ -388,7 +393,7 @@ pub(crate) fn limits_command(json: bool, action: Option<LimitsAction>) -> anyhow
             relay(print)
         }
         Some(LimitsAction::Claude { source }) => claude_source(json, source),
-        Some(LimitsAction::Gemini { web, web_only }) => gemini(json, web, web_only),
+        Some(LimitsAction::Gemini { web, web_only, cli }) => gemini(json, web, web_only, cli),
     }
 }
 
@@ -465,7 +470,8 @@ pub fn limits(json: bool) -> anyhow::Result<()> {
 
 /// `yardmaster limits gemini`: ask the sources now and print the reading, or why
 /// there is none.
-pub fn gemini(json: bool, web: bool, web_only: bool) -> anyhow::Result<()> {
+#[allow(clippy::fn_params_excessive_bools)] // one per command-line flag
+pub fn gemini(json: bool, web: bool, web_only: bool, cli: bool) -> anyhow::Result<()> {
     use yardmaster_agents::gemini_limits::{hub_dir, GeminiLimitsFetcher, GeminiRequest};
     let data_dir =
         yardmaster_core::config::data_dir().ok_or_else(|| anyhow::anyhow!("no data directory"))?;
@@ -475,6 +481,9 @@ pub fn gemini(json: bool, web: bool, web_only: bool) -> anyhow::Result<()> {
         data_dir,
         hub_dir: yardmaster_agents::paths::antigravity_root().map(|r| hub_dir(&r)),
         now_ms: now_ms(),
+        cli,
+        agy: yardmaster_agents::paths::home()
+            .and_then(|h| yardmaster_agents::gemini_agy::find_agy(&h)),
     };
     let report = GeminiLimitsFetcher::new().fetch(&request);
     if json {
@@ -484,6 +493,7 @@ pub fn gemini(json: bool, web: bool, web_only: bool) -> anyhow::Result<()> {
     for (name, error) in [
         ("Gemini app", &report.local_error),
         ("gemini.google.com", &report.web_error),
+        ("agy CLI", &report.cli_error),
     ] {
         if let Some(why) = error {
             eprintln!("{name}: {why}");

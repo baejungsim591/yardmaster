@@ -271,10 +271,16 @@ export interface AppSettings {
   gemini_local_limits: boolean;
   /** Ask gemini.google.com for the Gemini app's quota with a cookie the user pasted. */
   gemini_web_limits: boolean;
+  /** Ask the `agy` CLI that ships with the Gemini app for its quota. */
+  gemini_cli_limits: boolean;
   /** Agent ids in the order the user arranged the limits cards; the rest follow. */
   limits_order: string[];
   /** Agent ids whose limits card the user hid. */
   limits_hidden: string[];
+  /** Window ids (`<agent id>/<window key>`, e.g. `claude-code/10080:Fable`) in the order the user arranged the bars; the rest follow. */
+  limits_windows_order: string[];
+  /** Window ids whose bar the user hid. */
+  limits_windows_hidden: string[];
   /** Agents whose column the Config → Skills matrix hides. */
   skills_hidden_agents: Agent[];
   /** Claude Code's folder when the app cannot see the shell's `CLAUDE_CONFIG_DIR`; null follows it, else `~/.claude`. */
@@ -943,6 +949,8 @@ export interface UsageLimits {
   stale: string | null;
   /** Empty without a reading. */
   windows: UsageMeter[];
+  /** Bars the user hid, in arranged order; the card lists them so each can be shown again. */
+  hidden_windows: { key: string; label: string }[];
   /** Why there is no reading; never a made-up 0 %. */
   missing: string | null;
   /** Where the reading came from: `OAuth`, `CLI`, `Web`, `Status line`. */
@@ -994,6 +1002,10 @@ export interface VendorFetchStatus {
   gemini_local: SideFetch;
   /** The gemini.google.com source's fetch state. */
   gemini_web: SideFetch;
+  /** The `agy` CLI that ships with the Gemini app was found. */
+  gemini_cli_found: boolean;
+  /** The CLI source's fetch state. */
+  gemini_cli: SideFetch;
 }
 
 /** Mirrors `claude_fetch::Attempt`. */
@@ -1042,6 +1054,8 @@ export interface RelayStatus {
 }
 
 export interface UsageMeter {
+  /** Stable id inside the card: window minutes (or `usage`), then `:<scope>`: `300`, `10080:Fable`. */
+  key: string;
   label: string;
   used: string;
   /** Colour only; draw with `fill`. */

@@ -34,8 +34,11 @@ export const defaultSettings: AppSettings = {
   codex_resets: false,
   gemini_local_limits: false,
   gemini_web_limits: false,
+  gemini_cli_limits: false,
   limits_order: [],
   limits_hidden: [],
+  limits_windows_order: [],
+  limits_windows_hidden: [],
   skills_hidden_agents: [],
   claude_config_dir: null,
 };

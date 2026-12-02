@@ -555,6 +555,7 @@ export function Meter({
   level = "ok",
   levelLabel = null,
   dim = false,
+  actions,
 }: {
   label: string;
   /** `13% used`. */
@@ -565,6 +566,8 @@ export function Meter({
   level?: Level;
   levelLabel?: string | null;
   dim?: boolean;
+  /** Controls at the right end of the label row (they are visible only on hover or focus). */
+  actions?: ReactNode;
 }) {
   const color = dim ? "var(--ink-3)" : LEVEL_COLOR[level];
   const p = Math.min(100, Math.max(0, percent));
@@ -574,6 +577,7 @@ export function Meter({
         <span className="min-w-0 flex-1 truncate text-meta text-ink-2">{label}</span>
         <span className={`tnum shrink-0 font-mono text-meta ${dim ? "text-ink-3" : "text-ink"}`}>{value}</span>
         {note && <span className="max-w-[55%] shrink truncate text-fine text-ink-3">· {note}</span>}
+        {actions}
       </div>
       <div
         role="meter"

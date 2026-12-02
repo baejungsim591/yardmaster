@@ -7,6 +7,7 @@
 //! |---|---|---|
 //! | Local | the agent quota of Google's Gemini app (Antigravity): a 5-hour and a weekly window for Gemini models and for Claude + GPT | the CSRF token in the app's own `hub_<port>.json`, sent only to `127.0.0.1` |
 //! | Web | the Gemini app's chat quota (gemini.google.com/usage): a 5-hour and a weekly window | a gemini.google.com `Cookie` header the user pasted |
+//! | CLI | the same agent quota as Local, while the Gemini app is closed | none of ours: `agy` (shipped inside the Gemini app) uses its own sign-in ([`crate::gemini_agy`]) |
 //!
 //! **Local.** While the Gemini app runs, its agent server writes
 //! `~/.gemini/antigravity/daemon/hub_<port>.json` (mode 0600: `httpPort`, `httpsPort`,
@@ -16,8 +17,14 @@
 //! `http://127.0.0.1:<httpPort>/exa.language_server_pb.LanguageServerService/…`, falling
 //! back to `https://127.0.0.1:<httpsPort>` with the server's self-signed certificate
 //! accepted (loopback only). Each bucket's `remainingFraction` becomes a window's use
-//! (`100 − 100 × fraction`); a disabled bucket or one without a fraction is left out.
-//! The e-mail address in `GetUserStatus` is never read.
+//! (`100 − 100 × fraction`); a disabled bucket or one without a fraction is left out,
+//! and so is one that is untouched with no reset time: the server lists the Claude +
+//! GPT group for every account, and a plan without those models gets it full with no
+//! window running (a group the plan has, unused, carries a reset time). The e-mail
+//! address in `GetUserStatus` is never read.
+//!
+//! **CLI.** With the app closed there is no agent server; `agy -p /usage --output-format
+//! json` prints the same groups (snake case) and they become the same windows.
 //!
 //! **Web.** One `GET` of gemini.google.com's persisted `UsagePageQuery` with the pasted
 //! cookie; the answer (after the `)]}'` guard) carries `getUsageInfo.pools[]` of
@@ -44,6 +51,7 @@ use serde_json::Value;
 #[cfg(test)]
 use crate::claude_limits::http::Response;
 use crate::claude_limits::http::{header_ok, Curl, Http, LocalPost, Request};
+use crate::gemini_agy::{AgyOutcome, AgyRunner, RealAgy};
 use crate::model::{LimitSource, RateLimits, RateWindow};
 use crate::quota::write_limits;
 
@@ -79,6 +87,8 @@ const GEMINI_SCOPE: &str = "Gemini models";
 const THIRD_PARTY_SCOPE: &str = "Claude + GPT";
 
 const NOT_RUNNING: &str = "The Gemini app is not running. Open it to read its quota.";
+const NO_AGY: &str =
+    "agy was not found. It ships inside the Gemini app (Gemini.app/Contents/Helpers/agy).";
 const SIGNED_OUT: &str =
     "gemini.google.com says this cookie is signed out. Paste a fresh one in Settings.";
 
@@ -115,6 +125,10 @@ pub fn app_running(hub_dir: &Path) -> bool {
 pub struct GeminiRequest {
     /// Ask the Gemini app's local agent server.
     pub local: bool,
+    /// Run `agy -p /usage` when the local server did not answer (or was not asked).
+    pub cli: bool,
+    /// The `agy` binary ([`crate::gemini_agy::find_agy`]), when there is one.
+    pub agy: Option<PathBuf>,
     /// Ask gemini.google.com with the saved cookie.
     pub web: bool,
     /// Yardmaster's data directory (`yardmaster_core::data_dir()`).
@@ -136,6 +150,8 @@ pub struct GeminiReport {
     pub local_error: Option<String>,
     /// Why the web source gave nothing new; `None` when it answered or is off.
     pub web_error: Option<String>,
+    /// Why `agy` gave nothing new; `None` when it answered, is off, or was not needed.
+    pub cli_error: Option<String>,
 }
 
 /// Keeps a 429 hold on the web source between fetches. Lives as long as the app.
@@ -161,20 +177,48 @@ impl GeminiLimitsFetcher {
     /// Ask the sources `request` turns on, store the merged reading, and say what
     /// happened.
     pub fn fetch(&mut self, request: &GeminiRequest) -> GeminiReport {
-        self.fetch_with(&Curl, request)
+        self.fetch_with(&Curl, &RealAgy, request)
     }
 
-    pub(crate) fn fetch_with(&mut self, http: &dyn Http, req: &GeminiRequest) -> GeminiReport {
+    pub(crate) fn fetch_with(
+        &mut self,
+        http: &dyn Http,
+        agy: &dyn AgyRunner,
+        req: &GeminiRequest,
+    ) -> GeminiReport {
         let local = req.local.then(|| match req.hub_dir.as_deref() {
             Some(dir) => read_hub(dir).and_then(|hub| fetch_local(http, &hub)),
             None => Err(NOT_RUNNING.to_owned()),
+        });
+        let local_ok = matches!(local, Some(Ok(_)));
+        let cli = (req.cli && !local_ok).then(|| match req.agy.as_deref() {
+            Some(path) => fetch_cli(agy, path, &crate::gemini_agy::probe_dir(&req.data_dir)),
+            None => Err(NO_AGY.to_owned()),
         });
         let web = req.web.then(|| match read_cookie(&req.data_dir) {
             Some(cookie) => self.fetch_web(http, &cookie, req.now_ms),
             None => Err("No gemini.google.com cookie is saved. Paste one in Settings.".to_owned()),
         });
+        // The app's agent server and agy report the same quota: whichever answered.
+        let (agent, agent_source, local_error, cli_error) = match (local, cli) {
+            (Some(Ok(a)), _) => (Some(Ok(a)), LimitSource::Oauth, None, None),
+            // The app being closed is why agy ran; once agy answered it is no error.
+            (local, Some(Ok(a))) => (
+                Some(Ok(a)),
+                LimitSource::Cli,
+                local.and_then(Result::err).filter(|e| e != NOT_RUNNING),
+                None,
+            ),
+            (Some(Err(l)), Some(Err(c))) => {
+                (Some(Err(l.clone())), LimitSource::Oauth, Some(l), Some(c))
+            }
+            (Some(Err(l)), None) => (Some(Err(l.clone())), LimitSource::Oauth, Some(l), None),
+            (None, Some(Err(c))) => (Some(Err(c.clone())), LimitSource::Cli, None, Some(c)),
+            (None, None) => (None, LimitSource::Oauth, None, None),
+        };
         let previous = gemini_limits(&req.data_dir);
-        let (reading, local_error, web_error) = merge(previous.as_ref(), local, web, req.now_ms);
+        let (reading, _, web_error) =
+            merge(previous.as_ref(), agent, agent_source, web, req.now_ms);
         let path = gemini_limits_path(&req.data_dir);
         let stored = match &reading {
             Some(r) => write_limits(&path, r).map_err(|e| e.to_string()),
@@ -185,13 +229,15 @@ impl GeminiLimitsFetcher {
             return GeminiReport {
                 reading: None,
                 local_error: req.local.then(|| why.clone()),
-                web_error: req.web.then_some(why),
+                web_error: req.web.then(|| why.clone()),
+                cli_error: req.cli.then_some(why),
             };
         }
         GeminiReport {
             reading,
             local_error,
             web_error,
+            cli_error,
         }
     }
 
@@ -235,11 +281,14 @@ impl GeminiLimitsFetcher {
 }
 
 /// The new reading from the previous one and what each turned-on source gave
-/// (`None`: not asked this time). A source that failed or was not asked keeps its
-/// previous windows. Returns the reading and each source's error.
+/// (`None`: not asked this time). `local` is the agent quota from the app's server or
+/// from agy, `local_source` which of them (`Oauth` or `Cli`). A source that failed or
+/// was not asked keeps its previous windows. Returns the reading and each source's
+/// error.
 fn merge(
     previous: Option<&RateLimits>,
     local: Option<Result<Answer, String>>,
+    local_source: LimitSource,
     web: Option<Result<Answer, String>>,
     now_ms: u64,
 ) -> (Option<RateLimits>, Option<String>, Option<String>) {
@@ -249,6 +298,7 @@ fn merge(
         .into_iter()
         .partition(|w| w.scope.as_deref() != Some(APP_SCOPE));
     let mut fresh = false;
+    let local_fresh = matches!(local, Some(Ok(_)));
     let mut plans: Vec<Option<String>> = Vec::new();
     let mut part = |result: Option<Result<Answer, String>>, old: Vec<RateWindow>| match result {
         // Not asked this time: its last windows stay (turning a source off goes
@@ -265,8 +315,14 @@ fn merge(
     let (web_windows, web_error) = part(web, old_web);
     let source = if local_windows.is_empty() {
         LimitSource::Web
+    } else if local_fresh {
+        local_source
     } else {
-        LimitSource::Oauth
+        // Kept windows keep the source that read them.
+        previous
+            .and_then(|p| p.source)
+            .filter(|s| *s == LimitSource::Cli)
+            .unwrap_or(LimitSource::Oauth)
     };
     let mut windows = local_windows;
     windows.extend(web_windows);
@@ -433,6 +489,30 @@ fn parse_quota_summary(json: &[u8]) -> Result<Vec<RateWindow>, String> {
         .get("groups")
         .and_then(Value::as_array)
         .ok_or_else(drift)?;
+    windows_from_groups(groups)
+        .ok_or_else(|| "The Gemini app reported no quota for this account.".to_owned())
+}
+
+/// Ask `agy` for its usage report and read its groups as windows.
+fn fetch_cli(runner: &dyn AgyRunner, agy: &Path, probe_dir: &Path) -> Result<Answer, String> {
+    let out = match runner.run(agy, probe_dir) {
+        AgyOutcome::Output(out) => out,
+        AgyOutcome::Failed(why) => return Err(why),
+    };
+    let groups = crate::gemini_agy::report_groups(&out, agy)?;
+    let windows = windows_from_groups(&groups)
+        .ok_or_else(|| "agy reported no quota for this account.".to_owned())?;
+    Ok(Answer {
+        windows,
+        plan: None,
+    })
+}
+
+/// Quota groups (the app server's camel case or agy's snake case) as windows: every
+/// bucket with a remaining fraction that is not disabled and is on the plan, scoped by
+/// its group, Gemini models first, the 5-hour window before the weekly one. `None`
+/// when no bucket is left.
+fn windows_from_groups(groups: &[Value]) -> Option<Vec<RateWindow>> {
     let mut found: Vec<(u8, u8, RateWindow)> = Vec::new();
     for group in groups {
         let name = text(group, &["displayName", "name"]).unwrap_or_default();
@@ -451,6 +531,14 @@ fn parse_quota_summary(json: &[u8]) -> Result<Vec<RateWindow>, String> {
             let Some(fraction) = remaining_fraction(bucket) else {
                 continue;
             };
+            let resets_at_ms = bucket
+                .get("resetTime")
+                .or_else(|| bucket.get("reset_time"))
+                .and_then(time_ms);
+            // Full, with no window running: not on this plan (see the module notes).
+            if fraction >= 1.0 && resets_at_ms.is_none() {
+                continue;
+            }
             let id = text(bucket, &["bucketId", "id"]).unwrap_or_default();
             let label = text(bucket, &["window", "displayName", "name"]).unwrap_or_default();
             let minutes = bucket_minutes(&id).or_else(|| bucket_minutes(&label));
@@ -465,17 +553,17 @@ fn parse_quota_summary(json: &[u8]) -> Result<Vec<RateWindow>, String> {
                 RateWindow {
                     used_percent: 100.0 - (fraction * 100.0).clamp(0.0, 100.0),
                     window_minutes: minutes,
-                    resets_at_ms: bucket.get("resetTime").and_then(time_ms),
+                    resets_at_ms,
                     scope: Some(scope.clone()),
                 },
             ));
         }
     }
     if found.is_empty() {
-        return Err("The Gemini app reported no quota for this account.".to_owned());
+        return None;
     }
     found.sort_by_key(|f| (f.0, f.1));
-    Ok(found.into_iter().map(|(_, _, w)| w).collect())
+    Some(found.into_iter().map(|(_, _, w)| w).collect())
 }
 
 /// A Connect answer's `code`, when present, says OK.
@@ -508,6 +596,7 @@ fn remaining_fraction(bucket: &Value) -> Option<f64> {
         .and_then(|r| r.get("remainingFraction"))
         .or(oneof)
         .or_else(|| bucket.get("remainingFraction"))
+        .or_else(|| bucket.get("remaining_fraction"))
         .and_then(Value::as_f64)
         .filter(|f| f.is_finite())
 }
@@ -791,6 +880,12 @@ pub fn gemini_limits(data_dir: &Path) -> Option<RateLimits> {
             w.window_minutes
                 .is_none_or(|m| m == FIVE_HOURS || m == WEEK)
         })
+        // A reading stored before plan-less groups were left out: drop them the same way.
+        .filter(|w| {
+            w.scope.as_deref() == Some(APP_SCOPE)
+                || w.resets_at_ms.is_some()
+                || w.used_percent > 0.0
+        })
         .filter_map(|w| {
             let scope = clean_name(w.scope.as_deref()?)?;
             Some(RateWindow {
@@ -802,7 +897,7 @@ pub fn gemini_limits(data_dir: &Path) -> Option<RateLimits> {
         .collect();
     let source = stored
         .source
-        .filter(|s| matches!(s, LimitSource::Oauth | LimitSource::Web));
+        .filter(|s| matches!(s, LimitSource::Oauth | LimitSource::Web | LimitSource::Cli));
     (!windows.is_empty() && source.is_some()).then(|| RateLimits {
         at_ms: stored.at_ms,
         plan: stored.plan.as_deref().and_then(clean_name),
@@ -909,6 +1004,43 @@ mod tests {
 
     const PAGE: &str = ")]}'\n[{\"data\":{\"viewer\":{\"rpcs\":{\"getUsageInfo\":{\"subscriptionTier\":\"TIER1\",\"pools\":[{\"poolType\":\"GXU_WEEKLY\",\"percentageUsed\":0.01786011,\"gxu\":{\"windowRefreshesAt\":\"2026-10-21T04:43:53.558273Z\"}},{\"poolType\":\"GXU_FIVE_HOURLY\",\"percentageUsed\":0.24,\"gxu\":{\"windowRefreshesAt\":\"2026-10-15T05:43:53.558200Z\"}},{\"poolType\":\"GXU_FIVE_HOURLY_NEW\",\"percentageUsed\":0.5}]}}}},\"errors\":[{\"message\":\"Unrelated upsell unavailable\"}]}]";
 
+    /// agy must not run in these tests.
+    struct NoAgy;
+
+    impl AgyRunner for NoAgy {
+        fn run(&self, _: &Path, _: &Path) -> AgyOutcome {
+            panic!("agy ran");
+        }
+    }
+
+    /// A fake agy: hands out its answers in turn and counts its runs.
+    #[derive(Default)]
+    struct FakeAgy {
+        answers: RefCell<Vec<AgyOutcome>>,
+        runs: RefCell<usize>,
+    }
+
+    impl AgyRunner for FakeAgy {
+        fn run(&self, _: &Path, probe_dir: &Path) -> AgyOutcome {
+            assert!(probe_dir.ends_with("gemini-probe"));
+            *self.runs.borrow_mut() += 1;
+            let mut answers = self.answers.borrow_mut();
+            if answers.is_empty() {
+                return AgyOutcome::Failed("agy did not answer.".to_owned());
+            }
+            answers.remove(0)
+        }
+    }
+
+    /// A hand-written `agy -p /usage --output-format json` report.
+    const AGY_USAGE: &str = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+      {"name":"Gemini Models","buckets":[
+        {"id":"gemini-weekly","name":"Weekly Limit","window":"weekly","remaining_fraction":0.5,"reset_time":"2026-06-19T08:45:39Z","disabled":false},
+        {"id":"gemini-5h","name":"Five Hour Limit","window":"5h","remaining_fraction":0.75,"reset_time":"2026-06-15T11:39:34Z","disabled":false}]},
+      {"name":"Claude and GPT models","buckets":[
+        {"id":"3p-weekly","name":"Weekly Limit","window":"weekly","remaining_fraction":1.0,"disabled":false},
+        {"id":"3p-5h","name":"Five Hour Limit","window":"5h","remaining_fraction":1.0,"disabled":false}]}]}}}"#;
+
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
     }
@@ -937,7 +1069,7 @@ mod tests {
         assert!(parse_quota_summary(br#"{"response":{"groups":[]}}"#).is_err());
         assert!(parse_quota_summary(b"<html>").is_err());
         let other = parse_quota_summary(
-            br#"{"groups":[{"name":"Gemini 4 Argon","buckets":[{"id":"gemini-argon-wtu-weekly","remainingFraction":1.5}]}]}"#,
+            br#"{"groups":[{"name":"Gemini 4 Argon","buckets":[{"id":"gemini-argon-wtu-weekly","remainingFraction":1.5,"resetTime":"2026-06-19T08:45:39Z"}]}]}"#,
         )
         .unwrap();
         assert_eq!(other[0].scope.as_deref(), Some("Gemini 4 Argon"));
@@ -1081,8 +1213,10 @@ mod tests {
             data_dir: dir.clone(),
             hub_dir: Some(hub_dir(&dir)),
             now_ms: NOW,
+            cli: false,
+            agy: None,
         };
-        let report = GeminiLimitsFetcher::new().fetch_with(&http, &req);
+        let report = GeminiLimitsFetcher::new().fetch_with(&http, &NoAgy, &req);
         assert_eq!((report.local_error, report.web_error), (None, None));
         let reading = report.reading.unwrap();
         assert_eq!(reading.plan.as_deref(), Some("Google AI Pro"));
@@ -1119,6 +1253,8 @@ mod tests {
             data_dir: dir.clone(),
             hub_dir: Some(hub_dir(&dir)),
             now_ms: NOW,
+            cli: false,
+            agy: None,
         };
         let mut fetcher = GeminiLimitsFetcher::new();
         let http = FakeHttp::default();
@@ -1126,7 +1262,7 @@ mod tests {
             .borrow_mut()
             .extend([Ok(ok(SUMMARY)), Ok(status(500, ""))]);
         http.gets.borrow_mut().push(ok(PAGE));
-        let first = fetcher.fetch_with(&http, &req).reading.unwrap();
+        let first = fetcher.fetch_with(&http, &NoAgy, &req).reading.unwrap();
         assert_eq!(first.windows.len(), 5);
         assert_eq!(first.plan.as_deref(), Some("Pro"), "the status call failed");
         assert_eq!(
@@ -1148,7 +1284,7 @@ mod tests {
             now_ms: NOW + 60_000,
             ..req.clone()
         };
-        let report = fetcher.fetch_with(&http, &later);
+        let report = fetcher.fetch_with(&http, &NoAgy, &later);
         assert_eq!(report.local_error.as_deref(), Some(NOT_RUNNING));
         assert_eq!(report.web_error.as_deref(), Some(SIGNED_OUT));
         let kept = report.reading.unwrap();
@@ -1164,7 +1300,7 @@ mod tests {
             now_ms: NOW + 120_000,
             ..req.clone()
         };
-        let report = fetcher.fetch_with(&http, &web_only);
+        let report = fetcher.fetch_with(&http, &NoAgy, &web_only);
         assert!(report.local_error.is_none() && report.web_error.is_none());
         assert_eq!(report.reading.unwrap().windows.len(), 5);
 
@@ -1191,6 +1327,8 @@ mod tests {
             data_dir: dir.clone(),
             hub_dir: None,
             now_ms: NOW,
+            cli: false,
+            agy: None,
         };
         let mut fetcher = GeminiLimitsFetcher::new();
         let http = FakeHttp::default();
@@ -1198,11 +1336,12 @@ mod tests {
             retry_after_secs: Some(120),
             ..status(429, "")
         });
-        let report = fetcher.fetch_with(&http, &req);
+        let report = fetcher.fetch_with(&http, &NoAgy, &req);
         assert!(report.web_error.unwrap().contains("2 min"));
         assert!(report.reading.is_none());
         let report = fetcher.fetch_with(
             &http,
+            &NoAgy,
             &GeminiRequest {
                 now_ms: NOW + 60_000,
                 ..req
@@ -1240,6 +1379,126 @@ mod tests {
         )
         .unwrap();
         assert!(gemini_limits(&dir).is_none(), "not a Gemini source");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn groups_the_plan_does_not_have_are_left_out() {
+        // The server lists Claude + GPT for every account; without them on the plan
+        // the buckets are full and no window is running.
+        let summary = br#"{"groups":[
+          {"displayName":"Gemini Models","buckets":[
+            {"bucketId":"gemini-5h","displayName":"Five Hour Limit","remainingFraction":1.0,"resetTime":"2026-06-15T11:39:34Z"}]},
+          {"displayName":"Claude and GPT models","buckets":[
+            {"bucketId":"3p-weekly","displayName":"Weekly Limit","remainingFraction":1.0},
+            {"bucketId":"3p-5h","displayName":"Five Hour Limit","remainingFraction":1.0}]}]}"#;
+        let windows = parse_quota_summary(summary).unwrap();
+        assert_eq!(windows.len(), 1, "an unused window the plan has stays");
+        assert_eq!(windows[0].scope.as_deref(), Some("Gemini models"));
+        let none = br#"{"groups":[{"displayName":"Claude and GPT models","buckets":[
+            {"bucketId":"3p-weekly","remainingFraction":1.0}]}]}"#;
+        assert!(parse_quota_summary(none).is_err());
+
+        // A reading stored before this rule drops them on the way in.
+        let dir = temp("planless");
+        let path = gemini_limits_path(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"at_ms":1,"source":"oauth","windows":[
+              {"used_percent":0,"window_minutes":300,"resets_at_ms":1781523574000,"scope":"Gemini models"},
+              {"used_percent":0,"window_minutes":300,"resets_at_ms":null,"scope":"Claude + GPT"},
+              {"used_percent":0,"window_minutes":10080,"resets_at_ms":null,"scope":"Claude + GPT"},
+              {"used_percent":0,"window_minutes":300,"resets_at_ms":null,"scope":"Gemini app"}]}"#,
+        )
+        .unwrap();
+        let got = gemini_limits(&dir).unwrap();
+        let scopes: Vec<_> = got.windows.iter().map(|w| w.scope.clone()).collect();
+        assert_eq!(
+            scopes,
+            vec![Some("Gemini models".to_owned()), Some(APP_SCOPE.to_owned())]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_reads_the_quota_while_the_app_is_closed() {
+        let dir = temp("agy");
+        let req = GeminiRequest {
+            local: true,
+            web: false,
+            data_dir: dir.clone(),
+            hub_dir: Some(hub_dir(&dir)),
+            now_ms: NOW,
+            cli: true,
+            agy: Some(PathBuf::from("/fake/agy")),
+        };
+        let mut fetcher = GeminiLimitsFetcher::new();
+        let agy = FakeAgy::default();
+        agy.answers
+            .borrow_mut()
+            .push(AgyOutcome::Output(AGY_USAGE.as_bytes().to_vec()));
+        let report = fetcher.fetch_with(&FakeHttp::default(), &agy, &req);
+        assert_eq!(
+            report.local_error, None,
+            "the app being closed is why agy ran"
+        );
+        assert_eq!(report.cli_error, None);
+        let reading = report.reading.unwrap();
+        assert_eq!(reading.source, Some(LimitSource::Cli));
+        let shape: Vec<(Option<u64>, f64)> = reading
+            .windows
+            .iter()
+            .map(|w| (w.window_minutes, w.used_percent))
+            .collect();
+        assert_eq!(shape, vec![(Some(300), 25.0), (Some(10080), 50.0)]);
+        assert_eq!(gemini_limits(&dir), Some(reading.clone()));
+
+        // agy fails next time: the windows stay and keep their source.
+        let report = fetcher.fetch_with(
+            &FakeHttp::default(),
+            &agy,
+            &GeminiRequest {
+                now_ms: NOW + 60_000,
+                ..req.clone()
+            },
+        );
+        assert_eq!(report.cli_error.as_deref(), Some("agy did not answer."));
+        assert_eq!(report.local_error.as_deref(), Some(NOT_RUNNING));
+        let kept = report.reading.unwrap();
+        assert_eq!(kept.windows, reading.windows);
+        assert_eq!(kept.source, Some(LimitSource::Cli));
+
+        // With the app open its server answers and agy is not run.
+        hub(&dir, 51902);
+        let http = FakeHttp::default();
+        http.posts
+            .borrow_mut()
+            .extend([Ok(ok(SUMMARY)), Ok(ok(STATUS))]);
+        let runs = *agy.runs.borrow();
+        let report = fetcher.fetch_with(
+            &http,
+            &agy,
+            &GeminiRequest {
+                now_ms: NOW + 120_000,
+                ..req.clone()
+            },
+        );
+        assert_eq!(*agy.runs.borrow(), runs);
+        assert_eq!(report.reading.unwrap().source, Some(LimitSource::Oauth));
+
+        // No agy at all says where it lives.
+        std::fs::remove_dir_all(hub_dir(&dir)).unwrap();
+        let report = fetcher.fetch_with(
+            &FakeHttp::default(),
+            &NoAgy,
+            &GeminiRequest {
+                agy: None,
+                now_ms: NOW + 180_000,
+                ..req
+            },
+        );
+        assert_eq!(report.cli_error.as_deref(), Some(NO_AGY));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
