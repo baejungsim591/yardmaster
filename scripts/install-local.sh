@@ -49,17 +49,35 @@ echo "==> Building Yardmaster ($build)"
 pnpm --dir app install --frozen-lockfile
 pnpm --dir app tauri build --bundles app
 
-if pgrep -xq yardmaster-app; then
+# The tray app, not the MCP servers agents start from the same binary with `--mcp`:
+# those keep running on the old build until their agent restarts them, and waiting on
+# them would never end.
+tray_app_running() {
+  local pid
+  for pid in $(pgrep -x yardmaster-app); do
+    case " $(ps -o args= -p "$pid" 2>/dev/null) " in
+      *" --mcp "*) ;;
+      "  ") ;; # gone since pgrep
+      *) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+if tray_app_running; then
   echo "==> Quitting the running Yardmaster"
   osascript -e 'tell application id "dev.yardmaster.app" to quit' >/dev/null 2>&1 || true
   for _ in $(seq 1 20); do
-    pgrep -xq yardmaster-app || break
+    tray_app_running || break
     sleep 0.5
   done
-  if pgrep -xq yardmaster-app; then
+  if tray_app_running; then
     echo "Yardmaster is still running. Quit it from its menu (right click → Quit) and run this again." >&2
     exit 1
   fi
+fi
+if pgrep -xq yardmaster-app; then
+  echo "    (MCP servers started by agents keep the old build until the agent restarts them)"
 fi
 
 echo "==> Installing $target"
