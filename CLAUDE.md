@@ -244,7 +244,14 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
     keeps its last windows; a source turned off loses them. Tests use fake backends.
 - **Secret values never leave the scanner.** `yardmaster-agents::hygiene` reports a
   credential as a kind, a key name, a fingerprint, and a preview with the value masked;
-  no client, log, test, or report may carry the value itself. Purging or redacting a
+  no client, log, test, or report may carry the value itself. The scan record
+  (`hygiene::scans`, `data_dir()/hygiene/scans.json`, 0600, atomic) keeps fingerprint,
+  kind, confidence, label, and counts only (never a value, preview, key, or path);
+  agent-filtered scans are not recorded. Only the app writes it: the CLI
+  (`hygiene --since-last`) and the MCP server (`check_secrets {since_last}`) read it to
+  mark new credentials and never record a run, so they cannot move the app's
+  baseline. The scheduled scan (off by default) notifies
+  with a count only, never credential text. Purging or redacting a
   transcript on disk is not implemented and needs its own policy first (transcripts
   are vendor files).
 - **No telemetry, no network calls** except features the user explicitly triggers
