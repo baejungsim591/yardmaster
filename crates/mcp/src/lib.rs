@@ -1052,7 +1052,10 @@ impl YardmasterServer {
                        default, or session_id). Reports each credential's kind, key name, \
                        confidence, fingerprint, a masked preview, and file:line places; the value \
                        itself is never returned. Never scans every transcript (that is `yardmaster \
-                       hygiene`). Read-only.",
+                       hygiene`). since_last: true also marks each credential is_new against the \
+                       Yardmaster app's record of full scans and returns that record's latest \
+                       run (time, high and medium counts, the credentials it found new). \
+                       Read-only.",
         annotations(read_only_hint = true, idempotent_hint = true)
     )]
     async fn check_secrets(
@@ -1076,33 +1079,19 @@ impl YardmasterServer {
             None
         };
         let protected = Self::load_config().protected;
+        let since_last = args.since_last;
         let out = tokio::task::spawn_blocking(move || {
-            use yardmaster_agents::hygiene::{scan_secrets, SecretOptions};
-            if scope == "config" {
-                let roots = yardmaster_agents::ConfigRoots::detect()?;
-                let inv = yardmaster_agents::inventory(&roots, &cwd_hints(None));
-                let files = inv.sources.iter().map(|s| s.path.clone()).collect();
-                let report = scan_secrets(&[], &SecretOptions { files });
-                return Some(checks::secrets_output("config", None, &report));
+            let mut out = secrets_for(scope, wanted, protected, snapshot.as_ref())?;
+            if since_last {
+                // Read only: the app owns the record and its baseline.
+                let log = yardmaster_core::config::data_dir()
+                    .map(|d| yardmaster_agents::hygiene::ScanLog::load(&d))
+                    .unwrap_or_default();
+                if out.found {
+                    checks::add_since_last(&mut out, &log);
+                }
             }
-            let id = match wanted {
-                Some(id) => id,
-                None => match own_session_id(protected, snapshot.as_ref()) {
-                    Some(id) => id,
-                    None => return Some(checks::secrets_not_found(NO_OWN_SESSION)),
-                },
-            };
-            let scan = yardmaster_agents::scan_all();
-            let session = match checks::pick_session(&scan.sessions, &id) {
-                Ok(s) => s,
-                Err(hint) => return Some(checks::secrets_not_found(&hint)),
-            };
-            let report = scan_secrets(std::slice::from_ref(session), &SecretOptions::default());
-            Some(checks::secrets_output(
-                "session",
-                Some((session.agent.label(), session.id.clone())),
-                &report,
-            ))
+            Some(out)
         })
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
@@ -1188,7 +1177,13 @@ impl YardmasterServer {
             use yardmaster_agents::hygiene::{scan_secrets, SecretOptions};
             let inv = inventory_here(project.as_deref())?;
             let files = inv.sources.iter().map(|s| s.path.clone()).collect();
-            let secrets = scan_secrets(&[], &SecretOptions { files });
+            let secrets = scan_secrets(
+                &[],
+                &SecretOptions {
+                    files,
+                    ..SecretOptions::default()
+                },
+            );
             let mut scanner = yardmaster_agents::LiveScanner::new();
             scanner.set_protected(protected);
             let live = scanner.scan(Some(&snapshot));
@@ -1710,6 +1705,48 @@ fn stored_limits() -> Vec<yardmaster_agents::AgentLimits> {
 }
 
 /// The id of the live session whose process tree holds this server, if any.
+/// The `check_secrets` scan for `scope` (`config` or `session`); `None` without a home
+/// directory.
+fn secrets_for(
+    scope: &str,
+    wanted: Option<String>,
+    protected: Vec<String>,
+    snapshot: Option<&Snapshot>,
+) -> Option<checks::SecretsOutput> {
+    use yardmaster_agents::hygiene::{scan_secrets, SecretOptions};
+    if scope == "config" {
+        let roots = yardmaster_agents::ConfigRoots::detect()?;
+        let inv = yardmaster_agents::inventory(&roots, &cwd_hints(None));
+        let files = inv.sources.iter().map(|s| s.path.clone()).collect();
+        let report = scan_secrets(
+            &[],
+            &SecretOptions {
+                files,
+                ..SecretOptions::default()
+            },
+        );
+        return Some(checks::secrets_output("config", None, &report));
+    }
+    let id = match wanted {
+        Some(id) => id,
+        None => match own_session_id(protected, snapshot) {
+            Some(id) => id,
+            None => return Some(checks::secrets_not_found(NO_OWN_SESSION)),
+        },
+    };
+    let scan = yardmaster_agents::scan_all();
+    let session = match checks::pick_session(&scan.sessions, &id) {
+        Ok(s) => s,
+        Err(hint) => return Some(checks::secrets_not_found(&hint)),
+    };
+    let report = scan_secrets(std::slice::from_ref(session), &SecretOptions::default());
+    Some(checks::secrets_output(
+        "session",
+        Some((session.agent.label(), session.id.clone())),
+        &report,
+    ))
+}
+
 fn own_session_id(protected: Vec<String>, snapshot: Option<&Snapshot>) -> Option<String> {
     let mut scanner = yardmaster_agents::LiveScanner::new();
     scanner.set_protected(protected);

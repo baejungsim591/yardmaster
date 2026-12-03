@@ -763,7 +763,7 @@ fn describe(r: &PortRow) -> String {
     parts.join(" · ")
 }
 
-fn notify(app: &AppHandle, notice: &Notice) {
+pub(crate) fn notify(app: &AppHandle, notice: &Notice) {
     let result = app
         .notification()
         .builder()

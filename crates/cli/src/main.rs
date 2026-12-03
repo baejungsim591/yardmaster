@@ -195,7 +195,11 @@ enum Command {
     ///
     /// Looks in transcripts, tool output, edit snapshots, and config files. Previews
     /// are masked, never the value; exits 2 when a high-confidence credential is found.
+    /// `hygiene risks` lists risky actions across every agent and session instead.
+    #[command(args_conflicts_with_subcommands = true)]
     Hygiene {
+        #[command(subcommand)]
+        action: Option<hygiene::HygieneAction>,
         /// Only this agent's sessions
         #[arg(long, value_enum)]
         agent: Option<AgentFilter>,
@@ -211,6 +215,12 @@ enum Command {
         /// Show the places of every credential
         #[arg(long)]
         all: bool,
+        /// Mark credentials that are new compared with the app's record of full scans
+        /// (a NEW column; `is_new` in --json). Only reads the record, never writes it.
+        /// Exits 2 only for a new high-confidence credential, or for any when nothing
+        /// is on record yet.
+        #[arg(long)]
+        since_last: bool,
     },
     /// What one session did
     ///
@@ -690,17 +700,24 @@ fn run() -> anyhow::Result<()> {
             usage,
         } => config::run(json, &what, project, agent, limit, usage),
         Command::Hygiene {
+            action: Some(hygiene::HygieneAction::Risks { days, agent, limit }),
+            ..
+        } => hygiene::risks(json, days, agent, limit),
+        Command::Hygiene {
+            action: None,
             agent,
             sessions_only,
             config_only,
             limit,
             all,
+            since_last,
         } => hygiene::secrets(
             json,
             agent,
             hygiene::Scope::from_flags(sessions_only, config_only),
             limit,
             all,
+            since_last,
         ),
         Command::Audit { session, risky } => hygiene::audit(json, &session, risky),
         Command::Mcp { action } => write::run_mcp(json, action),

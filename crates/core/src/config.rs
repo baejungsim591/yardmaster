@@ -240,6 +240,36 @@ impl LimitsRefresh {
     }
 }
 
+/// How often the Hygiene secret scan runs in the background. Off by default; a manual
+/// scan in the Hygiene tab works either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HygieneScan {
+    /// Only when the user clicks Scan now.
+    #[default]
+    Off,
+    /// Every six hours.
+    SixHours,
+    /// Once a day.
+    Daily,
+    /// Once a week.
+    Weekly,
+}
+
+impl HygieneScan {
+    /// The interval in seconds, `None` for [`HygieneScan::Off`].
+    #[must_use]
+    pub fn seconds(self) -> Option<u64> {
+        const HOUR: u64 = 60 * 60;
+        match self {
+            Self::Off => None,
+            Self::SixHours => Some(6 * HOUR),
+            Self::Daily => Some(24 * HOUR),
+            Self::Weekly => Some(7 * 24 * HOUR),
+        }
+    }
+}
+
 /// Whether a limit meter shows what is used or what is left.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -360,6 +390,11 @@ pub struct AppSettings {
     pub notify_agents: bool,
     /// Notify when a plan limit window (Claude Code, Codex) passes 80 % and 95 %.
     pub notify_quota: bool,
+    /// How often the Hygiene secret scan runs in the background; off by default.
+    pub hygiene_scan: HygieneScan,
+    /// Notify when a scheduled Hygiene scan finds high-confidence credentials it had not
+    /// seen before (never on the first scan, never with the credential in the text).
+    pub notify_hygiene: bool,
     /// Show system and editor helper ports without toggling.
     pub show_hidden: bool,
     /// Light, dark, or follow the OS.
@@ -456,6 +491,8 @@ impl Default for AppSettings {
             notify_orphans: false,
             notify_agents: true,
             notify_quota: true,
+            hygiene_scan: HygieneScan::Off,
+            notify_hygiene: true,
             show_hidden: false,
             theme: Theme::System,
             accent: Accent::Amber,
@@ -901,6 +938,23 @@ mod tests {
         let text = serde_json::to_string(&AppSettings::default()).expect("serialise");
         assert!(text.contains(r#""theme":"system""#));
         assert!(text.contains(r#""search_engine":"duckduckgo""#));
+    }
+
+    #[test]
+    fn hygiene_scan_is_off_by_default_and_round_trips() {
+        let app = AppSettings::default();
+        assert_eq!(app.hygiene_scan, HygieneScan::Off);
+        assert_eq!(app.hygiene_scan.seconds(), None);
+        assert!(app.notify_hygiene);
+        let cfg: Config =
+            serde_json::from_str(r#"{"app":{"hygiene_scan":"six_hours","notify_hygiene":false}}"#)
+                .expect("parse");
+        assert_eq!(cfg.app.hygiene_scan, HygieneScan::SixHours);
+        assert_eq!(cfg.app.hygiene_scan.seconds(), Some(6 * 3600));
+        assert!(!cfg.app.notify_hygiene);
+        assert_eq!(HygieneScan::Weekly.seconds(), Some(7 * 24 * 3600));
+        let text = serde_json::to_string(&AppSettings::default()).expect("serialise");
+        assert!(text.contains(r#""hygiene_scan":"off""#));
     }
 
     #[test]

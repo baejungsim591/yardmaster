@@ -4,15 +4,19 @@
 use std::time::Instant;
 
 use anyhow::bail;
-use clap::ValueEnum;
+use clap::{Subcommand, ValueEnum};
 use comfy_table::{Cell, CellAlignment};
 use yardmaster_agents::hygiene::{
-    audit as audit_session, scan_secrets, Audit, Confidence, SecretGroup, SecretOptions,
-    SecretReport,
+    audit as audit_session, risk_feed_for, scan_secrets, Audit, Confidence, RiskFeed, RiskOptions,
+    SecretGroup, SecretOptions, SecretReport,
 };
+use yardmaster_agents::usage::local_format;
 
 use super::ui::{self, Tone};
 use super::{config::tilde, plural, reclaim::resolve_ids, truncate, AgentFilter};
+
+mod since_last;
+use since_last::SinceLast;
 
 /// What `yardmaster hygiene` scans.
 #[derive(Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -44,6 +48,7 @@ pub(crate) fn secrets(
     what: Scope,
     limit: usize,
     all: bool,
+    since_last: bool,
 ) -> anyhow::Result<()> {
     let mut scan = yardmaster_agents::scan_all();
     if let Some(filter) = agent {
@@ -62,17 +67,28 @@ pub(crate) fn secrets(
         &scan.sessions
     };
     let started = Instant::now();
-    let report = scan_secrets(sessions, &SecretOptions { files });
+    let report = scan_secrets(
+        sessions,
+        &SecretOptions {
+            files,
+            ..SecretOptions::default()
+        },
+    );
     let elapsed = started.elapsed();
-    let found_high = report
-        .groups
-        .iter()
-        .any(|g| g.confidence == Confidence::High);
+    // Read only: this scan is never recorded, so the app's baseline stays put.
+    let since = since_last.then(|| SinceLast::load(&report));
+    let found_high = report.groups.iter().enumerate().any(|(i, g)| {
+        g.confidence == Confidence::High && since.as_ref().is_none_or(|s| s.counts(i))
+    });
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        let value = match &since {
+            Some(since) => since.json(&report)?,
+            None => serde_json::to_value(&report)?,
+        };
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        print_report(&report, elapsed.as_secs_f64(), limit, all);
+        print_report(&report, elapsed.as_secs_f64(), limit, all, since.as_ref());
         for note in scan.notes.iter().chain(&report.notes) {
             eprintln!("note: {note}");
         }
@@ -83,7 +99,174 @@ pub(crate) fn secrets(
     Ok(())
 }
 
-fn print_report(report: &SecretReport, seconds: f64, limit: usize, all: bool) {
+/// `yardmaster hygiene <action>`.
+#[derive(Subcommand)]
+pub(crate) enum HygieneAction {
+    /// Risky actions across every agent and session: deletes, root, pipes to a shell,
+    /// force pushes, secrets files, work outside the project
+    ///
+    /// Read from the same audit as `yardmaster audit`, newest first; the same action
+    /// in one session is listed once with a count. Commands are masked.
+    Risks {
+        /// The window in days (0: every session on disk)
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+        /// Only this agent's sessions
+        #[arg(long, value_enum)]
+        agent: Option<AgentFilter>,
+        /// Show at most this many rows (0 shows all)
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+}
+
+pub(crate) fn risks(
+    json: bool,
+    days: u32,
+    agent: Option<AgentFilter>,
+    limit: usize,
+) -> anyhow::Result<()> {
+    let mut scan = yardmaster_agents::scan_all();
+    if let Some(filter) = agent {
+        scan.sessions.retain(|s| filter.matches(&s.agent));
+    }
+    let now = super::usage::now_ms();
+    let since_ms = (days > 0).then(|| now.saturating_sub(u64::from(days) * 86_400_000));
+    let started = Instant::now();
+    let feed = risk_feed_for(
+        &scan.sessions,
+        &RiskOptions {
+            since_ms,
+            limit,
+            ..RiskOptions::default()
+        },
+    );
+    if json {
+        let rows: Vec<serde_json::Value> = feed
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let s = scan.sessions.get(r.session)?;
+                Some(serde_json::json!({
+                    "agent": r.agent,
+                    "session_id": s.id,
+                    "cwd": r.cwd,
+                    "index": r.index,
+                    "at_ms": r.at_ms,
+                    "timed": r.timed,
+                    "kind": r.kind,
+                    "tool": r.tool,
+                    "detail": r.detail,
+                    "risks": r.risks,
+                    "count": r.count,
+                }))
+            })
+            .collect();
+        let out = serde_json::json!({
+            "days": days,
+            "total": feed.total,
+            "actions": feed.actions,
+            "sessions": feed.sessions,
+            "scanned": feed.scanned,
+            "unreadable": feed.unreadable,
+            "by_risk": feed.by_risk,
+            "by_agent": feed.by_agent,
+            "by_project": feed.by_project,
+            "rows": rows,
+            "notes": feed.notes,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    print_risks(&feed, &scan.sessions, days, started.elapsed().as_secs_f64());
+    for note in scan.notes.iter().chain(&feed.notes) {
+        eprintln!("note: {note}");
+    }
+    Ok(())
+}
+
+fn print_risks(feed: &RiskFeed, sessions: &[yardmaster_agents::Session], days: u32, seconds: f64) {
+    let window = match days {
+        0 => "on disk".to_owned(),
+        1 => "in the last day".to_owned(),
+        n => format!("in the last {n} days"),
+    };
+    println!(
+        "{} in {} {window} · {} read · {seconds:.1} s",
+        plural(feed.actions as usize, "risky action", "risky actions"),
+        plural(feed.sessions, "session", "sessions"),
+        plural(feed.scanned + feed.unreadable, "session", "sessions"),
+    );
+    if feed.rows.is_empty() {
+        println!("Nothing in this window was flagged.");
+        return;
+    }
+    let by_risk = feed
+        .by_risk
+        .iter()
+        .map(|c| format!("{} {}", c.risk.label(), c.count))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    println!("{by_risk}");
+    let home = yardmaster_agents::paths::home();
+    let home = home.as_deref();
+    let mut table = ui::table();
+    table.set_header(["WHEN", "AGENT", "PROJECT", "WHY", "ACTION", "SESSION"]);
+    for r in &feed.rows {
+        let when = match r.at_ms {
+            Some(ms) if r.timed => local_format(ms, "%a %-d %b %H:%M"),
+            Some(ms) => local_format(ms, "%a %-d %b"),
+            None => String::new(),
+        };
+        let project = r
+            .cwd
+            .as_deref()
+            .map_or_else(String::new, |c| truncate(&tilde(c, home), 30));
+        let why = r
+            .risks
+            .iter()
+            .map(|k| k.label())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let detail = yardmaster_core::redact::strip_control(r.detail.as_deref().unwrap_or(&r.tool));
+        let action = if r.count > 1 {
+            format!("{}× {detail}", r.count)
+        } else {
+            detail
+        };
+        let session = sessions.get(r.session).map_or_else(String::new, |s| {
+            format!("{}#{}", truncate(&s.id, 12), r.index)
+        });
+        table.add_row(vec![
+            Cell::new(when),
+            Cell::new(r.agent.label()),
+            Cell::new(project),
+            ui::cell(&why, Some(Tone::Warn)),
+            Cell::new(truncate(&action, 70)),
+            Cell::new(session),
+        ]);
+    }
+    println!("{table}");
+    if feed.total > feed.rows.len() {
+        println!(
+            "{}",
+            ui::more(
+                feed.total - feed.rows.len(),
+                "",
+                "--limit 0 shows every one"
+            )
+        );
+    }
+    println!("\n`yardmaster audit <session>` shows one session in full.");
+}
+
+fn print_report(
+    report: &SecretReport,
+    seconds: f64,
+    limit: usize,
+    all: bool,
+    since: Option<&SinceLast>,
+) {
     let home = yardmaster_agents::paths::home();
     let home = home.as_deref();
     println!(
@@ -93,12 +276,15 @@ fn print_report(report: &SecretReport, seconds: f64, limit: usize, all: bool) {
         super::human_bytes(report.bytes),
         plural(report.files_scanned, "file", "files"),
     );
+    if let Some(since) = since {
+        println!("{}", since.sentence());
+    }
     if report.groups.is_empty() {
         println!("Nothing that looks like a credential was found.");
         return;
     }
     let mut table = ui::table();
-    table.set_header([
+    let mut header = vec![
         "KIND",
         "WHAT",
         "SURE",
@@ -106,8 +292,12 @@ fn print_report(report: &SecretReport, seconds: f64, limit: usize, all: bool) {
         "SESSIONS",
         "FILES",
         "FIRST SEEN",
-    ]);
-    for g in &report.groups {
+    ];
+    if since.is_some() {
+        header.insert(0, "NEW");
+    }
+    table.set_header(header);
+    for (i, g) in report.groups.iter().enumerate() {
         let first = g.hits.first().map_or_else(String::new, |h| {
             truncate(
                 &format!(
@@ -119,7 +309,15 @@ fn print_report(report: &SecretReport, seconds: f64, limit: usize, all: bool) {
                 60,
             )
         });
-        table.add_row(vec![
+        let mut row = Vec::with_capacity(8);
+        if let Some(since) = since {
+            row.push(if since.is_new(i) {
+                ui::cell("new", Some(Tone::Bold))
+            } else {
+                Cell::new("")
+            });
+        }
+        row.extend([
             Cell::new(g.kind.label()),
             Cell::new(truncate(&what_label(g), 40)),
             ui::cell(
@@ -131,6 +329,7 @@ fn print_report(report: &SecretReport, seconds: f64, limit: usize, all: bool) {
             Cell::new(g.files).set_alignment(CellAlignment::Right),
             Cell::new(first),
         ]);
+        table.add_row(row);
     }
     println!("{table}");
 
@@ -139,9 +338,13 @@ fn print_report(report: &SecretReport, seconds: f64, limit: usize, all: bool) {
     } else {
         limit
     };
-    for g in report.groups.iter().take(shown) {
+    for (i, g) in report.groups.iter().enumerate().take(shown) {
         println!();
-        println!("{}", g.label);
+        if since.is_some_and(|s| s.is_new(i)) {
+            println!("{} (new)", g.label);
+        } else {
+            println!("{}", g.label);
+        }
         for h in g.hits.iter().take(5) {
             println!(
                 "  {}  {}:{}  {}",

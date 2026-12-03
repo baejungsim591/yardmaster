@@ -128,3 +128,29 @@ fn audits_a_codex_session() {
         }
     );
 }
+
+#[test]
+fn the_risk_feed_lists_the_fixture_sessions_risky_actions() {
+    use yardmaster_agents::hygiene::{risk_feed_for, RiskOptions};
+
+    let mut sessions = ClaudeCode::at(fixture("claude"))
+        .sessions()
+        .unwrap()
+        .sessions;
+    sessions.extend(Codex::at(fixture("codex")).sessions().unwrap().sessions);
+    let feed = risk_feed_for(&sessions, &RiskOptions::default());
+    let audits: u32 = sessions
+        .iter()
+        .map(|s| audit(s).unwrap().counts.risky)
+        .sum();
+    assert_eq!(feed.actions, audits);
+    assert_eq!(feed.scanned, sessions.len());
+    assert_eq!(feed.unreadable, 0);
+    assert!(feed
+        .rows
+        .iter()
+        .all(|r| !r.risks.is_empty() && r.count >= 1));
+    assert!(feed.by_risk.iter().any(|c| c.risk == Risk::Destructive));
+    // Newest first.
+    assert!(feed.rows.windows(2).all(|w| w[0].at_ms >= w[1].at_ms));
+}

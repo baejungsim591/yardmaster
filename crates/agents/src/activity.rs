@@ -125,8 +125,22 @@ fn resolve(path: &str, cwd: Option<&Path>) -> PathBuf {
 /// order given; `None` when the transcript cannot be read.
 #[must_use]
 pub fn read_many(sessions: &[Session], indices: &[usize]) -> Vec<(usize, Option<SessionActivity>)> {
+    read_parallel(sessions, indices, |s| session_activity(s).ok())
+}
+
+/// `read` applied to each of `indices` (into `sessions`) on up to 8 threads, in the
+/// order given; `None` where `read` gives none (or the index is out of range).
+pub(crate) fn read_parallel<T, F>(
+    sessions: &[Session],
+    indices: &[usize],
+    read: F,
+) -> Vec<(usize, Option<T>)>
+where
+    T: Send,
+    F: Fn(&Session) -> Option<T> + Sync,
+{
     let next = AtomicUsize::new(0);
-    let found: Mutex<Vec<(usize, usize, Option<SessionActivity>)>> = Mutex::new(Vec::new());
+    let found: Mutex<Vec<(usize, usize, Option<T>)>> = Mutex::new(Vec::new());
     let threads = thread::available_parallelism()
         .map_or(2, std::num::NonZeroUsize::get)
         .clamp(1, MAX_THREADS)
@@ -140,7 +154,7 @@ pub fn read_many(sessions: &[Session], indices: &[usize]) -> Vec<(usize, Option<
                     let Some(&i) = indices.get(n) else {
                         break;
                     };
-                    let activity = sessions.get(i).and_then(|s| session_activity(s).ok());
+                    let activity = sessions.get(i).and_then(&read);
                     local.push((n, i, activity));
                 }
                 if let Ok(mut f) = found.lock() {

@@ -20,6 +20,7 @@ pub mod explain;
 pub mod glyph;
 pub mod health_view;
 pub mod history;
+pub mod hygiene_schedule;
 pub mod hygiene_view;
 pub mod lifecycle;
 pub mod mcp_view;
@@ -55,6 +56,7 @@ fn setup(
     poller::spawn(app.handle().clone(), Arc::clone(shared));
     claude_fetch::spawn(Arc::clone(shared));
     vendor_fetch::spawn(Arc::clone(shared));
+    hygiene_schedule::spawn(app.handle().clone(), Arc::clone(shared));
     Ok(())
 }
 
@@ -80,6 +82,7 @@ pub fn run() {
         .manage(write_view::PendingWrite::default())
         .manage(history::SessionCache::default())
         .manage(history::ActivityCache::default())
+        .manage(hygiene_view::RiskCache::default())
         .invoke_handler(handlers())
         .setup(move |app| setup(app, &shared))
         .on_window_event(|window, event| {
@@ -135,6 +138,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::get_agent_config,
         commands::get_config_usage,
         commands::scan_secrets,
+        commands::hygiene_scan_status,
+        commands::list_risks,
         commands::audit_session,
         commands::export_session,
         history::list_prompts,

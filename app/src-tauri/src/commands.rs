@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
-use yardmaster_agents::hygiene::SecretOptions;
+use yardmaster_agents::hygiene::{scans, ScanLog, ScanRun};
 use yardmaster_agents::Archive;
 use yardmaster_core::{kill_safely, AppSettings, KillOptions, KillReport, MenuSlot};
 
@@ -26,7 +26,10 @@ use crate::config_view::{
 };
 use crate::health_view::{self, HealthPayload, HealthRequest, Pick};
 use crate::history::{self, ExportResult, SearchPayload, SessionCache};
-use crate::hygiene_view::{self, AuditPayload, SecretsPayload, SecretsRequest};
+use crate::hygiene_view::{
+    self, AuditPayload, RiskCache, RisksPayload, RisksRequest, ScanStatus, SecretsPayload,
+    SecretsRequest,
+};
 use crate::openers::{self, Opener};
 use crate::poller::{ConfigPayload, Shared};
 use crate::reclaim::{
@@ -41,7 +44,7 @@ use crate::write_view::{
     RulePathRequest, RuleRestoreRequest, SkillInstallRequest, SkillLinkRequest, WritePlan,
     WritePreview, WriteResult,
 };
-use crate::{dashboard, explain, menubar, shortcut, tray};
+use crate::{dashboard, explain, hygiene_schedule, menubar, shortcut, tray};
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
 
@@ -563,7 +566,9 @@ pub async fn get_config_usage(app: AppHandle) -> Result<config_view::UsagePayloa
 }
 
 /// Scan every transcript and configuration file for credentials (read-only). The values
-/// never leave the scanner: rows carry masked previews.
+/// never leave the scanner: rows carry masked previews. A scan of every agent is added
+/// to the scan record (`yardmaster_agents::hygiene::scans`, fingerprints and counts
+/// only), which marks the groups not seen before; a scan of one agent only reads it.
 ///
 /// # Errors
 ///
@@ -574,23 +579,45 @@ pub async fn scan_secrets(
     request: SecretsRequest,
 ) -> Result<SecretsPayload, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let full = request.agent.is_none();
         let sessions = hygiene_view::select(&app.state::<SessionCache>().get(), &request);
-        let files = yardmaster_agents::inventory_for(&sessions)
-            .map(|inv| inv.sources.iter().map(|s| s.path.clone()).collect())
-            .unwrap_or_default();
-        let started = Instant::now();
-        let report = yardmaster_agents::hygiene::scan_secrets(&sessions, &SecretOptions { files });
-        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let running = full.then(hygiene_schedule::Running::begin);
+        let (report, ms) = hygiene_schedule::scan(&sessions, 0);
+        let data_dir = yardmaster_core::config::data_dir();
+        let log = match (&data_dir, full) {
+            (Some(d), true) => {
+                let entry = ScanRun::from_report(&report, now_ms(), ms, false);
+                scans::record(d, entry).unwrap_or_else(|e| {
+                    eprintln!("yardmaster: hygiene scan record: {e}");
+                    ScanLog::load(d)
+                })
+            }
+            (Some(d), false) => ScanLog::load(d),
+            (None, _) => ScanLog::default(),
+        };
+        drop(running);
+        let setting = app.state::<Arc<Shared>>().config().app.hygiene_scan;
+        let status =
+            hygiene_view::scan_status(&log, setting, hygiene_schedule::is_running(), now_ms());
         let home = yardmaster_agents::paths::home();
         Ok(hygiene_view::secrets_payload(
             &report,
             &sessions,
             ms,
             home.as_deref(),
+            &log,
+            status,
         ))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The scan record for the Hygiene view: the last full scan, what was new, and when
+/// the schedule runs next (read-only).
+#[tauri::command]
+pub fn hygiene_scan_status(shared: SharedState<'_>) -> ScanStatus {
+    hygiene_schedule::status(&shared.config().app)
 }
 
 /// What one session did, from its tool calls (read-only).
@@ -612,6 +639,42 @@ pub async fn audit_session(app: AppHandle, key: String) -> Result<AuditPayload, 
         Ok(hygiene_view::audit_payload(
             session,
             &audit,
+            home.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Risky actions across every agent and session in a window (Hygiene → Risks), from
+/// the sessions of the last scan. Each session's audit is cached until its file
+/// changes.
+///
+/// # Errors
+///
+/// Returns a message when the task fails to run.
+#[tauri::command]
+pub async fn list_risks(app: AppHandle, request: RisksRequest) -> Result<RisksPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let sessions = app.state::<SessionCache>().get();
+        let now = now_ms();
+        let days = hygiene_view::risk_days(&request);
+        let options = hygiene_view::risk_options(&request, now);
+        let picked =
+            yardmaster_agents::hygiene::risks::sessions_in_window(&sessions, options.since_ms);
+        let (read, unreadable) = app.state::<RiskCache>().read(&sessions, &picked);
+        let refs: Vec<(usize, &yardmaster_agents::hygiene::SessionRisks)> =
+            read.iter().map(|(i, r)| (*i, r.as_ref())).collect();
+        let feed = yardmaster_agents::hygiene::risk_feed(&sessions, &refs, unreadable, &options);
+        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let home = yardmaster_agents::paths::home();
+        Ok(hygiene_view::risks_payload(
+            &feed,
+            &sessions,
+            days,
+            ms,
+            now,
             home.as_deref(),
         ))
     })

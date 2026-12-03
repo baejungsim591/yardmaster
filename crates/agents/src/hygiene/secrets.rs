@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use yardmaster_core::redact::{is_credential_shape, redact_text, strip_control};
 
 use super::{Confidence, Location};
@@ -123,7 +123,7 @@ impl Where {
 }
 
 /// Kinds of credentials the scanner recognises.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SecretKind {
     /// A token with a well-known prefix (`ghp_`, `sk-`, `AKIA`, …).
@@ -160,6 +160,9 @@ impl SecretKind {
 pub struct SecretOptions {
     /// Configuration files to scan as well (reported as [`Where::Config`]).
     pub files: Vec<PathBuf>,
+    /// Worker threads at most; `0` uses the machine's parallelism (up to 8). A
+    /// background scan passes a small number so it stays out of the way.
+    pub threads: usize,
 }
 
 /// One occurrence of a credential.
@@ -258,6 +261,11 @@ pub fn scan_secrets(sessions: &[Session], options: &SecretOptions) -> SecretRepo
     let threads = thread::available_parallelism()
         .map_or(2, std::num::NonZeroUsize::get)
         .clamp(1, MAX_THREADS)
+        .min(if options.threads == 0 {
+            MAX_THREADS
+        } else {
+            options.threads
+        })
         .min(targets.len().max(1));
     thread::scope(|scope| {
         for _ in 0..threads {
@@ -1668,6 +1676,7 @@ mod tests {
             &[session],
             &SecretOptions {
                 files: vec![config.clone(), dir.join("missing.json")],
+                threads: 2,
             },
         );
         assert_eq!(

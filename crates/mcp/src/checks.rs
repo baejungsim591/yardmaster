@@ -17,7 +17,7 @@ use yardmaster_agents::config::{
     DriftState, FindingCode, Inventory, RuleFile, Scope, Severity, Skill, SkillLink,
     SkillProblemCode,
 };
-use yardmaster_agents::hygiene::{Confidence, SecretGroup, SecretReport};
+use yardmaster_agents::hygiene::{Confidence, ScanLog, SecretGroup, SecretReport};
 use yardmaster_agents::usage::{ms_rfc3339, window_label};
 use yardmaster_agents::write::{plan_drift_fix, DiffLine, DiffTag, PlanKind, RuleChange};
 use yardmaster_agents::{AgentLimits, LeftoverReason, LiveScan, SearchResult, Session};
@@ -131,6 +131,11 @@ pub struct SecretsArgs {
     /// With `scope: "session"`: a vendor session id or its first characters. Default:
     /// the session that launched this server.
     pub session_id: Option<String>,
+    /// Compare with the Yardmaster app's record of full scans: mark each credential
+    /// `is_new` and add `last_scan` (when it ran, its counts, and the credentials it
+    /// found new). Reads the record, never writes it.
+    #[serde(default)]
+    pub since_last: bool,
 }
 
 /// Result of `check_secrets`. Never carries a credential value.
@@ -158,8 +163,47 @@ pub struct SecretsOutput {
     pub truncated: bool,
     /// Skipped files and capped lines.
     pub notes: Vec<String>,
+    /// With `since_last`: the latest full scan the Yardmaster app recorded; null when
+    /// none is on record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_scan: Option<LastScan>,
+    /// With `since_last`: how many of `credentials` are new to that record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_total: Option<usize>,
     /// What to do next.
     pub advice: String,
+}
+
+/// The latest full scan on the app's record (`data_dir()/hygiene/scans.json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LastScan {
+    /// When it finished, RFC 3339 UTC.
+    pub at: String,
+    /// Started by the app's schedule rather than a click.
+    pub scheduled: bool,
+    /// Files it looked at (every transcript and config file).
+    pub files_scanned: u64,
+    /// Credentials with high confidence.
+    pub high: u32,
+    /// Credentials with medium confidence.
+    pub medium: u32,
+    /// Credentials it found that the app marks new.
+    pub new_count: usize,
+    /// Those credentials (at most 50): kind, label, confidence, fingerprint only.
+    pub new: Vec<RecordedCredential>,
+}
+
+/// A credential as the scan record keeps it: no value, no preview, no place.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RecordedCredential {
+    /// `known token`, `private key`, ...
+    pub kind: String,
+    /// `GitHub token`, `AWS access key`, or the key name.
+    pub label: String,
+    /// `high` or `medium`.
+    pub confidence: String,
+    /// A short hash of the value; never the value.
+    pub fingerprint: String,
 }
 
 /// One credential, wherever it appears.
@@ -182,6 +226,10 @@ pub struct SecretFinding {
     pub places: Vec<SecretPlace>,
     /// Every place it appears.
     pub places_count: usize,
+    /// With `since_last`: no full scan on the app's record has seen it, or the app
+    /// still marks it new.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_new: Option<bool>,
 }
 
 /// One occurrence of a credential.
@@ -225,6 +273,7 @@ fn secret_finding(g: &SecretGroup) -> SecretFinding {
             })
             .collect(),
         places_count: g.hits.len(),
+        is_new: None,
     }
 }
 
@@ -289,8 +338,55 @@ pub fn secrets_output(
             .take(NOTES_MAX)
             .map(|n| clean(n, 200))
             .collect(),
+        last_scan: None,
+        new_total: None,
         advice: secrets_advice(scope, credentials_total),
     }
+}
+
+/// Add the `since_last` comparison with the app's scan record `log` to `out`: each
+/// credential's `is_new`, `new_total`, `last_scan`, and a sentence in `advice`. Never
+/// writes the record.
+pub fn add_since_last(out: &mut SecretsOutput, log: &ScanLog) {
+    for c in &mut out.credentials {
+        c.is_new = Some(log.is_new_to_record(&c.fingerprint));
+    }
+    out.new_total = Some(
+        out.credentials
+            .iter()
+            .filter(|c| c.is_new == Some(true))
+            .count(),
+    );
+    let Some(run) = log.latest() else {
+        out.advice.push_str(
+            " No earlier full scan is on record, so nothing is marked new: the user records \
+             one in the Yardmaster app (Hygiene → Scan, or the scheduled scan).",
+        );
+        return;
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let new: Vec<RecordedCredential> = run
+        .groups
+        .iter()
+        .filter(|g| log.is_new(&g.fingerprint))
+        .filter(|g| seen.insert((g.fingerprint.clone(), g.kind)))
+        .take(SECRETS_MAX_CREDENTIALS)
+        .map(|g| RecordedCredential {
+            kind: g.kind.label().into(),
+            label: clean(&g.label, 80),
+            confidence: confidence_label(g.confidence).into(),
+            fingerprint: strip_control(&g.fingerprint),
+        })
+        .collect();
+    out.last_scan = Some(LastScan {
+        at: ms_rfc3339(run.at_ms),
+        scheduled: run.scheduled,
+        files_scanned: run.files_scanned,
+        high: run.high,
+        medium: run.medium,
+        new_count: log.new_in_latest(),
+        new,
+    });
 }
 
 /// A `check_secrets` answer when no session scope could be resolved.
@@ -1502,6 +1598,94 @@ mod tests {
         assert_eq!(clean_run.session_id.as_deref(), Some("s1"));
         assert!(clean_run.advice.starts_with("Nothing"));
         assert!(!secrets_not_found("x").found);
+    }
+
+    fn recorded(fp: &str, confidence: Confidence) -> yardmaster_agents::hygiene::ScannedGroup {
+        yardmaster_agents::hygiene::ScannedGroup {
+            fingerprint: fp.into(),
+            kind: SecretKind::KnownToken,
+            confidence,
+            label: "GitHub token".into(),
+        }
+    }
+
+    fn fingerprinted(fp: &str) -> SecretGroup {
+        SecretGroup {
+            fingerprint: fp.into(),
+            ..group(SecretKind::KnownToken, Confidence::High, None, 1)
+        }
+    }
+
+    #[test]
+    fn since_last_marks_credentials_against_a_stored_record() {
+        use yardmaster_agents::hygiene::{scans, ScanRun};
+        let dir = std::env::temp_dir().join(format!("ym-mcp-since-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let old = recorded("aaaaaaaaaaaa", Confidence::High);
+        let fresh = recorded("bbbbbbbbbbbb", Confidence::Medium);
+        let run = |at_ms, groups: Vec<_>| ScanRun {
+            at_ms,
+            scheduled: true,
+            files_scanned: 7,
+            high: 1,
+            medium: u32::try_from(groups.len() - 1).unwrap_or(0),
+            groups,
+            ..ScanRun::default()
+        };
+        scans::record(&dir, run(NOW - 7_200_000, vec![old.clone()])).expect("baseline");
+        scans::record(&dir, run(NOW, vec![old, fresh])).expect("second run");
+        let before = std::fs::read(ScanLog::path(&dir)).expect("record");
+        let log = ScanLog::load(&dir);
+
+        let report = SecretReport {
+            groups: vec![fingerprinted("aaaaaaaaaaaa"), fingerprinted("cccccccccccc")],
+            ..SecretReport::default()
+        };
+        let mut out = secrets_output("config", None, &report);
+        add_since_last(&mut out, &log);
+        let marks: Vec<_> = out.credentials.iter().map(|c| c.is_new).collect();
+        assert_eq!(marks, [Some(false), Some(true)]);
+        assert_eq!(out.new_total, Some(1));
+        let last = out.last_scan.as_ref().expect("last scan");
+        assert_eq!(last.at, ms_rfc3339(NOW));
+        assert!(last.scheduled);
+        assert_eq!((last.high, last.medium, last.files_scanned), (1, 1, 7));
+        assert_eq!(last.new_count, 1);
+        assert_eq!(last.new.len(), 1);
+        assert_eq!(last.new[0].fingerprint, "bbbbbbbbbbbb");
+        assert_eq!(last.new[0].confidence, "medium");
+        // Only kind, label, confidence, and fingerprint: no place, no preview.
+        let fields: Vec<String> = serde_json::to_value(&last.new[0])
+            .expect("json")
+            .as_object()
+            .expect("object")
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(fields, ["confidence", "fingerprint", "kind", "label"]);
+        // The record is read, never written.
+        assert_eq!(std::fs::read(ScanLog::path(&dir)).expect("record"), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn since_last_without_a_record_says_so_and_marks_nothing() {
+        let report = SecretReport {
+            groups: vec![fingerprinted("aaaaaaaaaaaa")],
+            ..SecretReport::default()
+        };
+        let mut out = secrets_output("config", None, &report);
+        add_since_last(&mut out, &ScanLog::default());
+        assert_eq!(out.credentials[0].is_new, Some(false));
+        assert_eq!(out.new_total, Some(0));
+        assert!(out.last_scan.is_none());
+        assert!(out.advice.contains("No earlier full scan is on record"));
+        // Without since_last the fields stay out of the JSON.
+        let plain = serde_json::to_string(&secrets_output("config", None, &report)).expect("json");
+        assert!(
+            !plain.contains("is_new") && !plain.contains("last_scan"),
+            "{plain}"
+        );
     }
 
     #[test]
