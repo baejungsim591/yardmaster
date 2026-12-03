@@ -8,6 +8,8 @@ export const defaultSettings: AppSettings = {
   notify_orphans: false,
   notify_agents: true,
   notify_quota: true,
+  hygiene_scan: "off",
+  notify_hygiene: true,
   show_hidden: false,
   theme: "system",
   accent: "amber",

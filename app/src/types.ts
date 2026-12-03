@@ -228,6 +228,9 @@ export interface AppVersion {
 export type Assistant = "claude" | "chatgpt" | "perplexity";
 export type SearchEngine = "duckduckgo" | "google" | "kagi";
 
+/** Mirrors `yardmaster_core::HygieneScan`. */
+export type HygieneScan = "off" | "six_hours" | "daily" | "weekly";
+
 /** Mirrors `yardmaster_core::AppSettings`; ranges are clamped on the Rust side too. */
 export interface AppSettings {
   shortcut: string | null;
@@ -235,6 +238,10 @@ export interface AppSettings {
   notify_orphans: boolean;
   notify_agents: boolean;
   notify_quota: boolean;
+  /** Scheduled secret scan for the Hygiene tab; `off` by default. */
+  hygiene_scan: HygieneScan;
+  /** Notice when a scheduled scan finds new high-confidence credentials. */
+  notify_hygiene: boolean;
   /** Agent icons in vendor colours; `false` draws them in ink. */
   colored_agent_icons: boolean;
   show_hidden: boolean;
@@ -1798,6 +1805,86 @@ export interface SecretsRequest {
   agent?: "claude-code" | "codex" | "cursor" | "gemini-cli" | "opencode" | "antigravity" | "pi" | "qwen-code" | "kimi-code";
 }
 
+/** Mirrors `yardmaster_agents::hygiene::Risk` (serde snake_case). */
+export type RiskKind =
+  | "destructive"
+  | "privileged"
+  | "pipe_to_shell"
+  | "network"
+  | "install"
+  | "git_rewrite"
+  | "secrets_file"
+  | "outside_project";
+
+/** Mirrors `hygiene_view::RisksRequest` (command `list_risks`). */
+export interface RisksRequest {
+  /** Window; Rust treats 0 as 7. */
+  days: 1 | 7 | 30;
+  risk?: RiskKind;
+  agent?: SecretsRequest["agent"];
+  /** A `RiskFacet.value` from `projects`. */
+  project?: string;
+}
+
+/** Mirrors `hygiene_view::RiskFacet`: one filter choice. */
+export interface RiskFacet {
+  value: string;
+  label: string;
+  detail: string | null;
+  count: number;
+}
+
+/** Mirrors `hygiene_view::RiskRowView`. */
+export interface RiskRowView {
+  /** `agent:id#index`, React key. */
+  key: string;
+  /** What `auditSession` takes. */
+  session_key: string;
+  session_label: string;
+  /** Action index in that session's audit (`ActionRow.index`). */
+  index: number;
+  agent: string;
+  project: string;
+  folder: string | null;
+  kind: string;
+  tool: string;
+  /** Masked command, path, or URL, else the tool name. */
+  detail: string;
+  risks: string[];
+  /** Times the session did exactly this in the window. */
+  count: number;
+  when: string;
+  age: string;
+}
+
+/** Mirrors `hygiene_view::RisksPayload`. */
+export interface RisksPayload {
+  summary: string;
+  detail: string;
+  days: number;
+  /** Newest first, at most 500. */
+  rows: RiskRowView[];
+  /** Matching rows not sent. */
+  more: number;
+  /** Counts ignore the risk filter. */
+  risks: RiskFacet[];
+  /** Counts ignore the agent filter. */
+  agents: RiskFacet[];
+  /** Counts ignore the project filter. */
+  projects: RiskFacet[];
+  notes: string[];
+}
+
+/** Mirrors `hygiene_view::ScanStatus`: the stored scan record, for the Secrets header. */
+export interface ScanStatus {
+  /** `Last scheduled scan Wed 3 Dec 10:42 · 2 new since the scan before`; null before any full scan. */
+  last: string | null;
+  /** `Scheduled: daily · next in about 5 h` or `Scheduled scans are off`. */
+  schedule: string;
+  /** A full scan (scheduled or Scan now) is running. */
+  running: boolean;
+}
+
 /** Mirrors `hygiene_view::SecretsPayload`. */
 export interface SecretsPayload {
   /** `12 credentials in 291 places`. */
@@ -1808,6 +1895,8 @@ export interface SecretsPayload {
   high: number;
   groups: SecretGroupRow[];
   notes: string[];
+  /** The stored scan record, fresher than a status loaded earlier. */
+  status: ScanStatus;
 }
 
 /** Mirrors `hygiene_view::SecretGroupRow`. */
@@ -1818,6 +1907,8 @@ export interface SecretGroupRow {
   label: string;
   key_name: string | null;
   confidence: "high" | "medium";
+  /** First seen since the scan before the latest scheduled scan. */
+  is_new: boolean;
   places: number;
   sessions: number;
   files: number;

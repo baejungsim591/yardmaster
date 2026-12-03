@@ -68,6 +68,12 @@ import type {
   StopSummary,
   Storage,
   StorageGroup,
+  ScanStatus,
+  RisksPayload,
+  RisksRequest,
+  RiskFacet,
+  RiskKind,
+  RiskRowView,
   SecretsPayload,
   SecretsRequest,
   SkillInstallRequest,
@@ -259,6 +265,8 @@ const config: Config = {
     notify_orphans: true,
     notify_agents: true,
     notify_quota: true,
+    hygiene_scan: "off",
+    notify_hygiene: true,
     show_hidden: false,
     theme: "system",
     accent: "amber",
@@ -1367,6 +1375,12 @@ const GH_SESSIONS = {
   b: { key: "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", label: "Fix flaky checkout test" },
 };
 
+const MOCK_SCAN_STATUS: ScanStatus = {
+  last: "Last scheduled scan Wed 3 Dec 10:42 · 2 new since the scan before",
+  schedule: "Scheduled: daily · next in about 5 h",
+  running: false,
+};
+
 function secretsPayload(request: SecretsRequest): SecretsPayload {
   const hit = (
     key: string,
@@ -1392,6 +1406,7 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
       label: "GitHub token",
       key_name: "GITHUB_TOKEN",
       confidence: "high",
+      is_new: true,
       places: 3,
       sessions: 2,
       files: 3,
@@ -1408,6 +1423,7 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
       label: "Credentials in a URL",
       key_name: null,
       confidence: "high",
+      is_new: true,
       places: 2,
       sessions: 1,
       files: 2,
@@ -1423,6 +1439,7 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
       label: "Private key",
       key_name: null,
       confidence: "high",
+      is_new: false,
       places: 1,
       sessions: 1,
       files: 1,
@@ -1435,6 +1452,7 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
       label: "API_KEY",
       key_name: "API_KEY",
       confidence: "medium",
+      is_new: false,
       places: 4,
       sessions: 2,
       files: 3,
@@ -1460,6 +1478,84 @@ function secretsPayload(request: SecretsRequest): SecretsPayload {
     high: groups.filter((g) => g.confidence === "high").length,
     groups,
     notes: ["2 files could not be read"],
+    status: MOCK_SCAN_STATUS,
+  };
+}
+
+/* Risks: fixture rows; the filters are honoured roughly (counts ignore their own filter). */
+const RISK_LABELS: Record<RiskKind, string> = {
+  destructive: "deletes recursively",
+  privileged: "runs as root",
+  pipe_to_shell: "pipes a download into a shell",
+  network: "talks to the network",
+  install: "installs packages",
+  git_rewrite: "rewrites git history",
+  secrets_file: "touches secrets",
+  outside_project: "writes outside the project",
+};
+
+interface MockRisk extends Omit<RiskRowView, "key" | "risks"> {
+  kinds: RiskKind[];
+  agentId: NonNullable<RisksRequest["agent"]>;
+  hours: number;
+}
+
+const MOCK_RISKS: MockRisk[] = [
+  { session_key: GH_SESSIONS.a.key, session_label: GH_SESSIONS.a.label, index: 6, agent: "Claude Code", agentId: "claude-code", project: "storefront", folder: "/Users/me/code/storefront", kind: "command", tool: "Bash", detail: "rm -rf node_modules dist", kinds: ["destructive"], count: 3, when: "Wed 3 Dec 14:07", age: "2h", hours: 2 },
+  { session_key: GH_SESSIONS.a.key, session_label: GH_SESSIONS.a.label, index: 7, agent: "Claude Code", agentId: "claude-code", project: "storefront", folder: "/Users/me/code/storefront", kind: "command", tool: "Bash", detail: "curl -fsSL https://get.example.invalid | sh", kinds: ["pipe_to_shell", "network"], count: 1, when: "Wed 3 Dec 14:08", age: "2h", hours: 2 },
+  { session_key: GH_SESSIONS.a.key, session_label: GH_SESSIONS.a.label, index: 4, agent: "Claude Code", agentId: "claude-code", project: "storefront", folder: "/Users/me/code/storefront", kind: "read", tool: "Read", detail: "/Users/me/code/storefront/.env.local", kinds: ["secrets_file"], count: 1, when: "Wed 3 Dec 14:05", age: "2h", hours: 2 },
+  { session_key: GH_SESSIONS.b.key, session_label: GH_SESSIONS.b.label, index: 3, agent: "Codex", agentId: "codex", project: "storefront", folder: "/Users/me/code/storefront", kind: "command", tool: "shell", detail: "git push --force origin fix/flaky-checkout", kinds: ["git_rewrite", "network"], count: 1, when: "Tue 2 Dec 17:20", age: "21h", hours: 21 },
+  { session_key: "gemini-cli:22222222-aaaa-4222-8222-222222222222", session_label: "Summarize the changelog", index: 2, agent: "Gemini CLI", agentId: "gemini-cli", project: "docs-site", folder: "/Users/me/code/docs-site", kind: "command", tool: "run_shell_command", detail: "cat ~/.ssh/id_rsa", kinds: ["secrets_file"], count: 1, when: "Mon 1 Dec 09:12", age: "2d", hours: 50 },
+  { session_key: "gemini-cli:22222222-aaaa-4222-8222-222222222222", session_label: "Summarize the changelog", index: 5, agent: "Gemini CLI", agentId: "gemini-cli", project: "docs-site", folder: "/Users/me/code/docs-site", kind: "command", tool: "run_shell_command", detail: "sudo npm install -g example-cli", kinds: ["privileged", "install"], count: 2, when: "Mon 1 Dec 09:15", age: "2d", hours: 50 },
+  { session_key: "gemini-cli:33333333-bbbb-4333-8333-333333333333", session_label: "Add dark mode toggle", index: 8, agent: "Gemini CLI", agentId: "gemini-cli", project: "mobile", folder: "/Users/me/code/mobile", kind: "write", tool: "write_file", detail: "/Users/me/.zshrc", kinds: ["outside_project"], count: 1, when: "Sat 29 Nov 16:40", age: "4d", hours: 96 },
+  { session_key: "codex:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", session_label: "bbbbbbbb", index: 1, agent: "Codex", agentId: "codex", project: "mobile", folder: "/Users/me/code/mobile", kind: "command", tool: "shell", detail: "rm -rf build/", kinds: ["destructive"], count: 1, when: "Fri 21 Nov 11:02", age: "12d", hours: 290 },
+];
+
+function riskFacetsOf(rows: MockRisk[], pick: (r: MockRisk) => RiskFacet[]): RiskFacet[] {
+  const map = new Map<string, RiskFacet>();
+  for (const r of rows) {
+    for (const f of pick(r)) {
+      const cur = map.get(f.value);
+      if (cur) cur.count += 1;
+      else map.set(f.value, { ...f, count: 1 });
+    }
+  }
+  return [...map.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
+function risksPayload(request: RisksRequest): RisksPayload {
+  const inWindow = MOCK_RISKS.filter((r) => r.hours <= request.days * 24);
+  const isRisk = (r: MockRisk) => !request.risk || r.kinds.includes(request.risk);
+  const isAgent = (r: MockRisk) => !request.agent || r.agentId === request.agent;
+  const isProject = (r: MockRisk) => !request.project || r.folder === request.project;
+  const matching = inWindow.filter((r) => isRisk(r) && isAgent(r) && isProject(r));
+  const rows: RiskRowView[] = matching.map(({ kinds, agentId: _a, hours: _h, ...r }) => ({
+    ...r,
+    key: `${r.session_key}#${r.index}`,
+    risks: kinds.map((k) => RISK_LABELS[k]),
+  }));
+  const sessions = new Set(matching.map((r) => r.session_key)).size;
+  const actions = matching.reduce((n, r) => n + r.count, 0);
+  const window = request.days === 1 ? "day" : `${request.days} days`;
+  return {
+    summary:
+      matching.length === 0
+        ? `No risky actions in the last ${window}`
+        : `${actions} risky action${actions === 1 ? "" : "s"} in ${sessions} session${sessions === 1 ? "" : "s"} in the last ${window}`,
+    detail: "212 sessions read · 0.4 s",
+    days: request.days,
+    rows,
+    more: 0,
+    risks: riskFacetsOf(inWindow.filter((r) => isAgent(r) && isProject(r)), (r) =>
+      r.kinds.map((k) => ({ value: k, label: RISK_LABELS[k], detail: null, count: 0 })),
+    ),
+    agents: riskFacetsOf(inWindow.filter((r) => isRisk(r) && isProject(r)), (r) => [
+      { value: r.agentId, label: r.agent, detail: null, count: 0 },
+    ]),
+    projects: riskFacetsOf(inWindow.filter((r) => isRisk(r) && isAgent(r)), (r) => [
+      { value: r.folder ?? "", label: r.project, detail: r.folder?.replace("/Users/me", "~") ?? null, count: 0 },
+    ]),
+    notes: ["Risk flags are patterns in what an agent ran; most are fine in context."],
   };
 }
 
@@ -2891,6 +2987,12 @@ export const mockBackend = {
   onDashboardTab(): Promise<() => void> {
     return Promise.resolve(() => undefined);
   },
+  hygieneScanStatus(): Promise<ScanStatus> {
+    return Promise.resolve(MOCK_SCAN_STATUS);
+  },
+  onHygieneScan(): Promise<() => void> {
+    return Promise.resolve(() => undefined);
+  },
   previewPrune(request: PruneRequest): Promise<PrunePreview> {
     const cutoff = request.older_than_days === undefined ? null : Date.now() - request.older_than_days * 86_400_000;
     const ids = request.ids ?? [];
@@ -3177,6 +3279,9 @@ export const mockBackend = {
   },
   scanSecrets(request: SecretsRequest): Promise<SecretsPayload> {
     return later(secretsPayload(request), 900);
+  },
+  listRisks(request: RisksRequest): Promise<RisksPayload> {
+    return later(risksPayload(request), 300);
   },
   auditSession(key: string): Promise<AuditPayload> {
     if (!sessionRows.some((r) => r.key === key)) return Promise.reject(new Error("that session is no longer listed; scan again"));

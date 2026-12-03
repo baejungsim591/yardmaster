@@ -181,6 +181,33 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
         />
       </Section>
 
+      <Section title="Hygiene">
+        <Field
+          label="Scheduled secret scan"
+          hint="Reads transcripts and config files in the background, gently. Results stay on this machine; the credential is never stored."
+          stack
+        >
+          <Segmented
+            label="Scheduled secret scan"
+            value={settings.hygiene_scan}
+            onChange={(v) => void save({ hygiene_scan: v })}
+            options={[
+              { value: "off", label: "Off" },
+              { value: "six_hours", label: "Every 6 h" },
+              { value: "daily", label: "Daily" },
+              { value: "weekly", label: "Weekly" },
+            ]}
+          />
+        </Field>
+        <Switch
+          label="Notify when a scheduled scan finds new credentials"
+          hint="High confidence only, and never the first scan. The notice never shows the credential."
+          checked={settings.notify_hygiene}
+          disabled={settings.hygiene_scan === "off"}
+          onChange={(v) => void save({ notify_hygiene: v })}
+        />
+      </Section>
+
       <LimitsSettings settings={settings} save={save} />
 
       <ClaudeLimits />

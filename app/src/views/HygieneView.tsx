@@ -1,13 +1,19 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../components/icons";
 import { Button, SectionLabel, Segmented, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
-import { auditSession, previewPrune, runPrune, scanSecrets } from "../lib/ipc";
+import { auditSession, hygieneScanStatus, listRisks, onHygieneScan, previewPrune, runPrune, scanSecrets } from "../lib/ipc";
 import type {
   ActionRow,
   AuditPayload,
   PrunePreview,
   ReclaimResult,
+  RiskFacet,
+  RiskKind,
+  RiskRowView,
+  RisksPayload,
+  RisksRequest,
+  ScanStatus,
   SecretGroupRow,
   SecretsPayload,
   SecretsRequest,
@@ -15,11 +21,12 @@ import type {
 } from "../types";
 import { ViewHeader } from "./ViewHeader";
 
-type Section = "secrets" | "audit";
+type Section = "secrets" | "risks" | "audit";
 type AgentChoice = "all" | NonNullable<SecretsRequest["agent"]>;
 
 const SECTIONS: { value: Section; label: string; title: string }[] = [
   { value: "secrets", label: "Secrets", title: "Credentials found in transcripts, tool output, edit snapshots, and config files" },
+  { value: "risks", label: "Risks", title: "Risky actions across every agent and session" },
   { value: "audit", label: "Audit", title: "What one session ran, wrote, read, and fetched" },
 ];
 
@@ -46,6 +53,7 @@ const PICKER_ROWS = 50;
 export function HygieneView({ sessions, onOpenHistory }: { sessions: SessionsState; onOpenHistory: (key: string) => void }) {
   const [section, setSection] = useState<Section>("secrets");
   const [agent, setAgent] = useState<AgentChoice>("all");
+  const [target, setTarget] = useState<{ key: string; index: number } | null>(null);
 
   return (
     <div className="flex h-full flex-col">
@@ -57,8 +65,15 @@ export function HygieneView({ sessions, onOpenHistory }: { sessions: SessionsSta
       <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
         {section === "secrets" ? (
           <Secrets agent={agent} onOpenHistory={onOpenHistory} />
+        ) : section === "risks" ? (
+          <Risks
+            onOpen={(key, index) => {
+              setTarget({ key, index });
+              setSection("audit");
+            }}
+          />
         ) : (
-          <Audit sessions={sessions} />
+          <Audit sessions={sessions} target={target} onClearTarget={() => setTarget(null)} />
         )}
       </main>
     </div>
@@ -79,6 +94,29 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ReclaimResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [status, setStatus] = useState<ScanStatus | null>(null);
+  const [finished, setFinished] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    hygieneScanStatus()
+      .then((s) => {
+        if (!cancelled) setStatus((cur) => cur ?? s);
+      })
+      .catch(() => undefined);
+    void onHygieneScan((s) => {
+      setStatus(s);
+      if (!s.running) setFinished(true);
+    }).then((un) => {
+      if (cancelled) un();
+      else unlisten = un;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   /** Dry run for these chats; nothing moves until the user confirms. */
   const review = (ids: string[]) => {
@@ -112,7 +150,11 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
     setState({ status: "scanning" });
     const request: SecretsRequest = agent === "all" ? {} : { agent };
     scanSecrets(request)
-      .then((payload) => setState({ status: "done", agent, payload }))
+      .then((payload) => {
+        setStatus(payload.status);
+        setFinished(false);
+        setState({ status: "done", agent, payload });
+      })
       .catch((e: unknown) => setState({ status: "error", message: String(e) }));
   };
 
@@ -128,6 +170,13 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
         <p className="text-meta leading-snug text-ink-3 [text-wrap:balance]">
           Reads every transcript and config file on this machine, about a second.
         </p>
+        {status && (
+          <div className="text-fine text-ink-3">
+            {status.running && <p>A scheduled scan is running…</p>}
+            {status.last && <p>{status.last}</p>}
+            <p>{status.schedule}</p>
+          </div>
+        )}
         {state.status === "error" && (
           <p className="rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{state.message}</p>
         )}
@@ -149,6 +198,7 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
         <div className="min-w-0 flex-1">
           <div className="text-title font-medium text-ink">{payload.summary}</div>
           <div className="tnum text-meta text-ink-3">{payload.detail}</div>
+          {status?.last && <div className="text-fine text-ink-3">{status.last}</div>}
         </div>
         {chats.ids.length > 0 && (
           <Button
@@ -164,6 +214,9 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
           {stale ? "Scan again for this agent" : "Scan again"}
         </Button>
       </div>
+      {finished && status && !status.running && status.last !== payload.status.last && (
+        <p className="px-2.5 text-fine text-ink-2">A scheduled scan finished. Scan again to see it.</p>
+      )}
       {chats.skipped > 0 && chats.ids.length > 0 && (
         <p className="px-2.5 text-fine text-ink-3">
           {count(chats.skipped, "place")} in config files or outside a chat stay as they are; only whole chats can be archived.
@@ -313,6 +366,14 @@ function GroupRow({
             {group.key_name && group.key_name !== group.label && (
               <span className="truncate font-mono text-meta text-ink-3">{group.key_name}</span>
             )}
+            {group.is_new && (
+              <span
+                className="text-fine font-medium text-accent-ink"
+                title="First seen since the scan before the last scheduled one"
+              >
+                New
+              </span>
+            )}
             <span className={`text-fine font-medium ${group.confidence === "high" ? "text-accent-ink" : "text-ink-3"}`}>
               {group.confidence}
             </span>
@@ -360,6 +421,164 @@ function GroupRow({
   );
 }
 
+/* --- risks --------------------------------------------------------------------------- */
+
+const RISK_DAYS: { value: string; label: string }[] = [
+  { value: "1", label: "1 day" },
+  { value: "7", label: "7 days" },
+  { value: "30", label: "30 days" },
+];
+
+const ALL_CHOICE = "";
+
+type RisksState =
+  | { status: "loading"; payload: RisksPayload | null }
+  | { status: "done"; payload: RisksPayload }
+  | { status: "error"; message: string; payload: RisksPayload | null };
+
+function Risks({ onOpen }: { onOpen: (key: string, index: number) => void }) {
+  const [days, setDays] = useState<"1" | "7" | "30">("7");
+  const [risk, setRisk] = useState(ALL_CHOICE);
+  const [agent, setAgent] = useState(ALL_CHOICE);
+  const [project, setProject] = useState(ALL_CHOICE);
+  const [state, setState] = useState<RisksState>({ status: "loading", payload: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    const request: RisksRequest = { days: Number(days) as 1 | 7 | 30 };
+    if (risk) request.risk = risk as RiskKind;
+    if (agent) request.agent = agent as NonNullable<RisksRequest["agent"]>;
+    if (project) request.project = project;
+    setState((s) => ({ status: "loading", payload: s.payload }));
+    listRisks(request)
+      .then((payload) => {
+        if (!cancelled) setState({ status: "done", payload });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setState((s) => ({ status: "error", message: String(e), payload: s.payload }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [days, risk, agent, project]);
+
+  const { payload } = state;
+  const riskOptions = [
+    { value: ALL_CHOICE, label: "All" },
+    ...(payload?.risks ?? []).map((f) => ({ value: f.value, label: `${f.label} ${f.count}` })),
+  ];
+  const listed = (value: string, facets: RiskFacet[] | undefined) =>
+    value === ALL_CHOICE || (facets ?? []).some((f) => f.value === value);
+  if (risk !== ALL_CHOICE && !listed(risk, payload?.risks)) riskOptions.push({ value: risk, label: risk });
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-1.5 px-1 pt-1 pb-2">
+        <Segmented<string> label="Window" value={days} onChange={(v) => setDays(v as "1" | "7" | "30")} options={RISK_DAYS} />
+        <Segmented<string> label="Risk" value={risk} onChange={setRisk} options={riskOptions} />
+        <FacetPicker label="Agent" value={agent} onChange={setAgent} all="All agents" facets={payload?.agents} />
+        <FacetPicker label="Project" value={project} onChange={setProject} all="All projects" facets={payload?.projects} />
+      </div>
+      {state.status === "error" && (
+        <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{state.message}</p>
+      )}
+      {!payload ? (
+        state.status === "error" ? null : <SkeletonRows count={5} />
+      ) : (
+        <div className={`transition-opacity duration-150 ${state.status === "loading" ? "opacity-60" : ""}`}>
+          <div className="px-2.5 pb-1">
+            <div className="text-title font-medium text-ink">{payload.summary}</div>
+            <div className="tnum text-meta text-ink-3">{payload.detail}</div>
+          </div>
+          {payload.rows.length === 0 ? (
+            <p className="px-2.5 pt-3 text-meta text-ink-3">Nothing in this window was flagged.</p>
+          ) : (
+            <ul className="flex flex-col gap-px pt-1">
+              {payload.rows.map((r) => (
+                <RiskItem key={r.key} row={r} onOpen={onOpen} />
+              ))}
+            </ul>
+          )}
+          {payload.more > 0 && (
+            <p className="px-2.5 pt-2 text-fine text-ink-3">and {payload.more} more; narrow the filters</p>
+          )}
+          <div className="px-2.5 pt-4 text-fine text-ink-3">
+            {payload.notes.map((n) => (
+              <p key={n} className="mt-0.5">
+                {n}
+              </p>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Native select in the field style (same look as History's `Picker`); keeps a chosen value listed. */
+function FacetPicker({
+  label,
+  value,
+  onChange,
+  all,
+  facets,
+}: {
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+  all: string;
+  facets: RiskFacet[] | undefined;
+}) {
+  const list = facets ?? [];
+  const listed = value === ALL_CHOICE || list.some((f) => f.value === value);
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="h-7 max-w-[180px] truncate rounded-control bg-field px-2 text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 hover:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+    >
+      <option value={ALL_CHOICE}>{all}</option>
+      {!listed && <option value={value}>{value}</option>}
+      {list.map((f) => (
+        <option key={f.value} value={f.value} title={f.detail ?? undefined}>
+          {f.label} ({f.count})
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function RiskItem({ row, onOpen }: { row: RiskRowView; onOpen: (key: string, index: number) => void }) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onOpen(row.session_key, row.index)}
+        title={`${row.session_label}\nOpen this action in the session's audit`}
+        className="flex w-full flex-col gap-0.5 rounded-row px-2.5 py-1.5 text-left transition-colors duration-150 hover:bg-wash"
+      >
+        <span className="text-fine text-accent-ink">{row.risks.join(" · ")}</span>
+        <span className="flex items-baseline gap-2">
+          {row.count > 1 && <span className="tnum shrink-0 font-mono text-meta text-ink-3">{row.count}×</span>}
+          <span className="min-w-0 break-all font-mono text-meta text-ink">{row.detail}</span>
+        </span>
+        <span className="flex min-w-0 items-baseline gap-1.5 text-fine text-ink-3">
+          <span className="truncate" title={row.folder ?? undefined}>
+            {row.project} · {row.agent}
+          </span>
+          <span className="shrink-0">
+            · {row.kind} · {row.tool}
+          </span>
+          <span className="tnum ml-auto shrink-0" title={row.when}>
+            {row.age}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
 /* --- audit --------------------------------------------------------------------------- */
 
 type AuditState =
@@ -368,10 +587,18 @@ type AuditState =
   | { status: "done"; key: string; payload: AuditPayload }
   | { status: "error"; key: string; message: string };
 
-function Audit({ sessions }: { sessions: SessionsState }) {
+function Audit({
+  sessions,
+  target,
+  onClearTarget,
+}: {
+  sessions: SessionsState;
+  target: { key: string; index: number } | null;
+  onClearTarget: () => void;
+}) {
   const { data, error } = sessions;
   const [query, setQuery] = useState("");
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(target?.key ?? null);
   const [audit, setAudit] = useState<AuditState>({ status: "idle" });
 
   const rows = useMemo(() => data?.rows ?? [], [data]);
@@ -381,6 +608,10 @@ function Audit({ sessions }: { sessions: SessionsState }) {
       !q || [r.display.title, r.display.prompt ?? "", r.display.project, r.display.agent].join(" ").toLowerCase().includes(q);
     return rows.filter(match);
   }, [rows, query]);
+
+  useEffect(() => {
+    if (target) setPicked(target.key);
+  }, [target]);
 
   useEffect(() => {
     if (!picked) return;
@@ -425,7 +656,10 @@ function Audit({ sessions }: { sessions: SessionsState }) {
               <button
                 type="button"
                 aria-pressed={active}
-                onClick={() => setPicked(r.key)}
+                onClick={() => {
+                  setPicked(r.key);
+                  onClearTarget();
+                }}
                 className={`grid w-full grid-cols-[88px_minmax(0,1fr)_120px_80px] items-center gap-3 rounded-row px-2.5 py-1 text-left ${
                   active ? "bg-accent/15" : "hover:bg-wash"
                 }`}
@@ -448,13 +682,19 @@ function Audit({ sessions }: { sessions: SessionsState }) {
       {audit.status === "error" && (
         <p className="mx-1 mt-3 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{audit.message}</p>
       )}
-      {audit.status === "done" && <AuditDetail audit={audit.payload} />}
+      {audit.status === "done" && <AuditDetail audit={audit.payload} highlight={target?.key === picked ? target.index : undefined} />}
       {audit.status === "idle" && <p className="px-2.5 pt-4 text-meta text-ink-3">Pick a session to see what it did.</p>}
     </>
   );
 }
 
-function AuditDetail({ audit }: { audit: AuditPayload }) {
+function AuditDetail({ audit, highlight }: { audit: AuditPayload; highlight?: number | undefined }) {
+  const marked = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    marked.current?.scrollIntoView({ block: "center" });
+    // Once per loaded audit; the highlight is fixed while this detail is shown.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audit]);
   return (
     <div className="rise">
       <section className="px-2.5 pt-3 pb-1">
@@ -477,7 +717,13 @@ function AuditDetail({ audit }: { audit: AuditPayload }) {
           <SectionLabel>Worth a look</SectionLabel>
           <ul className="flex flex-col gap-px">
             {audit.risky.map((a) => (
-              <ActionLine key={a.key} action={a} showRisks />
+              <ActionLine
+                key={a.key}
+                action={a}
+                showRisks
+                highlighted={a.index === highlight}
+                innerRef={a.index === highlight ? marked : undefined}
+              />
             ))}
           </ul>
         </>
@@ -531,9 +777,24 @@ function Paths({ title, items }: { title: string; items: string[] }) {
   );
 }
 
-function ActionLine({ action, showRisks = false }: { action: ActionRow; showRisks?: boolean }) {
+function ActionLine({
+  action,
+  showRisks = false,
+  highlighted = false,
+  innerRef,
+}: {
+  action: ActionRow;
+  showRisks?: boolean;
+  highlighted?: boolean;
+  innerRef?: React.RefObject<HTMLLIElement | null> | undefined;
+}) {
   return (
-    <li className="grid grid-cols-[40px_64px_minmax(0,1fr)] items-baseline gap-3 rounded-row px-2.5 py-1 hover:bg-wash">
+    <li
+      ref={innerRef}
+      className={`grid grid-cols-[40px_64px_minmax(0,1fr)] items-baseline gap-3 rounded-row px-2.5 py-1 ${
+        highlighted ? "bg-accent/15" : "hover:bg-wash"
+      }`}
+    >
       <span className="tnum font-mono text-fine text-ink-3">{action.time}</span>
       <span className="truncate text-meta text-ink-3" title={action.tool}>
         {action.kind}

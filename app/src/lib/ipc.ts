@@ -24,6 +24,8 @@ import type {
   SkillDetail,
   SkillRepo,
   AuditPayload,
+  RisksPayload,
+  RisksRequest,
   AppSettings,
   MenuBarPreview,
   MenuSlot,
@@ -56,6 +58,7 @@ import type {
   SnapshotPayload,
   Focused,
   StopSummary,
+  ScanStatus,
   SecretsPayload,
   SecretsRequest,
   SkillInstallRequest,
@@ -83,6 +86,7 @@ export const EVENTS = {
   anchor: "window://anchor",
   navigate: "window://navigate",
   dashboardTab: "dashboard://tab",
+  hygieneScan: "hygiene://scan",
 } as const;
 
 /** Label of the main window (`dashboard::WINDOW_LABEL`); the popover is "main". */
@@ -172,8 +176,14 @@ interface Backend {
   searchSkillRepos(query: string): Promise<SkillRepo[]>;
   /** Scan every transcript and config file for credentials (read-only; previews are masked). */
   scanSecrets(request: SecretsRequest): Promise<SecretsPayload>;
+  /** The stored scan record: last scheduled scan and the schedule. */
+  hygieneScanStatus(): Promise<ScanStatus>;
+  /** A scheduled scan started or finished. */
+  onHygieneScan(handler: (status: ScanStatus) => void): Promise<UnlistenFn>;
   /** What one session did, from its tool calls (`agent:id` key from History). */
   auditSession(key: string): Promise<AuditPayload>;
+  /** Risky actions across every session in a window (cheap: the backend caches per session). */
+  listRisks(request: RisksRequest): Promise<RisksPayload>;
   /** Save one session as Markdown in Downloads (never overwrites) and reveal it. */
   exportSession(key: string, redact: boolean): Promise<ExportResult>;
   /** What the user typed into agents, newest first, secrets masked. */
@@ -304,7 +314,10 @@ const tauriBackend: Backend = {
   getSkillDetail: (request) => invoke<SkillDetail>("get_skill_detail", { request }),
   searchSkillRepos: (query) => invoke<SkillRepo[]>("search_skill_repos", { query }),
   scanSecrets: (request) => invoke<SecretsPayload>("scan_secrets", { request }),
+  hygieneScanStatus: () => invoke<ScanStatus>("hygiene_scan_status"),
+  onHygieneScan: (handler) => listen<ScanStatus>(EVENTS.hygieneScan, (e) => handler(e.payload)),
   auditSession: (key) => invoke<AuditPayload>("audit_session", { key }),
+  listRisks: (request) => invoke<RisksPayload>("list_risks", { request }),
   endAgentSession: (key, force) => invoke<StopSummary>("end_agent_session", { key, force }),
   focusSession: (key) => invoke<Focused>("focus_session", { key }),
   stopLeftovers: (keys, force) => invoke<StopSummary>("stop_leftovers", { keys, force }),
@@ -391,7 +404,10 @@ export const {
   getSkillDetail,
   searchSkillRepos,
   scanSecrets,
+  hygieneScanStatus,
+  onHygieneScan,
   auditSession,
+  listRisks,
   endAgentSession,
   focusSession,
   stopLeftovers,
