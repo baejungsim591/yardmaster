@@ -124,7 +124,11 @@ export function useBarLayout(limits: UsageLimits, settings: AppSettings) {
   return { shown, hidden, reorder, hide, show, error };
 }
 
+/** `vertical`: a list (move up / down). `grid`: cards that read left to right, then down (move earlier / later). */
+export type SortAxis = "vertical" | "grid";
+
 interface CardControls {
+  axis: SortAxis;
   index: number;
   count: number;
   dragging: boolean;
@@ -133,6 +137,13 @@ interface CardControls {
   hide: () => void;
 }
 const CardContext = createContext<CardControls | null>(null);
+
+/** Presses a list already took (a nested bar list, or a handle), so the card around it lets them be. */
+const claimed = new WeakSet<Event>();
+/** Elements that keep their own press: a drag never starts on them. */
+const INTERACTIVE = "button, a, input, select, textarea, label, [role=button], [role=tab], [role=menu], [contenteditable]";
+/** How far the pointer moves on a card before a press becomes a drag, in px. */
+const DRAG_THRESHOLD = 4;
 const BarContext = createContext<CardControls | null>(null);
 
 const SVG = {
@@ -164,6 +175,7 @@ function Controls({
   hideTitle: string;
   className: string;
 }) {
+  const grid = c.axis === "grid";
   return (
     <span role="group" aria-label={`${title} ${what}`} className={className}>
       <button
@@ -179,26 +191,26 @@ function Controls({
       </button>
       <button
         type="button"
-        title="Move up"
-        aria-label={`Move ${title} up`}
+        title={grid ? "Move earlier" : "Move up"}
+        aria-label={`Move ${title} ${grid ? "earlier" : "up"}`}
         disabled={c.index === 0}
         onClick={() => c.move(-1)}
         className={BTN}
       >
         <svg {...SVG}>
-          <path d="M4 10l4-4 4 4" />
+          <path d={grid ? "M10 4 6 8l4 4" : "M4 10l4-4 4 4"} />
         </svg>
       </button>
       <button
         type="button"
-        title="Move down"
-        aria-label={`Move ${title} down`}
+        title={grid ? "Move later" : "Move down"}
+        aria-label={`Move ${title} ${grid ? "later" : "down"}`}
         disabled={c.index === c.count - 1}
         onClick={() => c.move(1)}
         className={BTN}
       >
         <svg {...SVG}>
-          <path d="M4 6l4 4 4-4" />
+          <path d={grid ? "M6 4l4 4-4 4" : "M4 6l4 4 4-4"} />
         </svg>
       </button>
       <button type="button" title={hideTitle} aria-label={`Hide ${title}`} onClick={c.hide} className={BTN}>
@@ -250,7 +262,27 @@ export function BarMenu({ title }: { title: string }) {
 }
 
 /**
- * A list of cards the user can reorder by dragging a handle (pointer events, not HTML
+ * A lone × that hides one limit window, for the ring and number styles where there is no
+ * bar row to hold a `BarMenu`. Shows on hover or focus of its `LimitGauge`.
+ */
+export function HideWindowButton({ title, onHide }: { title: string; onHide: () => void }) {
+  return (
+    <button
+      type="button"
+      title="Hide this bar"
+      aria-label={`Hide ${title}`}
+      onClick={onHide}
+      className={`${BTN} bg-surface opacity-0 transition-opacity duration-150 group-hover/gauge:opacity-100 group-focus-within/gauge:opacity-100`}
+    >
+      <svg {...SVG}>
+        <path d="M4 4l8 8M12 4l-8 8" />
+      </svg>
+    </button>
+  );
+}
+
+/**
+ * A list of cards the user can reorder by dragging the card or its handle (pointer events, not HTML
  * drag and drop: the Tauri window intercepts that) or with each card's Move up / down.
  * While dragging, the card under the pointer shows a bar where the dragged one will land.
  */
@@ -260,6 +292,7 @@ export function SortableCards({
   onHide,
   className,
   level = "card",
+  axis = "vertical",
 }: {
   items: { key: string; node: ReactNode }[];
   onReorder: (from: number, to: number) => void;
@@ -267,6 +300,8 @@ export function SortableCards({
   className?: string;
   /** `bar` for a list nested in a card: its own context and hover group, so the card's menu keeps working. */
   level?: "card" | "bar";
+  /** `grid` for cards laid out in rows and columns: Move earlier / later, and a vertical drop bar at the card's side. */
+  axis?: SortAxis;
 }) {
   const Context = level === "bar" ? BarContext : CardContext;
   const group = level === "bar" ? "group/bar" : "group/card";
@@ -291,44 +326,86 @@ export function SortableCards({
     return best;
   };
 
-  const startDrag = (from: number) => (e: React.PointerEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const handle = e.currentTarget;
-    handle.setPointerCapture(e.pointerId);
+  /**
+   * Follow one press from `from`: past `threshold` px (0 for the handle) the drag starts,
+   * the card under the pointer becomes the target, and release drops it there. Escape or
+   * a cancelled pointer drops nothing. Listens on the window, so a release outside works.
+   */
+  const track = (from: number, el: HTMLElement, pointerId: number, x0: number, y0: number, threshold: number) => {
+    let started = false;
     const set = (v: { from: number; over: number } | null) => {
       dragRef.current = v;
       setDrag(v);
     };
-    set({ from, over: from });
+    const userSelect = document.body.style.userSelect;
+    const begin = () => {
+      started = true;
+      if (el.isConnected) el.setPointerCapture(pointerId);
+      window.getSelection()?.removeAllRanges();
+      document.body.style.userSelect = "none";
+      set({ from, over: from });
+    };
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!started) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < threshold) return;
+        begin();
+      }
       const over = nearest(ev.clientX, ev.clientY);
       if (dragRef.current && dragRef.current.over !== over) set({ from, over });
     };
     const end = (commit: boolean) => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
-      handle.removeEventListener("pointercancel", cancel);
-      handle.removeEventListener("keydown", key);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", key);
+      if (!started) return;
+      document.body.style.userSelect = userSelect;
       const d = dragRef.current;
       set(null);
       if (commit && d && d.over !== d.from) onReorder(d.from, d.over);
     };
-    const up = () => end(true);
-    const cancel = () => end(false);
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId === pointerId) end(true);
+    };
+    const cancel = (ev: PointerEvent) => {
+      if (ev.pointerId === pointerId) end(false);
+    };
     const key = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") end(false);
     };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
-    handle.addEventListener("pointercancel", cancel);
-    handle.addEventListener("keydown", key);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", key);
+    if (threshold === 0) begin();
+  };
+
+  /** The handle: the drag starts at once. */
+  const startDrag = (from: number) => (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    claimed.add(e.nativeEvent);
+    track(from, e.currentTarget, e.pointerId, e.clientX, e.clientY, 0);
+  };
+
+  /**
+   * Anywhere else on the card (not a button, link, or field): the drag starts after a
+   * short move, so a click or a text selection still works. A nested list claims the
+   * press first, so dragging a bar moves the bar, not its card.
+   */
+  const pressCard = (from: number) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || e.pointerType === "touch" || claimed.has(e.nativeEvent)) return;
+    if (e.target instanceof Element && e.target.closest(INTERACTIVE)) return;
+    claimed.add(e.nativeEvent);
+    track(from, e.currentTarget, e.pointerId, e.clientX, e.clientY, DRAG_THRESHOLD);
   };
 
   return (
     <div className={className}>
       {items.map((item, i) => {
         const controls: CardControls = {
+          axis,
           index: i,
           count: items.length,
           dragging: drag?.from === i,
@@ -343,12 +420,17 @@ export function SortableCards({
             ref={(el) => {
               refs.current[i] = el;
             }}
-            className={`${group} relative min-w-0 ${drag?.from === i ? "opacity-50" : ""}`}
+            onPointerDown={pressCard(i)}
+            className={`${group} relative min-w-0 ${drag?.from === i ? "opacity-50" : ""} ${drag ? "cursor-grabbing" : ""}`}
           >
             {target && drag && (
               <span
                 aria-hidden
-                className={`pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded bg-accent ${drag.over < drag.from ? "-top-0.5" : "-bottom-0.5"}`}
+                className={
+                  axis === "grid"
+                    ? `pointer-events-none absolute inset-y-0 z-10 w-0.5 rounded bg-accent ${drag.over < drag.from ? "-left-1" : "-right-1"}`
+                    : `pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded bg-accent ${drag.over < drag.from ? "-top-0.5" : "-bottom-0.5"}`
+                }
               />
             )}
             <Context.Provider value={controls}>{item.node}</Context.Provider>

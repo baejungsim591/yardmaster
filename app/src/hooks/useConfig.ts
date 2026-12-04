@@ -41,6 +41,13 @@ export const defaultSettings: AppSettings = {
   limits_hidden: [],
   limits_windows_order: [],
   limits_windows_hidden: [],
+  usage_limit_style: "ring",
+  now_limit_style: "ring",
+  now_tiles: [],
+  now_tiles_hidden: [],
+  now_limits_hidden: [],
+  now_windows_hidden: [],
+  popover_now: false,
   skills_hidden_agents: [],
   claude_config_dir: null,
 };
