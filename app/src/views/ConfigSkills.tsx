@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Icon } from "../components/icons";
+import { ConfigBox, ConfigSection } from "../components/ConfigBox";
+import { AgentTile } from "../components/icons";
 import { Button, SectionLabel } from "../components/ui";
 import { getConfig, getSkillDetail, searchSkillRepos, skillSources, updateSettings } from "../lib/ipc";
 import type {
@@ -17,7 +18,7 @@ import type {
   SkillSourceView,
   SkillUpdateRow,
 } from "../types";
-import { Empty, RowActions, UsageBar, agentKey, messageOf } from "./ConfigParts";
+import { Chevron, Empty, RowActions, USAGE_NOTE, UsageBar, agentKey, messageOf } from "./ConfigParts";
 
 /** Wait this long after the last keystroke before asking GitHub. */
 const SEARCH_DELAY_MS = 450;
@@ -226,62 +227,114 @@ function AddSkill({
     return () => window.clearTimeout(timer);
   }, [spec]);
 
+  /** The result list is an overlay: open while typing or focused, closed by Escape, a pick, or a click outside. */
+  const [listOpen, setListOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const wrap = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!listOpen) return;
+    const away = (e: MouseEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) setListOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [listOpen]);
+
+  useEffect(() => setActive(-1), [repos]);
+
+  const hasList = searching || searchError !== null || repos !== null;
+  const show = listOpen && hasList;
+  const found = repos ?? [];
+  const pick = (name: string) => {
+    onSpec(name);
+    setListOpen(false);
+  };
+
   return (
-    <>
-      <SectionLabel>Add a skill</SectionLabel>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 pb-1">
-        <input
-          type="text"
-          aria-label="Skill source on GitHub, or words to search for"
-          placeholder="owner/repo, owner/repo/skill, or search GitHub"
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          value={spec}
-          onChange={(e) => onSpec(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && ready) onInstall(spec.trim());
-          }}
-          className="h-7 w-72 max-w-full rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
-        />
+    <ConfigSection title="Add a skill" hint="Fetched with git from github.com, shown in full first. Nothing from the skill runs.">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <div ref={wrap} className="relative w-80 max-w-full">
+          <input
+            type="text"
+            role="combobox"
+            aria-expanded={show}
+            aria-controls="skill-search-results"
+            aria-autocomplete="list"
+            aria-label="Skill source on GitHub, or words to search for"
+            placeholder="owner/repo, owner/repo/skill, or search GitHub"
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            value={spec}
+            onFocus={() => setListOpen(true)}
+            onChange={(e) => {
+              setListOpen(true);
+              onSpec(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" && show && found.length > 0) {
+                e.preventDefault();
+                setActive((i) => (i + 1) % found.length);
+              } else if (e.key === "ArrowUp" && show && found.length > 0) {
+                e.preventDefault();
+                setActive((i) => (i <= 0 ? found.length - 1 : i - 1));
+              } else if (e.key === "Escape" && show) {
+                e.preventDefault();
+                e.stopPropagation();
+                setListOpen(false);
+              } else if (e.key === "Enter") {
+                const chosen = show ? found[active] : undefined;
+                if (chosen) {
+                  e.preventDefault();
+                  pick(chosen.name);
+                } else if (ready) onInstall(spec.trim());
+              }
+            }}
+            className="h-7 w-full rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+          />
+          {show && (
+            <div className="rise absolute top-full left-0 z-30 mt-1 w-[min(34rem,calc(100vw-3rem))] overflow-hidden rounded-row border border-line bg-surface shadow-[0_8px_24px_oklch(0%_0_0/0.22)]">
+              <div className="scroll max-h-64 overflow-y-auto p-1">
+                {searching && <div className="px-2 py-1 text-fine text-ink-3">Searching github.com…</div>}
+                {searchError && <div className="px-2 py-1 text-fine text-danger">{searchError}</div>}
+                {!searching && repos && repos.length === 0 && (
+                  <div className="px-2 py-1 text-fine text-ink-3">No repository on GitHub matches that.</div>
+                )}
+                {!searching && found.length > 0 && (
+                  <ul id="skill-search-results" role="listbox" aria-label="GitHub repositories" className="flex flex-col gap-px">
+                    {found.map((r, i) => (
+                      <li key={r.name} role="option" aria-selected={i === active}>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          title={`Use ${r.name} as the source`}
+                          onMouseEnter={() => setActive(i)}
+                          onClick={() => pick(r.name)}
+                          className={`flex w-full items-baseline gap-2 rounded-row px-2 py-1 text-left ${i === active ? "bg-wash-2" : "hover:bg-wash"}`}
+                        >
+                          <span className="shrink-0 font-mono text-ui text-ink">{r.name}</span>
+                          <span className="min-w-0 flex-1 truncate text-meta text-ink-3" title={r.description ?? undefined}>
+                            {r.description ?? "No description"}
+                          </span>
+                          <span className="shrink-0 text-fine text-ink-3">
+                            {r.stars_label} stars{r.updated ? ` · ${r.updated}` : ""}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="border-t border-line px-3 py-1 text-fine text-ink-3">Results come from api.github.com, only for what you type here.</div>
+            </div>
+          )}
+        </div>
         <Button variant="tint" disabled={!ready} title="Fetch it from GitHub and show every file before anything is written" onClick={() => onInstall(spec.trim())}>
           Preview
         </Button>
-        <span className="text-fine text-ink-3">Fetched with git from github.com, shown in full first. Nothing from the skill runs.</span>
       </div>
-      {(searching || searchError || repos) && (
-        <div className="px-2.5 pb-1">
-          {searching && <div className="text-fine text-ink-3">Searching github.com…</div>}
-          {searchError && <div className="text-fine text-danger">{searchError}</div>}
-          {!searching && repos && repos.length === 0 && (
-            <div className="text-fine text-ink-3">No repository on GitHub matches that.</div>
-          )}
-          {!searching && repos && repos.length > 0 && (
-            <ul className="flex flex-col gap-px">
-              {repos.map((r) => (
-                <li key={r.name}>
-                  <button
-                    type="button"
-                    title={`Use ${r.name} as the source`}
-                    onClick={() => onSpec(r.name)}
-                    className="flex w-full items-baseline gap-2 rounded-row px-2 py-1 text-left hover:bg-wash"
-                  >
-                    <span className="shrink-0 font-mono text-ui text-ink">{r.name}</span>
-                    <span className="min-w-0 flex-1 truncate text-meta text-ink-3" title={r.description ?? undefined}>
-                      {r.description ?? "No description"}
-                    </span>
-                    <span className="shrink-0 text-fine text-ink-3">
-                      {r.stars_label} stars{r.updated ? ` · ${r.updated}` : ""}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="pt-0.5 text-fine text-ink-3">Search results come from api.github.com, only for what you type here.</div>
-        </div>
-      )}
-    </>
+    </ConfigSection>
   );
 }
 
@@ -397,60 +450,68 @@ export function Skills({
   const missing = config.skills.reduce((n, s) => n + syncTargets.filter((c) => missingIn(s, c)).length, 0);
 
   return (
-    <div>
+    <div className="pb-3">
       {add}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pt-2">
-        <UsageBar usage={usage} counting={counting} onCount={onCount} />
-      </div>
-      {sources.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pt-1.5">
-          <UpdateBar sources={sources} updates={updates} checking={checkingUpdates} error={updateError} busy={busy} onCheck={onCheckUpdates} />
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-2.5 pt-2">
-        <span className="pr-1 text-fine text-ink-3">Columns</span>
-        {config.skill_columns.map((c) => {
-          const off = isHidden(c);
-          return (
-            <Button
-              key={agentKey(c.agent_id)}
-              size="sm"
-              variant={off ? "ghost" : "tint"}
-              icon={<Icon.Eye off={off} />}
-              title={off ? `Show the ${c.agent} column` : `Hide the ${c.agent} column`}
-              onClick={() => toggleColumn(c.agent_id)}
-            >
-              {c.agent}
-            </Button>
-          );
-        })}
-        {hideError && <span className="text-fine text-danger">{hideError}</span>}
-      </div>
-      <div className="grid items-end gap-3 px-2.5 pt-2 pb-1" style={grid}>
-        <span className="flex items-center gap-2">
-          <span className="text-ui font-semibold text-ink-2">{config.skills.length} skills</span>
-          {missing > 0 && (
-            <Button
-              size="sm"
-              disabled={busy}
-              title="Preview linking every shared skill into every shown agent that lacks it; copies and real folders are never replaced"
-              onClick={() =>
-                onLink({ names: [], agents: syncTargets.map((c) => c.agent_id), unlink: false })
-              }
-            >
-              Link missing everywhere…
-            </Button>
+      <ConfigSection title="Skills" count={config.skills.length}>
+        <ConfigBox className="gap-2.5">
+          <div className="flex min-w-0 items-center gap-2 [&>span]:min-w-0 [&>span]:truncate" title={USAGE_NOTE}>
+            <UsageBar usage={usage} counting={counting} onCount={onCount} />
+          </div>
+          {sources.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2">
+              <UpdateBar sources={sources} updates={updates} checking={checkingUpdates} error={updateError} busy={busy} onCheck={onCheckUpdates} />
+            </div>
           )}
-        </span>
-        {columns.map((c) => (
-          <span key={agentKey(c.agent_id)} className="truncate text-right text-fine text-ink-3" title={c.reads_shared ? `${c.agent} reads ~/.agents/skills itself` : c.agent}>
-            {c.agent}
-          </span>
-        ))}
-      </div>
-      <ul className="flex flex-col gap-px">
-        {config.skills.map((s) => (
-          <li key={s.key} className="group/row grid items-center gap-3 rounded-row px-2.5 py-1.5 hover:bg-wash" style={grid}>
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-t border-line pt-2">
+            <span className="pr-1 text-fine text-ink-3">Columns</span>
+            {config.skill_columns.map((c) => {
+              const off = isHidden(c);
+              return (
+                <Button
+                  key={agentKey(c.agent_id)}
+                  size="sm"
+                  variant={off ? "ghost" : "tint"}
+                  icon={
+                    <span className={`inline-flex [&_.agent-tile]:h-4 [&_.agent-tile]:w-4 [&_.agent-tile]:bg-transparent [&_svg]:h-3 [&_svg]:w-3 ${off ? "opacity-60" : ""}`}>
+                      <AgentTile agent={agentKey(c.agent_id)} label={c.agent} muted={off} />
+                    </span>
+                  }
+                  title={off ? `Show the ${c.agent} column` : `Hide the ${c.agent} column`}
+                  onClick={() => toggleColumn(c.agent_id)}
+                >
+                  <span className={off ? "line-through decoration-ink-3/60" : ""}>{c.agent}</span>
+                </Button>
+              );
+            })}
+            {hideError && <span className="text-fine text-danger">{hideError}</span>}
+          </div>
+        </ConfigBox>
+        <div className="rounded-row border border-line">
+          <div className="grid items-end gap-3 border-b border-line px-3 py-1.5" style={grid}>
+            <span className="flex items-center gap-2">
+              <span className="text-ui font-semibold text-ink-2">Skill</span>
+              {missing > 0 && (
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  title="Preview linking every shared skill into every shown agent that lacks it; copies and real folders are never replaced"
+                  onClick={() =>
+                    onLink({ names: [], agents: syncTargets.map((c) => c.agent_id), unlink: false })
+                  }
+                >
+                  Link missing everywhere…
+                </Button>
+              )}
+            </span>
+            {columns.map((c) => (
+              <span key={agentKey(c.agent_id)} className="truncate text-right text-fine text-ink-3" title={c.reads_shared ? `${c.agent} reads ~/.agents/skills itself` : c.agent}>
+                {c.agent}
+              </span>
+            ))}
+          </div>
+          <ul className="flex flex-col">
+            {config.skills.map((s) => (
+              <li key={s.key} className="group/row grid items-center gap-3 border-b border-line px-3 py-2 last:border-b-0 hover:bg-wash/60" style={grid}>
             <div className="min-w-0">
               <div className="flex items-baseline gap-2">
                 <button
@@ -508,24 +569,39 @@ export function Skills({
                 <span key={agentKey(c.agent_id)} />
               );
             })}
-          </li>
-        ))}
-      </ul>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </ConfigSection>
       <Legend legend={config.skill_legend} />
     </div>
   );
 }
 
 function Legend({ legend }: { legend: AgentConfigPayload["skill_legend"] }) {
+  const [open, setOpen] = useState(false);
   return (
-    <div className="flex flex-col gap-0.5 px-2.5 pt-3 pb-1">
-      <span className="text-fine font-medium text-ink-2">What the cells mean</span>
-      {legend.map((l) => (
-        <div key={l.state} className="grid grid-cols-[84px_minmax(0,1fr)] items-baseline gap-3 text-fine text-ink-3">
-          <StateMark state={l.state} label={l.label} detail={l.detail} />
-          <span>{l.detail}</span>
+    <div className="px-2.5 pt-3">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="flex items-center gap-1.5 rounded-control text-fine font-medium text-ink-2 hover:text-ink"
+      >
+        <Chevron open={open} />
+        What the cells mean
+      </button>
+      {open && (
+        <div className="rise mt-1.5 flex flex-col gap-0.5 rounded-row border border-line px-3 py-2">
+          {legend.map((l) => (
+            <div key={l.state} className="grid grid-cols-[84px_minmax(0,1fr)] items-baseline gap-3 text-fine text-ink-3">
+              <StateMark state={l.state} label={l.label} detail={l.detail} />
+              <span>{l.detail}</span>
+            </div>
+          ))}
         </div>
-      ))}
+      )}
     </div>
   );
 }

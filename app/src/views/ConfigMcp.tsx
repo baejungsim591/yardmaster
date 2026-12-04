@@ -1,7 +1,8 @@
+import { ConfigBox, ConfigSection } from "../components/ConfigBox";
 import { Icon } from "../components/icons";
 import { Button, VendorDot } from "../components/ui";
 import type { Agent, ConfigMcp, ConfigMcpUsage, ConfigUsage, HealthOutcome, HealthRow, McpCopyRequest } from "../types";
-import { Chevron, Empty, Row, RowActions, UsageBar, agentKey, useOpenSet } from "./ConfigParts";
+import { Chevron, Empty, RowActions, USAGE_NOTE, UsageBar, agentKey, useOpenSet } from "./ConfigParts";
 import { YardmasterMcp } from "./ConfigYardmasterMcp";
 
 export const CHECK_NOTE = "Starts the server once with its configured command, asks for its tools, then stops it.";
@@ -70,121 +71,130 @@ export function McpList({
   const own = <YardmasterMcp busy={busy} reload={reload} onConnect={onConnectSelf} onDisconnect={onDisconnectSelf} />;
   if (rows.length === 0)
     return (
-      <div className="pt-2">
+      <div>
         {own}
-        <Empty title="No MCP servers" hint="None of the agents list an MCP server in the files read." />
+        <ConfigSection title="Other MCP servers">
+          <Empty title="No MCP servers" hint="None of the agents list an MCP server in the files read." />
+        </ConfigSection>
       </div>
     );
   const pending = rows.filter((m) => checkable(m) && !checking.has(m.identity)).map((m) => m.identity);
   const running = rows.some((m) => checking.has(m.identity));
   const use = (m: ConfigMcp): ConfigMcpUsage | undefined => usage?.mcp_groups.find((u) => u.identity === m.identity);
   return (
-    <div className="pt-2">
+    <div className="pb-3">
       {own}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
-        <span className="text-ui font-semibold text-ink-2">{rows.length} servers</span>
-        <Button size="sm" disabled={pending.length === 0} title="Check every server that is switched on, a few at a time" onClick={() => onCheck(pending)}>
-          {running && pending.length === 0 ? "Checking…" : "Check all"}
-        </Button>
-        <span className="text-fine text-ink-3">{CHECK_NOTE}</span>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 pb-1">
-        <UsageBar usage={usage} counting={counting} onCount={onCount} />
-      </div>
-      <ul className="flex flex-col gap-px">
-        {rows.map((m) => {
-          const result = health[m.identity];
-          const isChecking = checking.has(m.identity);
-          const expanded = open.has(m.identity);
-          const used = use(m);
-          return (
-            <Row key={m.key}>
-              <div className="flex min-w-0 items-baseline gap-2">
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  title={expanded ? "Hide the entries" : "Show each agent's entry and the last check"}
-                  onClick={() => toggle(m.identity)}
-                  className="flex min-w-0 items-baseline gap-2 text-left"
-                >
-                  <Chevron open={expanded} />
-                  <span className="text-title font-title text-ink">{m.name}</span>
-                </button>
-                <TransportIcon m={m} />
-                <span className="min-w-0 truncate font-mono text-meta text-ink-3" title={m.how}>
-                  {m.how}
-                </span>
-                {(checkable(m) || m.copy_label) && (
-                  <RowActions>
-                    {checkable(m) && (
-                      <Button size="sm" disabled={isChecking} title={`Check ${m.name}. ${CHECK_NOTE}`} onClick={() => onCheck([m.identity])}>
-                        Check
-                      </Button>
-                    )}
-                    {m.copy_label && (
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        title={m.copy_note ?? undefined}
-                        onClick={() => onCopy({ name: m.name, from: m.copy_from, to: m.missing_ids })}
-                      >
-                        {m.copy_label}
-                      </Button>
-                    )}
-                  </RowActions>
-                )}
-              </div>
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-5 text-meta text-ink-2">
-                {m.agents.map((a) => (
-                  <span key={`${a.agent}${a.file}`} className="inline-flex items-center gap-1.5 whitespace-nowrap" title={a.detail}>
-                    <VendorDot agent={agentKey(a.agent_id)} />
-                    <span className={a.enabled ? "" : "text-ink-3 line-through decoration-ink-3/60"}>{a.agent}</span>
-                  </span>
-                ))}
-                {m.missing.length > 0 && <span className="text-ink-3">not in {m.missing.join(", ")}</span>}
-              </div>
-              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 pl-5 text-meta">
-                <span className="inline-flex items-center gap-1.5 text-ink-2">
-                  <span className={`h-2 w-2 shrink-0 rounded-full ${STATE_DOT[m.state]}`} aria-hidden />
-                  {m.state_label}
-                </span>
-                {used && (
-                  <span className="tnum text-ink-3">
-                    {used.label}
-                    {used.last_used ? ` · ${used.last_used}` : ""}
-                  </span>
-                )}
-                {isChecking ? (
-                  <span className="shimmer text-ink-2" role="status">
-                    Checking… up to 10 s
-                  </span>
-                ) : (
-                  result && (
-                    <span className="inline-flex min-w-0 items-center gap-1.5 text-ink-2" title={result.summary}>
-                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${HEALTH_DOT[result.outcome]}`} aria-hidden />
-                      <span className="min-w-0 truncate">{result.summary}</span>
-                    </span>
-                  )
-                )}
-              </div>
-              {expanded && (
-                <div className="rise flex flex-col gap-0.5 pt-0.5 pb-1 pl-5 text-meta text-ink-3">
-                  {m.agents.map((a) => (
-                    <div key={`${a.agent}${a.file}`} className="flex min-w-0 items-center gap-1.5">
-                      <VendorDot agent={agentKey(a.agent_id)} />
-                      <span className="shrink-0 text-ink-2">{a.agent}</span>
-                      <span className="min-w-0 truncate" title={a.path}>
-                        {a.detail}
+      <ConfigSection
+        title="Other MCP servers"
+        count={rows.length}
+        trailing={
+          <>
+            <Button size="sm" disabled={pending.length === 0} title={`Check every server that is switched on, a few at a time. ${CHECK_NOTE}`} onClick={() => onCheck(pending)}>
+              {running && pending.length === 0 ? "Checking…" : "Check all"}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex min-w-0 items-center gap-2 [&>span]:min-w-0 [&>span]:truncate" title={USAGE_NOTE}>
+          <UsageBar usage={usage} counting={counting} onCount={onCount} />
+        </div>
+        <ul className="flex flex-col gap-2">
+          {rows.map((m) => {
+            const result = health[m.identity];
+            const isChecking = checking.has(m.identity);
+            const expanded = open.has(m.identity);
+            const used = use(m);
+            return (
+              <ConfigBox key={m.key} as="li">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    title={expanded ? "Hide the entries" : "Show each agent's entry and the last check"}
+                    onClick={() => toggle(m.identity)}
+                    className="flex min-w-0 items-center gap-2 text-left"
+                  >
+                    <Chevron open={expanded} />
+                    <span className="text-title font-title text-ink">{m.name}</span>
+                  </button>
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-meta text-ink-2">
+                    {m.agents.map((a) => (
+                      <span key={`${a.agent}${a.file}`} className="inline-flex items-center gap-1.5 whitespace-nowrap" title={a.detail}>
+                        <VendorDot agent={agentKey(a.agent_id)} />
+                        <span className={a.enabled ? "" : "text-ink-3 line-through decoration-ink-3/60"}>{a.agent}</span>
                       </span>
-                    </div>
-                  ))}
-                  {result ? <HealthDetails row={result} /> : checkable(m) && <div>Not checked yet. {CHECK_NOTE}</div>}
+                    ))}
+                    {m.missing.length > 0 && <span className="text-ink-3">not in {m.missing.join(", ")}</span>}
+                  </span>
+                  {(checkable(m) || m.copy_label) && (
+                    <RowActions>
+                      {checkable(m) && (
+                        <Button size="sm" disabled={isChecking} title={`Check ${m.name}. ${CHECK_NOTE}`} onClick={() => onCheck([m.identity])}>
+                          Check
+                        </Button>
+                      )}
+                      {m.copy_label && (
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          title={m.copy_note ?? undefined}
+                          onClick={() => onCopy({ name: m.name, from: m.copy_from, to: m.missing_ids })}
+                        >
+                          {m.copy_label}
+                        </Button>
+                      )}
+                    </RowActions>
+                  )}
                 </div>
-              )}
-            </Row>
-          );
-        })}
-      </ul>
+                <div className="flex min-w-0 items-center gap-1.5 pl-5 text-meta text-ink-3">
+                  <TransportIcon m={m} />
+                  <span className="min-w-0 truncate font-mono" title={m.how}>
+                    {m.how}
+                  </span>
+                </div>
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 pl-5 text-meta">
+                  <span className="inline-flex items-center gap-1.5 text-ink-2">
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${STATE_DOT[m.state]}`} aria-hidden />
+                    {m.state_label}
+                  </span>
+                  {used && (
+                    <span className="tnum text-ink-3">
+                      {used.label}
+                      {used.last_used ? ` · ${used.last_used}` : ""}
+                    </span>
+                  )}
+                  {isChecking ? (
+                    <span className="shimmer text-ink-2" role="status">
+                      Checking… up to 10 s
+                    </span>
+                  ) : (
+                    result && (
+                      <span className="inline-flex min-w-0 items-center gap-1.5 text-ink-2" title={result.summary}>
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${HEALTH_DOT[result.outcome]}`} aria-hidden />
+                        <span className="min-w-0 truncate">{result.summary}</span>
+                      </span>
+                    )
+                  )}
+                </div>
+                {expanded && (
+                  <div className="rise mt-1 flex flex-col gap-0.5 border-t border-line pt-1.5 pl-5 text-meta text-ink-3">
+                    {m.agents.map((a) => (
+                      <div key={`${a.agent}${a.file}`} className="flex min-w-0 items-center gap-1.5">
+                        <VendorDot agent={agentKey(a.agent_id)} />
+                        <span className="shrink-0 text-ink-2">{a.agent}</span>
+                        <span className="min-w-0 truncate" title={a.path}>
+                          {a.detail}
+                        </span>
+                      </div>
+                    ))}
+                    {result ? <HealthDetails row={result} /> : checkable(m) && <div>Not checked yet. {CHECK_NOTE}</div>}
+                  </div>
+                )}
+              </ConfigBox>
+            );
+          })}
+        </ul>
+      </ConfigSection>
     </div>
   );
 }
