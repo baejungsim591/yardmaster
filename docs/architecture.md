@@ -901,9 +901,17 @@ agents from the poller, limits per tool in `now_limit_style`, tokens from
 from `space_overview` (`useSpace`, shared with the popover's Disk tab and the
 sidebar's Reclaim readout), each leading to Usage or Reclaim; then sessions and ports in two columns
 that scroll on their own from 1024 px, stacked below that; `NowCustomize` in the
-header reorders and hides tiles and sets `popover_now`, which adds a Now tab
-(`NowPopover`, its own scan on mount and on focus after 60 s) in front of the
-popover's tabs), Reclaim (⌘2, below), History (⌘3,
+header reorders and hides tiles (`OrderList`, shared with the popover) and sets
+`popover_now` (on by default), which adds a Now tab (`NowPopover`) in front of the
+popover's tabs: sections from `POPOVER_SECTIONS` in the order, visibility, and fold
+state of `popover_sections` / `_hidden` / `_collapsed` (its own Customize menu, a
+chevron per section); limits per tool, the window nearest its limit or every window
+(`popover_limit_windows`), in `popover_limit_style`, with or without the pace line
+(`popover_pace`), filtered by `popover_limits_hidden` / `popover_windows_hidden`
+(the section's gear); tokens from `usePopoverUsage`, a module-level cache filled at
+popover start (`get_usage` straight away, then `list_sessions` + `get_usage` on focus
+at most once a minute), so the tab never mounts empty; the disk as one stacked bar
+(used, safe to clean, free) from `space_overview`), Reclaim (⌘2, below), History (⌘3,
 session list filtered by labels and, from 3 characters after a 300 ms pause, by what
 was said; detail with the first prompt, id and resume command to copy, and Markdown
 export), Usage (⌘4, period Today / 7 d / 30 d / All and agent filter; total and split,

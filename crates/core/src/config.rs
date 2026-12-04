@@ -325,6 +325,17 @@ pub enum LimitStyle {
     Number,
 }
 
+/// Which limit windows the popover's Now tab shows per tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitWindows {
+    /// The one window nearest its limit, per tool: one line each.
+    #[default]
+    Closest,
+    /// Every window the user did not hide.
+    All,
+}
+
 /// One slot of the menu-bar item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MenuSlot {
@@ -540,8 +551,29 @@ pub struct AppSettings {
     /// Limit bars hidden from the Now tab's Limits tile only, as `<agent id>/<window
     /// key>`; the popover and Usage keep them (those follow `limits_windows_hidden`).
     pub now_windows_hidden: Vec<String>,
-    /// Show the Now summary as the first tab of the tray popover. Off by default.
+    /// Show the Now summary as the first tab of the tray popover. On by default.
     pub popover_now: bool,
+    /// The popover Now tab's sections in the user's order, by id (`agents`, `limits`,
+    /// `tokens`, `disk`). Unknown ids are ignored; sections not listed follow in their
+    /// default order.
+    pub popover_sections: Vec<String>,
+    /// Popover Now sections the user hid, by the same ids.
+    pub popover_sections_hidden: Vec<String>,
+    /// Popover Now sections folded to their title line, by the same ids.
+    pub popover_sections_collapsed: Vec<String>,
+    /// Which windows the popover's Now Limits section shows per tool.
+    pub popover_limit_windows: LimitWindows,
+    /// How the popover's Now Limits section draws each window (bars by default: the
+    /// popover is narrow).
+    pub popover_limit_style: LimitStyle,
+    /// Tools hidden from the popover's Now Limits section only, by agent id.
+    pub popover_limits_hidden: Vec<String>,
+    /// Limit windows hidden from the popover's Now Limits section only, as `<agent
+    /// id>/<window key>`.
+    pub popover_windows_hidden: Vec<String>,
+    /// Show the pace line (`8% in reserve · Lasts until reset`) under each window in the
+    /// popover's Now Limits section, when `show_pace` sent one.
+    pub popover_pace: bool,
     /// Keep the main window's sidebar open with its labels. Off by default: the sidebar
     /// is a rail of icons that opens over the view while the pointer is on it.
     pub sidebar_pinned: bool,
@@ -609,7 +641,15 @@ impl Default for AppSettings {
             now_tiles_hidden: Vec::new(),
             now_limits_hidden: Vec::new(),
             now_windows_hidden: Vec::new(),
-            popover_now: false,
+            popover_now: true,
+            popover_sections: Vec::new(),
+            popover_sections_hidden: Vec::new(),
+            popover_sections_collapsed: Vec::new(),
+            popover_limit_windows: LimitWindows::Closest,
+            popover_limit_style: LimitStyle::Bar,
+            popover_limits_hidden: Vec::new(),
+            popover_windows_hidden: Vec::new(),
+            popover_pace: true,
             sidebar_pinned: false,
             skills_hidden_agents: Vec::new(),
             claude_config_dir: None,
@@ -1059,6 +1099,28 @@ mod tests {
         assert!(!cfg.app.reclaim_agent_folders);
         assert_eq!(cfg.app.reclaim_roots, ["~/code"]);
         assert!(cfg.app.reclaim_downloads);
+    }
+
+    #[test]
+    fn popover_now_is_on_by_default_and_its_layout_round_trips() {
+        let app = AppSettings::default();
+        assert!(app.popover_now);
+        assert!(app.popover_pace);
+        assert_eq!(app.popover_limit_windows, LimitWindows::Closest);
+        assert_eq!(app.popover_limit_style, LimitStyle::Bar);
+        let cfg: Config = serde_json::from_str(
+            r#"{"app":{"popover_sections":["disk","agents"],"popover_sections_collapsed":["tokens"],"popover_limit_windows":"all","popover_limit_style":"ring","popover_pace":false}}"#,
+        )
+        .expect("parse");
+        assert_eq!(cfg.app.popover_sections, ["disk", "agents"]);
+        assert_eq!(cfg.app.popover_sections_collapsed, ["tokens"]);
+        assert_eq!(cfg.app.popover_limit_windows, LimitWindows::All);
+        assert_eq!(cfg.app.popover_limit_style, LimitStyle::Ring);
+        assert!(!cfg.app.popover_pace);
+        // A file written before these settings existed reads with the defaults.
+        let old: Config = serde_json::from_str(r#"{"app":{"theme":"dark"}}"#).expect("parse");
+        assert!(old.app.popover_now);
+        assert!(old.app.popover_sections.is_empty());
     }
 
     #[test]

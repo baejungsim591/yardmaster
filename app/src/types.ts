@@ -314,8 +314,24 @@ export interface AppSettings {
   now_limits_hidden: string[];
   /** Window ids (`<agent id>/<window key>`) hidden from the Now Limits tile only. */
   now_windows_hidden: string[];
-  /** Show the Now summary as the first tab of the tray popover. */
+  /** Show the Now summary as the first tab of the tray popover (on by default). */
   popover_now: boolean;
+  /** Popover Now section ids (`PopoverSectionId`) in the user's order; unknown ids are ignored, the rest follow. */
+  popover_sections: string[];
+  /** Popover Now section ids the user hid. */
+  popover_sections_hidden: string[];
+  /** Popover Now section ids folded to their title line. */
+  popover_sections_collapsed: string[];
+  /** Which windows the popover's Now Limits section shows per tool. */
+  popover_limit_windows: LimitWindows;
+  /** How the popover's Now Limits section draws each window. */
+  popover_limit_style: LimitStyle;
+  /** Agent ids hidden from the popover's Now Limits section only. */
+  popover_limits_hidden: string[];
+  /** Window ids (`<agent id>/<window key>`) hidden from the popover's Now Limits section only. */
+  popover_windows_hidden: string[];
+  /** Pace line (`8% in reserve`) under each window in the popover's Now Limits section. */
+  popover_pace: boolean;
   /** Main window sidebar stays open with labels; off: an icon rail that opens on hover. */
   sidebar_pinned: boolean;
   /** Agents whose column the Config → Skills matrix hides. */
@@ -345,6 +361,8 @@ export type LimitsShow = "used" | "left";
 export type ResetStyle = "countdown" | "clock";
 /** Mirrors `yardmaster_core::LimitStyle`: how a limit window is drawn in the main window. */
 export type LimitStyle = "ring" | "bar" | "number";
+/** Mirrors `yardmaster_core::LimitWindows`: the window nearest its limit per tool, or every window. */
+export type LimitWindows = "closest" | "all";
 
 export const WINDOW_WIDTH = { min: 340, max: 560, default: 400 } as const;
 export const WINDOW_HEIGHT = { min: 360, max: 900, default: 520 } as const;

@@ -13,6 +13,7 @@ import { Settings } from "./components/Settings";
 import { Button, SectionLabel, SkeletonRows, TabBar } from "./components/ui";
 import { useAppearance } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
+import { prefetchPopoverUsage } from "./hooks/usePopoverUsage";
 import { usePorts } from "./hooks/usePorts";
 import { canStop, rowActions } from "./lib/actions";
 import {
@@ -124,6 +125,10 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
       setTab("now");
     }
   }, [popover, settings.popover_now]);
+  // Tokens today is read before the Now tab is first shown, so it opens with a figure.
+  useEffect(() => {
+    if (nowTab) prefetchPopoverUsage();
+  }, [nowTab]);
   const onPorts = !popover || tab === "ports";
   const [flash, setFlash] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
