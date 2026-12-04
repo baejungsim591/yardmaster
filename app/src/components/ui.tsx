@@ -493,6 +493,7 @@ export function PaceLine({ pace, className = "" }: { pace: Pace; className?: str
 export function Ring({
   percent,
   value,
+  valueText,
   caption,
   detail,
   level = "ok",
@@ -505,6 +506,8 @@ export function Ring({
   percent: number;
   /** `13%`; drawn inside the ring. */
   value: string;
+  /** Spoken instead of `value` when set: `87% left`. */
+  valueText?: string | undefined;
   caption: string;
   detail?: string | undefined;
   level?: Level;
@@ -532,7 +535,7 @@ export function Ring({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(p)}
-        aria-valuetext={[value, levelLabel, pace?.label].filter(Boolean).join(", ")}
+        aria-valuetext={[valueText ?? value, levelLabel, pace?.label].filter(Boolean).join(", ")}
         className="relative grid place-items-center"
         style={{ width: size, height: size }}
       >

@@ -30,7 +30,7 @@ export function LimitGauge({
     return (
       <Meter
         label={`${w.label} limit`}
-        value={`${w.fill}%`}
+        value={w.used}
         percent={w.fill}
         note={w.reset}
         level={w.level}
@@ -49,7 +49,8 @@ export function LimitGauge({
           label={label}
           percent={w.fill}
           value={`${w.fill}%`}
-          caption={w.label}
+          valueText={w.used}
+          caption={`${w.label} · ${showsWord(w)}`}
           detail={w.reset}
           level={w.level}
           levelLabel={w.level_label}
@@ -76,13 +77,15 @@ function NumberGauge({ label, w }: { label: string; w: UsageMeter }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(Math.min(100, Math.max(0, w.fill)))}
-        aria-valuetext={[value, w.level_label, w.pace?.label].filter(Boolean).join(", ")}
+        aria-valuetext={[w.used, w.level_label, w.pace?.label].filter(Boolean).join(", ")}
         className={`tnum font-mono text-port font-semibold ${w.reset_since ? "text-ink-3" : "text-ink"}`}
       >
         {value}
       </span>
       <figcaption className="flex flex-col items-center gap-0.5">
-        <span className="text-meta text-ink-2">{w.label}</span>
+        <span className="text-meta text-ink-2">
+          {w.label} · {showsWord(w)}
+        </span>
         {w.level_label ? (
           <LevelNote level={w.level}>{w.level_label}</LevelNote>
         ) : (
@@ -92,4 +95,13 @@ function NumberGauge({ label, w }: { label: string; w: UsageMeter }) {
       </figcaption>
     </figure>
   );
+}
+
+/**
+ * "used" or "left", from Rust's own wording (`43% used`, `57% left`), for the styles
+ * whose figure has no room for it.
+ */
+function showsWord(w: UsageMeter): string {
+  const space = w.used.indexOf(" ");
+  return space < 0 ? w.used : w.used.slice(space + 1);
 }
