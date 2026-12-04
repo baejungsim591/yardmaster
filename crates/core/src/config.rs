@@ -488,7 +488,8 @@ pub struct AppSettings {
     pub limits_windows_hidden: Vec<String>,
     /// How the Usage view draws each limit window.
     pub usage_limit_style: LimitStyle,
-    /// How the Now tab's Limits tile draws each limit window.
+    /// How the Now tab's Limits tile draws each limit window (bars by default: the most
+    /// compact, so the lists under the tile keep their room).
     pub now_limit_style: LimitStyle,
     /// The Now tab's tiles in the order the user arranged them, by id (`agents`,
     /// `limits`, `tokens`, `disk`, `sessions`, `ports`; later versions add more). Unknown
@@ -556,7 +557,7 @@ impl Default for AppSettings {
             limits_windows_order: Vec::new(),
             limits_windows_hidden: Vec::new(),
             usage_limit_style: LimitStyle::Ring,
-            now_limit_style: LimitStyle::Ring,
+            now_limit_style: LimitStyle::Bar,
             now_tiles: Vec::new(),
             now_tiles_hidden: Vec::new(),
             now_limits_hidden: Vec::new(),

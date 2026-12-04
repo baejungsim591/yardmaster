@@ -311,7 +311,7 @@ const config: Config = {
   limits_windows_order: [],
   limits_windows_hidden: [],
   usage_limit_style: "ring",
-  now_limit_style: "ring",
+  now_limit_style: "bar",
   now_tiles: [],
   now_tiles_hidden: [],
   now_limits_hidden: [],
