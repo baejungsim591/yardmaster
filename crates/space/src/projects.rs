@@ -56,8 +56,15 @@ const RULES: &[(&str, &[&str])] = &[
             ".svelte-kit",
             ".turbo",
             ".parcel-cache",
+            ".angular",
+            ".nx",
+            ".astro",
+            ".docusaurus",
+            ".expo",
         ],
     ),
+    ("angular.json", &[".angular"]),
+    ("nx.json", &[".nx"]),
     (
         "pyproject.toml",
         &[
@@ -66,6 +73,8 @@ const RULES: &[(&str, &[&str])] = &[
             ".pytest_cache",
             ".mypy_cache",
             ".ruff_cache",
+            ".tox",
+            ".nox",
         ],
     ),
     (
@@ -76,6 +85,8 @@ const RULES: &[(&str, &[&str])] = &[
             ".pytest_cache",
             ".mypy_cache",
             ".ruff_cache",
+            ".tox",
+            ".nox",
         ],
     ),
     ("Podfile", &["Pods"]),
@@ -84,7 +95,15 @@ const RULES: &[(&str, &[&str])] = &[
     ("build.gradle.kts", &["build", ".gradle"]),
     ("settings.gradle", &["build", ".gradle"]),
     ("settings.gradle.kts", &["build", ".gradle"]),
+    ("tox.ini", &[".tox"]),
+    ("noxfile.py", &[".nox"]),
     (".xcodeproj/", &["build"]),
+    ("Package.swift", &[".build"]),
+    ("pom.xml", &["target"]),
+    ("build.sbt", &["target"]),
+    ("mix.exs", &["_build", "deps"]),
+    ("build.zig", &[".zig-cache", "zig-cache", "zig-out"]),
+    ("stack.yaml", &[".stack-work"]),
 ];
 
 /// Folders never walked into: dependency trees (hidden folders, `.git` among them, are
@@ -624,6 +643,49 @@ mod tests {
                 "rusty/target",
                 "web/.next",
                 "web/node_modules"
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn framework_and_toolchain_caches_are_found() {
+        let root = tmp("more-markers");
+        touch(&root.join("ng/angular.json"));
+        touch(&root.join("ng/.angular/cache/x"));
+        touch(&root.join("mono/package.json"));
+        touch(&root.join("mono/nx.json"));
+        touch(&root.join("mono/.nx/cache/x"));
+        touch(&root.join("mono/dist/keep")); // `dist` may be a deliverable: never named
+        touch(&root.join("swift/Package.swift"));
+        touch(&root.join("swift/.build/x"));
+        touch(&root.join("java/pom.xml"));
+        touch(&root.join("java/target/x"));
+        touch(&root.join("ex/mix.exs"));
+        touch(&root.join("ex/_build/x"));
+        touch(&root.join("ex/deps/x"));
+        touch(&root.join("zig/build.zig"));
+        touch(&root.join("zig/.zig-cache/x"));
+        touch(&root.join("zig/zig-out/x"));
+        touch(&root.join("hs/stack.yaml"));
+        touch(&root.join("hs/.stack-work/x"));
+        touch(&root.join("py/tox.ini"));
+        touch(&root.join("py/.tox/x"));
+        touch(&root.join("loose/.angular/x")); // no marker
+        let found = find(&root);
+        assert_eq!(
+            rels(&found, &root),
+            [
+                "ex/_build",
+                "ex/deps",
+                "hs/.stack-work",
+                "java/target",
+                "mono/.nx",
+                "ng/.angular",
+                "py/.tox",
+                "swift/.build",
+                "zig/.zig-cache",
+                "zig/zig-out",
             ]
         );
         fs::remove_dir_all(&root).unwrap();

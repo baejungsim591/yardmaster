@@ -1706,8 +1706,8 @@ fn projects(env: &Env, out: &mut Vec<Target>) {
         "project-output-idle",
         Group::Projects,
         "Idle projects",
-        "Dependencies and build output (node_modules, target, .venv, Pods, build, …) of \
-         projects untouched for 30 days, in the folders agents worked in and the folders \
+        "Dependencies, build output, and framework caches (node_modules, target, .venv, \
+         Pods, build, .angular, .nx, …) of projects untouched for 30 days, in the folders agents worked in and the folders \
          you added. Only folders a project file names and git ignores.",
         "The next install or build in that project brings them back (npm install, cargo \
          build, …).",

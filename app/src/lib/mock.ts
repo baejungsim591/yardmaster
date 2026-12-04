@@ -3145,7 +3145,7 @@ const spaceTargets: MockSpaceTarget[] = [
     name: "Idle projects",
     group: "projects",
     class: "safe",
-    about: "Dependencies and build output (node_modules, target, .venv, Pods, build, …) of projects untouched for 30 days, in the folders agents worked in and the folders you added. Only folders a project file names and git ignores.",
+    about: "Dependencies, build output, and framework caches (node_modules, target, .venv, Pods, build, .angular, .nx, …) of projects untouched for 30 days, in the folders agents worked in and the folders you added. Only folders a project file names and git ignores.",
     after: "The next install or build in that project brings them back (npm install, cargo build, …).",
     handoff: null,
     roots: ["~/code"],

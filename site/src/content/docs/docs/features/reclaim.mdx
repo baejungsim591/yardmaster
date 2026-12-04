@@ -310,8 +310,10 @@ package downloads it again; a deleted simulator is gone, with its apps and data.
 
 ## Clean project build output
 
-Reclaim finds `node_modules`, `target`, `.venv`, `Pods`, `build`, `.next`, and similar
-folders. It does not crawl your home folder. It looks only in:
+Reclaim finds `node_modules`, `target`, `.venv`, `Pods`, `build`, `.next`, framework caches
+such as `.angular`, `.nx`, `.astro`, and `.turbo`, and similar folders (Swift `.build`,
+Elixir `_build`, Zig `zig-out`, Haskell `.stack-work`, `.tox`). It never offers `dist` or
+`coverage`, which can be what you ship. It does not crawl your home folder. It looks only in:
 
 - the folders your agents were started in (Claude Code, Codex, and the others), unless you
   turn that off, and
