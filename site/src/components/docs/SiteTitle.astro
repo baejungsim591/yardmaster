@@ -1,13 +1,14 @@
 ---
 // Starlight's site title (logo + name) linking to the docs home, plus a link back to
 // the landing page. Replaces the built-in SiteTitle only.
-import config from "virtual:starlight/user-config";
+// The route carries the title for the current language (config.title is an object).
+const { siteTitle } = Astro.locals.starlightRoute;
 ---
 
 <span class="site-title-wrap">
   <a href="/docs/" class="site-title">
     <img src="/favicon.svg" alt="" width="24" height="24" />
-    <span>{config.title}</span>
+    <span>{siteTitle}</span>
   </a>
   <a href="/" class="to-landing" aria-label="Back to the Yardmaster home page">Home</a>
 </span>
