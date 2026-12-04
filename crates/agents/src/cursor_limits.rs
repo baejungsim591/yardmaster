@@ -19,8 +19,11 @@
 //!
 //! One `GET https://cursor.com/api/usage-summary` with that cookie. The billing cycle
 //! becomes one window (its percentage used, resetting at the cycle's end), with Auto
-//! and API as windows of their own when Cursor splits them. Dollar amounts are not
-//! read (Yardmaster shows no prices).
+//! and API as windows of their own when Cursor splits them. When the summary has no
+//! plan meter (Enterprise and team seats, legacy request plans), the personal cap or
+//! the team pool gives the share, and one more `GET https://cursor.com/api/usage?user=<id>`
+//! (same cookie) asks for a request quota, which wins when there is one. Dollar amounts
+//! are not read (Yardmaster shows no prices).
 //!
 //! Rules (CLAUDE.md, "Cursor limits"): the token and the cookie stay in memory or in
 //! the user's own files, travel only on stdin to `curl` and only to cursor.com, are
@@ -42,6 +45,8 @@ use crate::model::{LimitSource, RateLimits, RateWindow};
 use crate::quota::write_limits;
 
 const USAGE_URL: &str = "https://cursor.com/api/usage-summary";
+/// Legacy request plans' quota, asked only when the summary has no plan meter.
+const REQUESTS_URL: &str = "https://cursor.com/api/usage";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a 429 holds the source when no `Retry-After` came.
 const RATE_LIMIT_HOLD_MS: u64 = 5 * 60 * 1000;
@@ -307,11 +312,21 @@ impl CursorLimitsFetcher {
         if response.status != 200 {
             return CursorReport::failed(http_error(&response, req.source));
         }
-        let mut limits = match parse_summary(&response.body, req.now_ms) {
-            Ok(l) => l,
+        let summary = match parse_summary(&response.body, req.now_ms) {
+            Ok(s) => s,
             Err(why) => return CursorReport::failed(why),
         };
         self.hold_until_ms = None;
+        let mut limits = summary.limits;
+        if !summary.metered {
+            if let Some(used) = request_quota(http, &cookie) {
+                // A request plan's quota is its meter; the token shares mean nothing there.
+                limits.windows.truncate(1);
+                if let Some(w) = limits.windows.first_mut() {
+                    w.used_percent = used;
+                }
+            }
+        }
         limits.source = Some(source);
         if let Err(e) = write_limits(&cursor_limits_path(&req.data_dir), &limits) {
             return CursorReport::failed(format!("could not store the reading ({e})"));
@@ -321,6 +336,26 @@ impl CursorLimitsFetcher {
             error: None,
         }
     }
+}
+
+/// The legacy request quota's share (`GET /api/usage?user=<id>`, same cookie, same
+/// host), or `None` when the plan has none or the ask fails: it only ever refines a
+/// reading the summary already gave.
+fn request_quota(http: &dyn Http, cookie: &str) -> Option<f64> {
+    let url = format!("{REQUESTS_URL}?user={}", cookie_user_id(cookie)?);
+    let response = http
+        .get(&Request {
+            url: &url,
+            headers: vec![
+                ("Cookie", format!("WorkosCursorSessionToken={cookie}")),
+                ("Accept", "application/json".to_owned()),
+            ],
+            timeout: TIMEOUT,
+        })
+        .ok()?;
+    (response.status == 200)
+        .then(|| parse_requests(&response.body))
+        .flatten()
 }
 
 fn http_error(response: &Response, source: CursorLimitsSource) -> String {
@@ -669,10 +704,22 @@ pub fn forget_reading(data_dir: &Path) -> crate::Result<()> {
     }
 }
 
+/// A parsed `/api/usage-summary`: the limits, and whether its `plan` block is the meter
+/// (a cap or some use). Without one (Enterprise and team seats, legacy request plans)
+/// the request quota may be the real meter.
+#[derive(Debug)]
+struct Summary {
+    limits: RateLimits,
+    metered: bool,
+}
+
 /// `/api/usage-summary` as limits: the billing cycle's total use, then Auto and API
 /// when reported. Percent fields are already percentages (0.36 is 0.36 %); without
-/// them, `used / limit`, then the personal and the team pool's caps.
-fn parse_summary(json: &[u8], now_ms: u64) -> Result<RateLimits, String> {
+/// them, `used / limit`. A `plan` block counts only with a cap or some use: Enterprise
+/// and team seats can carry one that is all zeros while their use sits in the personal
+/// cap (`overall`) or the team pool (`pooled`), which then give the share, with no Auto
+/// or API window (CodexBar's `CursorEnterpriseUsageTests`, MIT, ideas only).
+fn parse_summary(json: &[u8], now_ms: u64) -> Result<Summary, String> {
     let v: Value = serde_json::from_slice(json)
         .map_err(|_| "cursor.com answered with something other than usage.".to_owned())?;
     let start = v
@@ -695,21 +742,27 @@ fn parse_summary(json: &[u8], now_ms: u64) -> Result<RateLimits, String> {
             .and_then(Value::as_f64)
             .filter(|p| p.is_finite())
     };
-    let ratio = |block: Option<&Value>| {
-        let block = block?;
-        let used = block.get("used").and_then(Value::as_f64)?;
-        let limit = block.get("limit").and_then(Value::as_f64)?;
-        (limit > 0.0 && used.is_finite() && limit.is_finite()).then(|| used / limit * 100.0)
-    };
     let auto = pct("autoPercentUsed");
     let api = pct("apiPercentUsed");
-    let total = pct("totalPercentUsed")
-        .or_else(|| auto.zip(api).map(|(a, b)| f64::midpoint(a, b)))
-        .or(api)
-        .or(auto)
-        .or_else(|| ratio(plan))
-        .or_else(|| ratio(individual.and_then(|i| i.get("overall"))))
-        .or_else(|| ratio(v.get("teamUsage").and_then(|t| t.get("pooled"))));
+    let total_pct = pct("totalPercentUsed");
+    let metered =
+        ratio(plan).is_some() || [total_pct, auto, api].iter().flatten().any(|p| *p > 0.0);
+    let plan_total = || {
+        total_pct
+            .or_else(|| auto.zip(api).map(|(a, b)| f64::midpoint(a, b)))
+            .or(api)
+            .or(auto)
+            .or_else(|| ratio(plan))
+    };
+    let caps = || {
+        ratio(individual.and_then(|i| i.get("overall")))
+            .or_else(|| ratio(v.get("teamUsage").and_then(|t| t.get("pooled"))))
+    };
+    // Auto and API are shares of the plan block: shown only when it is the meter.
+    let (total, scoped) = match (metered, caps()) {
+        (false, Some(c)) => (Some(c), false),
+        _ => (plan_total(), true),
+    };
     let total = match total {
         Some(t) => t,
         // A plan with nothing used yet may report no numbers at all.
@@ -723,18 +776,57 @@ fn parse_summary(json: &[u8], now_ms: u64) -> Result<RateLimits, String> {
         scope: scope.map(str::to_owned),
     };
     let mut windows = vec![window(total, None)];
-    windows.extend(auto.map(|a| window(a, Some("Auto"))));
-    windows.extend(api.map(|a| window(a, Some("API"))));
-    Ok(RateLimits {
-        at_ms: now_ms,
-        plan: v
-            .get("membershipType")
-            .and_then(Value::as_str)
-            .and_then(plan_name),
-        windows,
-        source: None,
-        resets: None,
+    if scoped {
+        windows.extend(auto.map(|a| window(a, Some("Auto"))));
+        windows.extend(api.map(|a| window(a, Some("API"))));
+    }
+    Ok(Summary {
+        limits: RateLimits {
+            at_ms: now_ms,
+            plan: v
+                .get("membershipType")
+                .and_then(Value::as_str)
+                .and_then(plan_name),
+            windows,
+            source: None,
+            resets: None,
+        },
+        metered,
     })
+}
+
+/// `used / limit` as a percentage of a `{used, limit}` block with a positive limit.
+fn ratio(block: Option<&Value>) -> Option<f64> {
+    let block = block?;
+    let used = block.get("used").and_then(Value::as_f64)?;
+    let limit = block.get("limit").and_then(Value::as_f64)?;
+    (limit > 0.0 && used.is_finite() && limit.is_finite()).then(|| used / limit * 100.0)
+}
+
+/// The share of a legacy request quota from `/api/usage?user=…`
+/// (`{"gpt-4":{"numRequests":347,"maxRequestUsage":500}}`), when the plan has one (a
+/// positive `maxRequestUsage`). CodexBar's `CursorRequestUsage`, MIT, ideas only.
+fn parse_requests(json: &[u8]) -> Option<f64> {
+    let v: Value = serde_json::from_slice(json).ok()?;
+    let model = v.get("gpt-4")?;
+    let limit = model.get("maxRequestUsage").and_then(Value::as_f64)?;
+    let used = model
+        .get("numRequestsTotal")
+        .or_else(|| model.get("numRequests"))
+        .and_then(Value::as_f64)?;
+    (limit > 0.0 && limit.is_finite() && used.is_finite() && used >= 0.0)
+        .then(|| (used / limit * 100.0).clamp(0.0, 100.0))
+}
+
+/// The user id at the start of a cookie value (`<user id>%3A%3A<token>`): letters,
+/// digits, `.`, `_`, and `-` only, so it is safe in a query string.
+fn cookie_user_id(cookie: &str) -> Option<&str> {
+    let (id, _) = cookie.split_once("%3A%3A")?;
+    ((1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
+    .then_some(id)
 }
 
 /// `pro_plus` → `Pro+`; unknown names are dropped.
@@ -973,7 +1065,7 @@ mod tests {
 
     #[test]
     fn the_summary_becomes_a_monthly_window_with_auto_and_api() {
-        let l = parse_summary(SUMMARY.as_bytes(), NOW).unwrap();
+        let l = parse_summary(SUMMARY.as_bytes(), NOW).unwrap().limits;
         assert_eq!(l.plan.as_deref(), Some("Pro+"));
         assert_eq!(l.windows.len(), 3);
         let total = &l.windows[0];
@@ -993,11 +1085,14 @@ mod tests {
             br#"{"individualUsage":{"overall":{"used":250,"limit":1000}},"membershipType":"enterprise"}"#,
             NOW,
         )
-        .unwrap();
+        .unwrap()
+        .limits;
         assert!((l.windows[0].used_percent - 25.0).abs() < 1e-9);
         assert_eq!(l.windows[0].window_minutes, None);
         assert_eq!(l.plan.as_deref(), Some("Enterprise"));
-        let l = parse_summary(br#"{"membershipType":"free","individualUsage":{}}"#, NOW).unwrap();
+        let l = parse_summary(br#"{"membershipType":"free","individualUsage":{}}"#, NOW)
+            .unwrap()
+            .limits;
         assert!(l.windows[0].used_percent.abs() < 1e-9);
         assert!(parse_summary(b"{}", NOW).is_err());
         assert!(parse_summary(b"<html>", NOW).is_err());
@@ -1006,9 +1101,129 @@ mod tests {
             br#"{"membershipType":"mystery","individualUsage":{"plan":{"totalPercentUsed":140}}}"#,
             NOW,
         )
-        .unwrap();
+        .unwrap()
+        .limits;
         assert!((l.windows[0].used_percent - 100.0).abs() < 1e-9);
         assert_eq!(l.plan, None);
+    }
+
+    /// An Enterprise seat: a `plan` block of zeros, the use in the personal cap.
+    const ENTERPRISE: &str = r#"{
+        "billingCycleStart":"2026-11-26T00:00:00.000Z",
+        "billingCycleEnd":"2026-12-26T00:00:00.000Z",
+        "membershipType":"enterprise","limitType":"team",
+        "individualUsage":{"plan":{"enabled":true,"used":0,"limit":0,"autoPercentUsed":0,"apiPercentUsed":0,"totalPercentUsed":0},
+                           "overall":{"enabled":true,"used":7384,"limit":10000}},
+        "teamUsage":{"pooled":{"enabled":true,"used":12725135,"limit":28122000}}
+    }"#;
+
+    #[test]
+    fn an_empty_plan_block_gives_way_to_the_personal_cap_then_the_pool() {
+        let s = parse_summary(ENTERPRISE.as_bytes(), NOW).unwrap();
+        assert!(!s.metered);
+        assert_eq!(
+            s.limits.windows.len(),
+            1,
+            "no Auto or API shares of an empty plan"
+        );
+        assert!((s.limits.windows[0].used_percent - 73.84).abs() < 1e-9);
+        assert_eq!(s.limits.windows[0].window_minutes, Some(30 * DAY_MINUTES));
+        let pooled = ENTERPRISE.replace(
+            r#""overall":{"enabled":true,"used":7384,"limit":10000}"#,
+            r#""x":{}"#,
+        );
+        let s = parse_summary(pooled.as_bytes(), NOW).unwrap();
+        assert!((s.limits.windows[0].used_percent - 45.249).abs() < 1e-3);
+        // Nothing but zeros: still a reading, and the request quota may be the meter.
+        let zeros = r#"{"membershipType":"enterprise","individualUsage":{"plan":{"used":0,"limit":0,"autoPercentUsed":0,"apiPercentUsed":0,"totalPercentUsed":0}}}"#;
+        let s = parse_summary(zeros.as_bytes(), NOW).unwrap();
+        assert!(!s.metered);
+        assert_eq!(s.limits.windows.len(), 3);
+        assert!(s.limits.windows.iter().all(|w| w.used_percent.abs() < 1e-9));
+        // A Pro plan with nothing used yet has a cap: its zeros are real.
+        let fresh = r#"{"membershipType":"pro","individualUsage":{"plan":{"used":0,"limit":2000,"autoPercentUsed":0,"apiPercentUsed":0,"totalPercentUsed":0},"overall":{"used":5,"limit":10}}}"#;
+        let s = parse_summary(fresh.as_bytes(), NOW).unwrap();
+        assert!(s.metered);
+        assert!(s.limits.windows[0].used_percent.abs() < 1e-9);
+        assert!(parse_summary(SUMMARY.as_bytes(), NOW).unwrap().metered);
+    }
+
+    #[test]
+    fn a_request_quota_reads_its_share() {
+        let r = parse_requests(br#"{"gpt-4":{"numRequests":347,"maxRequestUsage":500},"startOfMonth":"2026-11-26T00:00:00.000Z"}"#);
+        assert!((r.unwrap() - 69.4).abs() < 1e-9);
+        let r = parse_requests(
+            br#"{"gpt-4":{"numRequests":10,"numRequestsTotal":600,"maxRequestUsage":500}}"#,
+        );
+        assert!((r.unwrap() - 100.0).abs() < 1e-9);
+        assert!(parse_requests(br#"{"gpt-4":{"numRequests":3,"maxRequestUsage":null}}"#).is_none());
+        assert!(parse_requests(br#"{"gpt-4":{"numRequests":3,"maxRequestUsage":0}}"#).is_none());
+        assert!(parse_requests(b"{}").is_none());
+        assert_eq!(
+            cookie_user_id("user_01A-b.c%3A%3Aa.b.c"),
+            Some("user_01A-b.c")
+        );
+        assert_eq!(cookie_user_id("us&er%3A%3Aa.b.c"), None);
+        assert_eq!(cookie_user_id("a.b.c"), None);
+    }
+
+    #[test]
+    fn without_a_plan_meter_the_request_quota_is_asked_and_wins() {
+        let dir = temp("requests");
+        let cookie = format!(
+            "user_01ABC%3A%3A{}",
+            token("auth0|user_01ABC", 2_000_000_000)
+        );
+        save_cookie(&dir, Some(&cookie)).unwrap();
+        let req = CursorRequest {
+            source: CursorLimitsSource::Cookie,
+            data_dir: dir.clone(),
+            user_dir: None,
+            now_ms: NOW,
+            keychain: KeychainAccess::Never,
+            user_action: false,
+        };
+        let zeros = r#"{"billingCycleStart":"2026-11-26T00:00:00.000Z","billingCycleEnd":"2026-12-26T00:00:00.000Z","membershipType":"enterprise","individualUsage":{"plan":{"used":0,"limit":0,"autoPercentUsed":0,"apiPercentUsed":0,"totalPercentUsed":0}}}"#;
+        let http = FakeHttp::default();
+        http.answers.borrow_mut().extend([
+            answer(200, zeros),
+            answer(
+                200,
+                r#"{"gpt-4":{"numRequests":347,"maxRequestUsage":500}}"#,
+            ),
+        ]);
+        let mut f = CursorLimitsFetcher::new();
+        let report = f.fetch_with(&http, &FakeKeychain::default(), &req);
+        let l = report.reading.unwrap();
+        assert_eq!(l.windows.len(), 1);
+        assert!((l.windows[0].used_percent - 69.4).abs() < 1e-9);
+        let seen = http.seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].0, "https://cursor.com/api/usage?user=user_01ABC");
+        assert!(seen[1]
+            .1
+            .iter()
+            .any(|(k, v)| *k == "Cookie" && v.ends_with(&cookie)));
+        drop(seen);
+        // A failed or empty request quota keeps the summary's reading.
+        let http = FakeHttp::default();
+        http.answers
+            .borrow_mut()
+            .extend([answer(200, zeros), answer(500, "")]);
+        let l = f
+            .fetch_with(&http, &FakeKeychain::default(), &req)
+            .reading
+            .unwrap();
+        assert_eq!(l.windows.len(), 3);
+        // A metered plan never asks for it.
+        let http = FakeHttp::default();
+        http.answers.borrow_mut().push(answer(200, SUMMARY));
+        assert!(f
+            .fetch_with(&http, &FakeKeychain::default(), &req)
+            .reading
+            .is_some());
+        assert_eq!(http.seen.borrow().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1275,7 +1490,7 @@ mod tests {
     #[test]
     fn a_stored_reading_is_checked_on_the_way_in() {
         let dir = temp("stored");
-        let mut l = parse_summary(SUMMARY.as_bytes(), NOW).unwrap();
+        let mut l = parse_summary(SUMMARY.as_bytes(), NOW).unwrap().limits;
         // No source: not a reading this module wrote.
         write_limits(&cursor_limits_path(&dir), &l).unwrap();
         assert!(cursor_limits(&dir).is_none());

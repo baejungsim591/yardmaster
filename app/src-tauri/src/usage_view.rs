@@ -1131,8 +1131,9 @@ fn countdown(ms: u64) -> String {
 }
 
 /// Use against an even spread: how far ahead or behind, and whether it lasts to the
-/// reset at the current rate. `None` without a window length and reset time, or this
-/// early in a window (under 3 % of it gone), where any use looks like a deficit.
+/// reset at the current rate. `None` without a window length and reset time, this
+/// early in a window (under 3 % of it gone), where any use looks like a deficit, or
+/// with nothing used yet, where "27% in reserve" next to "0% used" only confuses.
 #[allow(clippy::cast_precision_loss)] // window lengths in ms are far below 2^52
 fn pace(
     used: f64,
@@ -1145,7 +1146,8 @@ fn pace(
     let left_ms = reset.checked_sub(now_ms)?;
     let elapsed_ms = window_ms.checked_sub(left_ms)?;
     let expected = elapsed_ms as f64 / window_ms as f64 * 100.0;
-    if expected < 3.0 || window_ms == 0 {
+    // Under half a percent shows as "0% used".
+    if expected < 3.0 || window_ms == 0 || used < 0.5 {
         return None;
     }
     let delta = used - expected;
@@ -1158,8 +1160,6 @@ fn pace(
     };
     let detail = if used >= 100.0 {
         "Limit reached".to_owned()
-    } else if used <= 0.0 {
-        "Lasts until reset".to_owned()
     } else {
         let rate = used / elapsed_ms as f64;
         let to_full = (100.0 - used) / rate;
@@ -1811,6 +1811,12 @@ mod tests {
         // Too early in the window, or no reset time: nothing to say.
         assert!(pace(5.0, Some(300), Some(10 * H), 10 * H - 299 * 60_000).is_none());
         assert!(pace(5.0, Some(300), None, 0).is_none());
+        // Nothing used yet (Cursor's month, 27 % gone): no "27% in reserve".
+        let month = 30 * 24 * 60;
+        let now = 27 * 24 * H;
+        assert!(pace(0.0, Some(month), Some(30 * 24 * H), now).is_none());
+        assert!(pace(0.4, Some(month), Some(30 * 24 * H), now).is_none());
+        assert!(pace(1.0, Some(month), Some(30 * 24 * H), now).is_some());
         assert_eq!(countdown(45 * 60_000), "45m");
         assert_eq!(countdown(2 * H + 13 * 60_000), "2h 13m");
         assert_eq!(countdown(76 * H), "3d 4h");

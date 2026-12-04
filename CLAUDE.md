@@ -220,7 +220,9 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
 - **Cursor limits and Codex reset credits** (`yardmaster-agents::cursor_limits`,
   `codex_resets`, run by the app's `vendor_fetch` thread; CodexBar, MIT, ideas only).
   Both off by default, turned on in Settings → Limits (or Turn on in the popover).
-  - Cursor: GET `cursor.com/api/usage-summary` with a `WorkosCursorSessionToken`
+  - Cursor: GET `cursor.com/api/usage-summary` (and, only when that summary has no
+    plan meter, as on Enterprise seats and legacy request plans, GET
+    `cursor.com/api/usage?user=<id>` for the request quota) with a `WorkosCursorSessionToken`
     cookie built from the token Cursor keeps in its own `state.vscdb` (read-only,
     never refreshed or written back) or from a cookie the user pastes, stored in
     `data_dir()/secrets/cursor-session-cookie` (0600, atomic), sent only to
