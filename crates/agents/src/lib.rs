@@ -11,7 +11,9 @@
 //! data (sessions, [`caches`], [`worktrees`]) out of where agents keep it (dry run first,
 //! into an app-owned archive); and [`write`], the one path that changes what an agent
 //! loads (MCP servers through the vendor's own CLI, skills as links into
-//! `~/.agents/skills`, dry run first). Transcript formats are
+//! `~/.agents/skills`, dry run first). [`ledger`] is Yardmaster's own record of the
+//! tokens sessions used, written by the app only, so totals survive a deleted
+//! transcript. Transcript formats are
 //! internal to each vendor and change without notice, so parsers are tolerant: unknown
 //! line types and fields are ignored, unparsable lines are counted, never fatal.
 //!
@@ -46,6 +48,7 @@ pub mod health;
 pub mod hygiene;
 mod jsonl;
 pub mod kimi;
+pub mod ledger;
 pub mod leftovers;
 pub mod live;
 pub mod model;
@@ -80,6 +83,7 @@ pub use export::{resume_command, session_markdown, ExportOptions};
 pub use focus::{focus_session, FocusError, Focused};
 pub use gemini::GeminiCli;
 pub use kimi::KimiCode;
+pub use ledger::{Ledger, LedgerEntry, LedgerWriter};
 pub use leftovers::{Leftover, LeftoverReason};
 pub use live::{Footprint, LiveScan, LiveScanner, LiveSession, LiveStatus};
 pub use model::{

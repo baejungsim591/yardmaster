@@ -434,7 +434,8 @@ fn count_tokens(shared: &Shared) {
             .any(|s| s.module == MenuModule::Tokens);
         if wanted && last.is_none_or(|t| t.elapsed() >= TOKENS_INTERVAL) {
             last = Some(Instant::now());
-            let sessions = yardmaster_agents::scan_all().sessions;
+            let sessions =
+                crate::usage_view::recorded(&yardmaster_agents::scan_all().sessions, now_ms());
             let report = yardmaster_agents::usage(
                 &sessions,
                 &yardmaster_agents::UsageOptions {

@@ -40,7 +40,9 @@ pub(crate) fn run(
         agent: agent.map(AgentFilter::agent),
         project,
     };
-    let report = usage(&scan.sessions, &options);
+    // The app's usage ledger keeps sessions whose transcripts were deleted; read only.
+    let sessions = yardmaster_agents::ledger::with_saved(scan.sessions);
+    let report = usage(&sessions, &options);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
@@ -66,7 +68,7 @@ pub(crate) fn run(
             "CACHE WRITE",
             "SESSIONS",
         ]);
-        let rows = rows(&report, &scan.sessions, by);
+        let rows = rows(&report, &sessions, by);
         let shown = if limit == 0 { rows.len() } else { limit };
         for (label, tokens, sessions) in rows.iter().take(shown) {
             table.add_row(token_row(label.clone(), tokens, sessions));
@@ -174,10 +176,15 @@ fn rows(report: &UsageReport, sessions: &[yardmaster_agents::Session], by: By) -
                     .and_then(std::path::Path::file_name)
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let title = s
-                    .and_then(|s| s.title.as_deref().or(s.first_prompt.as_deref()))
-                    .map(|t| truncate(&yardmaster_core::redact::strip_control(t), 40))
-                    .unwrap_or_default();
+                let title = match s {
+                    Some(s) if yardmaster_agents::ledger::is_recorded_only(s) => {
+                        "(transcript deleted)".to_owned()
+                    }
+                    _ => s
+                        .and_then(|s| s.title.as_deref().or(s.first_prompt.as_deref()))
+                        .map(|t| truncate(&yardmaster_core::redact::strip_control(t), 40))
+                        .unwrap_or_default(),
+                };
                 let short: String = u.id.chars().take(8).collect();
                 let label = [short, project, title]
                     .into_iter()

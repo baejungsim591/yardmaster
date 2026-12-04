@@ -511,7 +511,8 @@ pub async fn plan_statusline(
     Ok(shown)
 }
 
-/// Tokens agents used in a period, from the sessions of the last `list_sessions`.
+/// Tokens agents used in a period, from the sessions of the last `list_sessions` merged
+/// with the usage ledger (recorded here, the app being its only writer).
 ///
 /// # Errors
 ///
@@ -519,7 +520,8 @@ pub async fn plan_statusline(
 #[tauri::command]
 pub async fn get_usage(app: AppHandle, request: UsageRequest) -> Result<UsagePayload, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let sessions = app.state::<SessionCache>().get();
+        // The usage ledger keeps sessions whose transcripts were deleted since.
+        let sessions = usage_view::recorded(&app.state::<SessionCache>().get(), now_ms());
         let report = yardmaster_agents::usage(&sessions, &usage_view::options(&request));
         let home = yardmaster_agents::paths::home();
         // Claude Code's, Cursor's, and Gemini's stored readings; Codex's comes with the

@@ -6,12 +6,17 @@
 //! newest rollout snapshot, Claude Code's last relayed statusLine input), which can be
 //! old; the labels say how old and whether a window has reset since. A tool that keeps
 //! no limits on disk is listed with a note, never with a made-up 0 %.
+//!
+//! Before counting, the sessions go through the usage ledger ([`recorded`]): the app is
+//! its only writer, so totals keep sessions whose transcripts were deleted since.
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::gemini_limits::CliSetup;
+use yardmaster_agents::ledger::{is_recorded_only, Ledger, LedgerWriter};
 use yardmaster_agents::usage::{local_format, usage_agent, usage_label, window_label};
 use yardmaster_agents::{
     vendor_order, AgentLimits, AgentTokens, GroupUsage, LimitSource, RateLimits, RateWindow,
@@ -321,6 +326,26 @@ impl Level {
     }
 }
 
+/// The app's usage ledger, loaded on first use; one record-and-save at a time.
+static LEDGER: Mutex<Option<LedgerWriter>> = Mutex::new(None);
+
+/// `sessions` recorded into the usage ledger (`data_dir()/usage/ledger.json`, saved
+/// only when a count grew) and merged with it, for usage only: sessions on disk keep
+/// the larger counts, and sessions whose transcripts are gone come back as
+/// path-less entries. Call it off the UI thread. Without a data folder, `sessions`.
+#[must_use]
+pub fn recorded(sessions: &[Session], now_ms: u64) -> Vec<Session> {
+    let Some(dir) = yardmaster_core::config::data_dir() else {
+        return sessions.to_vec();
+    };
+    let mut guard = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+    let writer = guard.get_or_insert_with(|| LedgerWriter::open(Ledger::path(&dir)));
+    if let Err(e) = writer.record(sessions, now_ms) {
+        eprintln!("yardmaster: usage ledger not saved: {e}");
+    }
+    writer.ledger().apply(sessions.to_vec())
+}
+
 /// The options for `yardmaster_agents::usage`.
 #[must_use]
 pub fn options(request: &UsageRequest) -> UsageOptions {
@@ -461,11 +486,14 @@ fn session_shares(report: &UsageReport, sessions: &[Session], total: u64) -> Vec
         .take(TOP)
         .map(|u| {
             let s = sessions.get(u.index);
-            let title = s
-                .and_then(|s| s.title.as_deref().or(s.first_prompt.as_deref()))
-                .map(yardmaster_core::redact::strip_control)
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| "Untitled".to_owned());
+            let title = match s {
+                Some(s) if is_recorded_only(s) => "Transcript deleted".to_owned(),
+                _ => s
+                    .and_then(|s| s.title.as_deref().or(s.first_prompt.as_deref()))
+                    .map(yardmaster_core::redact::strip_control)
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| "Untitled".to_owned()),
+            };
             Share {
                 key: s.map_or_else(|| u.id.clone(), sessions::key),
                 label: title,
@@ -494,8 +522,10 @@ fn all_limits(
     now_ms: u64,
     display: Display,
 ) -> Vec<Limits> {
+    // Limits follow the tools on disk, not sessions known only from the ledger.
+    let sessions: Vec<&Session> = sessions.iter().filter(|s| !is_recorded_only(s)).collect();
     let mut agents: Vec<Agent> = vec![Agent::ClaudeCode, Agent::Codex];
-    for s in sessions {
+    for s in &sessions {
         let agent = usage_agent(&s.agent);
         if !agents.contains(&agent) {
             agents.push(agent);
@@ -2083,5 +2113,34 @@ mod tests {
         assert_eq!(rows[0].hidden_windows[0].label, "Weekly · Fable");
         assert_eq!(meter_keys(&rows[1]), ["300:Gemini models"]);
         assert!(rows[1].hidden_windows.is_empty());
+    }
+
+    #[test]
+    fn sessions_known_only_from_the_ledger_are_titled_and_add_no_limits() {
+        let mut gone = Session::new(Agent::Pi, "p1".into(), PathBuf::from("/t/p1.jsonl"));
+        gone.cwd = Some(PathBuf::from("/w/app"));
+        gone.usage = vec![yardmaster_agents::UsageSlot {
+            start_ms: 1_790_985_600_000,
+            model: Some("claude-x".into()),
+            tokens: tokens(40),
+        }];
+        let mut ledger = Ledger::default();
+        ledger.record(&[gone], 1);
+        let sessions = ledger.apply(Vec::new());
+        let options = UsageOptions::default();
+        let report = yardmaster_agents::usage(&sessions, &options);
+        assert_eq!(report.total.input, 40);
+        let payload = payload(
+            &report,
+            &sessions,
+            &request(0),
+            0,
+            None,
+            &[],
+            Display::default(),
+        );
+        assert_eq!(payload.sessions[0].label, "Transcript deleted");
+        let titles: Vec<_> = payload.limits.iter().map(|l| l.title.as_str()).collect();
+        assert!(!titles.contains(&"Pi"), "{titles:?}");
     }
 }

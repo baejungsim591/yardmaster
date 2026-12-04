@@ -83,7 +83,7 @@ export function UsageView({ sessions, settings }: { sessions: SessionsState; set
             />
             <Footnotes
               durationMs={data.duration_ms}
-              lead="Token counts as the agents recorded them; no prices."
+              lead="Token counts as the agents recorded them, kept by Yardmaster after a transcript is deleted; no prices."
               notes={data.notes}
             />
           </>
