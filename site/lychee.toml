@@ -4,3 +4,7 @@ exclude = [
   '^https?://(localhost|127\.0\.0\.1|\[::1\])',
   '^https?://example\.(com|org|net)',
 ]
+
+# Astro writes every page as <dir>/index.html: open it so `/docs/x/#anchor` links
+# have their anchor checked (without this, lychee cannot check anchors on a folder).
+index_files = ["index.html"]
