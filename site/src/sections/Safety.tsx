@@ -14,8 +14,8 @@ const RULES = [
     body: "The MCP server refuses to stop a server that a different, still-running agent session started. Two agents on one machine cannot fight over port 3000 anymore.",
   },
   {
-    title: "Trash before delete.",
-    body: "Everything Yardmaster removes goes to the system Trash, after a preview, and is listed in the app with Put back. Nothing moves while its owner app runs, a process works inside it, or it changed in the last 10 minutes. The one exception is two owner commands, Xcode's simulator cleanup and pnpm store prune: the app shows each command and what it removes, and runs it only on a click.",
+    title: "Archive before delete.",
+    body: "Agent files are moved into an archive and verified, never deleted in place. Live sessions, memory, config, and credentials are never touched. The only hard delete is emptying the archive.",
   },
 ];
 

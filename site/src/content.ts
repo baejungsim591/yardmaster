@@ -20,8 +20,8 @@ export const PILLARS: Pillar[] = [
     id: "reclaim",
     name: "Reclaim",
     question: "What is eating my disk?",
-    body: "Package caches, Xcode and Android data, old toolchains, local models, build folders, and agent transcripts and worktrees. Each item is Safe, Review, or left to its owner. Clean up is a preview first, then a move to the Trash.",
-    alt: "The Reclaim view: disk used per target with Safe and Review items, a growth chart, and the Trash list with Put back.",
+    body: "Transcripts, debug logs, shell snapshots, temporary clones, and worktrees by agent and project. Clean up is a dry run first, then a move into an archive you can restore from.",
+    alt: "The Reclaim view: disk used per agent and project, and an archive with a restore button.",
   },
   {
     id: "history",
@@ -49,15 +49,11 @@ export const CLI_SAMPLE = `$ yardmaster now
 └─────────────┴────────────┴──────────────────────┴─────────┴────────┴───────┘
 3 agent sessions running, 1 waiting for you
 
-$ yardmaster reclaim
-Macintosh HD · 51.2 GB free of 460.4 GB
-…
-Safe to remove 27.1 GB · Review first 45.6 GB · Clean up elsewhere 82.0 GB · measured in 12.4 s
-
-Nothing was moved. \`yardmaster reclaim --clean\` plans moving the safe items to the Trash.`;
+$ yardmaster prune --what all --older-than 30d
+Dry run: 1.2 GB in 14 sessions, 3 caches, 2 worktrees would move
+to the archive. Re-run with --yes to move them; restore any time.`;
 
 export const MCP_SAMPLE = `$ claude mcp add yardmaster -- yardmaster-mcp
 
 tools: list_ports · whois · get_free_port
-       kill_port · wait_for_port · get_usage
-       disk_footprint (read-only)`;
+       kill_port · wait_for_port · get_usage`;

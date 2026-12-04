@@ -32,7 +32,7 @@ builds are coming.
 | Tab | Question it answers |
 |---|---|
 | **Now** | Which agent sessions are running, working or waiting for you, in which project and worktree, and which ports, dev servers, and child processes each one holds. One click brings a session's terminal to the front; ended sessions' leftovers can be stopped safely. |
-| **Reclaim** | What development left on your disk: package caches, Xcode (DerivedData, archives, device support, simulators), Android emulators and system images, toolchains, test browsers, editor caches, local models, container disks, project build output, old installers in Downloads, and agent transcripts and worktrees. Each item is *safe* (re-created on demand), *review first*, or *clean up elsewhere* (its owner tracks it). Quick clean, a page per target, a growth chart, and an optional scheduled clean. Everything moves to the system Trash after a preview, and Put back undoes it. |
+| **Reclaim** | How much disk agent data takes (transcripts, debug logs, shell snapshots, caches, worktrees), and what can go. Clean-up is a dry run first and moves everything to an archive you can restore from. |
 | **History** | Every session across vendors, full-text search, a readable transcript, Markdown export, and the command to resume it. |
 | **Usage** | Tokens per day, agent, project, model, model provider, and session, and Claude Code's and Codex's plan limits with alerts at 80 % and 95 %. Token counts only: Yardmaster shows no prices. |
 | **Config** | What each agent loads: MCP servers, skills, rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) and whether they drifted apart, hooks, permissions, and what deserves a look. Check that an MCP server starts and answers, copy a server to the other agents, install a skill from GitHub and share it, edit a rule file or fix drift, each with a preview first. |
@@ -85,12 +85,8 @@ yardmaster free-port --stable        # the same free port for this folder every 
 yardmaster label 3000 "web"          # name a port; pin, unpin, hide, unhide work the same way
 
 # Reclaim
-yardmaster reclaim                   # dev data by group and target, and how safe each is to remove
-yardmaster reclaim --target npm-cache --items   # one target's items; an `elsewhere` target prints its owner's command
-yardmaster reclaim --clean           # dry run of moving the safe items to the Trash; --yes moves them
-yardmaster prune --older-than 30d    # agent sessions, leftovers, worktrees; dry run unless --yes
-yardmaster trash                     # what Yardmaster moved to the Trash; `trash restore <batch>` puts it back
-yardmaster archive                   # batches from before the Trash: list, restore, or empty
+yardmaster prune                     # dry run of what can go; --what caches,worktrees; --yes moves it to the archive
+yardmaster archive                   # list, restore, or empty what was archived
 
 # History and usage
 yardmaster sessions                  # every session, newest first
@@ -142,14 +138,11 @@ codex mcp add yardmaster -- yardmaster-mcp
 ```
 
 Tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`,
-`my_footprint`, `get_usage`, `get_limits`, `get_config`, `audit_session`, `doctor`,
-`check_secrets`, `check_rules`, `check_skills`, `search_history`, and `disk_footprint`
-(what dev data fills the disk and what is safe to remove; read-only, so the agent asks
-you to clean in the app or with `yardmaster reclaim --clean`). `kill_port` is graceful
+`my_footprint`, `get_usage`, `get_config`, and `audit_session`. `kill_port` is graceful
 unless the agent passes `force`, and it refuses protected processes and any server that
 a different, still-running agent session started, so two agents on one machine cannot
 stop each other's work. The MCP server has no tools that change configuration, install
-skills, edit rules, or move or delete files.
+skills, edit rules, or scan for credentials.
 
 ## What it will and will not touch
 
@@ -165,30 +158,17 @@ skills, edit rules, or move or delete files.
 - **Rule files** (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) are changed only after a diff
   preview; the old file is backed up first, the new one is written atomically and read
   back.
-- **Files** are never deleted. Everything Reclaim removes moves to the system Trash
-  (the Recycle Bin on Windows) after a preview, is listed on the Trash page, and goes
-  back with Put back. Each item is checked again just before it moves: nothing moves
-  while its owner app runs, a process works inside it, or it changed in the last 10
-  minutes. Agent data skips live sessions and never includes memory, config, or
-  credentials; a worktree moves only when git has all of its work; project build output
-  only when a marker file names it and git ignores it. Simulator devices and runtimes,
-  Android system images, Docker disks, and the pnpm store are left to their owners.
-- **Two owner commands** are the exception: in the app, a click on Run… shows the
-  exact command and what it removes, and only a second click runs `xcrun simctl delete
-  unavailable` or `pnpm store prune`. What they remove does not go to the Trash. Never
-  in the background, and never from the CLI or the MCP server.
-- **The old archive** (agent data cleaned before the Trash) can still be restored;
-  emptying it is the only hard delete in Yardmaster.
+- **Agent data** is never deleted directly: clean-up moves it into Yardmaster's own
+  archive, refuses live sessions, and never touches memory, config, or credentials.
+  Purging the archive is the only hard delete.
 - **Processes** stop through one engine: a protected list (databases, Docker, editors,
   OS services), an identity re-check, SIGTERM, wait, verify, and SIGKILL only on a
   second, explicit step. The health check ends only the server it started itself.
 - **Secrets** found by the scanner are reported as a kind, a key name, a fingerprint, and
   a masked preview, never the value.
-- **Network:** none by default. No telemetry, no accounts. The only requests are the
-  ones you start or turn on: checking a remote MCP server (no credentials sent),
-  searching for and fetching a skill on GitHub, and the plan-limit sources you choose
-  in Settings → Limits (Claude Code, Cursor, Gemini, Codex reset credits). Reclaim
-  makes no requests.
+- **Network:** none by default. No telemetry, no accounts, no vendor usage or OAuth
+  endpoints. The only requests are the ones you start: checking a remote MCP server (no
+  credentials sent) and fetching a skill from GitHub.
 
 ## Build from source
 
