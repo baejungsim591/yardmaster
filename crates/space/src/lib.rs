@@ -1,6 +1,6 @@
 //! What development left on this disk: Reclaim's catalog of dev data (package caches,
 //! Xcode and simulators, Android, toolchains, test browsers, editor caches, local AI
-//! models, container disks), its sizes, and safe cleanup into the system Trash.
+//! models, container disks, project build output, old installers in Downloads), its sizes, and safe cleanup into the system Trash.
 //!
 //! [`catalog`] resolves the targets for a machine ([`Env`]), [`scan`] splits their
 //! folders into items and measures them in parallel, and [`disk`] reports the volume
@@ -16,6 +16,7 @@ pub mod disk;
 pub mod env;
 pub mod history;
 pub mod model;
+pub mod projects;
 pub mod scan;
 pub mod size;
 pub mod trash;

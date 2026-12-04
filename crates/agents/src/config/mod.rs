@@ -614,6 +614,20 @@ pub struct Source {
     pub problem: Option<String>,
 }
 
+/// The project folders the agents themselves list (Claude Code's `projects`, Codex's
+/// trusted projects) that exist, other than the home folder and the agents' own
+/// folders. Reclaim looks for build output under them.
+#[must_use]
+pub fn known_project_folders(roots: &ConfigRoots) -> Vec<PathBuf> {
+    let mut projects: BTreeSet<PathBuf> = BTreeSet::new();
+    projects.extend(claude::known_projects(roots));
+    projects.extend(codex::known_projects(roots));
+    projects
+        .into_iter()
+        .filter(|p| is_project_folder(roots, p))
+        .collect()
+}
+
 /// Read every agent's configuration under `roots`. `project_hints` are folders to
 /// look at in addition to the ones the agents themselves list (typically the
 /// sessions' working folders); folders that do not exist are skipped.

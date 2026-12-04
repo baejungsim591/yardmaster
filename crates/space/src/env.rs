@@ -39,6 +39,8 @@ pub struct Env {
     /// The OS.
     pub os: Os,
     vars: BTreeMap<String, String>,
+    projects: Vec<PathBuf>,
+    downloads: bool,
 }
 
 impl Env {
@@ -54,6 +56,8 @@ impl Env {
             home,
             os: Os::current(),
             vars,
+            projects: Vec::new(),
+            downloads: false,
         })
     }
 
@@ -67,7 +71,38 @@ impl Env {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
+            projects: Vec::new(),
+            downloads: false,
         }
+    }
+
+    /// The same machine, looking for project build output under `roots` (the folders
+    /// agents worked in and the folders the user added). Cleaned up by
+    /// [`crate::projects::roots`]: absolute, never the home folder or above it, each
+    /// once, none inside another.
+    #[must_use]
+    pub fn with_projects(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.projects = crate::projects::roots(&self.home, roots);
+        self
+    }
+
+    /// The same machine, with old installers in Downloads offered (off by default).
+    #[must_use]
+    pub fn with_downloads(mut self, on: bool) -> Self {
+        self.downloads = on;
+        self
+    }
+
+    /// The folders project build output is looked for under.
+    #[must_use]
+    pub fn project_roots(&self) -> &[PathBuf] {
+        &self.projects
+    }
+
+    /// Whether old installers in Downloads are offered.
+    #[must_use]
+    pub fn downloads(&self) -> bool {
+        self.downloads
     }
 
     /// A variable's value; empty counts as unset.

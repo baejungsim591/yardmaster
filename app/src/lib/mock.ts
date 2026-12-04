@@ -289,6 +289,9 @@ const config: Config = {
     auto_clean_targets: [],
     low_space_gb: 15,
     notify_low_space: true,
+    reclaim_agent_folders: true,
+    reclaim_roots: [],
+    reclaim_downloads: false,
     show_hidden: false,
     theme: "system",
     accent: "amber",
@@ -2832,6 +2835,7 @@ const SPACE_GROUPS: { id: string; label: string }[] = [
   { id: "agent_data", label: "AI agent data" },
   { id: "xcode", label: "Xcode and simulators" },
   { id: "android", label: "Android and Gradle" },
+  { id: "projects", label: "Project build output" },
   { id: "package_caches", label: "Package caches" },
   { id: "toolchains", label: "Toolchains" },
   { id: "test_browsers", label: "Test browsers" },
@@ -3011,6 +3015,28 @@ const spaceTargets: MockSpaceTarget[] = [
     owner: "Cursor",
   },
   {
+    id: "project-output-idle",
+    name: "Idle projects",
+    group: "projects",
+    class: "safe",
+    about: "Dependencies and build output (node_modules, target, .venv, Pods, build, …) of projects untouched for 30 days, in the folders agents worked in and the folders you added. Only folders a project file names and git ignores.",
+    after: "The next install or build in that project brings them back (npm install, cargo build, …).",
+    handoff: null,
+    roots: ["~/code"],
+    owner: null,
+  },
+  {
+    id: "project-output-recent",
+    name: "Recent projects",
+    group: "projects",
+    class: "review",
+    about: "Dependencies and build output of projects changed in the last 30 days. Only folders a project file names and git ignores.",
+    after: "The next install or build brings them back, which takes a while in a project you are working on.",
+    handoff: null,
+    roots: ["~/Desktop/portkit"],
+    owner: null,
+  },
+  {
     id: "lm-studio-models",
     name: "LM Studio models",
     group: "local_ai",
@@ -3110,6 +3136,15 @@ let spaceItems: MockSpaceItem[] = [
   ...spaceItemsOf("cursor-caches", "/Users/me/Library/Application Support/Cursor", [
     ["Cache", 920, 0],
     ["CachedData", 820, 0],
+  ]),
+  ...spaceItemsOf("project-output-idle", "/Users/me/code", [
+    ["yardmaster-site/node_modules", 1946, 60],
+    ["old-api/target", 1229, 75],
+    ["scratch/.venv", 300, 120],
+  ]),
+  ...spaceItemsOf("project-output-recent", "/Users/me/Desktop", [
+    ["portkit/target", 5325, 0],
+    ["portkit/app/node_modules", 922, 1],
   ]),
   ...spaceItemsOf("lm-studio-models", "/Users/me/.lmstudio/models", [
     ["lmstudio-community/Qwen3-14B-GGUF", 9300, 60],
@@ -3773,6 +3808,15 @@ export const mockBackend = {
   },
   spaceGrowth(span: GrowthSpan): Promise<GrowthPayload> {
     return later(growthPayload(span), 200);
+  },
+  checkReclaimRoot(path: string): Promise<string> {
+    const p = path.trim();
+    if (p === "") return Promise.reject("Type a folder path.");
+    if (p === "~" || p === "~/") return Promise.reject("That is your whole home folder; pick the folder that holds your projects.");
+    if (p.startsWith("~/")) return later(p, 80);
+    if (p.startsWith("/Users/you/")) return later(`~/${p.slice("/Users/you/".length)}`, 80);
+    if (p.startsWith("/")) return later(p, 80);
+    return Promise.reject("Use a full path, like ~/code.");
   },
   autoCleanStatus(): Promise<AutoCleanStatus> {
     return later(autoCleanStatusPayload(), 80);

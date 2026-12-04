@@ -250,6 +250,12 @@ export interface AppSettings {
   low_space_gb: number;
   /** Notify once when free space falls under `low_space_gb`. */
   notify_low_space: boolean;
+  /** Look for project build output in the folders agents were started in. Default true. */
+  reclaim_agent_folders: boolean;
+  /** Extra folders to look for project build output in (absolute paths). Default []. */
+  reclaim_roots: string[];
+  /** Offer old installers and archives in Downloads. Default false (macOS asks for access to Downloads). */
+  reclaim_downloads: boolean;
   /** Agent icons in vendor colours; `false` draws them in ink. */
   colored_agent_icons: boolean;
   show_hidden: boolean;

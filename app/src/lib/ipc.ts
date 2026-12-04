@@ -231,6 +231,8 @@ interface Backend {
   spaceGrowth(span: GrowthSpan): Promise<GrowthPayload>;
   /** Auto clean: last and next run, and the safe targets with their ticks. */
   autoCleanStatus(): Promise<AutoCleanStatus>;
+  /** Check a folder for project build output; resolves to the cleaned absolute path, rejects with a message. */
+  checkReclaimRoot(path: string): Promise<string>;
   /** Something moved dev data without the UI asking (an auto clean); reload. */
   onReclaimChanged(handler: () => void): Promise<UnlistenFn>;
   /** What Yardmaster moved to the Trash, newest first. */
@@ -360,6 +362,7 @@ const tauriBackend: Backend = {
   runClean: (planId) => invoke<ReclaimResult>("run_clean", { planId }),
   spaceGrowth: (span) => invoke<GrowthPayload>("space_growth", { span }),
   autoCleanStatus: () => invoke<AutoCleanStatus>("auto_clean_status"),
+  checkReclaimRoot: (path) => invoke<string>("check_reclaim_root", { path }),
   onReclaimChanged: (handler) => listen<null>(EVENTS.reclaimChanged, () => handler()),
   trashList: () => invoke<TrashPayload>("trash_list"),
   restoreTrash: (batch, item) => invoke<ReclaimResult>("restore_trash", { batch, item }),
@@ -459,6 +462,7 @@ export const {
   runClean,
   spaceGrowth,
   autoCleanStatus,
+  checkReclaimRoot,
   onReclaimChanged,
   trashList,
   restoreTrash,

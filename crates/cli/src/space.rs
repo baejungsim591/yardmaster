@@ -252,6 +252,13 @@ fn selection(
     }))
 }
 
+/// This machine, with the project folders and Downloads choice from the settings the
+/// app keeps (the same targets the app lists).
+fn cli_env() -> anyhow::Result<Env> {
+    let config = yardmaster_core::Config::load().unwrap_or_default();
+    yardmaster_agents::reclaim::reclaim_env(&config.app).context("cannot find the home folder")
+}
+
 pub(crate) fn reclaim(
     json: bool,
     group: Option<Group>,
@@ -259,7 +266,7 @@ pub(crate) fn reclaim(
     items: bool,
     threads: usize,
 ) -> anyhow::Result<()> {
-    let env = Env::current().context("cannot find the home folder")?;
+    let env = cli_env()?;
     let targets = catalog(&env);
     let only = selection(&targets, group, target)?;
     let report = scan(&targets, &env, &ScanOptions { only, threads });
@@ -281,7 +288,7 @@ pub(crate) fn clean(
     items: &[String],
     yes: bool,
 ) -> anyhow::Result<()> {
-    let env = Env::current().context("cannot find the home folder")?;
+    let env = cli_env()?;
     let targets = catalog(&env);
     let only = selection(&targets, group, target)?;
     let picked = match target {

@@ -5,6 +5,7 @@ import {
   appVersion,
   autostartEnabled,
   autoCleanStatus,
+  checkReclaimRoot,
   claudeLimitsStatus,
   copyText,
   limitsRelay,
@@ -1188,6 +1189,22 @@ function Keys({ payload }: { payload: ConfigPayload }) {
 /** Settings → Reclaim: auto clean mode, low-space threshold, and the safe targets it may move. */
 function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save }) {
   const [status, setStatus] = useState<AutoCleanStatus | null>(null);
+  const [rootText, setRootText] = useState("");
+  const [rootError, setRootError] = useState<string | null>(null);
+  const [rootBusy, setRootBusy] = useState(false);
+
+  const addRoot = () => {
+    if (rootText.trim() === "" || rootBusy) return;
+    setRootBusy(true);
+    checkReclaimRoot(rootText)
+      .then((path) => {
+        setRootError(null);
+        if (!settings.reclaim_roots.includes(path)) void save({ reclaim_roots: [...settings.reclaim_roots, path] });
+        setRootText("");
+      })
+      .catch((e: unknown) => setRootError(typeof e === "string" ? e : e instanceof Error ? e.message : "Could not check that folder."))
+      .finally(() => setRootBusy(false));
+  };
   const off = settings.auto_clean === "off";
 
   const refresh = () => {
@@ -1285,6 +1302,64 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
           ))}
         </div>
       )}
+      <div className="pt-1">
+        <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">Project build output</h4>
+        <div className="flex flex-col gap-1.5">
+          <Switch
+            label="Folders agents worked in"
+            hint="Looks for node_modules, target, .venv, and other build output in the folders Claude Code and Codex were started in."
+            checked={settings.reclaim_agent_folders}
+            onChange={(v) => void save({ reclaim_agent_folders: v })}
+          />
+          <p className="px-0.5 text-fine text-ink-3">Also look in</p>
+          {settings.reclaim_roots.length > 0 && (
+            <div>
+              <ul className="flex flex-col gap-0.5">
+                {settings.reclaim_roots.map((r) => (
+                  <li key={r} className="flex items-center gap-2 px-0.5">
+                    <span className="min-w-0 flex-1 truncate font-mono text-meta text-ink" title={r}>
+                      {r}
+                    </span>
+                    <Button size="sm" onClick={() => void save({ reclaim_roots: settings.reclaim_roots.filter((x) => x !== r) })}>
+                      Remove
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="flex items-center gap-2 px-0.5">
+            <input
+              value={rootText}
+              onChange={(e) => {
+                setRootText(e.target.value);
+                setRootError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") addRoot();
+              }}
+              placeholder="~/code"
+              aria-label="Folder to look in"
+              spellCheck={false}
+              className="h-7 min-w-0 flex-1 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+            />
+            <Button size="sm" disabled={rootText.trim() === "" || rootBusy} onClick={addRoot}>
+              Add
+            </Button>
+          </div>
+          {rootError && <p className="px-0.5 text-fine text-danger">{rootError}</p>}
+          <p className="px-0.5 text-fine text-ink-3">
+            Only folders git ignores are offered inside a git repository. Projects untouched for 30 days count as safe; the rest wait
+            for review.
+          </p>
+          <Switch
+            label="Old installers in Downloads"
+            hint="Disk images, packages, and archives older than 30 days, offered for review. macOS asks for access to Downloads the first time."
+            checked={settings.reclaim_downloads}
+            onChange={(v) => void save({ reclaim_downloads: v })}
+          />
+        </div>
+      </div>
     </Section>
   );
 }

@@ -15,7 +15,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 use yardmaster_agents::hygiene::{scans, ScanLog, ScanRun};
@@ -221,7 +221,21 @@ pub fn update_settings(
     {
         tray::apply_size(&app, settings.window_width, settings.window_height);
     }
+    let folders_changed = (
+        settings.reclaim_agent_folders,
+        &settings.reclaim_roots,
+        settings.reclaim_downloads,
+    ) != (
+        previous.reclaim_agent_folders,
+        &previous.reclaim_roots,
+        previous.reclaim_downloads,
+    );
     let result = shared.update_config(&app, |c| c.app = settings.clone());
+    if folders_changed && result.is_ok() {
+        // The catalog's folders changed: the next overview scans again.
+        app.state::<SpaceCache>().invalidate();
+        let _ = app.emit(crate::reclaim_schedule::EVENT_CHANGED, ());
+    }
     tray::refresh(
         &app,
         &shared.rows(),
@@ -1107,9 +1121,23 @@ pub async fn empty_archive(ids: Option<Vec<String>>) -> Result<ReclaimResult, St
     .map_err(|e| e.to_string())
 }
 
-/// This machine for the dev-data catalog.
-fn space_env() -> Result<yardmaster_space::Env, String> {
-    yardmaster_space::Env::current().ok_or_else(|| "no home folder known".to_owned())
+/// This machine for the dev-data catalog, with the project folders and Downloads
+/// choice from the settings.
+fn space_env(app: &AppSettings) -> Result<yardmaster_space::Env, String> {
+    yardmaster_agents::reclaim::reclaim_env(app).ok_or_else(|| "no home folder known".to_owned())
+}
+
+/// Checks a folder the user wants Reclaim to look for project build output in and
+/// returns it as it is stored (`~/code`).
+///
+/// # Errors
+///
+/// Returns a sentence for the user when the folder is missing, not a folder, not a
+/// full path, or the home folder or above it.
+#[tauri::command]
+pub fn check_reclaim_root(path: String) -> Result<String, String> {
+    let env = yardmaster_space::Env::current().ok_or_else(|| "no home folder known".to_owned())?;
+    yardmaster_agents::reclaim::check_root(&env.home, &path)
 }
 
 /// Bytes Yardmaster's moves still hold in the Trash.
@@ -1125,12 +1153,14 @@ fn trash_bytes(trash: Option<&yardmaster_space::Trash>) -> u64 {
 /// Returns a message when no home folder is known or the task fails.
 #[tauri::command]
 pub async fn space_overview(
+    shared: State<'_, Arc<Shared>>,
     cache: State<'_, SpaceCache>,
     rescan: bool,
 ) -> Result<SpacePayload, String> {
+    let reclaim = shared.config().app;
     let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let report = cache.get(&env, &targets, rescan, now_ms());
         crate::reclaim_schedule::record_history(&report);
@@ -1154,12 +1184,14 @@ pub async fn space_overview(
 /// Returns a message when no home folder is known or the task fails.
 #[tauri::command]
 pub async fn space_growth(
+    shared: State<'_, Arc<Shared>>,
     cache: State<'_, SpaceCache>,
     span: yardmaster_space::history::Span,
 ) -> Result<space_view::GrowthPayload, String> {
+    let reclaim = shared.config().app;
     let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let points = yardmaster_space::history::History::default_location()
             .map(|h| h.load())
@@ -1192,9 +1224,10 @@ pub async fn auto_clean_status(
     cache: State<'_, SpaceCache>,
 ) -> Result<space_view::AutoCleanStatus, String> {
     let settings = shared.config().app;
+    let reclaim = settings.clone();
     let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let free = yardmaster_space::disk::disk_for(&env.home).map(|d| d.available);
         let last = crate::reclaim_schedule::last_run();
@@ -1219,12 +1252,14 @@ pub async fn auto_clean_status(
 /// Returns a message when the target is not on this machine or the task fails.
 #[tauri::command]
 pub async fn space_target(
+    shared: State<'_, Arc<Shared>>,
     cache: State<'_, SpaceCache>,
     id: String,
 ) -> Result<TargetDetail, String> {
+    let reclaim = shared.config().app;
     let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let report = cache.get(&env, &targets, false, now_ms());
         let owners = targets
@@ -1253,12 +1288,14 @@ pub async fn space_target(
 /// Returns a message when no home or Trash folder is known or the task fails.
 #[tauri::command]
 pub async fn preview_clean(
+    shared: State<'_, Arc<Shared>>,
     pending: State<'_, PendingClean>,
     selection: yardmaster_space::Selection,
 ) -> Result<CleanPreview, String> {
+    let reclaim = shared.config().app;
     let trash = trash()?;
     let (plan, shown) = tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let plan = yardmaster_space::plan_clean(&targets, &env, &selection);
         let shown =
@@ -1302,10 +1339,11 @@ pub async fn run_clean(
 ///
 /// Returns a message when no Trash folder is known or the task fails.
 #[tauri::command]
-pub async fn trash_list() -> Result<TrashPayload, String> {
+pub async fn trash_list(shared: State<'_, Arc<Shared>>) -> Result<TrashPayload, String> {
+    let reclaim = shared.config().app;
     let trash = trash()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let name_of = |what: &str| {
             targets

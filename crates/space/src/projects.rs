@@ -1,0 +1,562 @@
+//! Project build output: `node_modules`, `target`, `.venv`, and the like, found only
+//! under the folders [`Env::project_roots`] names (the folders agents were started in
+//! and the folders the user added). The home folder is never crawled.
+//!
+//! A folder counts as build output only when a marker file next to it names it
+//! (`Cargo.toml` → `target`, `package.json` → `node_modules`, …; the marker table is
+//! adapted from kondo, tbillington/kondo, MIT) and, inside a git repository, git
+//! ignores it (`git check-ignore`, read-only). A folder git tracks, or one in a
+//! repository git cannot read, is never offered.
+//!
+//! Projects split in two by their last activity (the newest change among the project
+//! folder's own entries, other than build output, and its repository's `index` and
+//! `HEAD`): untouched for [`IDLE_DAYS`] days is [`crate::Class::Safe`], anything newer
+//! waits for review.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::env::Env;
+use crate::model::ItemSpec;
+
+/// A project untouched this many days counts as idle.
+pub const IDLE_DAYS: u64 = 30;
+/// How deep below a root projects are looked for (a root's own folder is depth 0).
+pub const MAX_DEPTH: usize = 4;
+/// At most this many folders are listed per root, so a wide root stays quick.
+pub const MAX_DIRS: usize = 5_000;
+/// git gets this long per repository.
+const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Which output folders a marker names. A marker ending in `/` is a folder whose name
+/// ends with the rest (`.xcodeproj/`). Adapted from kondo's project types (MIT).
+const RULES: &[(&str, &[&str])] = &[
+    ("Cargo.toml", &["target"]),
+    (
+        "package.json",
+        &[
+            "node_modules",
+            ".next",
+            ".nuxt",
+            ".svelte-kit",
+            ".turbo",
+            ".parcel-cache",
+        ],
+    ),
+    (
+        "pyproject.toml",
+        &[
+            ".venv",
+            "__pycache__",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+        ],
+    ),
+    (
+        "requirements.txt",
+        &[
+            ".venv",
+            "__pycache__",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+        ],
+    ),
+    ("Podfile", &["Pods"]),
+    ("pubspec.yaml", &[".dart_tool", "build"]),
+    ("build.gradle", &["build", ".gradle"]),
+    ("build.gradle.kts", &["build", ".gradle"]),
+    ("settings.gradle", &["build", ".gradle"]),
+    ("settings.gradle.kts", &["build", ".gradle"]),
+    (".xcodeproj/", &["build"]),
+];
+
+/// Folders never walked into: dependency trees (hidden folders, `.git` among them, are
+/// skipped as well).
+const NEVER_ENTER: &[&str] = &["node_modules", "Pods", "vendor", "target"];
+
+/// Which projects a target takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Age {
+    /// Untouched for [`IDLE_DAYS`] days.
+    Idle,
+    /// Touched more recently.
+    Recent,
+}
+
+/// One output folder found under a root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// The project folder (where the marker is).
+    pub project: PathBuf,
+    /// The output folder.
+    pub path: PathBuf,
+    /// The project's last activity, Unix ms.
+    pub active_ms: Option<u64>,
+}
+
+/// The output folders of the projects under `root` whose age is `age` at `now_ms`, as
+/// items named by their path from the root's own folder (`code/site/node_modules`).
+/// Inside a git repository only folders git ignores.
+#[must_use]
+pub fn items(root: &Path, age: Age, now_ms: u64) -> Vec<ItemSpec> {
+    let mut found = find(root);
+    keep_ignored(&mut found, &|repo, rel| check_ignore(repo, rel));
+    found
+        .into_iter()
+        .filter(|o| age_of(o.active_ms, now_ms) == age)
+        .map(|o| {
+            let label = label(root, &o.path);
+            ItemSpec::one(o.path, label)
+        })
+        .collect()
+}
+
+/// [`Unit::Custom`](crate::Unit::Custom) for idle projects.
+pub(crate) fn idle_items(root: &Path, _env: &Env) -> Vec<ItemSpec> {
+    items(root, Age::Idle, now_ms())
+}
+
+/// [`Unit::Custom`](crate::Unit::Custom) for recent projects.
+pub(crate) fn recent_items(root: &Path, _env: &Env) -> Vec<ItemSpec> {
+    items(root, Age::Recent, now_ms())
+}
+
+fn age_of(active_ms: Option<u64>, now_ms: u64) -> Age {
+    match active_ms {
+        Some(t) if now_ms.saturating_sub(t) >= IDLE_DAYS * DAY_MS => Age::Idle,
+        // Unknown activity is treated as recent: review, never quick clean.
+        _ => Age::Recent,
+    }
+}
+
+/// The output's path from the root's own folder (`code/site/node_modules` under
+/// `~/code`), so two projects with the same name stay apart.
+fn label(root: &Path, path: &Path) -> String {
+    let from = root.parent().unwrap_or(root);
+    slashed(path.strip_prefix(from).unwrap_or(path))
+}
+
+/// Every output folder under `root`, breadth first, at most [`MAX_DEPTH`] deep and
+/// [`MAX_DIRS`] folders. Links are never followed; hidden folders, output folders,
+/// and dependency trees are never walked into.
+#[must_use]
+pub fn find(root: &Path) -> Vec<Output> {
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0usize)]);
+    let mut listed = 0usize;
+    while let Some((dir, depth)) = queue.pop_front() {
+        if listed >= MAX_DIRS {
+            break;
+        }
+        listed += 1;
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        for entry in read.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if kind.is_dir() {
+                dirs.push(name);
+            } else if kind.is_file() {
+                files.push(name);
+            }
+        }
+        let outputs = outputs_named(&files, &dirs);
+        if !outputs.is_empty() {
+            let active_ms = activity(&dir, &outputs);
+            for name in &outputs {
+                if dirs.iter().any(|d| d == name) {
+                    out.push(Output {
+                        project: dir.clone(),
+                        path: dir.join(name),
+                        active_ms,
+                    });
+                }
+            }
+        }
+        if depth < MAX_DEPTH {
+            let mut next: Vec<&String> = dirs
+                .iter()
+                .filter(|d| {
+                    !d.starts_with('.')
+                        && !NEVER_ENTER.contains(&d.as_str())
+                        && !outputs.iter().any(|o| o == *d)
+                })
+                .collect();
+            next.sort();
+            queue.extend(next.into_iter().map(|d| (dir.join(d), depth + 1)));
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// The output names the markers among `files` and `dirs` give, each once.
+fn outputs_named(files: &[String], dirs: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (marker, names) in RULES {
+        let hit = match marker.strip_suffix('/') {
+            Some(suffix) => dirs.iter().any(|d| d.ends_with(suffix)),
+            None => files.iter().any(|f| f == marker),
+        };
+        if hit {
+            for n in *names {
+                if !out.iter().any(|o| o == n) {
+                    out.push((*n).to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The newest change among `project`'s own entries other than `outputs`, and its
+/// repository's `index` and `HEAD`.
+fn activity(project: &Path, outputs: &[String]) -> Option<u64> {
+    let mut newest: Option<u64> = None;
+    let mut see = |path: &Path| {
+        if let Some(t) = fs::symlink_metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+        {
+            newest = Some(newest.map_or(t, |n| n.max(t)));
+        }
+    };
+    if let Ok(read) = fs::read_dir(project) {
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name != ".git" && !outputs.contains(&name) {
+                see(&entry.path());
+            }
+        }
+    }
+    if let Some(repo) = repository(project) {
+        let git = repo.join(".git");
+        see(&git.join("index"));
+        see(&git.join("HEAD"));
+    }
+    newest
+}
+
+/// The folder holding the `.git` (folder or file) `path` is inside, if any.
+fn repository(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|a| fs::symlink_metadata(a.join(".git")).is_ok())
+        .map(Path::to_path_buf)
+}
+
+/// For one repository and paths relative to it, the ones git ignores; `None` when git
+/// could not answer.
+type IgnoredFn<'a> = dyn Fn(&Path, &[String]) -> Option<Vec<String>> + 'a;
+
+/// Drops every output inside a git repository that git does not ignore. `ignored`
+/// answers, for one repository and paths relative to it, which of them git ignores;
+/// `None` (git missing, failed, or too slow) drops that repository's outputs.
+fn keep_ignored(found: &mut Vec<Output>, ignored: &IgnoredFn) {
+    let mut by_repo: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    for o in found.iter() {
+        if let Some(repo) = repository(&o.project) {
+            if let Ok(rel) = o.path.strip_prefix(&repo) {
+                by_repo.entry(repo).or_default().push(slashed(rel));
+            }
+        }
+    }
+    let answers: BTreeMap<PathBuf, Vec<String>> = by_repo
+        .into_iter()
+        .map(|(repo, rels)| {
+            let yes = ignored(&repo, &rels).unwrap_or_default();
+            (repo, yes)
+        })
+        .collect();
+    found.retain(|o| match repository(&o.project) {
+        None => true,
+        Some(repo) => o.path.strip_prefix(&repo).is_ok_and(|rel| {
+            let rel = slashed(rel);
+            answers
+                .get(&repo)
+                .is_some_and(|yes| yes.iter().any(|y| y.replace('\\', "/") == rel))
+        }),
+    });
+}
+
+/// A relative path with `/` between its parts, as git prints it on every OS.
+fn slashed(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `git check-ignore` in `repo` for `rels`: the ones git ignores. Read-only; no
+/// optional locks, no prompt, the file-system monitor off (a repository's own config
+/// could name a program for it), our own child ended after [`GIT_TIMEOUT`].
+fn check_ignore(repo: &Path, rels: &[String]) -> Option<Vec<String>> {
+    if rels.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo)
+        .args(["-c", "core.fsmonitor=false", "check-ignore", "--"])
+        .args(rels)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    yardmaster_core::no_console_window(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut out) = stdout {
+            let _ = out.read_to_string(&mut text);
+        }
+        text
+    });
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let text = reader.join().ok()?;
+    // 0: some are ignored; 1: none is; anything else is an error.
+    match status.code() {
+        Some(0) => Some(text.lines().map(str::to_owned).collect()),
+        Some(1) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Cleans up the folders to look in: absolute paths only, never `/`, the home folder,
+/// or a folder above it, each once, and none inside another.
+#[must_use]
+pub fn roots(home: &Path, candidates: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = candidates
+        .into_iter()
+        .filter(|p| p.is_absolute() && p.parent().is_some() && !home.starts_with(p))
+        .filter(|p| {
+            !p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        })
+        .collect();
+    all.sort();
+    all.dedup();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in all {
+        if !out.iter().any(|o| p.starts_with(o)) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ym-projects-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"x").unwrap();
+    }
+
+    fn rels(found: &[Output], root: &Path) -> Vec<String> {
+        found
+            .iter()
+            .map(|o| o.path.strip_prefix(root).unwrap().display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn markers_name_the_output_folders() {
+        let root = tmp("markers");
+        touch(&root.join("rusty/Cargo.toml"));
+        touch(&root.join("rusty/target/debug/x"));
+        touch(&root.join("rusty/build/keep")); // no marker names `build` here
+        touch(&root.join("web/package.json"));
+        touch(&root.join("web/node_modules/a/index.js"));
+        touch(&root.join("web/node_modules/b/package.json")); // never walked into
+        touch(&root.join("web/.next/cache"));
+        touch(&root.join("py/pyproject.toml"));
+        touch(&root.join("py/.venv/bin/python"));
+        touch(&root.join("ios/App.xcodeproj/project.pbxproj"));
+        touch(&root.join("ios/build/x"));
+        touch(&root.join("plain/target/x")); // no marker
+        let found = find(&root);
+        assert_eq!(
+            rels(&found, &root),
+            [
+                "ios/build",
+                "py/.venv",
+                "rusty/target",
+                "web/.next",
+                "web/node_modules"
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn depth_is_limited_and_hidden_folders_are_skipped() {
+        let root = tmp("depth");
+        touch(&root.join("a/b/c/d/Cargo.toml"));
+        touch(&root.join("a/b/c/d/target/x"));
+        touch(&root.join("a/b/c/d/e/Cargo.toml"));
+        touch(&root.join("a/b/c/d/e/target/x")); // depth 5
+        touch(&root.join(".hidden/Cargo.toml"));
+        touch(&root.join(".hidden/target/x"));
+        assert_eq!(rels(&find(&root), &root), ["a/b/c/d/target"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_never_followed_or_offered() {
+        let root = tmp("links");
+        let elsewhere = tmp("links-elsewhere");
+        touch(&elsewhere.join("Cargo.toml"));
+        touch(&elsewhere.join("target/x"));
+        std::os::unix::fs::symlink(&elsewhere, root.join("linked")).unwrap();
+        touch(&root.join("p/Cargo.toml"));
+        std::os::unix::fs::symlink(elsewhere.join("target"), root.join("p/target")).unwrap();
+        assert!(find(&root).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    #[test]
+    fn inside_a_repository_only_ignored_folders_stay() {
+        let root = tmp("repo");
+        touch(&root.join("repo/.git/HEAD"));
+        touch(&root.join("repo/Cargo.toml"));
+        touch(&root.join("repo/target/x"));
+        touch(&root.join("repo/web/package.json"));
+        touch(&root.join("repo/web/node_modules/x"));
+        touch(&root.join("loose/Cargo.toml"));
+        touch(&root.join("loose/target/x"));
+        let mut found = find(&root);
+        let asked = std::cell::RefCell::new(Vec::new());
+        keep_ignored(&mut found, &|repo, rels| {
+            asked.borrow_mut().push((repo.to_path_buf(), rels.to_vec()));
+            Some(vec!["web/node_modules".to_owned()])
+        });
+        assert_eq!(
+            rels(&found, &root),
+            ["loose/target", "repo/web/node_modules"]
+        );
+        assert_eq!(asked.borrow().len(), 1, "one call per repository");
+
+        // git unavailable: nothing inside the repository stays.
+        let mut found = find(&root);
+        keep_ignored(&mut found, &|_, _| None);
+        assert_eq!(rels(&found, &root), ["loose/target"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn real_git_ignores_only_what_gitignore_names() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let root = tmp("realgit");
+        let repo = root.join("r");
+        fs::create_dir_all(&repo).unwrap();
+        let ok = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return;
+        }
+        fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        touch(&repo.join("package.json"));
+        touch(&repo.join("node_modules/x"));
+        touch(&repo.join(".next/x"));
+        let got = check_ignore(&repo, &["node_modules".into(), ".next".into()]);
+        assert_eq!(got, Some(vec!["node_modules".to_owned()]));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn age_splits_idle_and_recent() {
+        let now = 100 * DAY_MS;
+        assert_eq!(age_of(Some(now - IDLE_DAYS * DAY_MS), now), Age::Idle);
+        assert_eq!(age_of(Some(now - IDLE_DAYS * DAY_MS + 1), now), Age::Recent);
+        assert_eq!(age_of(None, now), Age::Recent);
+    }
+
+    #[test]
+    fn roots_refuse_home_and_above_and_fold_nested_ones() {
+        let home = PathBuf::from("/Users/me");
+        let got = roots(
+            &home,
+            [
+                PathBuf::from("/"),
+                PathBuf::from("/Users"),
+                PathBuf::from("/Users/me"),
+                PathBuf::from("relative/x"),
+                PathBuf::from("/Users/me/code"),
+                PathBuf::from("/Users/me/code/app"),
+                PathBuf::from("/Users/me/code/../etc"),
+                PathBuf::from("/Volumes/src/x"),
+                PathBuf::from("/Users/me/code"),
+            ],
+        );
+        assert_eq!(
+            got,
+            [
+                PathBuf::from("/Users/me/code"),
+                PathBuf::from("/Volumes/src/x")
+            ]
+        );
+    }
+
+    #[test]
+    fn labels_start_at_the_root_folder() {
+        let root = Path::new("/x/code");
+        assert_eq!(
+            label(root, Path::new("/x/code/site/node_modules")),
+            "code/site/node_modules"
+        );
+        assert_eq!(
+            label(Path::new("/x/code/site"), Path::new("/x/code/site/target")),
+            "site/target"
+        );
+    }
+}

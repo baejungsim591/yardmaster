@@ -57,6 +57,7 @@ pub mod prompts;
 pub mod prune;
 pub mod quota;
 pub mod qwen;
+pub mod reclaim;
 pub mod search;
 pub mod skill_search;
 pub mod stop;
