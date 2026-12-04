@@ -697,7 +697,7 @@ fn build(
         &edit.agent,
         &edit.setting,
         PlanKind::Write,
-        format!("{what}; {} is backed up first", edit.path.display()),
+        format!("{what}; the file is backed up first"),
     );
     PermissionPlan {
         path: edit.path.clone(),

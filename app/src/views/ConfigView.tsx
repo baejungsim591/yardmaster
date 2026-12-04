@@ -14,6 +14,7 @@ import {
   planMcpConnect,
   planMcpCopy,
   planMcpDisconnect,
+  planPermissionEdit,
   planRuleEdit,
   planRuleRestore,
   planSkillInstall,
@@ -35,11 +36,13 @@ import type {
   SkillLinkRequest,
   SkillUpdateRow,
   WritePreview,
+  PermissionEdit,
 } from "../types";
 import { Budget } from "./ConfigBudget";
 import { Hooks } from "./ConfigHooks";
 import { McpList } from "./ConfigMcp";
 import { Chevron, Empty, RowActions, WarnMark, agentKey, messageOf, useOpenSet } from "./ConfigParts";
+import { PermissionEditor, editableKind } from "./ConfigPermissionEditor";
 import { Rules } from "./ConfigRules";
 import { Footnotes } from "./ReclaimAgents";
 import { Skills } from "./ConfigSkills";
@@ -76,6 +79,7 @@ const SKILL_NOTE = "Skills are shared as links into ~/.agents/skills; nothing is
 const INSTALL_NOTE = "Nothing from the skill runs; its files are written as they are, then read back";
 const UPDATE_NOTE = "Replaces the folder only if it has not changed since this preview; the old one is kept as a backup";
 const RULE_NOTE = "Replaces the file only if it has not changed since this preview";
+const PERMISSION_NOTE = "Changes only this setting, and only if the file has not changed since this preview";
 
 /**
  * What each agent loads from disk: MCP servers, skills, rule files, hooks, permissions.
@@ -145,6 +149,7 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
   const updateSkill = (name: string) =>
     plan(UPDATE_NOTE, () => planSkillUpdate({ spec: name }), "Fetching the new version from GitHub…");
   const fixDrift = (path: string) => plan(RULE_NOTE, () => planDriftFix({ path }));
+  const editPermission = (edit: PermissionEdit) => plan(PERMISSION_NOTE, () => planPermissionEdit(edit));
   const restoreRule = (path: string, backup: string) => plan(RULE_NOTE, () => planRuleRestore({ path, backup }));
   const openEditor = (path: string, file: string) => {
     setEditor({ phase: "loading", file });
@@ -360,10 +365,17 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
               />
             )}
             {section === "hooks" && <Hooks rows={config.hooks} />}
-            {section === "permissions" && <Permissions groups={config.permissions} focusKey={focus?.section === "permissions" ? focus.target : null} />}
+            {section === "permissions" && (
+              <Permissions
+                groups={config.permissions}
+                focusKey={focus?.section === "permissions" ? focus.target : null}
+                busy={busy}
+                onPreview={editPermission}
+              />
+            )}
             <Footnotes
               durationMs={data.duration_ms}
-              lead="Config files are read here, and changed only through an agent's own command, a link, a skill you install, or a rule file you save after a diff; secret values are never copied out."
+              lead="Config files are read here, and changed only through an agent's own command, a link, a skill you install, or a rule file or permission you save after a diff; secret values are never copied out."
               notes={data.notes}
             />
           </div>
@@ -506,8 +518,20 @@ const VALUES_SHOWN = 6;
  * finding concerns it, and inside one sub-section per file (global first, project and local
  * folded). Groups with a warning start open, and so does the one a finding led to.
  */
-function Permissions({ groups, focusKey }: { groups: ConfigPermissionGroup[]; focusKey: string | null }) {
+function Permissions({
+  groups,
+  focusKey,
+  busy,
+  onPreview,
+}: {
+  groups: ConfigPermissionGroup[];
+  focusKey: string | null;
+  busy: boolean;
+  onPreview: (edit: PermissionEdit) => void;
+}) {
   const [toggled, toggle] = useOpenSet();
+  /** The file whose permissions are open in the editor, by section key. */
+  const [editing, setEditing] = useState<string | null>(null);
   /* A group a finding led to opens, unless it already is (a risky one starts open). */
   useEffect(() => {
     const g = groups.find((x) => x.key === focusKey);
@@ -523,13 +547,33 @@ function Permissions({ groups, focusKey }: { groups: ConfigPermissionGroup[]; fo
           group={g}
           open={g.risky !== toggled.has(g.key)}
           onToggle={() => toggle(g.key)}
+          editing={editing}
+          onEdit={setEditing}
+          busy={busy}
+          onPreview={onPreview}
         />
       ))}
     </div>
   );
 }
 
-function PermissionBox({ group: g, open, onToggle }: { group: ConfigPermissionGroup; open: boolean; onToggle: () => void }) {
+function PermissionBox({
+  group: g,
+  open,
+  onToggle,
+  editing,
+  onEdit,
+  busy,
+  onPreview,
+}: {
+  group: ConfigPermissionGroup;
+  open: boolean;
+  onToggle: () => void;
+  editing: string | null;
+  onEdit: (key: string | null) => void;
+  busy: boolean;
+  onPreview: (edit: PermissionEdit) => void;
+}) {
   const [flipped, flip] = useOpenSet();
   return (
     <section
@@ -568,7 +612,17 @@ function PermissionBox({ group: g, open, onToggle }: { group: ConfigPermissionGr
       {open && (
         <div className="flex flex-col divide-y divide-line border-t border-line">
           {g.sections.map((s) => (
-            <PermissionPart key={s.key} section={s} open={(s.scope !== "local") !== flipped.has(s.key)} onToggle={() => flip(s.key)} />
+            <PermissionPart
+              key={s.key}
+              agent={g.agent_id}
+              section={s}
+              open={(s.scope !== "local") !== flipped.has(s.key) || editing === s.key}
+              onToggle={() => flip(s.key)}
+              editing={editing === s.key}
+              onEdit={(on) => onEdit(on ? s.key : null)}
+              busy={busy}
+              onPreview={onPreview}
+            />
           ))}
           {g.trust.length > 0 && <TrustPart group={g} />}
         </div>
@@ -577,24 +631,55 @@ function PermissionBox({ group: g, open, onToggle }: { group: ConfigPermissionGr
   );
 }
 
-function PermissionPart({ section: s, open, onToggle }: { section: ConfigPermissionSection; open: boolean; onToggle: () => void }) {
+function PermissionPart({
+  agent,
+  section: s,
+  open,
+  onToggle,
+  editing,
+  onEdit,
+  busy,
+  onPreview,
+}: {
+  agent: Agent;
+  section: ConfigPermissionSection;
+  open: boolean;
+  onToggle: () => void;
+  editing: boolean;
+  onEdit: (on: boolean) => void;
+  busy: boolean;
+  onPreview: (edit: PermissionEdit) => void;
+}) {
   const [all, toggleAll] = useOpenSet();
+  const canEdit = editableKind(agent, s.path) !== null;
+  /* Remounts after a save, so the editor starts from what the file now says. */
+  const shape = s.rows.map((r) => `${r.setting}=${r.values.join("\u0001")}`).join("\u0002");
   return (
     <div>
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        className="flex w-full min-w-0 items-baseline gap-2 px-3 py-1.5 text-left outline-none hover:bg-wash focus-visible:bg-wash"
-      >
-        <Chevron open={open} />
-        <span className="shrink-0 text-title font-title text-ink">{s.label}</span>
-        <span className="min-w-0 truncate text-meta text-ink-3" title={s.path}>
-          {s.file}
-        </span>
-        <span className="tnum ml-auto shrink-0 text-meta text-ink-3">{s.count}</span>
-      </button>
-      {open && (
+      <div className="flex min-w-0 items-center">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          className="flex w-full min-w-0 items-baseline gap-2 px-3 py-1.5 text-left outline-none hover:bg-wash focus-visible:bg-wash"
+        >
+          <Chevron open={open} />
+          <span className="shrink-0 text-title font-title text-ink">{s.label}</span>
+          <span className="min-w-0 truncate text-meta text-ink-3" title={s.path}>
+            {s.file}
+          </span>
+          <span className="tnum ml-auto shrink-0 text-meta text-ink-3">{s.count}</span>
+        </button>
+        {canEdit && !editing && (
+          <span className="mr-2 shrink-0">
+            <Button size="sm" onClick={() => onEdit(true)} title={`Edit the permissions in ${s.file}`}>
+              Edit
+            </Button>
+          </span>
+        )}
+      </div>
+      {editing && <PermissionEditor key={shape} agent={agent} section={s} busy={busy} onPreview={onPreview} onClose={() => onEdit(false)} />}
+      {open && !editing && (
         <ul className="flex flex-col gap-1.5 px-3 pb-2 pl-[34px]">
           {s.rows.map((p) => {
             const more = p.values.length - VALUES_SHOWN;

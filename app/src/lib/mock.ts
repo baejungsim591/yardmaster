@@ -1226,7 +1226,7 @@ function permissionPreview(request: PermissionEdit): WritePreview {
     agent: codex ? "Codex" : "Claude Code",
     item: request.setting,
     kind: "write",
-    detail: `${what}; ${request.path} is backed up first`,
+    detail: `${what}; the file is backed up first`,
     run: () => `written; backup at ${RULE_BACKUPS}`,
   };
   const shown = keepPlan(`Change ${request.setting}`, [step]);
