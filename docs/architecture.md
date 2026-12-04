@@ -130,6 +130,22 @@ OS socket tables ──listeners──▶ raw Listener set
   Kill uses `taskkill /PID <pid> /T` then `/F`; "Access is denied" maps to
   `PermissionDenied`.
 
+## Crate: `yardmaster-space` (`crates/space`)
+
+Reclaim v2: what development left on this disk. Depends on `yardmaster-core` and
+`sysinfo` (volume totals; already in the tree through core); std threads, no tokio.
+Reading only so far (phase R1); cleaning into the system Trash lands in R2 under the
+deletion invariant in CLAUDE.md.
+
+| Module | What it does |
+|---|---|
+| `env` | `Env { home, os }` plus the environment variables a catalog may read. Every catalog path comes from it (`cache_dir`, `app_support`, `data_dir`, `local_app_data`, `path_var` resolving `~` and relative values against home), never from `std::env`, so tests resolve the whole catalog inside a temporary home for any `Os`. |
+| `model` | `Class` (`safe`: re-created on demand, nothing user-made; `review`: costly or impossible to get back; `elsewhere`: its owner tracks it, never moved, with a `Handoff { command, app, how }`), `Group` (list order: agent data, Xcode, Android, package caches, toolchains, test browsers, editors, local AI, containers, projects, Downloads, app caches), `Target` (stable kebab-case `id`, name, `about`, `after`, class, `Unit`, resolved `paths`, `owners` process names), `Unit` (`Whole`, `Children { only, label }`, `Custom(fn(&Path, &Env) -> Vec<ItemSpec>)`), `ItemSpec` / `Item` (paths that move together, label, `keep` reason for items never offered, e.g. the default toolchain), `Measure`, `TargetReport`, `Disk`, `SpaceReport`. |
+| `catalog` | `catalog(&Env) -> Vec<Target>`: every target for the OS in list order, each honouring its tool's own variables first (`npm_config_cache`, `GOMODCACHE`, `GRADLE_USER_HOME`, `ANDROID_AVD_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, …). Tests check unique ids, a handoff exactly for `elsewhere`, group order, and that Safe and Review paths stay inside the user's folders. |
+| `size` | `measure_all(&[Vec<PathBuf>], threads) -> Vec<Measure>`: one pool of walker threads (default: CPU count clamped to 2–8) over a shared queue of folders tagged with their item. Sizes are allocated blocks (`st_blocks * 512`) on Unix, file lengths on Windows; links are never followed; a walk never crosses into another file system; a file with several hard links counts once per item and adds to `frees` only when every link is inside the item (pnpm, Bun, uv). APFS clones are not detected. Unreadable folders are counted, not fatal. |
+| `disk` | `disk_for(path) -> Option<Disk>`: the longest mount point holding the path, from `sysinfo::Disks`; on macOS the Data volume takes the `/` volume's name. |
+| `scan` | `scan(&[Target], &Env, &ScanOptions { only, threads }) -> SpaceReport`: resolves each target's existing folders into items, drops any item outside its folder (a `Whole` item must be the folder itself, others strictly below it with no `..`), measures all items in one walk, sorts items largest first, and adds the disk. |
+
 ## Crate: `yardmaster-agents` (`crates/agents`)
 
 Read-only adapters for the files AI coding agents keep on disk. Depends on

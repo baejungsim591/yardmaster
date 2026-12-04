@@ -54,6 +54,9 @@ crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Code
                               `health`: start a configured MCP server once on request
                               and list its tools.
 crates/cli    yardmaster-cli   — `yardmaster` binary (clap). Thin wrapper over core.
+crates/space  yardmaster-space — Reclaim v2: catalog of dev data (caches, Xcode, Android,
+                              toolchains, editors, local models, build output), sizes,
+                              growth history, clean plans, and the system-Trash mover.
 crates/mcp    yardmaster-mcp   — `yardmaster-mcp` stdio MCP server (rmcp). Thin wrapper over core.
 app/          yardmaster-app   — Tauri 2 tray app. Rust in src-tauri/ (workspace member),
                               React + TypeScript + Vite + Tailwind in src/.
@@ -109,17 +112,30 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   Every client is graceful-only unless the caller explicitly asks to force (CLI
   `--force`, app second click, MCP `force: true`); the MCP server additionally refuses protected processes (no override) and
   servers owned by another live agent session (`crates/mcp/src/policy.rs`).
-- **Deletion invariant:** every removal of agent data (transcripts, sidecars, caches,
-  worktrees) goes through `yardmaster-agents::prune`: `plan_prune` (the dry run; a
-  `PrunePlan` cannot be built any other way) then `prune_safely`, which re-checks and
-  moves into the app-owned archive (`yardmaster_core::data_dir()/archive`). It must:
-  dry-run first; refuse live sessions (a live process or a write in the last 10
-  minutes); never touch memory, config, credentials, or OAuth files (the path
-  whitelist in `prune::shape_ok`: one root and one path shape per item kind); move to the archive before any hard delete;
-  verify afterwards; a worktree moves only when git reports nothing uncommitted and a
-  branch or tag holds its `HEAD`. `Archive::purge` is the only hard delete, and only
-  inside the archive. No client calls `fs::remove_*` on vendor directories directly; caches and
-  worktrees extend `prune`, they do not get their own path.
+- **Deletion invariant:** Yardmaster never hard-deletes anything a user or a tool made.
+  Every removal is a move into the system Trash through `yardmaster-space::trash` (the
+  only mover: std renames into `~/.Trash` / `<volume>/.Trashes/<uid>` on macOS, the
+  freedesktop Trash on Linux, the `trash` crate on Windows), recorded in
+  `data_dir()/reclaim/trash.jsonl` so the app can restore it. Two planners reach it, each
+  dry run first (the plans cannot be built any other way), each re-checking every item
+  before it moves and verifying afterwards:
+  - agent data (transcripts, sidecars, leftovers, worktrees): `yardmaster-agents::prune`,
+    `plan_prune` then `prune_safely`. It refuses live sessions (a live process or a write
+    in the last 10 minutes); never touches memory, config, credentials, or OAuth files
+    (the path whitelist in `prune::shape_ok`: one root and one path shape per item kind);
+    a worktree moves only when git reports nothing uncommitted and a branch or tag holds
+    its `HEAD`. Caches and worktrees extend `prune`, they do not get their own path.
+  - dev data (package caches, Xcode, Android, toolchains, test browsers, editor caches,
+    local models, project build output, Downloads): `yardmaster-space`, `plan_clean` then
+    `clean_safely`. Only paths a catalog target resolves to, in that target's shape;
+    refused when the owner app is running, a process works inside it, or it was written
+    in the last 10 minutes; project build output only when a marker file names it and,
+    inside a git repository, git ignores it. Items whose owner tracks them (simulator
+    devices and runtimes, Android system images, Docker disks, the pnpm store) are
+    "clean up elsewhere": shown and handed off, never moved.
+  The archive (`data_dir()/archive`) from before the Trash is still listed, restorable,
+  and purgeable; `Archive::purge` stays the only hard delete, and only inside it. No
+  client calls `fs::remove_*` on vendor or user directories directly.
 - **Vendor-write policy.** Adapters never write vendor files. Every change to what an
   agent loads goes through `yardmaster-agents::write`: a dry run (`plan_mcp_copy`,
   `plan_skill_links`, `plan_skill_unlinks`; the plans cannot be built any other way),
@@ -347,6 +363,10 @@ time. Rules:
   when the maintainer explicitly says so. When asked for "the next task" without a
   version, ask first whether they mean v0.1 work (dogfood fixes, release prep) or v0.2;
   never pick v0.2 on your own, and never delegate v0.2 work to a subagent unasked.
+  Exception (the maintainer, 2026-12-04): dev-disk cleanup ships now as Reclaim v2
+  (`notes/reclaim-v2-plan.md`, phases R0–R8); Claude commits each verified phase to
+  `main` (no trailer, no push). Tunnels, containers, databases, and simulators in Now
+  stay gated.
 - Before implementing, read `docs/architecture.md` and the relevant module.
 - Show a short plan for anything touching more than two files, then implement fully
   (no placeholders, no TODO-driven stubs).

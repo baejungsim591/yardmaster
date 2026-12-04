@@ -15,6 +15,7 @@ path = "src/main.rs"
 yardmaster-core = { workspace = true }
 yardmaster-agents = { workspace = true }
 yardmaster-mcp = { workspace = true }
+yardmaster-space = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 comfy-table = "7"
 serde_json = { workspace = true }

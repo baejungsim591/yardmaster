@@ -1,0 +1,183 @@
+//! The machine a catalog resolves against: home folder, OS, and environment variables.
+//!
+//! Every catalog path comes from an [`Env`], never from `std::env` directly, so tests
+//! resolve the whole catalog inside a temporary home with chosen variables.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// The operating system a catalog resolves for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    /// macOS.
+    Mac,
+    /// Linux and other Unix-likes that follow the XDG base directories.
+    Linux,
+    /// Windows.
+    Windows,
+}
+
+impl Os {
+    /// The OS this binary was built for.
+    #[must_use]
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Mac
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+/// Home folder, OS, and the environment variables a catalog may read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Env {
+    /// The user's home folder.
+    pub home: PathBuf,
+    /// The OS.
+    pub os: Os,
+    vars: BTreeMap<String, String>,
+}
+
+impl Env {
+    /// This process's home folder, OS, and environment. `None` without a home folder.
+    #[must_use]
+    pub fn current() -> Option<Self> {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)?;
+        let vars = std::env::vars().collect();
+        Some(Self {
+            home,
+            os: Os::current(),
+            vars,
+        })
+    }
+
+    /// A made-up machine, for tests.
+    #[must_use]
+    pub fn new(home: impl Into<PathBuf>, os: Os, vars: &[(&str, &str)]) -> Self {
+        Self {
+            home: home.into(),
+            os,
+            vars: vars
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        }
+    }
+
+    /// A variable's value; empty counts as unset.
+    #[must_use]
+    pub fn var(&self, key: &str) -> Option<&str> {
+        self.vars
+            .get(key)
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
+    }
+
+    /// A variable holding a path. A relative or `~`-prefixed value is resolved against
+    /// the home folder (`~/x`, `x`), since tools do the same.
+    #[must_use]
+    pub fn path_var(&self, key: &str) -> Option<PathBuf> {
+        let v = self.var(key)?;
+        let p = PathBuf::from(v);
+        if let Ok(rest) = p.strip_prefix("~") {
+            return Some(self.home.join(rest));
+        }
+        Some(if p.is_absolute() {
+            p
+        } else {
+            self.home.join(p)
+        })
+    }
+
+    /// `home/<rel>`.
+    #[must_use]
+    pub fn home_join(&self, rel: &str) -> PathBuf {
+        self.home.join(rel)
+    }
+
+    /// The user cache folder: `~/Library/Caches`, `$XDG_CACHE_HOME` or `~/.cache`,
+    /// `%LOCALAPPDATA%`.
+    #[must_use]
+    pub fn cache_dir(&self) -> PathBuf {
+        match self.os {
+            Os::Mac => self.home.join("Library/Caches"),
+            Os::Linux => self
+                .path_var("XDG_CACHE_HOME")
+                .unwrap_or_else(|| self.home.join(".cache")),
+            Os::Windows => self.local_app_data(),
+        }
+    }
+
+    /// Per-user application data that roams with settings: `~/Library/Application
+    /// Support`, `$XDG_CONFIG_HOME` or `~/.config`, `%APPDATA%`. Editors keep their
+    /// caches here (`Code/CachedData`).
+    #[must_use]
+    pub fn app_support(&self) -> PathBuf {
+        match self.os {
+            Os::Mac => self.home.join("Library/Application Support"),
+            Os::Linux => self
+                .path_var("XDG_CONFIG_HOME")
+                .unwrap_or_else(|| self.home.join(".config")),
+            Os::Windows => self
+                .path_var("APPDATA")
+                .unwrap_or_else(|| self.home.join("AppData/Roaming")),
+        }
+    }
+
+    /// Per-user data: `~/Library/Application Support`, `$XDG_DATA_HOME` or
+    /// `~/.local/share`, `%LOCALAPPDATA%`.
+    #[must_use]
+    pub fn data_dir(&self) -> PathBuf {
+        match self.os {
+            Os::Mac => self.home.join("Library/Application Support"),
+            Os::Linux => self
+                .path_var("XDG_DATA_HOME")
+                .unwrap_or_else(|| self.home.join(".local/share")),
+            Os::Windows => self.local_app_data(),
+        }
+    }
+
+    /// `%LOCALAPPDATA%`, or `~/AppData/Local` without it (any OS, for tests).
+    #[must_use]
+    pub fn local_app_data(&self) -> PathBuf {
+        self.path_var("LOCALAPPDATA")
+            .unwrap_or_else(|| self.home.join("AppData/Local"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_vars_resolve_against_home() {
+        let env = Env::new(
+            "/h",
+            Os::Linux,
+            &[("A", "/abs"), ("B", "~/x"), ("C", "rel"), ("D", "")],
+        );
+        assert_eq!(env.path_var("A"), Some(PathBuf::from("/abs")));
+        assert_eq!(env.path_var("B"), Some(PathBuf::from("/h/x")));
+        assert_eq!(env.path_var("C"), Some(PathBuf::from("/h/rel")));
+        assert_eq!(env.path_var("D"), None);
+        assert_eq!(env.path_var("E"), None);
+    }
+
+    #[test]
+    fn cache_dir_per_os() {
+        let mac = Env::new("/h", Os::Mac, &[]);
+        assert_eq!(mac.cache_dir(), PathBuf::from("/h/Library/Caches"));
+        let linux = Env::new("/h", Os::Linux, &[]);
+        assert_eq!(linux.cache_dir(), PathBuf::from("/h/.cache"));
+        let xdg = Env::new("/h", Os::Linux, &[("XDG_CACHE_HOME", "/c")]);
+        assert_eq!(xdg.cache_dir(), PathBuf::from("/c"));
+        let win = Env::new("/h", Os::Windows, &[("LOCALAPPDATA", "/l")]);
+        assert_eq!(win.cache_dir(), PathBuf::from("/l"));
+    }
+}

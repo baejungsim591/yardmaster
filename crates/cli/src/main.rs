@@ -13,6 +13,7 @@ mod rules;
 mod selfmcp;
 mod settings;
 mod skills;
+mod space;
 mod ui;
 mod usage;
 mod write;
@@ -323,6 +324,25 @@ enum Command {
         #[arg(long)]
         resume: bool,
     },
+    /// What development left on this disk: caches, Xcode, SDKs, models (read-only)
+    ///
+    /// Measures dev data by group and target and says how safe each is to remove.
+    /// Nothing is moved or deleted.
+    Reclaim {
+        /// Only this group (agent_data, xcode, android, package_caches, toolchains,
+        /// test_browsers, editors, local_ai, containers, projects, downloads, app_caches)
+        #[arg(long, value_parser = space::parse_group)]
+        group: Option<yardmaster_space::Group>,
+        /// Only this target id (e.g. npm-cache); prints its handoff when it is cleaned elsewhere
+        #[arg(long)]
+        target: Option<String>,
+        /// List each target's items, largest first
+        #[arg(long)]
+        items: bool,
+        /// Measuring threads (0 picks a default)
+        #[arg(long, default_value_t = 0)]
+        threads: usize,
+    },
     /// Move old sessions, caches, and worktrees to the archive
     ///
     /// A dry run unless --yes. Anything running or recently written is never touched; a
@@ -516,7 +536,7 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Agents now", &["now", "sweep", "end", "focus"]),
-    ("Reclaim", &["prune", "archive"]),
+    ("Reclaim", &["reclaim", "prune", "archive"]),
     (
         "History",
         &["sessions", "search", "export", "prompts", "activity"],
@@ -644,6 +664,12 @@ fn run() -> anyhow::Result<()> {
             yes,
         ),
         Command::Archive { action } => reclaim::archive(json, action),
+        Command::Reclaim {
+            group,
+            target,
+            items,
+            threads,
+        } => space::reclaim(json, group, target.as_deref(), items, threads),
         Command::Search {
             query,
             agent,

@@ -5990,6 +5990,7 @@ dependencies = [
  "yardmaster-agents",
  "yardmaster-core",
  "yardmaster-mcp",
+ "yardmaster-space",
 ]
 
 [[package]]
@@ -6015,6 +6016,17 @@ dependencies = [
  "serde_json",
  "tokio",
  "yardmaster-agents",
+ "yardmaster-core",
+]
+
+[[package]]
+name = "yardmaster-space"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
  "yardmaster-core",
 ]
 

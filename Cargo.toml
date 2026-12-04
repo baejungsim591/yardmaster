@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/agents", "crates/cli", "crates/mcp", "app/src-tauri"]
+members = ["crates/core", "crates/space", "crates/agents", "crates/cli", "crates/mcp", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 yardmaster-core = { path = "crates/core" }
+yardmaster-space = { path = "crates/space" }
 yardmaster-agents = { path = "crates/agents" }
 yardmaster-mcp = { path = "crates/mcp" }
 serde = { version = "1", features = ["derive"] }
