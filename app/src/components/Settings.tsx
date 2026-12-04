@@ -475,20 +475,10 @@ function OtherVendorLimits({
         hint={
           status && !status.gemini_app_found
             ? "The Gemini app was not found on this computer."
-            : "Asks the Gemini app on this computer, while it is open, for its 5-hour and weekly quota (Gemini models, and Claude + GPT when your plan has them). Nothing leaves this computer."
+            : "Asks the Gemini app while it is open, and its agy CLI (agy -p /usage) while it is closed, at most every 15 minutes and on Refresh. Nothing leaves this computer except what agy itself sends to Google."
         }
-        checked={settings.gemini_local_limits}
-        onChange={(v) => void save({ gemini_local_limits: v }).then(load)}
-      />
-      <Switch
-        label="Gemini agy CLI"
-        hint={
-          status && !status.gemini_cli_found
-            ? "agy was not found. It ships inside the Gemini app."
-            : "While the Gemini app is closed, runs its agy CLI (agy -p /usage) for the same quota, at most every 15 minutes and on Refresh. agy needs its own sign-in once: run it in Terminal."
-        }
-        checked={settings.gemini_cli_limits}
-        onChange={(v) => void save({ gemini_cli_limits: v }).then(load)}
+        checked={settings.gemini_local_limits || settings.gemini_cli_limits}
+        onChange={(v) => void save({ gemini_local_limits: v, gemini_cli_limits: v }).then(load)}
       />
       <Switch
         label="gemini.google.com"

@@ -51,7 +51,7 @@ use serde_json::Value;
 #[cfg(test)]
 use crate::claude_limits::http::Response;
 use crate::claude_limits::http::{header_ok, Curl, Http, LocalPost, Request};
-use crate::gemini_agy::{AgyOutcome, AgyRunner, RealAgy};
+use crate::gemini_agy::{AgyFailure, AgyOutcome, AgyRunner, RealAgy};
 use crate::model::{LimitSource, RateLimits, RateWindow};
 use crate::quota::write_limits;
 
@@ -86,9 +86,9 @@ const GEMINI_SCOPE: &str = "Gemini models";
 /// The scope of the local Claude and GPT group.
 const THIRD_PARTY_SCOPE: &str = "Claude + GPT";
 
-const NOT_RUNNING: &str = "The Gemini app is not running. Open it to read its quota.";
-const NO_AGY: &str =
-    "agy was not found. It ships inside the Gemini app (Gemini.app/Contents/Helpers/agy).";
+/// Internal marker for "no hub file": the app is closed. A normal state, filtered out
+/// before a report is built, so no client ever shows it.
+const NOT_RUNNING: &str = "no hub file";
 const SIGNED_OUT: &str =
     "gemini.google.com says this cookie is signed out. Paste a fresh one in Settings.";
 
@@ -139,6 +139,35 @@ pub struct GeminiRequest {
     pub now_ms: u64,
 }
 
+/// Why `agy` could not read the quota in a way the user can fix: the Limits row offers
+/// a short "Connect CLI" guide for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliSetup {
+    /// No `agy` was found (it ships inside the Gemini app).
+    Missing,
+    /// `agy` is there but not signed in.
+    SignedOut,
+}
+
+/// Why `agy` gave nothing.
+#[derive(Debug)]
+enum CliFailure {
+    Setup(CliSetup),
+    Other(String),
+}
+
+impl CliFailure {
+    /// A sentence for the reading's error slot (kept off the report for a setup).
+    fn text(&self) -> String {
+        match self {
+            Self::Setup(CliSetup::Missing) => "agy was not found.".to_owned(),
+            Self::Setup(CliSetup::SignedOut) => "agy is not signed in.".to_owned(),
+            Self::Other(why) => why.clone(),
+        }
+    }
+}
+
 /// The outcome of [`GeminiLimitsFetcher::fetch`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GeminiReport {
@@ -152,6 +181,10 @@ pub struct GeminiReport {
     pub web_error: Option<String>,
     /// Why `agy` gave nothing new; `None` when it answered, is off, or was not needed.
     pub cli_error: Option<String>,
+    /// Set when `agy` was asked and could not answer because it is missing or signed
+    /// out; `None` when it (or the app) answered, was not asked, or failed otherwise
+    /// (that goes to `cli_error`).
+    pub cli_setup: Option<CliSetup>,
 }
 
 /// Keeps a 429 hold on the web source between fetches. Lives as long as the app.
@@ -186,35 +219,37 @@ impl GeminiLimitsFetcher {
         agy: &dyn AgyRunner,
         req: &GeminiRequest,
     ) -> GeminiReport {
-        let local = req.local.then(|| match req.hub_dir.as_deref() {
-            Some(dir) => read_hub(dir).and_then(|hub| fetch_local(http, &hub)),
-            None => Err(NOT_RUNNING.to_owned()),
-        });
+        // The app being closed is a normal state, never an error: only a failure of a
+        // running app's server is reported.
+        let local = req
+            .local
+            .then(|| match req.hub_dir.as_deref() {
+                Some(dir) => read_hub(dir).and_then(|hub| fetch_local(http, &hub)),
+                None => Err(NOT_RUNNING.to_owned()),
+            })
+            .filter(|r| r.as_ref().err().is_none_or(|e| e != NOT_RUNNING));
         let local_ok = matches!(local, Some(Ok(_)));
         let cli = (req.cli && !local_ok).then(|| match req.agy.as_deref() {
             Some(path) => fetch_cli(agy, path, &crate::gemini_agy::probe_dir(&req.data_dir)),
-            None => Err(NO_AGY.to_owned()),
+            None => Err(CliFailure::Setup(CliSetup::Missing)),
         });
         let web = req.web.then(|| match read_cookie(&req.data_dir) {
             Some(cookie) => self.fetch_web(http, &cookie, req.now_ms),
             None => Err("No gemini.google.com cookie is saved. Paste one in Settings.".to_owned()),
         });
+        let (cli_setup, cli_error) = match &cli {
+            Some(Err(CliFailure::Setup(setup))) => (Some(*setup), None),
+            Some(Err(CliFailure::Other(why))) => (None, Some(why.clone())),
+            _ => (None, None),
+        };
         // The app's agent server and agy report the same quota: whichever answered.
-        let (agent, agent_source, local_error, cli_error) = match (local, cli) {
-            (Some(Ok(a)), _) => (Some(Ok(a)), LimitSource::Oauth, None, None),
-            // The app being closed is why agy ran; once agy answered it is no error.
-            (local, Some(Ok(a))) => (
-                Some(Ok(a)),
-                LimitSource::Cli,
-                local.and_then(Result::err).filter(|e| e != NOT_RUNNING),
-                None,
-            ),
-            (Some(Err(l)), Some(Err(c))) => {
-                (Some(Err(l.clone())), LimitSource::Oauth, Some(l), Some(c))
-            }
-            (Some(Err(l)), None) => (Some(Err(l.clone())), LimitSource::Oauth, Some(l), None),
-            (None, Some(Err(c))) => (Some(Err(c.clone())), LimitSource::Cli, None, Some(c)),
-            (None, None) => (None, LimitSource::Oauth, None, None),
+        let (agent, agent_source, local_error) = match (local, cli) {
+            (Some(Ok(a)), _) => (Some(Ok(a)), LimitSource::Oauth, None),
+            (local, Some(Ok(a))) => (Some(Ok(a)), LimitSource::Cli, local.and_then(Result::err)),
+            (Some(Err(l)), Some(Err(c))) => (Some(Err(c.text())), LimitSource::Cli, Some(l)),
+            (Some(Err(l)), None) => (Some(Err(l.clone())), LimitSource::Oauth, Some(l)),
+            (None, Some(Err(c))) => (Some(Err(c.text())), LimitSource::Cli, None),
+            (None, None) => (None, LimitSource::Oauth, None),
         };
         let previous = gemini_limits(&req.data_dir);
         let (reading, _, web_error) =
@@ -231,6 +266,7 @@ impl GeminiLimitsFetcher {
                 local_error: req.local.then(|| why.clone()),
                 web_error: req.web.then(|| why.clone()),
                 cli_error: req.cli.then_some(why),
+                cli_setup: None,
             };
         }
         GeminiReport {
@@ -238,6 +274,7 @@ impl GeminiLimitsFetcher {
             local_error,
             web_error,
             cli_error,
+            cli_setup,
         }
     }
 
@@ -494,14 +531,17 @@ fn parse_quota_summary(json: &[u8]) -> Result<Vec<RateWindow>, String> {
 }
 
 /// Ask `agy` for its usage report and read its groups as windows.
-fn fetch_cli(runner: &dyn AgyRunner, agy: &Path, probe_dir: &Path) -> Result<Answer, String> {
+fn fetch_cli(runner: &dyn AgyRunner, agy: &Path, probe_dir: &Path) -> Result<Answer, CliFailure> {
     let out = match runner.run(agy, probe_dir) {
         AgyOutcome::Output(out) => out,
-        AgyOutcome::Failed(why) => return Err(why),
+        AgyOutcome::Failed(why) => return Err(CliFailure::Other(why)),
     };
-    let groups = crate::gemini_agy::report_groups(&out, agy)?;
+    let groups = crate::gemini_agy::report_groups(&out).map_err(|e| match e {
+        AgyFailure::SignedOut => CliFailure::Setup(CliSetup::SignedOut),
+        AgyFailure::Other(why) => CliFailure::Other(why),
+    })?;
     let windows = windows_from_groups(&groups)
-        .ok_or_else(|| "agy reported no quota for this account.".to_owned())?;
+        .ok_or_else(|| CliFailure::Other("agy reported no quota for this account.".to_owned()))?;
     Ok(Answer {
         windows,
         plan: None,
@@ -1285,7 +1325,7 @@ mod tests {
             ..req.clone()
         };
         let report = fetcher.fetch_with(&http, &NoAgy, &later);
-        assert_eq!(report.local_error.as_deref(), Some(NOT_RUNNING));
+        assert_eq!(report.local_error, None, "a closed app is no error");
         assert_eq!(report.web_error.as_deref(), Some(SIGNED_OUT));
         let kept = report.reading.unwrap();
         assert_eq!(kept.windows, first.windows);
@@ -1464,7 +1504,7 @@ mod tests {
             },
         );
         assert_eq!(report.cli_error.as_deref(), Some("agy did not answer."));
-        assert_eq!(report.local_error.as_deref(), Some(NOT_RUNNING));
+        assert_eq!(report.local_error, None);
         let kept = report.reading.unwrap();
         assert_eq!(kept.windows, reading.windows);
         assert_eq!(kept.source, Some(LimitSource::Cli));
@@ -1498,7 +1538,71 @@ mod tests {
                 ..req
             },
         );
-        assert_eq!(report.cli_error.as_deref(), Some(NO_AGY));
+        assert_eq!(report.cli_error, None);
+        assert_eq!(report.cli_setup, Some(CliSetup::Missing));
+        assert_eq!(report.local_error, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_closed_app_is_never_an_error_and_agy_setup_is_classified() {
+        let dir = temp("setup");
+        let req = GeminiRequest {
+            local: true,
+            web: false,
+            data_dir: dir.clone(),
+            hub_dir: Some(hub_dir(&dir)),
+            now_ms: NOW,
+            cli: false,
+            agy: None,
+        };
+        let mut fetcher = GeminiLimitsFetcher::new();
+        // Only the app is asked and it is closed: no error, no setup, no reading.
+        let report = fetcher.fetch_with(&FakeHttp::default(), &NoAgy, &req);
+        assert_eq!(
+            (report.local_error, report.cli_error, report.cli_setup),
+            (None, None, None)
+        );
+        assert!(report.reading.is_none());
+        // No hub folder known at all is the same.
+        let report = fetcher.fetch_with(
+            &FakeHttp::default(),
+            &NoAgy,
+            &GeminiRequest {
+                hub_dir: None,
+                ..req.clone()
+            },
+        );
+        assert_eq!(report.local_error, None);
+
+        // agy signed out: a setup, with none of agy's own text anywhere.
+        let agy = FakeAgy::default();
+        agy.answers.borrow_mut().push(AgyOutcome::Output(
+            br#"{"status":"ERROR","response":"Please sign in as someone@example.com"}"#.to_vec(),
+        ));
+        let ask = GeminiRequest {
+            local: false,
+            cli: true,
+            agy: Some(PathBuf::from("/fake/agy")),
+            ..req.clone()
+        };
+        let report = fetcher.fetch_with(&FakeHttp::default(), &agy, &ask);
+        assert_eq!(report.cli_setup, Some(CliSetup::SignedOut));
+        assert_eq!(report.cli_error, None);
+        assert!(!format!("{report:?}").contains("example.com"));
+
+        // Any other agy failure stays a sentence, with no setup.
+        let report = fetcher.fetch_with(&FakeHttp::default(), &agy, &ask);
+        assert_eq!(report.cli_setup, None);
+        assert_eq!(report.cli_error.as_deref(), Some("agy did not answer."));
+
+        // agy answering clears it.
+        agy.answers
+            .borrow_mut()
+            .push(AgyOutcome::Output(AGY_USAGE.as_bytes().to_vec()));
+        let report = fetcher.fetch_with(&FakeHttp::default(), &agy, &ask);
+        assert_eq!((report.cli_setup, report.cli_error), (None, None));
+        assert!(report.reading.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

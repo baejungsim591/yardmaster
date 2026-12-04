@@ -175,25 +175,31 @@ fn open_stubs(probe_dir: &Path) -> std::io::Result<PathBuf> {
     Ok(bin)
 }
 
+/// Why an `agy` usage report gave no groups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AgyFailure {
+    /// agy is not signed in (the user runs it once and signs in).
+    SignedOut,
+    /// Anything else, as a sentence that never repeats the report's text.
+    Other(String),
+}
+
 /// The groups in an `agy` usage report, or why there are none. A report that is not
 /// `SUCCESS` reads as signed out when it says so, else as a plain failure; its text
 /// is never repeated (it may name the account).
-pub(crate) fn report_groups(out: &[u8], agy: &Path) -> Result<Vec<serde_json::Value>, String> {
+pub(crate) fn report_groups(out: &[u8]) -> Result<Vec<serde_json::Value>, AgyFailure> {
     use serde_json::Value;
-    let sign_in = || {
-        format!(
-            "agy is not signed in. Run {} once in Terminal and sign in with your Google account.",
-            agy.display()
-        )
-    };
+    let other = |s: &str| AgyFailure::Other(s.to_owned());
     let text = String::from_utf8_lossy(out);
     let v: Value = match serde_json::from_str(text.trim()) {
         Ok(v) => v,
-        Err(_) if says_sign_in(&text) => return Err(sign_in()),
-        Err(_) if text.trim().is_empty() => {
-            return Err("agy ended without a usage report.".to_owned())
+        Err(_) if says_sign_in(&text) => return Err(AgyFailure::SignedOut),
+        Err(_) if text.trim().is_empty() => return Err(other("agy ended without a usage report.")),
+        Err(_) => {
+            return Err(other(
+                "agy answered with something other than its usage report.",
+            ))
         }
-        Err(_) => return Err("agy answered with something other than its usage report.".to_owned()),
     };
     let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
     if status != "SUCCESS" {
@@ -202,20 +208,22 @@ pub(crate) fn report_groups(out: &[u8], agy: &Path) -> Result<Vec<serde_json::Va
             .and_then(Value::as_str)
             .unwrap_or_default();
         if says_sign_in(said) {
-            return Err(sign_in());
+            return Err(AgyFailure::SignedOut);
         }
-        return Err("agy did not report the quota.".to_owned());
+        return Err(other("agy did not report the quota."));
     }
     let command = v.get("command");
     if command.and_then(|c| c.get("name")).and_then(Value::as_str) != Some("usage") {
-        return Err("agy answered with something other than its usage report.".to_owned());
+        return Err(other(
+            "agy answered with something other than its usage report.",
+        ));
     }
     command
         .and_then(|c| c.get("data"))
         .and_then(|d| d.get("groups"))
         .and_then(Value::as_array)
         .cloned()
-        .ok_or_else(|| "agy's usage report has no quota groups.".to_owned())
+        .ok_or_else(|| other("agy's usage report has no quota groups."))
 }
 
 fn says_sign_in(text: &str) -> bool {
@@ -241,32 +249,37 @@ mod tests {
     #[test]
     fn a_usage_report_gives_its_groups() {
         let out = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[]}]}}}"#;
-        let groups = report_groups(out, Path::new("/x/agy")).unwrap();
+        let groups = report_groups(out).unwrap();
         assert_eq!(groups.len(), 1);
     }
 
     #[test]
     fn failures_never_repeat_the_report_text() {
-        let agy = Path::new("/Applications/Gemini.app/Contents/Helpers/agy");
         let signed_out =
             br#"{"status":"ERROR","response":"Please sign in as someone@example.com"}"#;
-        let why = report_groups(signed_out, agy).unwrap_err();
-        assert!(why.contains("not signed in") && why.contains("Helpers/agy"));
-        assert!(!why.contains("example.com"));
+        assert_eq!(
+            report_groups(signed_out).unwrap_err(),
+            AgyFailure::SignedOut
+        );
         let other =
             br#"{"status":"ERROR","response":"quota service down for someone@example.com"}"#;
         assert_eq!(
-            report_groups(other, agy).unwrap_err(),
-            "agy did not report the quota."
+            report_groups(other).unwrap_err(),
+            AgyFailure::Other("agy did not report the quota.".to_owned())
         );
-        assert!(report_groups(b"", agy).unwrap_err().contains("without"));
-        assert!(report_groups(b"Error: login required", agy)
-            .unwrap_err()
-            .contains("not signed in"));
+        let AgyFailure::Other(empty) = report_groups(b"").unwrap_err() else {
+            panic!("empty output is a plain failure");
+        };
+        assert!(empty.contains("without"));
+        assert_eq!(
+            report_groups(b"Error: login required").unwrap_err(),
+            AgyFailure::SignedOut
+        );
         let wrong = br#"{"status":"SUCCESS","command":{"name":"help","data":{}}}"#;
-        assert!(report_groups(wrong, agy)
-            .unwrap_err()
-            .contains("something other"));
+        let AgyFailure::Other(why) = report_groups(wrong).unwrap_err() else {
+            panic!("a wrong report is a plain failure");
+        };
+        assert!(why.contains("something other"));
     }
 
     #[cfg(unix)]
