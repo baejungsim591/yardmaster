@@ -6035,6 +6035,7 @@ dependencies = [
  "tokio",
  "yardmaster-agents",
  "yardmaster-core",
+ "yardmaster-space",
 ]
 
 [[package]]

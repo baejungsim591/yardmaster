@@ -68,11 +68,38 @@ impl Invocation {
         self.run_for(TIMEOUT)
     }
 
-    fn run_for(&self, timeout: Duration) -> Result<String, String> {
-        let name = self.program.file_name().map_or_else(
+    pub(crate) fn run_for(&self, timeout: Duration) -> Result<String, String> {
+        let name = self.name();
+        let out = self.capture(timeout)?;
+        let mut text = out.stdout;
+        if !out.stderr.trim().is_empty() {
+            if !text.trim().is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&out.stderr);
+        }
+        let text = tail(&text);
+        if out.status.success() {
+            Ok(text)
+        } else if text.is_empty() {
+            Err(format!("{name} failed ({})", out.status))
+        } else {
+            Err(format!("{name} failed ({}): {text}", out.status))
+        }
+    }
+
+    /// The program's file name, for messages.
+    pub(crate) fn name(&self) -> String {
+        self.program.file_name().map_or_else(
             || "the command".to_owned(),
             |n| n.to_string_lossy().into_owned(),
-        );
+        )
+    }
+
+    /// Run it and keep its whole output, unredacted (for output that is parsed, never
+    /// shown). Our own child is ended after `timeout`.
+    pub(crate) fn capture(&self, timeout: Duration) -> Result<Captured, String> {
+        let name = self.name();
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args)
             .current_dir(&self.cwd)
@@ -111,23 +138,22 @@ impl Invocation {
                 Err(e) => return Err(format!("{name}: {e}")),
             }
         };
-        let mut text = stdout.join().unwrap_or_default();
-        let err = stderr.join().unwrap_or_default();
-        if !err.trim().is_empty() {
-            if !text.trim().is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&err);
-        }
-        let text = tail(&text);
-        if status.success() {
-            Ok(text)
-        } else if text.is_empty() {
-            Err(format!("{name} failed ({status})"))
-        } else {
-            Err(format!("{name} failed ({status}): {text}"))
-        }
+        Ok(Captured {
+            status,
+            stdout: stdout.join().unwrap_or_default(),
+            stderr: stderr.join().unwrap_or_default(),
+        })
     }
+}
+
+/// What a finished child printed.
+pub(crate) struct Captured {
+    /// How it ended.
+    pub status: std::process::ExitStatus,
+    /// Everything on stdout.
+    pub stdout: String,
+    /// Everything on stderr.
+    pub stderr: String,
 }
 
 /// Why a vendor CLI could not start. On Windows, Rust refuses to pass some characters
@@ -209,13 +235,13 @@ fn extra_dirs(home: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(unix)]
-fn is_program(path: &Path) -> bool {
+pub(crate) fn is_program(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_program(path: &Path) -> bool {
+pub(crate) fn is_program(path: &Path) -> bool {
     path.is_file()
 }
 
@@ -250,7 +276,7 @@ fn quote(word: &str) -> String {
 
 /// The last [`MAX_OUTPUT`] characters of a command's output, redacted and on as few
 /// lines as it had.
-fn tail(text: &str) -> String {
+pub(crate) fn tail(text: &str) -> String {
     let text = redact_text(text.trim());
     let count = text.chars().count();
     if count <= MAX_OUTPUT {

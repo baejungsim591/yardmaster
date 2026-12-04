@@ -43,8 +43,8 @@ an unidentified developer until they are signed.
 | | What you get | Docs |
 |---|---|---|
 | **Now** | Live agent sessions, working or waiting for you, with their project, worktree, processes, and listening ports. Stop a session or a port safely. | [Now](https://getyardmaster.app/docs/features/now/) |
-| **Usage and limits** | Tokens per day, project, and model (no prices). Plan limits for Claude Code, Codex, Cursor, and Gemini; each limit source is opt-in. | [Usage](https://getyardmaster.app/docs/features/usage/) |
-| **Reclaim** | Disk used by dev data and agent data. Everything moves to the system Trash and can be restored. Growth history; auto clean is off by default. | [Reclaim](https://getyardmaster.app/docs/features/reclaim/) |
+| **Usage and limits** | Tokens per day, project, and model (no prices). Plan limits for Claude Code (read by default), Codex, Cursor, and Gemini (each opt-in). | [Usage](https://getyardmaster.app/docs/features/usage/) |
+| **Reclaim** | What development left on your disk: package caches, Xcode and Android data, toolchains, editor caches, local models, project build output, old installers, and agent transcripts and worktrees. Each item is safe, review first, or left to its owner. Everything moves to the system Trash after a preview and can be put back. Growth history; auto clean is off by default. | [Reclaim](https://getyardmaster.app/docs/features/reclaim/) |
 | **Hygiene** | Credentials agents left in transcripts and config files, shown masked, never the value. Scheduled scan, risky actions, per-session audit. | [Hygiene](https://getyardmaster.app/docs/features/hygiene/) |
 | **Config** | What each agent loads: MCP servers (health check, copy between agents), skills (search, install, update, link), rule files and drift. | [Config](https://getyardmaster.app/docs/features/config/) |
 | **History** | Sessions across agents, full-text search, Markdown export, and the command to resume one. | [History](https://getyardmaster.app/docs/features/history/) |
@@ -103,7 +103,9 @@ yardmaster whois 3000                # what holds a port, and what to do about i
 yardmaster usage --by project        # tokens per project (--by day, model, agent, ...)
 yardmaster limits                    # plan limits that were read (nothing is fetched)
 yardmaster reclaim                   # what development left on this disk (read-only)
+yardmaster reclaim --clean           # dry run: the safe items that would go to the Trash
 yardmaster prune                     # dry run: old agent data that could go to the Trash
+yardmaster trash                     # what Yardmaster moved to the Trash; `trash restore` puts it back
 yardmaster hygiene                   # credentials left on disk, masked
 yardmaster config                    # what each agent loads
 ```
@@ -121,13 +123,15 @@ codex mcp add yardmaster -- yardmaster-mcp
 # other clients: { "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
 ```
 
-It has 15 tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`,
+It has 16 tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`,
 `my_footprint`, `get_usage`, `get_limits`, `get_config`, `audit_session`,
-`check_secrets`, `check_rules`, `check_skills`, `doctor`, and `search_history`.
+`check_secrets`, `check_rules`, `check_skills`, `doctor`, `search_history`, and
+`disk_footprint` (what fills the disk and what is safe to remove; the agent asks you to
+clean in the app or with `yardmaster reclaim --clean`).
 `kill_port` is graceful unless the agent passes `force`, and it refuses protected
 processes (databases, Docker, editors, OS services), other users' processes, and
 servers started by a different live agent session. The server has no write tools: it
-cannot change configuration, install skills, or edit rules. See the
+cannot change configuration, install skills, edit rules, or move or delete files. See the
 [MCP reference](https://getyardmaster.app/docs/reference/mcp/).
 
 ## Safe by design
@@ -135,7 +139,10 @@ cannot change configuration, install skills, or edit rules. See the
 - **One kill engine.** Every stop goes through a protected-process list, an identity
   re-check, SIGTERM, a wait, and a verify. SIGKILL needs a second, explicit step.
 - **Trash, not delete.** Cleanup only moves files to the system Trash, after a dry run,
-  and records them so you can restore. Live sessions and recent writes are refused.
+  and records them so you can restore. Live sessions, running owner apps, and recent
+  writes are refused. The one exception is two owner commands in the app,
+  `xcrun simctl delete unavailable` and `pnpm store prune`: the app shows the command and
+  what it removes, and runs it only on a second click; what they remove skips the Trash.
 - **Vendor CLIs only.** Agent configuration changes through each agent's own `mcp add`
   command. The one vendor-file edit is Claude Code's `statusLine.command`, when you click
   "Set up": dry run, backup, and an exact undo.

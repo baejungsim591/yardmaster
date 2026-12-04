@@ -202,6 +202,7 @@ fn handshake_list_tools_and_call() {
         "check_skills",
         "doctor",
         "get_limits",
+        "disk_footprint",
         "search_history",
     ] {
         assert!(

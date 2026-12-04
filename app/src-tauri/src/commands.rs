@@ -15,7 +15,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 use yardmaster_agents::hygiene::{scans, ScanLog, ScanRun};
@@ -38,7 +38,7 @@ use crate::reclaim::{
     self, ArchivePayload, PendingPlan, PrunePreview, PruneRequest, ReclaimResult,
 };
 use crate::sessions::{self, SessionsPayload};
-use crate::space_cache::{PendingClean, SpaceCache};
+use crate::space_cache::{PendingClean, PendingOwner, SpaceCache};
 use crate::space_view::{self, CleanPreview, SpacePayload, TargetDetail, TrashPayload};
 use crate::usage_view::{self, UsagePayload, UsageRequest};
 use crate::vendor_archive_view::{self, VendorArchivesPayload};
@@ -49,6 +49,7 @@ use crate::write_view::{
     WritePreview, WriteResult,
 };
 use crate::{dashboard, explain, hygiene_schedule, menubar, shortcut, tray};
+use yardmaster_agents::owner::{OwnerCommand, OwnerStatus};
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
 
@@ -221,7 +222,21 @@ pub fn update_settings(
     {
         tray::apply_size(&app, settings.window_width, settings.window_height);
     }
+    let folders_changed = (
+        settings.reclaim_agent_folders,
+        &settings.reclaim_roots,
+        settings.reclaim_downloads,
+    ) != (
+        previous.reclaim_agent_folders,
+        &previous.reclaim_roots,
+        previous.reclaim_downloads,
+    );
     let result = shared.update_config(&app, |c| c.app = settings.clone());
+    if folders_changed && result.is_ok() {
+        // The catalog's folders changed: the next overview scans again.
+        app.state::<SpaceCache>().invalidate();
+        let _ = app.emit(crate::reclaim_schedule::EVENT_CHANGED, ());
+    }
     tray::refresh(
         &app,
         &shared.rows(),
@@ -1107,9 +1122,23 @@ pub async fn empty_archive(ids: Option<Vec<String>>) -> Result<ReclaimResult, St
     .map_err(|e| e.to_string())
 }
 
-/// This machine for the dev-data catalog.
-fn space_env() -> Result<yardmaster_space::Env, String> {
-    yardmaster_space::Env::current().ok_or_else(|| "no home folder known".to_owned())
+/// This machine for the dev-data catalog, with the project folders and Downloads
+/// choice from the settings.
+fn space_env(app: &AppSettings) -> Result<yardmaster_space::Env, String> {
+    yardmaster_agents::reclaim::reclaim_env(app).ok_or_else(|| "no home folder known".to_owned())
+}
+
+/// Checks a folder the user wants Reclaim to look for project build output in and
+/// returns it as it is stored (`~/code`).
+///
+/// # Errors
+///
+/// Returns a sentence for the user when the folder is missing, not a folder, not a
+/// full path, or the home folder or above it.
+#[tauri::command]
+pub fn check_reclaim_root(path: String) -> Result<String, String> {
+    let env = yardmaster_space::Env::current().ok_or_else(|| "no home folder known".to_owned())?;
+    yardmaster_agents::reclaim::check_root(&env.home, &path)
 }
 
 /// Bytes Yardmaster's moves still hold in the Trash.
@@ -1125,12 +1154,14 @@ fn trash_bytes(trash: Option<&yardmaster_space::Trash>) -> u64 {
 /// Returns a message when no home folder is known or the task fails.
 #[tauri::command]
 pub async fn space_overview(
+    shared: State<'_, Arc<Shared>>,
     cache: State<'_, SpaceCache>,
     rescan: bool,
 ) -> Result<SpacePayload, String> {
+    let reclaim = shared.config().app;
     let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let report = cache.get(&env, &targets, rescan, now_ms());
         crate::reclaim_schedule::record_history(&report);
@@ -1154,12 +1185,14 @@ pub async fn space_overview(
 /// Returns a message when no home folder is known or the task fails.
 #[tauri::command]
 pub async fn space_growth(
+    shared: State<'_, Arc<Shared>>,
     cache: State<'_, SpaceCache>,
     span: yardmaster_space::history::Span,
 ) -> Result<space_view::GrowthPayload, String> {
+    let reclaim = shared.config().app;
     let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let points = yardmaster_space::history::History::default_location()
             .map(|h| h.load())
@@ -1192,9 +1225,10 @@ pub async fn auto_clean_status(
     cache: State<'_, SpaceCache>,
 ) -> Result<space_view::AutoCleanStatus, String> {
     let settings = shared.config().app;
+    let reclaim = settings.clone();
     let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let free = yardmaster_space::disk::disk_for(&env.home).map(|d| d.available);
         let last = crate::reclaim_schedule::last_run();
@@ -1219,12 +1253,14 @@ pub async fn auto_clean_status(
 /// Returns a message when the target is not on this machine or the task fails.
 #[tauri::command]
 pub async fn space_target(
+    shared: State<'_, Arc<Shared>>,
     cache: State<'_, SpaceCache>,
     id: String,
 ) -> Result<TargetDetail, String> {
+    let reclaim = shared.config().app;
     let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let report = cache.get(&env, &targets, false, now_ms());
         let owners = targets
@@ -1253,12 +1289,14 @@ pub async fn space_target(
 /// Returns a message when no home or Trash folder is known or the task fails.
 #[tauri::command]
 pub async fn preview_clean(
+    shared: State<'_, Arc<Shared>>,
     pending: State<'_, PendingClean>,
     selection: yardmaster_space::Selection,
 ) -> Result<CleanPreview, String> {
+    let reclaim = shared.config().app;
     let trash = trash()?;
     let (plan, shown) = tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let plan = yardmaster_space::plan_clean(&targets, &env, &selection);
         let shown =
@@ -1296,16 +1334,74 @@ pub async fn run_clean(
     Ok(space_view::clean_result(&report))
 }
 
+/// The dry run of an owner's cleanup command for `target` (`simulator-devices`,
+/// `pnpm-store`): its read-only listing and sizes, kept so `run_owner_command` runs
+/// exactly what was shown. Only ever on a click; nothing runs it in the background.
+///
+/// # Errors
+///
+/// Returns a message when the target has no runnable command, no home folder is known,
+/// the owner's binary is missing or running, or its listing fails.
+#[tauri::command]
+pub async fn preview_owner_command(
+    pending: State<'_, PendingOwner>,
+    target: String,
+) -> Result<space_view::OwnerPreview, String> {
+    let command = OwnerCommand::for_target(&target)
+        .ok_or_else(|| "Yardmaster does not run that command; copy it instead".to_owned())?;
+    let home = yardmaster_agents::paths::home().ok_or("no home folder known")?;
+    let (plan, shown) = tauri::async_runtime::spawn_blocking(move || {
+        let plan = yardmaster_agents::owner::plan_owner(command, &home)?;
+        let shown = space_view::owner_preview(&plan, Some(&home));
+        Ok::<_, String>((plan, shown))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    pending.put(plan);
+    Ok(shown)
+}
+
+/// Run the previewed owner command (`run_owner` checks the plan again first), then
+/// drop the cached scan so the target page shows what is left.
+///
+/// # Errors
+///
+/// Returns a message when `plan_id` is not the latest preview or the task fails.
+#[tauri::command]
+pub async fn run_owner_command(
+    app: AppHandle,
+    pending: State<'_, PendingOwner>,
+    cache: State<'_, SpaceCache>,
+    plan_id: u64,
+) -> Result<space_view::OwnerResult, String> {
+    let plan = pending
+        .take(plan_id)
+        .ok_or_else(|| "that preview is out of date; review again".to_owned())?;
+    let home = yardmaster_agents::paths::home().ok_or("no home folder known")?;
+    let command = plan.command();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        yardmaster_agents::owner::run_owner(&plan, &home)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if outcome.status != OwnerStatus::Refused {
+        cache.invalidate();
+        let _ = app.emit(crate::reclaim_schedule::EVENT_CHANGED, ());
+    }
+    Ok(space_view::owner_result(command, &outcome))
+}
+
 /// What Yardmaster moved to the Trash (dev data and agent data), newest batch first.
 ///
 /// # Errors
 ///
 /// Returns a message when no Trash folder is known or the task fails.
 #[tauri::command]
-pub async fn trash_list() -> Result<TrashPayload, String> {
+pub async fn trash_list(shared: State<'_, Arc<Shared>>) -> Result<TrashPayload, String> {
+    let reclaim = shared.config().app;
     let trash = trash()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let env = space_env()?;
+        let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
         let name_of = |what: &str| {
             targets

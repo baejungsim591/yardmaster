@@ -53,6 +53,8 @@ import type {
   PruneRequest,
   ReclaimResult,
   CleanPreview,
+  OwnerPreview,
+  OwnerResult,
   CleanSelection,
   GroupView,
   AutoCleanStatus,
@@ -289,6 +291,9 @@ const config: Config = {
     auto_clean_targets: [],
     low_space_gb: 15,
     notify_low_space: true,
+    reclaim_agent_folders: true,
+    reclaim_roots: [],
+    reclaim_downloads: false,
     show_hidden: false,
     theme: "system",
     accent: "amber",
@@ -2809,7 +2814,7 @@ interface MockSpaceTarget {
   class: SpaceClass;
   about: string;
   after: string;
-  handoff: HandoffView | null;
+  handoff: Omit<HandoffView, "runnable"> | null;
   roots: string[];
   /** Name of the running owner app, when its items cannot move. */
   owner: string | null;
@@ -2832,6 +2837,7 @@ const SPACE_GROUPS: { id: string; label: string }[] = [
   { id: "agent_data", label: "AI agent data" },
   { id: "xcode", label: "Xcode and simulators" },
   { id: "android", label: "Android and Gradle" },
+  { id: "projects", label: "Project build output" },
   { id: "package_caches", label: "Package caches" },
   { id: "toolchains", label: "Toolchains" },
   { id: "test_browsers", label: "Test browsers" },
@@ -2882,7 +2888,7 @@ const spaceTargets: MockSpaceTarget[] = [
     owner: null,
   },
   {
-    id: "xcode-simulators",
+    id: "simulator-devices",
     name: "Simulator devices",
     group: "xcode",
     class: "elsewhere",
@@ -3011,6 +3017,28 @@ const spaceTargets: MockSpaceTarget[] = [
     owner: "Cursor",
   },
   {
+    id: "project-output-idle",
+    name: "Idle projects",
+    group: "projects",
+    class: "safe",
+    about: "Dependencies and build output (node_modules, target, .venv, Pods, build, …) of projects untouched for 30 days, in the folders agents worked in and the folders you added. Only folders a project file names and git ignores.",
+    after: "The next install or build in that project brings them back (npm install, cargo build, …).",
+    handoff: null,
+    roots: ["~/code"],
+    owner: null,
+  },
+  {
+    id: "project-output-recent",
+    name: "Recent projects",
+    group: "projects",
+    class: "review",
+    about: "Dependencies and build output of projects changed in the last 30 days. Only folders a project file names and git ignores.",
+    after: "The next install or build brings them back, which takes a while in a project you are working on.",
+    handoff: null,
+    roots: ["~/Desktop/portkit"],
+    owner: null,
+  },
+  {
     id: "lm-studio-models",
     name: "LM Studio models",
     group: "local_ai",
@@ -3072,10 +3100,12 @@ let spaceItems: MockSpaceItem[] = [
     ["iPhone15,2 17.5 (21F79)", 1200, 190],
     ["iPad13,4 17.2 (21C62)", 600, 260],
   ]),
-  ...spaceItemsOf("xcode-simulators", "/Users/me/Library/Developer/CoreSimulator/Devices", [
+  ...spaceItemsOf("simulator-devices", "/Users/me/Library/Developer/CoreSimulator/Devices", [
     ["iPhone 16 Pro (iOS 18.2)", 9200, 2],
     ["iPhone 15 (iOS 17.5)", 7400, 20],
     ["iPad Air 11-inch (iOS 18.2)", 4900, 5],
+    ["iPhone 14 (iOS 16.4)", 3100, 210],
+    ["iPad (10th generation) (iOS 16.4)", 2600, 210],
   ]),
   ...spaceItemsOf("android-avd", "/Users/me/.android/avd", [
     ["Pixel_8_API_35", 6900, 9],
@@ -3111,6 +3141,15 @@ let spaceItems: MockSpaceItem[] = [
     ["Cache", 920, 0],
     ["CachedData", 820, 0],
   ]),
+  ...spaceItemsOf("project-output-idle", "/Users/me/code", [
+    ["yardmaster-site/node_modules", 1946, 60],
+    ["old-api/target", 1229, 75],
+    ["scratch/.venv", 300, 120],
+  ]),
+  ...spaceItemsOf("project-output-recent", "/Users/me/Desktop", [
+    ["portkit/target", 5325, 0],
+    ["portkit/app/node_modules", 922, 1],
+  ]),
   ...spaceItemsOf("lm-studio-models", "/Users/me/.lmstudio/models", [
     ["lmstudio-community/Qwen3-14B-GGUF", 9300, 60],
     ["lmstudio-community/Llama-3.1-8B-GGUF", 5350, 150],
@@ -3135,6 +3174,12 @@ let mockTrash: MockTrashBatch[] = [
     ],
   },
 ];
+/** Mirrors `owner::OwnerCommand::for_target`: the handoffs Yardmaster can run after a preview. */
+const OWNER_TARGETS = ["simulator-devices", "pnpm-store"];
+/** In the fixtures, simulators on iOS 16.4 lost their runtime. */
+const unavailableSimulator = (i: MockSpaceItem) => i.target === "simulator-devices" && i.label.includes("iOS 16.4");
+let pendingOwner: { id: number; target: string } | null = null;
+
 let pendingClean: { id: number; items: MockSpaceItem[]; refused: { item: MockSpaceItem; reason: string }[] } | null = null;
 
 /** Mirrors `sessions::size_label`. */
@@ -3237,7 +3282,7 @@ function growthPayload(span: GrowthSpan): GrowthPayload {
     { id: "xcode-derived-data", name: "Xcode build data (DerivedData)", class: "safe", class_label: "Safe to remove", delta: "+3.1 GB", grew: true, size: "9.0 GB", on_disk: true },
     { id: "npm-cache", name: "npm cache", class: "safe", class_label: "Safe to remove", delta: "+1.4 GB", grew: true, size: "4.2 GB", on_disk: true },
     { id: "go-build-cache", name: "Go build cache", class: "safe", class_label: "Safe to remove", delta: "+0.6 GB", grew: true, size: "2.3 GB", on_disk: true },
-    { id: "xcode-simulators", name: "Simulator devices", class: "elsewhere", class_label: "Clean up elsewhere", delta: "−1.2 GB", grew: false, size: "11.8 GB", on_disk: true },
+    { id: "simulator-devices", name: "Simulator devices", class: "elsewhere", class_label: "Clean up elsewhere", delta: "−1.2 GB", grew: false, size: "11.8 GB", on_disk: true },
   ];
   return {
     span,
@@ -3354,7 +3399,7 @@ function spaceTargetDetail(id: string): TargetDetail {
     row: spaceTargetRow(t, largest),
     about: t.about,
     after: t.after,
-    handoff: t.handoff,
+    handoff: t.handoff && { ...t.handoff, runnable: OWNER_TARGETS.includes(t.id) },
     roots: t.roots,
     busy: t.owner ? `${t.owner} is running. Nothing here moves until it quits.` : null,
     items: items.slice(0, 500).map(spaceItemRow),
@@ -3774,6 +3819,15 @@ export const mockBackend = {
   spaceGrowth(span: GrowthSpan): Promise<GrowthPayload> {
     return later(growthPayload(span), 200);
   },
+  checkReclaimRoot(path: string): Promise<string> {
+    const p = path.trim();
+    if (p === "") return Promise.reject("Type a folder path.");
+    if (p === "~" || p === "~/") return Promise.reject("That is your whole home folder; pick the folder that holds your projects.");
+    if (p.startsWith("~/")) return later(p, 80);
+    if (p.startsWith("/Users/you/")) return later(`~/${p.slice("/Users/you/".length)}`, 80);
+    if (p.startsWith("/")) return later(p, 80);
+    return Promise.reject("Use a full path, like ~/code.");
+  },
   autoCleanStatus(): Promise<AutoCleanStatus> {
     return later(autoCleanStatusPayload(), 80);
   },
@@ -3806,6 +3860,64 @@ export const mockBackend = {
     ];
     const message = `Moved ${plural(items.length, "item", "items")} (${spaceSize(sumBytes(items))}) to the Trash.${refused.length ? ` ${refused.length} left in place.` : ""}`;
     return later({ result: refused.length ? "partial" : "done", message }, 900);
+  },
+  previewOwnerCommand(target: string): Promise<OwnerPreview> {
+    if (!OWNER_TARGETS.includes(target)) return Promise.reject(new Error("Yardmaster does not run that command; copy it instead"));
+    const id = Date.now();
+    pendingOwner = { id, target };
+    if (target === "simulator-devices") {
+      const gone = spaceItems.filter(unavailableSimulator);
+      return later(
+        {
+          plan_id: id,
+          target,
+          command: "/usr/bin/xcrun simctl delete unavailable",
+          items: gone.map((i) => ({ label: i.label, path: i.path.replace("/Users/me", "~"), size: spaceSize(i.bytes) })),
+          store: null,
+          total: spaceSize(sumBytes(gone)),
+          note: gone.length
+            ? "Xcode deletes only the simulators listed here, whose runtime is no longer installed, with their apps and data. They do not go to the Trash."
+            : "No simulator is unavailable; there is nothing for the command to delete.",
+          ready: gone.length > 0,
+        },
+        700,
+      );
+    }
+    return later(
+      {
+        plan_id: id,
+        target,
+        command: "/opt/homebrew/bin/pnpm store prune",
+        items: [],
+        store: "~/Library/pnpm/store/v10",
+        total: spaceSize(sumBytes(spaceItems.filter((i) => i.target === "pnpm-store"))),
+        note: "pnpm removes only packages no project links to and does not list them in advance. They do not go to the Trash; a project that needs one downloads it again.",
+        ready: true,
+      },
+      700,
+    );
+  },
+  runOwnerCommand(planId: number): Promise<OwnerResult> {
+    if (!pendingOwner || pendingOwner.id !== planId) return Promise.reject(new Error("that preview is out of date; review again"));
+    const { target } = pendingOwner;
+    pendingOwner = null;
+    if (target === "simulator-devices") {
+      const gone = spaceItems.filter(unavailableSimulator);
+      if (gone.length === 0) return later({ result: "refused", message: "Nothing ran. Those simulators are already gone.", output: "" }, 300);
+      spaceItems = spaceItems.filter((i) => !unavailableSimulator(i));
+      return later({ result: "done", message: `Xcode deleted ${plural(gone.length, "simulator", "simulators")}, freeing ${spaceSize(sumBytes(gone))}.`, output: "" }, 1400);
+    }
+    const before = sumBytes(spaceItems.filter((i) => i.target === "pnpm-store"));
+    spaceItems = spaceItems.map((i) => (i.target === "pnpm-store" ? { ...i, bytes: Math.round(i.bytes * 0.62), frees: Math.round(i.frees * 0.62) } : i));
+    const freed = before - sumBytes(spaceItems.filter((i) => i.target === "pnpm-store"));
+    return later(
+      {
+        result: "done",
+        message: `pnpm pruned its store, freeing ${spaceSize(freed)}.`,
+        output: "Removed all cached metadata files\nRemoved 1284 files\nRemoved 211 packages",
+      },
+      1600,
+    );
   },
   trashList(): Promise<TrashPayload> {
     return later(trashPayloadFor(), 200);

@@ -8,6 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use yardmaster_agents::owner::OwnerPlan;
 use yardmaster_space::{scan, CleanPlan, Env, ScanOptions, SpaceReport, Target};
 
 /// A report older than this is measured again when the view asks for it.
@@ -111,6 +112,30 @@ impl PendingClean {
         let mut slot = lock(&self.0);
         match slot.take() {
             Some((kept, plan)) if kept == id => Some(plan),
+            other => {
+                *slot = other;
+                None
+            }
+        }
+    }
+}
+
+/// The last owner-command dry run, kept until it is run or replaced, so Run runs the
+/// command and list the user saw. Managed Tauri state.
+#[derive(Default)]
+pub struct PendingOwner(Mutex<Option<OwnerPlan>>);
+
+impl PendingOwner {
+    /// Keeps `plan` as the one `take(plan.planned_at_ms())` returns.
+    pub fn put(&self, plan: OwnerPlan) {
+        *lock(&self.0) = Some(plan);
+    }
+
+    /// The kept plan when its id is `id`; it is then gone. Any other id leaves it.
+    pub fn take(&self, id: u64) -> Option<OwnerPlan> {
+        let mut slot = lock(&self.0);
+        match slot.take() {
+            Some(plan) if plan.planned_at_ms() == id => Some(plan),
             other => {
                 *slot = other;
                 None

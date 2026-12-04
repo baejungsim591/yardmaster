@@ -37,6 +37,8 @@ pub fn catalog(env: &Env) -> Vec<Target> {
     editors(env, &mut out);
     local_ai(env, &mut out);
     containers(env, &mut out);
+    projects(env, &mut out);
+    downloads(env, &mut out);
     out
 }
 
@@ -359,7 +361,8 @@ fn plist_string(text: &str, key: &str) -> Option<String> {
 }
 
 /// `com.apple.CoreSimulator.SimRuntime.iOS-17-2` → `iOS 17.2`.
-fn runtime_label(runtime: &str) -> String {
+#[must_use]
+pub fn runtime_label(runtime: &str) -> String {
     let tail = runtime.rsplit_once('.').map_or(runtime, |(_, t)| t);
     match tail.split_once('-') {
         Some((os, version)) => format!("{os} {}", version.replace('-', ".")),
@@ -1613,6 +1616,107 @@ fn containers(env: &Env, out: &mut Vec<Target>) {
     });
 }
 
+// ---------------------------------------------------------------------------------
+// Project build output and Downloads
+// ---------------------------------------------------------------------------------
+
+/// Build output under the project roots (see [`crate::projects`]), split by how long
+/// the project has been idle. With no roots both targets are kept, with no folders.
+fn projects(env: &Env, out: &mut Vec<Target>) {
+    let roots = env.project_roots().to_vec();
+    out.push(base(
+        "project-output-idle",
+        Group::Projects,
+        "Idle projects",
+        "Dependencies and build output (node_modules, target, .venv, Pods, build, …) of \
+         projects untouched for 30 days, in the folders agents worked in and the folders \
+         you added. Only folders a project file names and git ignores.",
+        "The next install or build in that project brings them back (npm install, cargo \
+         build, …).",
+        Unit::Custom(crate::projects::idle_items),
+        roots.clone(),
+    ));
+    out.push(Target {
+        class: Class::Review,
+        ..base(
+            "project-output-recent",
+            Group::Projects,
+            "Recent projects",
+            "Dependencies and build output of projects changed in the last 30 days. Only \
+             folders a project file names and git ignores.",
+            "The next install or build brings them back, which takes a while in a project \
+             you are working on.",
+            Unit::Custom(crate::projects::recent_items),
+            roots,
+        )
+    });
+}
+
+/// File endings of installers and archives offered in Downloads.
+const INSTALLER_ENDINGS: &[&str] = &[
+    ".dmg",
+    ".pkg",
+    ".zip",
+    ".iso",
+    ".exe",
+    ".msi",
+    ".appimage",
+    ".deb",
+    ".rpm",
+    ".tar.gz",
+    ".tgz",
+    ".7z",
+    ".rar",
+    ".xip",
+];
+
+/// Installers and archives in Downloads stay this many days before they are offered.
+const DOWNLOAD_DAYS: u64 = 30;
+
+/// A regular file (never a link) with an installer ending, unchanged for
+/// [`DOWNLOAD_DAYS`] days.
+fn old_installer(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if name.starts_with('.') || !INSTALLER_ENDINGS.iter().any(|e| lower.ends_with(e)) {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    meta.is_file()
+        && meta
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() >= DOWNLOAD_DAYS * 24 * 60 * 60)
+}
+
+/// Old installers and archives in Downloads, only when the user turned it on.
+fn downloads(env: &Env, out: &mut Vec<Target>) {
+    let paths = if env.downloads() {
+        vec![env.home_join("Downloads")]
+    } else {
+        Vec::new()
+    };
+    out.push(Target {
+        class: Class::Review,
+        ..base(
+            "downloads-installers",
+            Group::Downloads,
+            "Old installers and archives",
+            "Disk images, installer packages, and archives in Downloads that have not \
+             changed for 30 days.",
+            "Anything you still need from them has to be downloaded again. Check each one: \
+             an archive may be the only copy of something.",
+            children_where(old_installer),
+            paths,
+        )
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1674,10 +1778,9 @@ mod tests {
                     "id {} is not kebab case",
                     t.id
                 );
+                // `agent-` is the agent data merged in by the app (prune).
                 assert!(
-                    !["agent-", "project-", "downloads-"]
-                        .iter()
-                        .any(|p| t.id.starts_with(p)),
+                    !t.id.starts_with("agent-"),
                     "{} uses a reserved prefix",
                     t.id
                 );
@@ -1694,7 +1797,9 @@ mod tests {
                     "{}",
                     t.id
                 );
-                assert!(!t.paths.is_empty(), "{} has no folder", t.id);
+                // Only the folders the user chose may be none.
+                let chosen = matches!(t.group, Group::Projects | Group::Downloads);
+                assert!(chosen || !t.paths.is_empty(), "{} has no folder", t.id);
                 for p in &t.paths {
                     assert!(
                         p.is_absolute() || env.os == Os::Windows,
@@ -2362,5 +2467,60 @@ mod tests {
         ] {
             assert!(ids.contains(&id), "{id}");
         }
+    }
+
+    #[test]
+    fn project_output_comes_only_from_chosen_roots() {
+        let home = std::env::temp_dir().join(format!("ym-cat-proj-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        touch(&home.join("code/app/package.json"));
+        touch(&home.join("code/app/node_modules/x/index.js"));
+        touch(&home.join("elsewhere/Cargo.toml"));
+        touch(&home.join("elsewhere/target/x"));
+        let none = Env::new(&home, Os::Mac, &[]);
+        assert!(paths_of(&none, "project-output-recent").is_empty());
+        let env = Env::new(&home, Os::Mac, &[]).with_projects([
+            home.clone(),
+            home.join("code"),
+            home.join("code/app"),
+        ]);
+        assert_eq!(paths_of(&env, "project-output-recent"), [home.join("code")]);
+        // Just written, so recent, never idle.
+        let recent: Vec<String> = items(&env, "project-output-recent")
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(recent, ["code/app/node_modules"]);
+        assert!(items(&env, "project-output-idle").is_empty());
+        fs::remove_dir_all(&home).expect("cleanup");
+    }
+
+    #[test]
+    fn downloads_are_opt_in_and_only_old_installers() {
+        let home = std::env::temp_dir().join(format!("ym-cat-dl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let dl = home.join("Downloads");
+        touch(&dl.join("Fresh.dmg"));
+        touch(&dl.join("notes.txt"));
+        let old = dl.join("Old.PKG");
+        touch(&old);
+        let month_ago = std::time::SystemTime::now()
+            - std::time::Duration::from_secs((DOWNLOAD_DAYS + 1) * 24 * 60 * 60);
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .expect("open")
+            .set_modified(month_ago)
+            .expect("set mtime");
+        assert!(paths_of(&Env::new(&home, Os::Mac, &[]), "downloads-installers").is_empty());
+        let env = Env::new(&home, Os::Mac, &[]).with_downloads(true);
+        assert_eq!(
+            paths_of(&env, "downloads-installers"),
+            std::slice::from_ref(&dl)
+        );
+        assert!(old_installer(&old));
+        assert!(!old_installer(&dl.join("Fresh.dmg")));
+        assert!(!old_installer(&dl.join("notes.txt")));
+        fs::remove_dir_all(&home).expect("cleanup");
     }
 }

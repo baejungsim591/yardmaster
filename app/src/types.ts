@@ -250,6 +250,12 @@ export interface AppSettings {
   low_space_gb: number;
   /** Notify once when free space falls under `low_space_gb`. */
   notify_low_space: boolean;
+  /** Look for project build output in the folders agents were started in. Default true. */
+  reclaim_agent_folders: boolean;
+  /** Extra folders to look for project build output in (absolute paths). Default []. */
+  reclaim_roots: string[];
+  /** Offer old installers and archives in Downloads. Default false (macOS asks for access to Downloads). */
+  reclaim_downloads: boolean;
   /** Agent icons in vendor colours; `false` draws them in ink. */
   colored_agent_icons: boolean;
   show_hidden: boolean;
@@ -2063,6 +2069,34 @@ export interface HandoffView {
   command: string | null;
   app: string | null;
   how: string;
+  /** Yardmaster can run `command` after a preview (simctl delete unavailable, pnpm store prune). */
+  runnable: boolean;
+}
+
+/** Mirrors `space_view::OwnerItemRow`: one thing an owner command removes. */
+export interface OwnerItemRow {
+  label: string;
+  path: string | null;
+  size: string;
+}
+
+/** Mirrors `space_view::OwnerPreview`: the dry run of an owner command. */
+export interface OwnerPreview {
+  plan_id: number;
+  target: string;
+  command: string;
+  items: OwnerItemRow[];
+  store: string | null;
+  total: string;
+  note: string;
+  ready: boolean;
+}
+
+/** Mirrors `space_view::OwnerResult`: a finished owner command. */
+export interface OwnerResult {
+  result: "done" | "partial" | "refused" | "failed";
+  message: string;
+  output: string;
 }
 
 /** Mirrors `space_view::ItemRow`: one item of a target. */

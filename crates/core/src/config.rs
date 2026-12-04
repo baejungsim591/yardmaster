@@ -425,6 +425,13 @@ pub struct AppSettings {
     pub low_space_gb: u16,
     /// Notify once when free space on the home volume falls under `low_space_gb`.
     pub notify_low_space: bool,
+    /// Look for project build output in the folders agents were started in.
+    pub reclaim_agent_folders: bool,
+    /// More folders to look for project build output in (absolute, `~` allowed). The
+    /// home folder itself and folders above it are ignored.
+    pub reclaim_roots: Vec<String>,
+    /// Offer installers and archives in Downloads that are 30 days old; off by default.
+    pub reclaim_downloads: bool,
     /// Show system and editor helper ports without toggling.
     pub show_hidden: bool,
     /// Light, dark, or follow the OS.
@@ -527,6 +534,9 @@ impl Default for AppSettings {
             auto_clean_targets: Vec::new(),
             low_space_gb: DEFAULT_LOW_SPACE_GB,
             notify_low_space: true,
+            reclaim_agent_folders: true,
+            reclaim_roots: Vec::new(),
+            reclaim_downloads: false,
             show_hidden: false,
             theme: Theme::System,
             accent: Accent::Amber,
@@ -991,6 +1001,21 @@ mod tests {
         assert_eq!(cfg.app.clamped().low_space_gb, 1);
         let text = serde_json::to_string(&Config::default()).unwrap();
         assert!(text.contains(r#""auto_clean":"off""#));
+    }
+
+    #[test]
+    fn reclaim_folders_default_to_agent_folders_only() {
+        let app = AppSettings::default();
+        assert!(app.reclaim_agent_folders);
+        assert!(app.reclaim_roots.is_empty());
+        assert!(!app.reclaim_downloads);
+        let cfg: Config = serde_json::from_str(
+            r#"{"app":{"reclaim_agent_folders":false,"reclaim_roots":["~/code"],"reclaim_downloads":true}}"#,
+        )
+        .unwrap();
+        assert!(!cfg.app.reclaim_agent_folders);
+        assert_eq!(cfg.app.reclaim_roots, ["~/code"]);
+        assert!(cfg.app.reclaim_downloads);
     }
 
     #[test]

@@ -14,6 +14,8 @@ use yardmaster_space::{
     TargetReport, TrashBatch,
 };
 
+use yardmaster_agents::owner::{OwnerCommand, OwnerOutcome, OwnerPlan, OwnerStatus};
+
 use crate::reclaim::ReclaimResult;
 use crate::reclaim_schedule::AutoRun;
 use crate::sessions::{size_label, tilde};
@@ -149,6 +151,9 @@ pub struct HandoffView {
     pub app: Option<String>,
     /// How to do it there.
     pub how: String,
+    /// Yardmaster can run the command after a preview (`simctl delete unavailable`,
+    /// `pnpm store prune`).
+    pub runnable: bool,
 }
 
 /// One item of a target.
@@ -592,6 +597,7 @@ pub fn target_detail(
             command: h.command.map(str::to_owned),
             app: h.app.map(str::to_owned),
             how: h.how.to_owned(),
+            runnable: yardmaster_agents::owner::OwnerCommand::for_target(t.id).is_some(),
         }),
         roots: t.roots.iter().map(|r| tilde(r, home)).collect(),
         busy: owner_running
@@ -648,6 +654,126 @@ pub fn clean_preview(
             tilde(trash_dir, home)
         },
         note: "Moved to the Trash, not deleted. Emptying the Trash frees the space.".to_owned(),
+    }
+}
+
+/// One thing an owner command will remove.
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnerItemRow {
+    /// `iPhone 14 (iOS 16.4)`.
+    pub label: String,
+    /// Its folder, home shortened.
+    pub path: Option<String>,
+    /// `1.2 GB`.
+    pub size: String,
+}
+
+/// The dry run of an owner command, as the target page shows it before Run.
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnerPreview {
+    /// Sent back to run exactly this plan.
+    pub plan_id: u64,
+    /// The target id.
+    pub target: String,
+    /// The command line that will run, with the resolved binary.
+    pub command: String,
+    /// What it removes, when the owner lists that (simulators).
+    pub items: Vec<OwnerItemRow>,
+    /// The pnpm store, home shortened.
+    pub store: Option<String>,
+    /// Size of the listed items, or of the whole store now.
+    pub total: String,
+    /// What the command does and that it bypasses the Trash.
+    pub note: String,
+    /// Whether there is anything to run.
+    pub ready: bool,
+}
+
+/// The finished run of an owner command.
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnerResult {
+    /// `done`, `partial`, `refused`, or `failed`.
+    pub result: &'static str,
+    /// One or two sentences.
+    pub message: String,
+    /// The end of the command's output, redacted; empty when it printed nothing.
+    pub output: String,
+}
+
+/// The preview for `plan`.
+#[must_use]
+pub fn owner_preview(plan: &OwnerPlan, home: Option<&Path>) -> OwnerPreview {
+    let command = plan.command();
+    let ready = plan.ready();
+    let note = if ready {
+        command.note().to_owned()
+    } else {
+        "No simulator is unavailable; there is nothing for the command to delete.".to_owned()
+    };
+    OwnerPreview {
+        plan_id: plan.planned_at_ms(),
+        target: command.target().to_owned(),
+        command: plan.command_line(),
+        items: plan
+            .items()
+            .iter()
+            .map(|i| OwnerItemRow {
+                label: i.label.clone(),
+                path: i.path.as_deref().map(|p| tilde(p, home)),
+                size: size_label(i.bytes),
+            })
+            .collect(),
+        store: plan.store().map(|p| tilde(p, home)),
+        total: size_label(plan.bytes()),
+        note,
+        ready,
+    }
+}
+
+/// One or two sentences for a finished owner command.
+#[must_use]
+pub fn owner_result(command: OwnerCommand, out: &OwnerOutcome) -> OwnerResult {
+    let reason = out.reason.clone().unwrap_or_default();
+    let (result, message) = match (out.status, command) {
+        (OwnerStatus::Refused, _) => ("refused", format!("Nothing ran. {reason}")),
+        (OwnerStatus::Done, OwnerCommand::SimctlDeleteUnavailable) => (
+            "done",
+            format!(
+                "Xcode deleted {}, freeing {}.",
+                plural(out.removed, "simulator", "simulators"),
+                size_label(out.freed)
+            ),
+        ),
+        (OwnerStatus::Done, OwnerCommand::PnpmStorePrune) => (
+            "done",
+            if out.freed > 0 {
+                format!("pnpm pruned its store, freeing {}.", size_label(out.freed))
+            } else {
+                "pnpm pruned its store; every package left is in use.".to_owned()
+            },
+        ),
+        (OwnerStatus::Partial, _) => (
+            "partial",
+            format!(
+                "Xcode deleted {} ({}); still listed: {}.",
+                plural(out.removed, "simulator", "simulators"),
+                size_label(out.freed),
+                out.remaining.join(", ")
+            ),
+        ),
+        (OwnerStatus::Failed, _) => (
+            "failed",
+            if reason.is_empty() {
+                "The command did not finish its work.".to_owned()
+            } else {
+                format!("The command failed: {reason}")
+            },
+        ),
+    };
+    OwnerResult {
+        result,
+        message,
+        output: out.output.clone(),
     }
 }
 
@@ -1527,6 +1653,51 @@ mod tests {
                 bytes: GB,
             })
             .collect()
+    }
+
+    #[test]
+    fn owner_result_wording() {
+        let outcome =
+            |status, removed, remaining: &[&str], freed, reason: Option<&str>| OwnerOutcome {
+                status,
+                reason: reason.map(str::to_owned),
+                removed,
+                remaining: remaining.iter().map(|s| (*s).to_owned()).collect(),
+                freed,
+                output: String::new(),
+            };
+        let sim = OwnerCommand::SimctlDeleteUnavailable;
+        let done = owner_result(sim, &outcome(OwnerStatus::Done, 2, &[], 3 * GB, None));
+        assert_eq!(done.result, "done");
+        assert_eq!(done.message, "Xcode deleted 2 simulators, freeing 3.0 GB.");
+        let partial = owner_result(
+            sim,
+            &outcome(OwnerStatus::Partial, 1, &["iPhone 14 (iOS 16.4)"], GB, None),
+        );
+        assert_eq!(
+            partial.message,
+            "Xcode deleted 1 simulator (1.0 GB); still listed: iPhone 14 (iOS 16.4)."
+        );
+        let refused = owner_result(
+            OwnerCommand::PnpmStorePrune,
+            &outcome(
+                OwnerStatus::Refused,
+                0,
+                &[],
+                0,
+                Some("pnpm is running (pid 4)."),
+            ),
+        );
+        assert_eq!(refused.result, "refused");
+        assert_eq!(refused.message, "Nothing ran. pnpm is running (pid 4).");
+        let pruned = owner_result(
+            OwnerCommand::PnpmStorePrune,
+            &outcome(OwnerStatus::Done, 0, &[], 0, None),
+        );
+        assert_eq!(
+            pruned.message,
+            "pnpm pruned its store; every package left is in use."
+        );
     }
 
     #[test]

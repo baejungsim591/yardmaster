@@ -142,7 +142,10 @@ fn run(app: &AppHandle, shared: &Shared, cache: &SpaceCache) {
 
 fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memory) {
     let settings = shared.config().app;
-    let (Some(env), Some(state)) = (Env::current(), state_dir()) else {
+    let (Some(env), Some(state)) = (
+        yardmaster_agents::reclaim::reclaim_env(&settings),
+        state_dir(),
+    ) else {
         return;
     };
     let free = yardmaster_space::disk::disk_for(&env.home).map(|d| d.available);

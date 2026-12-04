@@ -48,6 +48,8 @@ import type {
   PruneRequest,
   ReclaimResult,
   CleanPreview,
+  OwnerPreview,
+  OwnerResult,
   CleanSelection,
   SpacePayload,
   TargetDetail,
@@ -227,10 +229,16 @@ interface Backend {
   previewClean(selection: CleanSelection): Promise<CleanPreview>;
   /** Move the previewed items to the system Trash. */
   runClean(planId: number): Promise<ReclaimResult>;
+  /** Dry run of an owner's cleanup command for a target; nothing runs until `runOwnerCommand`. */
+  previewOwnerCommand(target: string): Promise<OwnerPreview>;
+  /** Run the previewed owner command (checked again first). */
+  runOwnerCommand(planId: number): Promise<OwnerResult>;
   /** Dev-data size history for the Growth chart. */
   spaceGrowth(span: GrowthSpan): Promise<GrowthPayload>;
   /** Auto clean: last and next run, and the safe targets with their ticks. */
   autoCleanStatus(): Promise<AutoCleanStatus>;
+  /** Check a folder for project build output; resolves to the cleaned absolute path, rejects with a message. */
+  checkReclaimRoot(path: string): Promise<string>;
   /** Something moved dev data without the UI asking (an auto clean); reload. */
   onReclaimChanged(handler: () => void): Promise<UnlistenFn>;
   /** What Yardmaster moved to the Trash, newest first. */
@@ -358,8 +366,11 @@ const tauriBackend: Backend = {
   spaceTarget: (id) => invoke<TargetDetail>("space_target", { id }),
   previewClean: (selection) => invoke<CleanPreview>("preview_clean", { selection }),
   runClean: (planId) => invoke<ReclaimResult>("run_clean", { planId }),
+  previewOwnerCommand: (target) => invoke<OwnerPreview>("preview_owner_command", { target }),
+  runOwnerCommand: (planId) => invoke<OwnerResult>("run_owner_command", { planId }),
   spaceGrowth: (span) => invoke<GrowthPayload>("space_growth", { span }),
   autoCleanStatus: () => invoke<AutoCleanStatus>("auto_clean_status"),
+  checkReclaimRoot: (path) => invoke<string>("check_reclaim_root", { path }),
   onReclaimChanged: (handler) => listen<null>(EVENTS.reclaimChanged, () => handler()),
   trashList: () => invoke<TrashPayload>("trash_list"),
   restoreTrash: (batch, item) => invoke<ReclaimResult>("restore_trash", { batch, item }),
@@ -457,8 +468,11 @@ export const {
   spaceTarget,
   previewClean,
   runClean,
+  previewOwnerCommand,
+  runOwnerCommand,
   spaceGrowth,
   autoCleanStatus,
+  checkReclaimRoot,
   onReclaimChanged,
   trashList,
   restoreTrash,

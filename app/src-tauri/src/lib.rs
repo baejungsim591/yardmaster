@@ -87,6 +87,7 @@ pub fn run() {
         .manage(reclaim::PendingPlan::default())
         .manage(space.clone())
         .manage(space_cache::PendingClean::default())
+        .manage(space_cache::PendingOwner::default())
         .manage(write_view::PendingWrite::default())
         .manage(history::SessionCache::default())
         .manage(history::ActivityCache::default())
@@ -171,8 +172,11 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::space_target,
         commands::space_growth,
         commands::auto_clean_status,
+        commands::check_reclaim_root,
         commands::preview_clean,
         commands::run_clean,
+        commands::preview_owner_command,
+        commands::run_owner_command,
         commands::trash_list,
         commands::restore_trash,
         commands::get_archive,

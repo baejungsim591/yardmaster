@@ -26,6 +26,7 @@ use yardmaster_core::{
 };
 
 pub mod checks;
+pub mod disk;
 pub mod policy;
 pub mod summary;
 
@@ -52,6 +53,7 @@ and audit_session lists what a session did (tool calls with risk flags, commands
 written; your own session by default); both are read-only. doctor summarizes what needs \
 attention; check_secrets (before committing or sharing config), check_rules, and check_skills \
 drill down, with the fix for the user to apply; get_limits shows plan limits left; \
+disk_footprint shows what dev data fills the disk (read-only; the user cleans in the app); \
 search_history finds how something was done in an earlier session. kill_port stops a process gracefully (SIGTERM, \
 wait, verify); pass force=true only if the graceful attempt reported still_running. It \
 refuses databases, Docker, editors, OS services, other users' processes, and servers that a \
@@ -1204,6 +1206,54 @@ impl YardmasterServer {
     }
 
     #[tool(
+        name = "disk_footprint",
+        description = "Where development data sits on this machine's disk: free space, then \
+                       package caches, Xcode and simulators, Android, toolchains, test \
+                       browsers, editor caches, local AI models, container disks, project build \
+                       output, and old installers, by group and by target, each `safe` (caches \
+                       re-created on demand), `review`, or `elsewhere` (cleaned by its owner's \
+                       command or app). Measures the disk now, which can take several seconds. \
+                       Call it when a build fails for lack of space or before suggesting a \
+                       cleanup. Pass group to narrow it, top for more targets. Read-only: it \
+                       never cleans; the user does that in Yardmaster -> Reclaim.",
+        annotations(read_only_hint = true, idempotent_hint = true)
+    )]
+    async fn disk_footprint(
+        &self,
+        Parameters(args): Parameters<disk::DiskArgs>,
+    ) -> ToolResult<disk::DiskOutput> {
+        let group = args
+            .group
+            .as_deref()
+            .filter(|g| !g.trim().is_empty())
+            .map(disk::parse_group)
+            .transpose()
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let app = Self::load_config().app;
+        let out = tokio::task::spawn_blocking(move || {
+            let env = yardmaster_agents::reclaim::reclaim_env(&app)?;
+            let targets = yardmaster_space::catalog(&env);
+            let only = group.map(|g| {
+                targets
+                    .iter()
+                    .filter(|t| t.group == g)
+                    .map(|t| t.id.to_owned())
+                    .collect()
+            });
+            let report = yardmaster_space::scan(
+                &targets,
+                &env,
+                &yardmaster_space::ScanOptions { only, threads: 0 },
+            );
+            Some(disk::disk_output(&report, args.top, now_ms()))
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+        .ok_or_else(|| ErrorData::internal_error("no home directory known", None))?;
+        Ok(Json(out))
+    }
+
+    #[tool(
         name = "get_limits",
         description = "Every tool's last plan-limit readings on this machine (Claude Code, Codex, \
                        Cursor, Gemini): used percent per window (5-hour, weekly, ...), when it \
@@ -1772,7 +1822,7 @@ pub struct ToolInfo {
 }
 
 /// Tools in the order clients show them: ports, then the agent-setup checks, then usage.
-const TOOL_ORDER: [&str; 15] = [
+const TOOL_ORDER: [&str; 16] = [
     "list_ports",
     "whois",
     "get_free_port",
@@ -1787,6 +1837,7 @@ const TOOL_ORDER: [&str; 15] = [
     "audit_session",
     "get_usage",
     "get_limits",
+    "disk_footprint",
     "search_history",
 ];
 
@@ -2268,13 +2319,14 @@ mod tests {
             "check_skills",
             "doctor",
             "get_limits",
+            "disk_footprint",
             "search_history",
         ] {
             assert!(names.contains(&expected), "missing {expected}: {names:?}");
         }
         assert_eq!(
             names.len(),
-            15,
+            16,
             "a tool was added: extend TOOL_ORDER and this list"
         );
         assert_eq!(names[0], "list_ports");

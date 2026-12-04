@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/icons";
 import { Button, SectionLabel, SkeletonRows } from "../components/ui";
-import { spaceTarget } from "../lib/ipc";
-import type { ItemRow, ReclaimResult, TargetDetail } from "../types";
+import { previewOwnerCommand, runOwnerCommand, spaceTarget } from "../lib/ipc";
+import type { ItemRow, OwnerPreview, OwnerResult, ReclaimResult, TargetDetail } from "../types";
 import { CleanSheet, ClassTag, ResultNote } from "./ReclaimClean";
 
 /**
  * One Reclaim target opened up: what it is, what happens when it goes, its items
  * (pick some, move them to the Trash through the dry-run sheet), or, for targets owned
- * by another tool, where to clean them. All words and sizes come from Rust.
+ * by another tool, where to clean them; two of those owner commands Yardmaster can run
+ * after showing what they remove. All words and sizes come from Rust.
  */
 export function ReclaimTarget({
   id,
@@ -25,6 +26,8 @@ export function ReclaimTarget({
   const [cleaning, setCleaning] = useState(false);
   const [result, setResult] = useState<ReclaimResult | null>(null);
   const [copied, setCopied] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [ownerResult, setOwnerResult] = useState<OwnerResult | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -38,6 +41,8 @@ export function ReclaimTarget({
     setPicked(new Set());
     setCleaning(false);
     setResult(null);
+    setRunning(false);
+    setOwnerResult(null);
     let alive = true;
     spaceTarget(id)
       .then((d) => {
@@ -153,9 +158,37 @@ export function ReclaimTarget({
               >
                 {copied ? "Copied" : "Copy"}
               </Button>
+              {handoff.runnable && (
+                <Button
+                  size="sm"
+                  icon={<Icon.Terminal />}
+                  disabled={running}
+                  onClick={() => {
+                    setOwnerResult(null);
+                    setRunning(true);
+                  }}
+                >
+                  Run…
+                </Button>
+              )}
             </div>
           )}
           {handoff.app && <p className="text-fine text-ink-3">Managed by {handoff.app}</p>}
+          {running && (
+            <OwnerSheet
+              target={id}
+              onClose={() => setRunning(false)}
+              onDone={(r) => {
+                setRunning(false);
+                setOwnerResult(r);
+                if (r.result !== "refused") {
+                  void load();
+                  onChanged();
+                }
+              }}
+            />
+          )}
+          {ownerResult && <OwnerNote result={ownerResult} onDismiss={() => setOwnerResult(null)} />}
         </div>
       )}
 
@@ -268,6 +301,150 @@ export function ReclaimTarget({
             </div>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The dry run of an owner's command: the exact command line, what it removes (or the
+ * store it prunes), and that none of it goes to the Trash. Run sends the plan id back;
+ * Rust checks it again before anything runs.
+ */
+function OwnerSheet({
+  target,
+  onClose,
+  onDone,
+}: {
+  target: string;
+  onClose: () => void;
+  onDone: (result: OwnerResult) => void;
+}) {
+  const [state, setState] = useState<
+    | { phase: "loading" }
+    | { phase: "ready"; preview: OwnerPreview }
+    | { phase: "running"; preview: OwnerPreview }
+    | { phase: "failed"; message: string }
+  >({ phase: "loading" });
+
+  useEffect(() => {
+    let cancelled = false;
+    setState({ phase: "loading" });
+    previewOwnerCommand(target)
+      .then((preview) => {
+        if (!cancelled) setState({ phase: "ready", preview });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setState({ phase: "failed", message: String(e) });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [target]);
+
+  const run = (preview: OwnerPreview) => {
+    setState({ phase: "running", preview });
+    runOwnerCommand(preview.plan_id)
+      .then(onDone)
+      .catch((e: unknown) => onDone({ result: "refused", message: String(e), output: "" }));
+  };
+
+  if (state.phase === "loading") {
+    return (
+      <div className="rise rounded-control bg-wash px-2 py-2 text-meta">
+        <p className="px-0.5 text-ink-3">Asking what the command would remove…</p>
+      </div>
+    );
+  }
+  if (state.phase === "failed") {
+    return (
+      <div className="rise flex items-center gap-1.5 rounded-control bg-wash px-2 py-2 text-meta">
+        <p className="mr-auto px-0.5 text-danger [text-wrap:pretty]">{state.message}</p>
+        <Button onClick={onClose}>Close</Button>
+      </div>
+    );
+  }
+
+  const { preview } = state;
+  const busy = state.phase === "running";
+  return (
+    <div className="rise flex flex-col gap-1.5 rounded-control bg-wash px-2 py-2 text-meta">
+      <code className="break-all px-0.5 font-mono text-fine text-ink-2">{preview.command}</code>
+      {preview.items.length > 0 && (
+        <ul className="scroll flex max-h-48 flex-col gap-px overflow-y-auto">
+          {preview.items.map((item) => (
+            <li
+              key={`${item.label}\u0000${item.path ?? ""}`}
+              className="grid grid-cols-[minmax(0,1fr)_64px] items-center gap-3 rounded-row px-1.5 py-1"
+            >
+              <div className="min-w-0">
+                <div className="truncate text-ui text-ink" title={item.label}>
+                  {item.label}
+                </div>
+                {item.path && (
+                  <div className="truncate text-fine text-ink-3" title={item.path}>
+                    {item.path}
+                  </div>
+                )}
+              </div>
+              <span className="tnum text-right font-mono text-fine text-ink-2">{item.size}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {preview.store && (
+        <p className="flex items-baseline gap-2 px-0.5">
+          <span className="min-w-0 truncate text-ink-2" title={preview.store}>
+            Store {preview.store}
+          </span>
+          <span className="tnum ml-auto shrink-0 font-mono text-fine text-ink-2">{preview.total} now</span>
+        </p>
+      )}
+      <p className="px-0.5 text-fine text-ink-3 [text-wrap:pretty]">{preview.note}</p>
+      <div className="flex items-center justify-end gap-1.5">
+        {busy ? (
+          <span className="text-ink-2">Running…</span>
+        ) : (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            {preview.ready && (
+              <Button variant="accent" icon={<Icon.Terminal />} onClick={() => run(preview)} autoFocus>
+                {preview.items.length > 0 ? `Delete ${preview.total}` : "Run"}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** A finished owner command, with the end of its output when it printed any. */
+function OwnerNote({ result, onDismiss }: { result: OwnerResult; onDismiss: () => void }) {
+  const tone =
+    result.result === "done"
+      ? "text-live"
+      : result.result === "partial"
+        ? "text-accent-ink"
+        : result.result === "failed"
+          ? "text-danger"
+          : "text-ink-2";
+  return (
+    <div className="rise flex flex-col gap-1 rounded-control bg-wash px-2 py-1.5 text-meta">
+      <div className="flex items-center gap-1.5">
+        <span className={`mr-auto inline-flex items-center gap-1 [text-wrap:pretty] ${tone}`}>
+          {result.result === "done" && <Icon.Check />}
+          {result.message}
+        </span>
+        <Button size="sm" onClick={onDismiss}>
+          Dismiss
+        </Button>
+      </div>
+      {result.output && (
+        <details className="px-0.5 text-fine text-ink-3">
+          <summary className="cursor-default select-none">Output</summary>
+          <pre className="mt-1 whitespace-pre-wrap break-all font-mono">{result.output}</pre>
+        </details>
       )}
     </div>
   );

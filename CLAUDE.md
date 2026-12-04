@@ -137,6 +137,13 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
     inside a git repository, git ignores it. Items whose owner tracks them (simulator
     devices and runtimes, Android system images, Docker disks, the pnpm store) are
     "clean up elsewhere": shown and handed off, never moved.
+  - owner commands (`yardmaster-agents::owner`, app only): the one exception where
+    something is removed outside the Trash, by its owner's own command:
+    `xcrun simctl delete unavailable` and `pnpm store prune`, nothing else. `plan_owner`
+    runs the owner's read-only listing and the app shows the exact command and what it
+    removes; only a click runs it (`run_owner` re-checks age, binary, list, and that the
+    owner is not running, then lists again). Never in the background, never from the
+    CLI or the MCP server; while developing, only fake binaries run it.
   The archive (`data_dir()/archive`) from before the Trash is still listed, restorable,
   and purgeable; `Archive::purge` stays the only hard delete, and only inside it. No
   client calls `fs::remove_*` on vendor or user directories directly.
