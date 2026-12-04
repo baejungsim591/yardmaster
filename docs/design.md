@@ -159,8 +159,10 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
   "Stopping…" → a `live` check line, or an `accent-ink` sentence with Leave it / Force
   stop when something ignored SIGTERM. Force is never the first action.
 - **Main window**: opaque `surface` (the `panel` colour without alpha, because the
-  window is not transparent), a 188 px sidebar on `wash` with nav items (icon · label ·
-  mono readout: port count, total size, session count; active = accent wash, no bar),
+  window is not transparent), a sidebar on `wash` with nav items (icon · label · mono readout: port count, size
+  safe to clean, session count; active = accent wash, no bar): a 48 px icon rail that
+  widens to 188 px over the view on hover (panel shadow, labels fade in), or stays
+  open beside it when pinned (header button or `sidebar_pinned`),
   and the view on the right. Views start with `ViewHeader` (title in `text-port`, one
   line of context in `text-meta`, actions right). Reclaim rows: label and folder line ·
   a 6 px bar in `accent/70` on `wash-2` · mono size · session count. History rows: a

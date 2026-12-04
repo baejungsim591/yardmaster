@@ -316,6 +316,8 @@ export interface AppSettings {
   now_windows_hidden: string[];
   /** Show the Now summary as the first tab of the tray popover. */
   popover_now: boolean;
+  /** Main window sidebar stays open with labels; off: an icon rail that opens on hover. */
+  sidebar_pinned: boolean;
   /** Agents whose column the Config → Skills matrix hides. */
   skills_hidden_agents: Agent[];
   /** Claude Code's folder when the app cannot see the shell's `CLAUDE_CONFIG_DIR`; null follows it, else `~/.claude`. */

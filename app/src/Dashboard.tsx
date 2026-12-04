@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { APP_NAME, isShown, PortsView } from "./App";
 import { Icon, Mark } from "./components/icons";
+import { IconButton } from "./components/ui";
 import { Settings } from "./components/Settings";
 import { useAppearance } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
 import { useSessions } from "./hooks/useSessions";
+import { useSpace } from "./hooks/useSpace";
 import { NowCustomize } from "./components/NowCustomize";
 import { NowBoard } from "./components/NowTiles";
-import { getUsage, onDashboardTab, takeDashboardTab } from "./lib/ipc";
+import { getUsage, onDashboardTab, takeDashboardTab, updateSettings } from "./lib/ipc";
 import type { DashboardTab, UsagePayload } from "./types";
 import { ConfigView } from "./views/ConfigView";
 import { HistoryView } from "./views/HistoryView";
@@ -27,6 +29,13 @@ const PILLARS: DashboardTab[] = ["now", "reclaim", "history", "usage", "config",
  */
 type KeptTab = "reclaim" | "history" | "usage" | "config" | "hygiene";
 const KEPT: ReadonlySet<DashboardTab> = new Set<KeptTab>(["reclaim", "history", "usage", "config", "hygiene"]);
+
+/** The sidebar's two widths: a rail of icons, and open with labels and readouts. */
+const RAIL = "w-12";
+const OPEN = "w-[188px]";
+/** Hover intent: how long the pointer rests on the rail before it opens, and lingers after. */
+const PEEK_OPEN_MS = 120;
+const PEEK_CLOSE_MS = 180;
 
 /**
  * The main window: a sidebar of pillars and the active view. Owns the single port
@@ -110,62 +119,128 @@ export function Dashboard() {
   const openSettings = useCallback(() => setTab("settings"), []);
   const shownPorts = ports.rows.filter(isShown).length;
   const storage = sessions.data?.storage;
+  // Reclaim's readout is what its overview can clean safely; it reloads on every
+  // `reclaim://changed` (a clean, a prune, a restore, an owner command, an auto clean).
+  const space = useSpace().data;
+  const reclaimSize = space && space.safe > 0 ? space.safe_label : null;
+  const reclaimTitle = space ? `${space.safe_label} safe to clean of ${space.total_label} dev data` : undefined;
+
+  const settings = config.config.app;
+  const pinned = settings.sidebar_pinned;
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef<number | undefined>(undefined);
+  const schedulePeek = (on: boolean) => {
+    window.clearTimeout(peekTimer.current);
+    peekTimer.current = window.setTimeout(() => setPeek(on), on ? PEEK_OPEN_MS : PEEK_CLOSE_MS);
+  };
+  useEffect(() => () => window.clearTimeout(peekTimer.current), []);
+  const open = pinned || peek;
+  const togglePin = () => {
+    window.clearTimeout(peekTimer.current);
+    // Unpinning under the pointer leaves it open until the pointer moves away.
+    setPeek(pinned);
+    void updateSettings({ ...settings, sidebar_pinned: !pinned }).catch(() => undefined);
+  };
 
   return (
     <div className="flex h-full bg-surface text-ink">
-      <aside className="flex w-[188px] shrink-0 flex-col gap-0.5 border-r border-line bg-wash px-2 pt-3 pb-2">
-        <div className="flex items-center gap-1.5 px-2 pb-3">
-          <span className="text-ink" aria-hidden>
-            <Mark accent />
-          </span>
-          <span className="text-title font-semibold tracking-[-0.01em]">{APP_NAME}</span>
-        </div>
-        <NavItem label="Now" hint={keys("⌘1")} icon={<Icon.Bolt />} active={tab === "now"} onClick={() => setTab("now")}>
-          {ports.ready ? String(shownPorts) : null}
-        </NavItem>
-        <NavItem
-          label="Reclaim"
-          hint={keys("⌘2")}
-          icon={<Icon.Disk />}
-          active={tab === "reclaim"}
-          onClick={() => setTab("reclaim")}
+      {/* The aside holds the rail's place in the layout (the full width when pinned); the
+          nav inside it widens over the view while the pointer or keyboard focus is on it. */}
+      <aside className={`relative shrink-0 transition-[width] duration-150 ease-out-quick ${pinned ? OPEN : RAIL}`}>
+        <nav
+          aria-label="Sections"
+          onMouseEnter={() => schedulePeek(true)}
+          onMouseLeave={() => schedulePeek(false)}
+          onFocus={(e) => {
+            if (e.target.matches(":focus-visible")) schedulePeek(true);
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) schedulePeek(false);
+          }}
+          className={`absolute inset-y-0 left-0 z-30 overflow-hidden border-r border-line bg-surface transition-[width,box-shadow] duration-150 ease-out-quick ${
+            open ? OPEN : RAIL
+          } ${open && !pinned ? "shadow-(--panel-shadow)" : ""}`}
         >
-          {storage ? storage.total : null}
-        </NavItem>
-        <NavItem
-          label="History"
-          hint={keys("⌘3")}
-          icon={<Icon.Clock />}
-          active={tab === "history"}
-          onClick={() => setTab("history")}
-        >
-          {storage ? String(storage.sessions) : null}
-        </NavItem>
-        <NavItem label="Usage" hint={keys("⌘4")} icon={<Icon.Chart />} active={tab === "usage"} onClick={() => setTab("usage")} />
-        <NavItem
-          label="Config"
-          hint={keys("⌘5")}
-          icon={<Icon.Sliders />}
-          active={tab === "config"}
-          onClick={() => setTab("config")}
-        >
-          {configWarnings > 0 ? String(configWarnings) : null}
-        </NavItem>
-        <NavItem
-          label="Hygiene"
-          hint={keys("⌘6")}
-          icon={<Icon.Shield />}
-          active={tab === "hygiene"}
-          onClick={() => setTab("hygiene")}
-        />
-        <div className="flex-1" />
-        <NavItem
-          label="Settings"
-          hint={keys("⌘,")}
-          icon={<Icon.Gear />}
-          active={tab === "settings"}
-          onClick={() => setTab("settings")}
-        />
+          <div className="flex h-full w-[188px] flex-col gap-0.5 bg-wash px-2 pt-3 pb-2">
+            <div className="mb-2 flex h-7 items-center gap-1.5 pr-0.5 pl-1.5">
+              <span className="shrink-0 text-ink" aria-hidden>
+                <Mark accent />
+              </span>
+              <span
+                className={`flex-1 truncate text-title font-semibold tracking-[-0.01em] transition-opacity duration-150 ${
+                  open ? "opacity-100" : "opacity-0"
+                }`}
+              >
+                {APP_NAME}
+              </span>
+              {open && (
+                <IconButton label={pinned ? "Let the sidebar collapse" : "Keep the sidebar open"} active={pinned} onClick={togglePin}>
+                  <Icon.Sidebar />
+                </IconButton>
+              )}
+            </div>
+            <NavItem label="Now" hint={keys("⌘1")} icon={<Icon.Bolt />} open={open} active={tab === "now"} onClick={() => setTab("now")}>
+              {ports.ready ? String(shownPorts) : null}
+            </NavItem>
+            <NavItem
+              label="Reclaim"
+              hint={keys("⌘2")}
+              icon={<Icon.Disk />}
+              open={open}
+              detail={reclaimTitle}
+              active={tab === "reclaim"}
+              onClick={() => setTab("reclaim")}
+            >
+              {reclaimSize}
+            </NavItem>
+            <NavItem
+              label="History"
+              hint={keys("⌘3")}
+              icon={<Icon.Clock />}
+              open={open}
+              active={tab === "history"}
+              onClick={() => setTab("history")}
+            >
+              {storage ? String(storage.sessions) : null}
+            </NavItem>
+            <NavItem
+              label="Usage"
+              hint={keys("⌘4")}
+              icon={<Icon.Chart />}
+              open={open}
+              active={tab === "usage"}
+              onClick={() => setTab("usage")}
+            />
+            <NavItem
+              label="Config"
+              hint={keys("⌘5")}
+              icon={<Icon.Sliders />}
+              open={open}
+              alert={configWarnings > 0}
+              active={tab === "config"}
+              onClick={() => setTab("config")}
+            >
+              {configWarnings > 0 ? String(configWarnings) : null}
+            </NavItem>
+            <NavItem
+              label="Hygiene"
+              hint={keys("⌘6")}
+              icon={<Icon.Shield />}
+              open={open}
+              active={tab === "hygiene"}
+              onClick={() => setTab("hygiene")}
+            />
+            <div className="flex-1" />
+            <NavItem
+              label="Settings"
+              hint={keys("⌘,")}
+              icon={<Icon.Gear />}
+              open={open}
+              active={tab === "settings"}
+              onClick={() => setTab("settings")}
+            />
+          </div>
+        </nav>
       </aside>
 
       <section className="flex min-w-0 flex-1 flex-col">
@@ -243,6 +318,9 @@ function NavItem({
   label,
   hint,
   icon,
+  open,
+  detail,
+  alert = false,
   active,
   onClick,
   children,
@@ -250,26 +328,44 @@ function NavItem({
   label: string;
   hint: string;
   icon: ReactNode;
+  /** The sidebar shows labels and readouts; on the rail only the icon is visible. */
+  open: boolean;
+  /** Longer form of the readout for the tooltip. */
+  detail?: string | undefined;
+  /** Marks the icon with a dot while the rail hides the readout. */
+  alert?: boolean;
   active: boolean;
   onClick: () => void;
   /** Mono readout on the right (count, size). */
   children?: ReactNode;
 }) {
+  const readout = children ?? null;
+  const extra = detail ?? (typeof readout === "string" ? readout : null);
   return (
     <button
       type="button"
-      title={`${label} (${hint})`}
+      title={`${label} (${hint})${extra ? ` · ${extra}` : ""}`}
+      aria-label={label}
       aria-current={active ? "page" : undefined}
       onClick={onClick}
-      className={`flex h-8 items-center gap-2 rounded-control px-2 text-ui font-medium transition-[background-color,color] duration-150 ease-out-quick ${
-        active ? "bg-accent/15 text-accent-ink" : "text-ink-2 hover:bg-wash-2 hover:text-ink"
-      }`}
+      className={`flex h-8 shrink-0 items-center gap-2 overflow-hidden rounded-control px-2 text-ui font-medium transition-[background-color,color,width] duration-150 ease-out-quick ${
+        open ? "w-full" : "w-8"
+      } ${active ? "bg-accent/15 text-accent-ink" : "text-ink-2 hover:bg-wash-2 hover:text-ink"}`}
     >
-      <span className="shrink-0 opacity-90">{icon}</span>
-      <span className="flex-1 truncate text-left">{label}</span>
-      {children !== null && children !== undefined && (
-        <span className={`tnum font-mono text-fine ${active ? "text-accent-ink" : "text-ink-3"}`}>{children}</span>
-      )}
+      <span className="relative shrink-0 opacity-90">
+        {icon}
+        {alert && !open && <span className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-accent" aria-hidden />}
+      </span>
+      <span
+        className={`flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap transition-opacity duration-150 ${
+          open ? "opacity-100" : "opacity-0"
+        }`}
+      >
+        <span className="flex-1 truncate text-left">{label}</span>
+        {readout !== null && (
+          <span className={`tnum font-mono text-fine ${active ? "text-accent-ink" : "text-ink-3"}`}>{readout}</span>
+        )}
+      </span>
     </button>
   );
 }

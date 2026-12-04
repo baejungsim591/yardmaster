@@ -189,6 +189,12 @@ export const Icon = {
       <circle cx="6" cy="6" r="1" />
     </Svg>
   ),
+  Sidebar: () => (
+    <Svg>
+      <rect x="2" y="3" width="12" height="10" rx="1.6" />
+      <path d="M6 3v10" />
+    </Svg>
+  ),
   Window: () => (
     <Svg>
       <rect x="2" y="3" width="12" height="10" rx="1.6" />
