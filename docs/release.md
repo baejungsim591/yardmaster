@@ -165,3 +165,24 @@ which cannot be converted, so the site moves to a new project once:
 7. Once the domain serves from the new project, delete the old Direct Upload project.
 
 When `PNPM_VERSION` or `.node-version` changes, update the two variables in step 3.
+
+### Who can deploy and release
+
+- **The live site** changes only on a push to `main`, so only people who can write to
+  `main` can deploy it. Fork pull requests are never built by Cloudflare and never see a
+  credential; they get `site-check.yml` only.
+- **Preview URLs** (`*.pages.dev`) are built for branches of this repository, so only
+  people with write access create them. They never change getyardmaster.app.
+- **App and CLI releases** start from a `v*` tag, so only people who can push tags
+  release.
+- **The Cloudflare account** can deploy and roll back from the dashboard: keep its
+  members to the maintainer.
+
+Before anyone else gets write access, add GitHub rulesets (Settings > Rules > Rulesets):
+
+1. Branch `main`: require a pull request, block force pushes, restrict deletions, and keep
+   the bypass list to the maintainer.
+2. Tags `v*`: restrict creation, updates, and deletion to the maintainer (bypass list).
+
+And keep Settings > Actions > General > "Require approval for all outside collaborators"
+on, so a fork's workflow runs only after the maintainer approves it.
