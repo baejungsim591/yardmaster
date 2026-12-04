@@ -19,6 +19,7 @@ pub mod model;
 pub mod projects;
 pub mod scan;
 pub mod size;
+pub mod snapshot;
 pub mod trash;
 
 pub use catalog::catalog;

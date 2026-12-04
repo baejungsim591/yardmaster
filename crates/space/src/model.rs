@@ -7,13 +7,13 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::env::Env;
 
 /// How safe an item is to move to the Trash, decided in Rust per target (and per item
 /// where a target holds both kinds).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
     /// Re-created on demand and holds nothing the user made: a download cache, build
@@ -204,7 +204,7 @@ pub struct Target {
 }
 
 /// Sizes of one item, from one walk.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Measure {
     /// Bytes allocated on disk (blocks, not apparent length, on Unix), hard links once.
     pub bytes: u64,
@@ -235,7 +235,7 @@ impl Measure {
 }
 
 /// One measured item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     /// The paths that move together, the main one first.
     pub paths: Vec<PathBuf>,
@@ -275,7 +275,7 @@ pub struct TargetReport {
 }
 
 /// The volume holding the home folder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Disk {
     /// Volume name (`Macintosh HD`), or the mount point when it has none.
     pub name: String,

@@ -16,7 +16,8 @@
 //! that cannot be read, or no git repository around it (nothing then shows that git
 //! ignores the folder).
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::env::Env;
 use crate::model::ItemSpec;
+use crate::size::par_map;
 
 /// A project untouched this many days counts as idle.
 pub const IDLE_DAYS: u64 = 30;
@@ -105,8 +107,102 @@ pub struct Output {
     pub project: PathBuf,
     /// The output folder.
     pub path: PathBuf,
-    /// The project's last activity, Unix ms.
+    /// The project's last activity, Unix ms. When the walk was told a cutoff (see
+    /// [`find_with`]), it stops at the first change at or after it, so this is then
+    /// that change, not necessarily the newest: the project is recent either way.
     pub active_ms: Option<u64>,
+}
+
+/// Walker threads for the per-project work (activity walks, `git check-ignore`) when
+/// no [`session`] says otherwise.
+const PROJECT_THREADS: usize = 8;
+
+/// What one resolve session found under one root: its outputs (git-checked) and the
+/// moment their ages are judged at.
+struct Found {
+    now_ms: u64,
+    outputs: Vec<Output>,
+}
+
+#[derive(Default)]
+struct Session {
+    threads: usize,
+    roots: HashMap<PathBuf, Found>,
+}
+
+thread_local! {
+    /// Set while [`session`] runs on this thread.
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with one project discovery per root: the idle and the recent targets
+/// share the same walk, git answers, and moment, so an output is in exactly one of
+/// them, and a root is not walked twice. Nothing is kept once `f` returns, so a later
+/// resolve (the cleaner's re-check) always reads the disk again. `threads` bounds the
+/// per-project work (0: the default). Nested calls join the outer session.
+pub(crate) fn session<R>(threads: usize, f: impl FnOnce() -> R) -> R {
+    // Closed even when `f` panics, so a later call on this thread starts clean.
+    struct Close(bool);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            if self.0 {
+                SESSION.with(|s| *s.borrow_mut() = None);
+            }
+        }
+    }
+    let opened = SESSION.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.is_some() {
+            return false;
+        }
+        *s = Some(Session {
+            threads,
+            roots: HashMap::new(),
+        });
+        true
+    });
+    let _close = Close(opened);
+    f()
+}
+
+/// The outputs under `root` (git-checked) and the moment to judge them at: the
+/// session's when one runs and already looked at `root`, else a fresh discovery.
+fn discovered(root: &Path, now_ms: u64) -> (Vec<Output>, u64) {
+    let cached = SESSION.with(|s| {
+        s.borrow()
+            .as_ref()
+            .and_then(|s| s.roots.get(root))
+            .map(|f| (f.outputs.clone(), f.now_ms))
+    });
+    if let Some(hit) = cached {
+        return hit;
+    }
+    let threads = SESSION.with(|s| s.borrow().as_ref().map_or(0, |s| s.threads));
+    let threads = if threads == 0 {
+        PROJECT_THREADS
+    } else {
+        threads
+    };
+    let mut outputs = find_with(root, Some(recent_from(now_ms)), threads);
+    keep_ignored(&mut outputs, &|repo, rel| check_ignore(repo, rel), threads);
+    SESSION.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            s.roots.insert(
+                root.to_path_buf(),
+                Found {
+                    now_ms,
+                    outputs: outputs.clone(),
+                },
+            );
+        }
+    });
+    (outputs, now_ms)
+}
+
+/// The first moment that still counts as recent at `now_ms`: a change at or after it
+/// makes a project recent, whatever else the walk would find.
+fn recent_from(now_ms: u64) -> u64 {
+    now_ms.saturating_sub(IDLE_DAYS * DAY_MS) + 1
 }
 
 /// The output folders of the projects under `root` whose age is `age` at `now_ms`, as
@@ -114,8 +210,7 @@ pub struct Output {
 /// Inside a git repository only folders git ignores.
 #[must_use]
 pub fn items(root: &Path, age: Age, now_ms: u64) -> Vec<ItemSpec> {
-    let mut found = find(root);
-    keep_ignored(&mut found, &|repo, rel| check_ignore(repo, rel));
+    let (found, now_ms) = discovered(root, now_ms);
     found
         .into_iter()
         .filter(|o| {
@@ -166,7 +261,25 @@ fn label(root: &Path, path: &Path) -> String {
 /// and dependency trees are never walked into.
 #[must_use]
 pub fn find(root: &Path) -> Vec<Output> {
-    let mut out = Vec::new();
+    find_with(root, None, PROJECT_THREADS)
+}
+
+/// A folder holding at least one output folder: the outputs its markers name (left
+/// out of its activity) and the ones that exist.
+struct Project {
+    dir: PathBuf,
+    named: Vec<String>,
+    present: Vec<String>,
+}
+
+/// [`find`], judging the projects' activity on up to `threads` threads. With
+/// `recent_from`, a project's activity walk stops at the first change at or after that
+/// moment (the project is recent whatever else it holds), so a busy project costs a
+/// few reads instead of up to [`MAX_ACTIVITY_ENTRIES`].
+fn find_with(root: &Path, recent_from: Option<u64>, threads: usize) -> Vec<Output> {
+    // List the folders first (cheap), then judge the projects that hold an output
+    // folder in parallel: their activity walks are most of the time.
+    let mut projects: Vec<Project> = Vec::new();
     let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0usize)]);
     let mut listed = 0usize;
     while let Some((dir, depth)) = queue.pop_front() {
@@ -191,17 +304,19 @@ pub fn find(root: &Path) -> Vec<Output> {
             }
         }
         let outputs = outputs_named(&files, &dirs);
-        if !outputs.is_empty() {
-            let active_ms = activity(&dir, &outputs);
-            for name in &outputs {
-                if dirs.iter().any(|d| d == name) {
-                    out.push(Output {
-                        project: dir.clone(),
-                        path: dir.join(name),
-                        active_ms,
-                    });
-                }
-            }
+        // A marker without its output folder (a `Cargo.toml` never built) offers
+        // nothing, so its activity is never needed.
+        let present: Vec<String> = outputs
+            .iter()
+            .filter(|name| dirs.iter().any(|d| d == *name))
+            .cloned()
+            .collect();
+        if !present.is_empty() {
+            projects.push(Project {
+                dir: dir.clone(),
+                named: outputs.clone(),
+                present,
+            });
         }
         if depth < MAX_DEPTH {
             let mut next: Vec<&String> = dirs
@@ -214,6 +329,19 @@ pub fn find(root: &Path) -> Vec<Output> {
                 .collect();
             next.sort();
             queue.extend(next.into_iter().map(|d| (dir.join(d), depth + 1)));
+        }
+    }
+    let actives = par_map(&projects, threads, |p| {
+        activity_until(&p.dir, &p.named, recent_from)
+    });
+    let mut out = Vec::new();
+    for (p, active_ms) in projects.into_iter().zip(actives) {
+        for name in &p.present {
+            out.push(Output {
+                project: p.dir.clone(),
+                path: p.dir.join(name),
+                active_ms,
+            });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -244,19 +372,43 @@ fn outputs_named(files: &[String], dirs: &[String]) -> Vec<String> {
 /// of hidden folders and dependency trees; and its repository's `index`, `HEAD`, and
 /// `logs/HEAD`. `None` when that is not known: more than [`MAX_ACTIVITY_ENTRIES`]
 /// entries, or a folder that cannot be read.
+#[cfg(test)]
 fn activity(project: &Path, outputs: &[String]) -> Option<u64> {
+    activity_until(project, outputs, None)
+}
+
+/// [`activity`], stopping at the first change at or after `recent_from` and returning
+/// it: the project is recent then, whatever the rest of the walk would find (a newer
+/// change, too many entries, or an unreadable folder all make it recent too). The
+/// repository's files are looked at first, since a commit or a staged change is the
+/// usual sign of a busy project.
+fn activity_until(project: &Path, outputs: &[String], recent_from: Option<u64>) -> Option<u64> {
     fn ms(meta: &fs::Metadata) -> Option<u64> {
         meta.modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .and_then(|d| u64::try_from(d.as_millis()).ok())
     }
+    let is_recent = |t: Option<u64>| matches!((t, recent_from), (Some(t), Some(from)) if t >= from);
     let mut newest: Option<u64> = None;
     let mut see = |t: Option<u64>| {
         if let Some(t) = t {
             newest = Some(newest.map_or(t, |n| n.max(t)));
         }
     };
+    if let Some(repo) = repository(project) {
+        let git = repo.join(".git");
+        for rel in ["index", "HEAD", "logs/HEAD"] {
+            let t = fs::symlink_metadata(git.join(rel))
+                .ok()
+                .as_ref()
+                .and_then(ms);
+            if is_recent(t) {
+                return t;
+            }
+            see(t);
+        }
+    }
     let mut seen = 0usize;
     let mut stack = vec![(project.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
@@ -275,7 +427,11 @@ fn activity(project: &Path, outputs: &[String]) -> Option<u64> {
             let Ok(meta) = entry.metadata() else {
                 return None;
             };
-            see(ms(&meta));
+            let t = ms(&meta);
+            if is_recent(t) {
+                return t;
+            }
+            see(t);
             if meta.is_dir()
                 && depth < ACTIVITY_DEPTH
                 && !name.starts_with('.')
@@ -283,15 +439,6 @@ fn activity(project: &Path, outputs: &[String]) -> Option<u64> {
             {
                 stack.push((entry.path(), depth + 1));
             }
-        }
-    }
-    if let Some(repo) = repository(project) {
-        let git = repo.join(".git");
-        for rel in ["index", "HEAD", "logs/HEAD"] {
-            see(fs::symlink_metadata(git.join(rel))
-                .ok()
-                .as_ref()
-                .and_then(ms));
         }
     }
     newest
@@ -306,12 +453,13 @@ fn repository(path: &Path) -> Option<PathBuf> {
 
 /// For one repository and paths relative to it, the ones git ignores; `None` when git
 /// could not answer.
-type IgnoredFn<'a> = dyn Fn(&Path, &[String]) -> Option<Vec<String>> + 'a;
+type IgnoredFn<'a> = dyn Fn(&Path, &[String]) -> Option<Vec<String>> + Sync + 'a;
 
 /// Drops every output inside a git repository that git does not ignore. `ignored`
 /// answers, for one repository and paths relative to it, which of them git ignores;
-/// `None` (git missing, failed, or too slow) drops that repository's outputs.
-fn keep_ignored(found: &mut Vec<Output>, ignored: &IgnoredFn) {
+/// `None` (git missing, failed, or too slow) drops that repository's outputs. Up to
+/// `threads` repositories are asked at once.
+fn keep_ignored(found: &mut Vec<Output>, ignored: &IgnoredFn, threads: usize) {
     let mut by_repo: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for o in found.iter() {
         if let Some(repo) = repository(&o.project) {
@@ -320,13 +468,12 @@ fn keep_ignored(found: &mut Vec<Output>, ignored: &IgnoredFn) {
             }
         }
     }
-    let answers: BTreeMap<PathBuf, Vec<String>> = by_repo
-        .into_iter()
-        .map(|(repo, rels)| {
-            let yes = ignored(&repo, &rels).unwrap_or_default();
-            (repo, yes)
-        })
-        .collect();
+    let asked: Vec<(PathBuf, Vec<String>)> = by_repo.into_iter().collect();
+    let yes = par_map(&asked, threads, |(repo, rels)| {
+        ignored(repo, rels).unwrap_or_default()
+    });
+    let answers: BTreeMap<PathBuf, Vec<String>> =
+        asked.into_iter().map(|(repo, _)| repo).zip(yes).collect();
     found.retain(|o| match repository(&o.project) {
         None => true,
         Some(repo) => o.path.strip_prefix(&repo).is_ok_and(|rel| {
@@ -522,20 +669,27 @@ mod tests {
         touch(&root.join("loose/Cargo.toml"));
         touch(&root.join("loose/target/x"));
         let mut found = find(&root);
-        let asked = std::cell::RefCell::new(Vec::new());
-        keep_ignored(&mut found, &|repo, rels| {
-            asked.borrow_mut().push((repo.to_path_buf(), rels.to_vec()));
-            Some(vec!["web/node_modules".to_owned()])
-        });
+        let asked = std::sync::Mutex::new(Vec::new());
+        keep_ignored(
+            &mut found,
+            &|repo, rels| {
+                asked
+                    .lock()
+                    .unwrap()
+                    .push((repo.to_path_buf(), rels.to_vec()));
+                Some(vec!["web/node_modules".to_owned()])
+            },
+            4,
+        );
         assert_eq!(
             rels(&found, &root),
             ["loose/target", "repo/web/node_modules"]
         );
-        assert_eq!(asked.borrow().len(), 1, "one call per repository");
+        assert_eq!(asked.lock().unwrap().len(), 1, "one call per repository");
 
         // git unavailable: nothing inside the repository stays.
         let mut found = find(&root);
-        keep_ignored(&mut found, &|_, _| None);
+        keep_ignored(&mut found, &|_, _| None, 4);
         assert_eq!(rels(&found, &root), ["loose/target"]);
         fs::remove_dir_all(&root).unwrap();
     }

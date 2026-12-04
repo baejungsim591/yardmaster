@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::Metadata;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
@@ -29,6 +30,43 @@ pub fn default_threads() -> usize {
     std::thread::available_parallelism()
         .map_or(4, std::num::NonZero::get)
         .clamp(2, 8)
+}
+
+/// `f` over every item on up to `threads` threads, results in the items' order. Used
+/// for independent per-item work (a project's activity walk, a repository's `git
+/// check-ignore`). An item whose thread panicked is done again on this thread, so a
+/// panic surfaces here as it would without threads.
+pub(crate) fn par_map<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    if items.len() < 2 || threads < 2 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..threads.min(items.len()) {
+            s.spawn(|| {
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let r = f(item);
+                    *slots[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+                }));
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .zip(items)
+        .map(|(slot, item)| {
+            slot.into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .unwrap_or_else(|| f(item))
+        })
+        .collect()
 }
 
 /// Measures one path (a folder, a file, or a link).
