@@ -117,8 +117,8 @@ the way to show the popover itself.
 
 ## Website
 
-The site lives in `site/` (Vite, React, Tailwind; pnpm version from `packageManager`,
-Node from `site/.node-version`). It is published on Cloudflare Pages at
+The site lives in `site/` (Astro with Starlight for `/docs`, the landing as a React
+island, Tailwind; pnpm version from `packageManager`, Node from `site/.node-version`). It is published on Cloudflare Pages at
 https://getyardmaster.app with root directory `site`, build command `pnpm build`, and
 output directory `dist`.
 
@@ -152,7 +152,8 @@ Also confirm that getyardmaster.app is listed under Custom domains.
 
 Git integration: production branch `main`, build watch paths `site/*`, root directory
 `site`, build command `pnpm build`, output `dist`, and environment variable
-`PNPM_VERSION` set to the version in `site/package.json` `packageManager`. Enable
+`PNPM_VERSION` set to the version in `site/package.json` `packageManager`, plus
+`ASTRO_TELEMETRY_DISABLED=1`. Enable
 previews for same-repo branches only; fork pull requests get no preview.
 
 Direct upload: add a deploy workflow that runs `pnpm build` and then

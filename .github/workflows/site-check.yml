@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Astro collects anonymous usage data by default; Yardmaster's builds send none.
+  ASTRO_TELEMETRY_DISABLED: "1"
+
 concurrency:
   group: site-check-${{ github.ref }}
   cancel-in-progress: true
