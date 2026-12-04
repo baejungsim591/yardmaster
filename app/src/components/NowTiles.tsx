@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from "react";
-import type { AgentsPayload, AppSettings, DashboardTab, Storage, UsageLimits, UsagePayload } from "../types";
+import { useSpace } from "../hooks/useSpace";
+import type { AgentsPayload, AppSettings, DashboardTab, UsageLimits, UsagePayload } from "../types";
 import { LimitsTile } from "./NowLimits";
 import { AgentsTile, DiskTile, TokensTile } from "./NowStats";
 
@@ -15,11 +16,11 @@ export interface NowTileDef {
   kind: TileKind;
 }
 
-/** Every Now tile in default order. A later tile (Reclaim) is one more line here and one more case in `NowBoard`. */
+/** Every Now tile in default order. A new tile is one more line here and one more case in `NowBoard`. */
 export const NOW_TILES: readonly NowTileDef[] = [
   { id: "agents", title: "Agents running", kind: "stat" },
   { id: "tokens", title: "Tokens today", kind: "stat" },
-  { id: "disk", title: "Agent data on disk", kind: "stat" },
+  { id: "disk", title: "Disk", kind: "stat" },
   { id: "limits", title: "Limits", kind: "wide" },
   { id: "sessions", title: "Agent sessions", kind: "list" },
   { id: "ports", title: "Listening ports", kind: "list" },
@@ -56,6 +57,12 @@ export function groupRows(tiles: NowTileDef[]): { kind: TileKind; tiles: NowTile
   return rows;
 }
 
+/** The Disk tile with its own Reclaim overview, so a hidden tile never asks for a measure. */
+function LiveDiskTile({ onOpen }: { onOpen: () => void }) {
+  const { data } = useSpace();
+  return <DiskTile space={data} onOpen={onOpen} />;
+}
+
 const LIST_LABEL: Record<string, string> = { sessions: "Agent sessions", ports: "Listening ports" };
 
 /**
@@ -68,7 +75,6 @@ export function NowBoard({
   agents,
   limits,
   usage,
-  storage,
   onOpen,
   lists,
 }: {
@@ -77,7 +83,6 @@ export function NowBoard({
   limits: UsageLimits[] | null;
   /** `getUsage({ days: 7 })` over the window's scan; null until it arrives. */
   usage: UsagePayload | null;
-  storage: Storage | null;
   onOpen: (tab: DashboardTab) => void;
   lists: { sessions: ReactNode; ports: ReactNode };
 }) {
@@ -98,7 +103,7 @@ export function NowBoard({
       case "tokens":
         return <TokensTile usage={usage} onOpen={() => onOpen("usage")} />;
       case "disk":
-        return <DiskTile storage={storage} onOpen={() => onOpen("reclaim")} />;
+        return <LiveDiskTile onOpen={() => onOpen("reclaim")} />;
       case "limits":
         return <LimitsTile limits={limits} settings={settings} onOpenUsage={() => onOpen("usage")} />;
       default:

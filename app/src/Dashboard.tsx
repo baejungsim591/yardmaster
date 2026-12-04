@@ -182,7 +182,6 @@ export function Dashboard() {
                 agents={ports.agents}
                 limits={ports.limits}
                 usage={usage}
-                storage={storage ?? null}
                 onOpen={setTab}
                 lists={lists}
               />

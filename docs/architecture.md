@@ -894,8 +894,9 @@ and on refresh, never polled) and passes them down. Sidebar: Now (⌘1, the popo
 Settings tab; `PortsView` hands its two lists to `NowBoard`, which lays out the tiles
 of `NOW_TILES` in the order and visibility of `now_tiles` / `now_tiles_hidden`:
 agents from the poller, limits per tool in `now_limit_style`, tokens from
-`get_usage { days: 7 }` over the window's scan, agent data on disk from the scan's
-`storage`, each leading to Usage or Reclaim; then sessions and ports in two columns
+`get_usage { days: 7 }` over the window's scan, free space and the biggest targets
+from `space_overview` (`useSpace`, shared with the popover's Disk tab, asked only while
+the tile shows), each leading to Usage or Reclaim; then sessions and ports in two columns
 that scroll on their own from 1024 px, stacked below that; `NowCustomize` in the
 header reorders and hides tiles and sets `popover_now`, which adds a Now tab
 (`NowPopover`, its own scan on mount and on focus after 60 s) in front of the

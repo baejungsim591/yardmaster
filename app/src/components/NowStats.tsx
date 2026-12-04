@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import type { Agent, AgentsPayload, LiveStatus, Storage, UsagePart, UsagePayload } from "../types";
-import { AGENTS } from "./TokensReport";
+import type { Agent, AgentsPayload, LiveStatus, SpacePayload, UsagePart, UsagePayload } from "../types";
+import { classFill } from "../views/ReclaimClean";
 import { BarChart, VendorDot, vendorColor } from "./ui";
 
 /** The agent id a colour is looked up by (`other` for agents without their own). */
@@ -252,76 +252,75 @@ export function TokensTile({ usage, onOpen }: { usage: UsagePayload | null; onOp
   );
 }
 
-/** The vendor colour key for a Rust agent label (`Claude Code`), `other` for one without its own. */
-function agentIdFor(label: string): string {
-  return AGENTS.find((a) => a.label === label)?.value ?? "other";
-}
-
 /**
- * Agent data on disk: the total and session count, the three largest projects with a bar
- * each (the Reclaim row style), and the split by agent in vendor colours under them.
+ * Disk, from Reclaim: free space on the home volume with its used share, what is safe to
+ * clean, and the three biggest targets as bars in their class colour (the Reclaim rows'
+ * style). Every number and label comes from Rust (`space_overview`).
  */
-export function DiskTile({ storage, onOpen }: { storage: Storage | null; onOpen: () => void }) {
-  const agents = storage?.by_agent.filter((g) => g.bytes > 0) ?? [];
+export function DiskTile({ space, onOpen }: { space: SpacePayload | null; onOpen: () => void }) {
+  const disk = space?.disk ?? null;
+  const top = space
+    ? space.groups
+        .flatMap((g) => g.targets)
+        .sort((a, b) => b.bytes - a.bytes)
+        .slice(0, 3)
+    : [];
+  const largest = top[0]?.bytes ?? 0;
   return (
     <NowCard
-      label="Agent data on disk"
-      value={storage?.total ?? "—"}
+      label={disk ? `Free on ${disk.name}` : "Disk"}
+      value={disk ? disk.free : (space?.total_label ?? "—")}
       detail={
-        storage ? (
-          <span className="tnum">{`${storage.sessions} session${storage.sessions === 1 ? "" : "s"} · ${agents.length} agent${agents.length === 1 ? "" : "s"}`}</span>
-        ) : undefined
+        space && (
+          <>
+            <span className="tnum">
+              Safe to clean <span className="font-mono text-ink-2">{space.safe_label}</span>
+              {space.scanning && " · measuring…"}
+            </span>
+            {disk?.low && <span className="text-accent-ink">Running low</span>}
+          </>
+        )
       }
       onOpen={onOpen}
       openTitle="Open Reclaim (⌘2)"
       graphic={
-        storage &&
-        agents.length > 0 && (
+        space && (
           <div className="flex flex-col gap-2">
-            {storage.by_project.length > 0 && (
-              <ul className="flex flex-col gap-1.5" aria-label="Largest projects">
-                {storage.by_project.slice(0, 3).map((g) => (
-                  <li key={`${g.label}${g.detail ?? ""}`} className="flex flex-col gap-0.5">
+            {disk && (
+              <div className="flex flex-col gap-1">
+                <span
+                  className="block h-1.5 overflow-hidden rounded-full bg-track"
+                  role="img"
+                  aria-label={`${Math.round(disk.used_share * 100)}% of ${disk.total_label} used`}
+                >
+                  <span
+                    className={`block h-full rounded-full ${disk.low ? "bg-accent" : "bg-ink-3"}`}
+                    style={{ width: `${Math.max(2, Math.min(100, disk.used_share * 100))}%` }}
+                  />
+                </span>
+                <span className="tnum text-fine text-ink-3">{`${Math.round(disk.used_share * 100)}% of ${disk.total_label} used`}</span>
+              </div>
+            )}
+            {top.length > 0 && (
+              <ul className="flex flex-col gap-1.5" aria-label="Biggest">
+                {top.map((t) => (
+                  <li key={t.id} className="flex flex-col gap-0.5">
                     <span className="flex items-baseline gap-2 text-fine">
-                      <span className="min-w-0 flex-1 truncate text-ink-3" title={g.detail ?? g.label}>
-                        {g.label}
+                      <span className="min-w-0 flex-1 truncate text-ink-3" title={`${t.name} · ${t.class_label}`}>
+                        {t.name}
                       </span>
-                      <span className="tnum shrink-0 font-mono text-ink-2">{g.size}</span>
+                      <span className="tnum shrink-0 font-mono text-ink-2">{t.size}</span>
                     </span>
                     <span className="block h-1 rounded-[2px] bg-wash-2" aria-hidden>
                       <span
-                        className="block h-full rounded-[2px] bg-accent/70"
-                        style={{ width: `${Math.max(2, Math.min(100, g.percent))}%` }}
+                        className={`block h-full rounded-[2px] ${classFill(t.class)}`}
+                        style={{ width: `${largest > 0 ? Math.max(2, (t.bytes / largest) * 100) : 0}%` }}
                       />
                     </span>
                   </li>
                 ))}
               </ul>
             )}
-            <div className="flex flex-col gap-1.5">
-              <div
-                className="flex h-1.5 gap-[2px] overflow-hidden rounded-full"
-                role="img"
-                aria-label={agents.map((g) => `${g.label} ${g.size}`).join(", ")}
-              >
-                {agents.map((g) => (
-                  <div
-                    key={g.label}
-                    className="h-full"
-                    style={{ flexGrow: g.bytes, flexBasis: 0, minWidth: 2, background: vendorColor(agentIdFor(g.label)) }}
-                  />
-                ))}
-              </div>
-              <ul className="flex flex-wrap gap-x-3 gap-y-0.5">
-                {agents.slice(0, 3).map((g) => (
-                  <li key={g.label} className="flex items-center gap-1.5 text-fine">
-                    <VendorDot agent={agentIdFor(g.label)} />
-                    <span className="text-ink-3">{g.label}</span>
-                    <span className="tnum font-mono text-ink-2">{g.size}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
           </div>
         )
       }

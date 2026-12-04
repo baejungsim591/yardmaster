@@ -257,8 +257,9 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
   graphic pinned to the bottom so cards of a row end on one line; a card that leads
   somewhere is one button): Agents running (state bar working / waiting / idle and the
   count per tool), Tokens today (week bars stacked by agent without a legend, today's
-  split under them naming the agents), Agent data on disk (the three largest projects
-  as 4 px `accent/70` bars, then the split by agent in vendor colours). *Wide*: Limits,
+  split under them naming the agents), Disk from Reclaim ("Free on Macintosh HD", the
+  free bytes, "Safe to clean", a used-share bar in `ink-3` that turns accent when space
+  runs low, then the three biggest targets as 4 px bars in their class colour). *Wide*: Limits,
   one column per tool in the Now style (`now_limit_style`, bars by default, the most
   compact) with a gear in its corner: style `Segmented`, a checklist of tools and
   windows, and a note that order and hiding are shared with Usage. *List*: sessions
@@ -270,8 +271,8 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
 - **Popover Now** (`NowPopover`): one block per subject, each a button to the tab
   behind it: running · waiting · finished in one line, Limits as one `Meter` per tool
   for the window closest to its limit (with its pace tick), tokens today with the split
-  and a 48 px week chart, and an "Agent data on disk" line that opens the Disk tab. It scans
-  on mount and again on focus after 60 s.
+  and a 48 px week chart, and a "Free space · N safe to clean" line from Reclaim that
+  opens the Disk tab. It scans sessions on mount and again on focus after 60 s.
 - **States**: skeleton rows while the first scan runs; composed empty state; notices
   for errors and unsaved config.
 

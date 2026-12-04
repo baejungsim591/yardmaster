@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getUsage, listSessions } from "../lib/ipc";
-import type { AgentsPayload, AppSettings, Storage, UsageLimits, UsageMeter, UsagePayload } from "../types";
+import { useSpace } from "../hooks/useSpace";
+import type { AgentsPayload, AppSettings, UsageLimits, UsageMeter, UsagePayload } from "../types";
 import { nowLimits } from "./NowLimits";
 import { MiniTokenChart, TokenSplit, todayParts, todayValue } from "./NowStats";
 import { Meter } from "./ui";
@@ -9,21 +10,19 @@ import { Meter } from "./ui";
 const RESCAN_MS = 60_000;
 
 /**
- * What the Now summary needs from the window's session scan: the week's tokens and the
- * disk the agents' data takes. The popover has no scan of its own, so this scans when it
+ * The week's tokens for the Now summary. `get_usage` reads the session cache that
+ * `list_sessions` fills, and the popover has no scan of its own, so this scans when it
  * mounts and again when the popover is opened (its window takes focus) after a minute.
  */
-function usePopoverNow(): { usage: UsagePayload | null; storage: Storage | null } {
+function usePopoverUsage(): UsagePayload | null {
   const [usage, setUsage] = useState<UsagePayload | null>(null);
-  const [storage, setStorage] = useState<Storage | null>(null);
   useEffect(() => {
     let alive = true;
     let scannedAt = 0;
     const load = (scan: boolean) =>
       (scan
-        ? listSessions().then((s) => {
+        ? listSessions().then(() => {
             scannedAt = Date.now();
-            if (alive) setStorage(s.storage);
           })
         : Promise.resolve()
       )
@@ -40,7 +39,7 @@ function usePopoverNow(): { usage: UsagePayload | null; storage: Storage | null 
       window.removeEventListener("focus", onFocus);
     };
   }, []);
-  return { usage, storage };
+  return usage;
 }
 
 /**
@@ -69,7 +68,7 @@ function Block({ title, onClick, children }: { title: string; onClick: () => voi
 
 /**
  * The popover's Now tab: agents, the limits of the tools shown on Now, tokens today, and
- * the agents' data on disk, one block each. A block leads to the popover tab behind it
+ * free disk space with what is safe to clean (from Reclaim), one block each. A block leads to the popover tab behind it
  * (the disk line to Disk). Every figure and label comes from Rust.
  */
 export function NowPopover({
@@ -83,7 +82,9 @@ export function NowPopover({
   settings: AppSettings;
   onTab: (tab: NowTarget) => void;
 }) {
-  const { usage, storage } = usePopoverNow();
+  const usage = usePopoverUsage();
+  const { data: space } = useSpace();
+  const disk = space?.disk ?? null;
   const running = agents?.rows.length ?? 0;
   const waiting = agents?.waiting ?? 0;
   const finished = agents?.ended.length ?? 0;
@@ -146,15 +147,15 @@ export function NowPopover({
 
       <button
         type="button"
-        title="Free space and cleanup"
+        title={disk ? `Free on ${disk.name}: open Disk` : "Free space and cleanup"}
         onClick={() => onTab("disk")}
         className="flex w-full items-baseline gap-2 rounded-row px-2.5 py-1.5 text-left text-meta transition-colors duration-150 ease-out-quick hover:bg-wash"
       >
-        <span className="min-w-0 flex-1 truncate text-ink-3">Agent data on disk</span>
-        <span className="tnum font-mono text-ink">{storage?.total ?? "—"}</span>
-        {storage && (
-          <span className="tnum shrink-0 text-ink-3">{`· ${storage.sessions} session${storage.sessions === 1 ? "" : "s"}`}</span>
-        )}
+        <span className="min-w-0 flex-1 truncate text-ink-3">{disk ? "Free space" : "Disk"}</span>
+        <span className={`tnum font-mono ${disk?.low ? "text-accent-ink" : "text-ink"}`}>
+          {disk ? disk.free : (space?.total_label ?? "—")}
+        </span>
+        {space && <span className="tnum shrink-0 text-ink-3">{`· ${space.safe_label} safe to clean`}</span>}
       </button>
     </div>
   );
