@@ -307,13 +307,13 @@ figcaption {
 .hero-rest {
   grid-area: rest;
 }
-.hero .comp {
+.hero .comp-wrap {
   grid-area: comp;
   align-self: center;
 }
 /* Wide screens: let the windows run into the right margin so the app reads first. */
 @media (min-width: 1360px) {
-  .hero .comp {
+  .hero .comp-wrap {
     width: calc(100% + 56px);
   }
 }
@@ -386,7 +386,7 @@ figcaption {
   flex: none;
 }
 
-/* ---------- composite: Reclaim behind, Now in front, the popover at the top right ---------- */
+/* ---------- composite: Now behind, Reclaim in front, the popover at the top right ---------- */
 
 .comp {
   --pop-r: 3%;
@@ -395,30 +395,89 @@ figcaption {
   width: 100%;
   aspect-ratio: 100 / 80;
 }
-.comp .frame {
+.comp-win,
+.comp .comp-pop {
   position: absolute;
 }
-.comp-reclaim {
+.comp-win .frame {
+  width: 100%;
+  aspect-ratio: 2240 / 1440;
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+.comp-win {
   z-index: 1;
+}
+.comp-win.is-front {
+  z-index: 2;
+  animation: comp-raise 0.32s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+.comp-win:not(.is-front) .frame {
+  border-color: var(--line);
+}
+.comp-win.is-front .frame {
+  box-shadow: var(--shadow), 0 24px 60px -28px rgb(0 0 0 / 0.45);
+}
+@keyframes comp-raise {
+  from {
+    transform: translateY(6px) scale(0.99);
+  }
+}
+.comp-now {
   left: 16%;
   top: 11%;
   width: 60%;
-  aspect-ratio: 2240 / 1440;
 }
-.comp-now {
-  z-index: 2;
+.comp-reclaim {
   left: 0;
   top: 31%;
   width: 72%;
-  aspect-ratio: 2240 / 1440;
 }
-.comp-pop {
+.comp .comp-pop {
   z-index: 3;
   right: var(--pop-r);
   top: 0;
   width: var(--pop-w);
-  aspect-ratio: 800 / 1200;
+  aspect-ratio: 800 / 1560;
   border-radius: 14px;
+}
+.comp-pick {
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  margin-top: 14px;
+  font-size: 13.5px;
+}
+.comp-pick button {
+  font: inherit;
+  font-weight: 500;
+  color: var(--ink-3);
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  border-bottom: 1.5px solid transparent;
+  cursor: pointer;
+  transition: color 0.2s ease, border-color 0.2s ease;
+}
+.comp-pick button:hover {
+  color: var(--ink);
+}
+.comp-pick button[aria-pressed="true"] {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+.comp-pick button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+.comp-hint {
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+@media (hover: none) {
+  .comp-hint {
+    display: none;
+  }
 }
 
 /* frames: the capture fills its frame from the top left */
@@ -1042,17 +1101,18 @@ section {
 /* ---------- interfaces ---------- */
 
 .ifaces {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   border-top: 1px solid var(--ink);
 }
+/* Every way in is one row: what it is on the left, a working sample on the right. */
 .iface {
-  padding: 28px 40px 40px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: 48px;
+  align-items: start;
+  padding: 36px 0 40px;
 }
 .iface + .iface {
-  padding-left: 40px;
-  padding-right: 0;
-  border-left: 1px solid var(--line);
+  border-top: 1px solid var(--line);
 }
 .iface .bin {
   font: 500 12.5px/1 var(--mono);
@@ -1064,26 +1124,19 @@ section {
   letter-spacing: -0.025em;
   margin: 12px 0;
 }
-.iface > p:not(.bin),
-.iface-mcp > div > p:not(.bin) {
+.iface > div > p:not(.bin) {
   font-size: 15.5px;
   color: var(--ink-2);
   line-height: 1.55;
   max-width: 34em;
 }
-.mini {
-  margin-top: 22px;
-  max-width: 360px;
-  aspect-ratio: 5 / 4;
-  border-radius: 12px;
-}
 .snip {
-  margin: 22px 0 0;
-  padding: 14px 16px;
+  margin: 0;
+  padding: 18px 20px;
   background: var(--sheet);
   border: 1px solid var(--line);
   border-radius: 10px;
-  font: 450 13px/1.75 var(--mono);
+  font: 450 13.5px/1.8 var(--mono);
   color: var(--ink);
   overflow-x: auto;
   white-space: pre;
@@ -1091,14 +1144,148 @@ section {
 .snip .c {
   color: var(--ink-3);
 }
-.ifaces .iface-mcp {
-  grid-column: 1 / -1;
+
+/* The tray app: a strip of macOS menu bar with the popover hanging from its icon. */
+.mb {
+  --mb-pop: 300px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-frame);
+  background:
+    radial-gradient(120% 90% at 85% 0%, var(--accent-wash), transparent 60%),
+    var(--surface);
+  overflow: hidden;
+}
+.mb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 14px;
+  background: light-dark(rgba(252, 251, 249, 0.72), rgba(28, 29, 32, 0.72));
+  border-bottom: 1px solid var(--line-2);
+  font: 500 12.5px/1 var(--sans);
+  color: var(--ink-2);
+}
+.mb-menus {
+  display: flex;
+  gap: 16px;
+}
+.mb-status {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.mb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: light-dark(rgba(29, 30, 33, 0.12), rgba(236, 234, 229, 0.16));
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.mb-clock {
+  font-variant-numeric: tabular-nums;
+}
+.mb-desk {
   display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
-  gap: 48px;
-  padding: 32px 0 8px;
-  border-left: 0;
+  grid-template-columns: minmax(0, 1fr) var(--mb-pop);
+  gap: 32px;
+  /* The popover's right edge sits under the tray icon, left of the clock. */
+  padding: 6px 14px 28px 28px;
+}
+.mb-side {
+  align-self: center;
+}
+.mb-tabs {
+  display: flex;
+  flex-direction: column;
   border-top: 1px solid var(--line);
+}
+.mb-tabs button {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  font: inherit;
+  color: var(--ink-3);
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 11px 0 11px 14px;
+  cursor: pointer;
+  position: relative;
+  transition: color 0.2s ease;
+}
+.mb-tabs button::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.2s ease;
+}
+.mb-tabs button:hover {
+  color: var(--ink-2);
+}
+.mb-tabs button[aria-selected="true"] {
+  color: var(--ink);
+}
+.mb-tabs button[aria-selected="true"]::before {
+  background: var(--accent);
+}
+.mb-tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 2px;
+}
+.mb-name {
+  font-weight: 600;
+  font-size: 15px;
+}
+.mb-note {
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.mb-tabs button:not([aria-selected="true"]) .mb-note {
+  color: var(--ink-3);
+}
+.mb-hint {
+  margin-top: 14px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.mb-frame {
+  width: 100%;
+  aspect-ratio: 800 / 1560;
+  border-radius: 14px;
+  box-shadow: var(--shadow), 0 24px 60px -28px rgb(0 0 0 / 0.45);
+}
+.mb-shot {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.mb-shot.is-on {
+  opacity: 1;
+}
+/* Over the capture's own tab bar (CSS px 58-90 of 780). */
+.mb-hot {
+  position: absolute;
+  top: 7.4%;
+  height: 4.2%;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.mb-hot:hover {
+  background: light-dark(rgba(29, 30, 33, 0.06), rgba(236, 234, 229, 0.08));
 }
 .explorer {
   display: grid;
@@ -1438,7 +1625,7 @@ section {
   .dek {
     margin-bottom: 0;
   }
-  .hero .comp {
+  .hero .comp-wrap {
     max-width: 760px;
     margin: 32px 0 36px;
   }
@@ -1457,7 +1644,7 @@ section {
     gap: 16px;
   }
   .ask-body,
-  .ifaces .iface-mcp {
+  .iface {
     grid-template-columns: minmax(0, 1fr);
     gap: 28px;
   }
@@ -1524,16 +1711,8 @@ section {
   .sec-tight {
     padding: 52px 0;
   }
-  .ifaces {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .iface,
-  .iface + .iface {
-    padding: 26px 0;
-    border-left: 0;
-  }
-  .iface + .iface {
-    border-top: 1px solid var(--line);
+  .iface {
+    padding: 26px 0 30px;
   }
   .explorer {
     grid-template-columns: minmax(0, 1fr);
@@ -1563,6 +1742,47 @@ section {
 }
 
 @media (max-width: 600px) {
+  .mb-bar {
+    justify-content: flex-end;
+  }
+  .mb-menus,
+  .mb-note,
+  .mb-hint {
+    display: none;
+  }
+  .mb-desk {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 12px 16px 20px;
+    justify-items: center;
+  }
+  .mb-side {
+    justify-self: stretch;
+  }
+  .mb-tabs {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 6px;
+    border-top: 0;
+  }
+  .mb-tabs button {
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-ctl);
+  }
+  .mb-tabs button::before {
+    display: none;
+  }
+  .mb-tabs button[aria-selected="true"] {
+    border-color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--ink);
+  }
+  .mb-name {
+    font-size: 13.5px;
+  }
+  .mb-pop {
+    width: min(100%, var(--mb-pop));
+  }
   .hero {
     padding-top: 32px;
   }
@@ -1574,12 +1794,12 @@ section {
     --pop-w: 37%;
     aspect-ratio: 100 / 88;
   }
-  .comp-reclaim {
+  .comp-now {
     left: 12%;
     top: 10%;
     width: 70%;
   }
-  .comp-now {
+  .comp-reclaim {
     top: 34%;
     width: 84%;
   }

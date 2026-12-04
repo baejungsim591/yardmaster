@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { INTERFACES, LINKS, MCP_TOOLS } from "../content";
-import { Frame, Rich, useTabKeys } from "../components/ui";
+import { Rich, useTabKeys } from "../components/ui";
+import { MenuBar } from "../components/landing/MenuBar";
 
 /** The MCP server's tools: pick one to read what it returns and what it takes. */
 function ToolExplorer() {
@@ -70,19 +71,26 @@ export function Interfaces() {
         </div>
 
         <div className="ifaces">
-          <article className="iface">
-            <p className="bin">{app.bin}</p>
-            <h3>{app.title}</h3>
-            <p>{app.body}</p>
-            <Frame className="mini" shot="popover" alt={app.alt} />
+          <article className="iface iface-app">
+            <div>
+              <p className="bin">{app.bin}</p>
+              <h3>{app.title}</h3>
+              <p>{app.body}</p>
+            </div>
+            <MenuBar />
           </article>
 
-          <article className="iface">
-            <p className="bin">{cli.bin}</p>
-            <h3>{cli.title}</h3>
-            <p>
-              <Rich text={cli.body} />
-            </p>
+          <article className="iface iface-cli">
+            <div>
+              <p className="bin">{cli.bin}</p>
+              <h3>{cli.title}</h3>
+              <p>
+                <Rich text={cli.body} />
+              </p>
+              <a className="link more" href="/docs/reference/cli/">
+                CLI reference
+              </a>
+            </div>
             <pre className="snip" aria-label="Sample commands">
               {cli.sample.map(([cmd, note], i) => (
                 <span key={cmd}>
@@ -92,9 +100,6 @@ export function Interfaces() {
                 </span>
               ))}
             </pre>
-            <a className="link more" href="/docs/reference/cli/">
-              CLI reference
-            </a>
           </article>
 
           <article className="iface iface-mcp">

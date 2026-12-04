@@ -107,8 +107,8 @@ export function ThemedShot({
   const loading = eager ? "eager" : "lazy";
   return (
     <>
-      <img className="th-lt" src={`/shots/${name}-light.png`} alt={alt} loading={loading} decoding="async" />
-      <img className="th-dk" src={`/shots/${name}-dark.png`} alt={alt} loading={loading} decoding="async" />
+      <img className="th-lt" src={`/shots/${name}-light.webp`} alt={alt} loading={loading} decoding="async" />
+      <img className="th-dk" src={`/shots/${name}-dark.webp`} alt={alt} loading={loading} decoding="async" />
     </>
   );
 }
