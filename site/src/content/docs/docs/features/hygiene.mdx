@@ -26,7 +26,7 @@ after a finding, you rotate the credential at its provider.
     Click a row to see the places: what kind of text the line is, `file:line`, and a masked
     preview.
 
-    <Shot alt="Hygiene, Secrets section after a scan, with a few findings and one expanded to show its places and masked previews" caption="Hygiene, Secrets." />
+    <Shot src="/shots/docs/hygiene-finding-light.webp" srcDark="/shots/docs/hygiene-finding-dark.webp" alt="Hygiene, Secrets section after a scan, with a few findings and the GitHub token one expanded to show its places and masked previews" caption="Hygiene, Secrets." />
 
     **Open in History** jumps to the chat that holds the finding.
   </TabItem>
@@ -142,7 +142,7 @@ such as `example`, `your`, `changeme`, or `${VAR}` are not reported as key-value
     mark in <UiPath path={["Hygiene", "Secrets"]} />. The first scan on record is the
     baseline: nothing in it is new.
 
-    <Shot alt="Hygiene, Secrets section with one finding marked New next to its confidence" caption="A new finding." />
+    <Shot src="/shots/docs/hygiene-secrets-light.webp" srcDark="/shots/docs/hygiene-secrets-dark.webp" alt="Hygiene, Secrets section with one finding marked New next to its confidence" caption="A new finding." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -182,7 +182,7 @@ it. A scan of one agent's sessions is not recorded.
     The notification fires for new high-confidence credentials, never for the first scan,
     and says a count only, never the credential, a preview, or a path.
 
-    <Shot alt="Settings, General, Hygiene section with the scheduled secret scan control and the notify switch" caption="Settings, Hygiene." />
+    <Shot src="/shots/docs/settings-hygiene-light.webp" srcDark="/shots/docs/settings-hygiene-dark.webp" alt="Settings, General, Hygiene section with the scheduled secret scan control and the notify switch" caption="Settings, Hygiene." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -212,7 +212,7 @@ across every agent and session.
     30 days), **Risk**, **Agent**, and **Project**. Click a row to open that action in the
     session's audit.
 
-    <Shot alt="Hygiene, Risks section with the 7 days window and a list of flagged actions" caption="Hygiene, Risks." />
+    <Shot src="/shots/docs/hygiene-risks-light.webp" srcDark="/shots/docs/hygiene-risks-dark.webp" alt="Hygiene, Risks section with the 7 days window and a list of flagged actions" caption="Hygiene, Risks." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -250,7 +250,7 @@ and the actions worth a look.
     or folder, and pick one. You get **Worth a look**, **Commands**, **Files written**,
     **Files read**, **URLs**, and **All actions**.
 
-    <Shot alt="Hygiene, Audit section for one session with Worth a look, Commands, and Files written lists" caption="Hygiene, Audit." />
+    <Shot src="/shots/docs/hygiene-audit-light.webp" srcDark="/shots/docs/hygiene-audit-dark.webp" alt="Hygiene, Audit section for one session with Worth a look, Commands, and Files written lists" caption="Hygiene, Audit." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -317,7 +317,7 @@ redacting one is not implemented.
     config files or outside a chat stay as they are; only whole chats move. A live session
     or one written to in the last 10 minutes is refused.
 
-    <Shot alt="Hygiene, Secrets, the dry-run review listing chats to move with the confirm button" caption="The dry run before a chat moves." />
+    <Shot src="/shots/docs/hygiene-archive-light.webp" srcDark="/shots/docs/hygiene-archive-dark.webp" alt="Hygiene, Secrets, the dry-run review listing chats to move with the confirm button" caption="The dry run before a chat moves." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh

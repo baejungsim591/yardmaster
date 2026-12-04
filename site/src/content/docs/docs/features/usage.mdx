@@ -16,7 +16,7 @@ Usage answers two questions: how many tokens your agents used, and how much of e
   <TabItem label="App" icon="laptop">
     Open <UiPath path={["Usage"]} /> in the main window (⌘4). Pick a period with **Today**, **7 d**, **30 d**, or **All**, and narrow it to one agent with the agent selector. The page shows the total, the split into input, output, and cache, a bar chart per day, and ranked lists for agents, projects, models, providers, and the largest sessions. When more than one agent used tokens, **Agent** and **Kind** colour the bars by agent or by token kind. The popover has a **Tokens** tab (⌘4 there) with today's use.
 
-    <Shot alt="Usage view, 7 d period, all agents, bar chart split by agent with project and model lists" caption="Usage, 7 d." />
+    <Shot src="/shots/docs/usage-tokens-light.webp" srcDark="/shots/docs/usage-tokens-dark.webp" alt="Usage view, 7 d period, all agents, bar chart split by agent with project and model lists" caption="Usage, 7 d." />
 
     Click the refresh button in the header (**Scan again**) to read the session files again.
   </TabItem>
@@ -79,8 +79,8 @@ Most agents have a short window (5 hours) and a weekly window. Yardmaster shows 
   <TabItem label="App" icon="laptop">
     The limit cards sit at the top of <UiPath path={["Usage"]} />, one per agent, each with a ring per window and the time of its last reading. You can drag cards to reorder them and hide one from the card menu. The popover shows the same cards on its **Limits** tab (⌘1), and the tray menu lists them as lines. A card for an agent with no reading says why. OpenCode, Pi, Qwen Code, Kimi Code, and Copilot CLI keep no limits on disk and have no source.
 
-    <Shot alt="Usage view, limit cards for Claude Code, Codex, and Cursor with rings per window" caption="Usage, limit cards." />
-    <Shot alt="Popover, Limits tab with Claude Code 5-hour and weekly windows" caption="Popover, Limits." />
+    <Shot src="/shots/docs/usage-limits-light.webp" srcDark="/shots/docs/usage-limits-dark.webp" alt="Usage view, limit cards for Claude Code, Codex, and Cursor with rings per window" caption="Usage, limit cards." />
+    <Shot src="/shots/docs/popover-limits-light.webp" width={400} srcDark="/shots/docs/popover-limits-dark.webp" alt="Popover, Limits tab with Claude Code 5-hour and weekly windows" caption="Popover, Limits." />
 
     Click **Refresh** (or press ⌘R in the popover) to read the limits again.
   </TabItem>

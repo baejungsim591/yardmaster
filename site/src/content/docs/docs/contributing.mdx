@@ -51,14 +51,18 @@ is `../../../components/docs/`.
 
 - `<UiPath path={["Usage", "Limits"]} />` shows where something is in the app, as key-caps:
   <UiPath path={["Usage", "Limits"]} />.
-- `<Shot alt="..." caption="..." />` shows a screenshot, or a placeholder when `src` is
-  missing. Put images in `site/src/assets/docs/<feature>/` and import them.
+- `<Shot src="/shots/docs/now-light.webp" srcDark="/shots/docs/now-dark.webp" alt="..." caption="..." />`
+  shows a screenshot, the light or dark capture to match the docs theme (a placeholder
+  when `src` is missing). Captures come from the app's fixture data, never a real machine:
+  start `pnpm dev` in `app/`, add the shot to `DOCS` in `site/scripts/shots.mjs` (its
+  steps click and scroll by visible text, see `shot-steps.js`), then run
+  `pnpm shots docs <name>` in `site/`.
 - `<SafetyNote>` is a short aside that links to [Safety and privacy](/docs/safety/).
 - Feature pages show each task in `<Tabs syncKey="interface">` with the tabs **App**,
   **CLI**, and **MCP**, always in that order and with those exact labels, so a reader's
   choice carries from page to page.
 
-<Shot alt="The Now tab with two live sessions" caption="A placeholder, until a capture is added." />
+<Shot src="/shots/docs/now-light.webp" srcDark="/shots/docs/now-dark.webp" alt="The Now tab with live sessions and the ports they hold" caption="A capture from the fixture data." />
 
 <SafetyNote>Anything that removes data goes to the system Trash first.</SafetyNote>
 

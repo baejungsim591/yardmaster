@@ -1,42 +1,120 @@
-// Captures the real app UI (app `pnpm dev` with fixture data on :1420) into
-// public/shots/*.png with headless Chrome over the DevTools protocol. Run `pnpm
-// --dir ../app dev` first, then `pnpm shots`. Node 22+ (built-in WebSocket).
+// Captures the real app UI (app `pnpm dev` with fixture data on :1420) with headless
+// Chrome over the DevTools protocol, in dark and light. Run `pnpm --dir ../app dev`
+// first, then `pnpm shots` (everything), `pnpm shots landing`, `pnpm shots docs`, or
+// `pnpm shots docs now-ports reclaim-trash` (some shots by name). Node 22+.
+//
+// Landing figures go to public/shots/<name>-<scheme>.png; docs figures to
+// public/shots/docs/<name>-<scheme>.webp. A shot's `steps` run in the page in order
+// after it settles; each is an expression over the helpers in shot-steps.js, e.g.
+// `click("Risks")`, `scrollTo("Agents")`, `type("input", "rate limiter")`.
 import { spawn } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const CHROME =
   process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const APP = process.env.APP_URL ?? "http://localhost:1420";
 const OUT = new URL("../public/shots/", import.meta.url);
+const HELPERS = await readFile(new URL("./shot-steps.js", import.meta.url), "utf8");
 const PORT = 9333;
 
-const SHOTS = [
-  { name: "popover", url: "/", width: 400, height: 600 },
-  { name: "now", url: "/?window=dashboard&tab=now", width: 1120, height: 720 },
-  { name: "reclaim", url: "/?window=dashboard&tab=reclaim", width: 1120, height: 720 },
-  { name: "history", url: "/?window=dashboard&tab=history", width: 1120, height: 720 },
-  { name: "usage", url: "/?window=dashboard&tab=usage", width: 1120, height: 720 },
-  // `clicks`: button labels clicked in order after the page settles (a subtab, a scan).
-  { name: "hygiene", url: "/?window=dashboard&tab=hygiene", width: 1120, height: 720, clicks: ["Risks"] },
-  { name: "config", url: "/?window=dashboard&tab=config", width: 1120, height: 720, clicks: ["Skills"] },
+const WIN = { width: 1120, height: 720 };
+const POP = { url: "/", width: 400, height: 600 };
+const tab = (name) => ({ url: `/?window=dashboard&tab=${name}`, ...WIN });
+const SCAN = ["click('Scan now')", "sleep(1800)"];
+// Scrolls every scroll area back to the top (a sheet that opened mid-page).
+const TOP = "document.querySelectorAll('*').forEach((el) => { el.scrollTop = 0; })";
+const SKILL_FIELD = "input[placeholder^='owner/repo']";
+
+const LANDING = [
+  { name: "popover", ...POP },
+  { name: "now", ...tab("now") },
+  { name: "reclaim", ...tab("reclaim") },
+  { name: "history", ...tab("history") },
+  { name: "usage", ...tab("usage") },
+  { name: "hygiene", ...tab("hygiene"), steps: ["click('Risks')"] },
+  { name: "config", ...tab("config"), steps: ["click('Skills')"] },
 ];
 
-/** Clicks the first button whose visible label starts with `label`. */
-async function click(cdp, label) {
-  const { result } = await cdp.send("Runtime.evaluate", {
-    expression: `(() => {
-      const b = [...document.querySelectorAll("button, [role=tab]")]
-        .find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}));
-      if (!b) return false;
-      b.click();
-      return true;
-    })()`,
-    returnByValue: true,
-  });
-  if (!result.value) throw new Error(`no button labelled "${label}"`);
-  await sleep(1200);
-}
+const DOCS = [
+  // Now
+  { name: "now", ...tab("now") },
+  { name: "now-agents", ...tab("now"), steps: ["scrollTo('Agents')"] },
+  { name: "now-session", ...tab("now"), steps: ["scrollTo('Agents')", "click('Add a health check endpoint')"] },
+  { name: "now-terminal", ...tab("now"), steps: ["scrollTo('Agents')", "click('Add a health check endpoint')", "click('Go to terminal')", "blur()"] },
+  { name: "now-end", ...tab("now"), steps: ["scrollTo('Agents')", "click('Add a health check endpoint')", "click('End session')", "blur()"] },
+  { name: "now-leftovers", ...tab("now"), steps: ["scrollTo('Left behind')"] },
+  { name: "now-ports", ...tab("now"), steps: ["scrollTo('Listening')"] },
+  { name: "now-stop", ...tab("now"), steps: ["click('storefront/web')", "click('Stop', 0, 'main')", "scrollTo('5173', 0, 8)", "blur()"] },
+  { name: "now-protected", ...tab("now"), steps: ["click('postgres')", "scrollTo('5432', 0, 8)", "blur()"] },
+  { name: "now-menu", ...tab("now"), steps: ["rightClick('storefront/web')"] },
+  // Reclaim
+  { name: "reclaim-overview", ...tab("reclaim") },
+  { name: "reclaim-target", ...tab("reclaim"), steps: ["click('npm cache')"] },
+  { name: "reclaim-quick", ...tab("reclaim"), steps: ["click('Quick clean')", "sleep(800)", TOP] },
+  { name: "reclaim-chosen", ...tab("reclaim"), steps: ["click('Android virtual devices')", "css('main input[type=checkbox]', 0)", "css('main input[type=checkbox]', 1)", "blur()"] },
+  { name: "reclaim-elsewhere", ...tab("reclaim"), steps: ["click('Docker virtual disk')"] },
+  { name: "reclaim-simulator", ...tab("reclaim"), steps: ["click('Simulator devices')", "click('Run…')", "sleep(800)", "blur()"] },
+  { name: "reclaim-idle", ...tab("reclaim"), steps: ["click('Idle projects')"] },
+  {
+    name: "reclaim-downloads",
+    ...tab("settings"),
+    steps: [
+      "css('[aria-label=\"Old installers in Downloads\"]')",
+      "click('Reclaim', 0, 'aside')",
+      "sleep(1500)",
+      "click('Old installers and archives')",
+      "css('main input[type=checkbox]', 1)",
+      "blur()",
+    ],
+  },
+  { name: "reclaim-agents", ...tab("reclaim"), steps: ["click('AI agent data')", "sleep(800)"] },
+  { name: "reclaim-trash", ...tab("reclaim"), steps: ["click('Moved to the Trash')"] },
+  { name: "reclaim-growth", ...tab("reclaim"), steps: ["scrollTo('Growth')"] },
+  { name: "settings-reclaim", ...tab("settings"), steps: ["scrollTo('Reclaim')"] },
+  // History
+  { name: "history-sessions", ...tab("history"), steps: ["click('Add a health check endpoint')", "blur()"] },
+  { name: "history-search", ...tab("history"), steps: ["type(\"input[placeholder^='Search']\", 'rate limiter')", "sleep(800)", "blur()"] },
+  { name: "history-prompts", ...tab("history"), steps: ["click('Prompts')", "sleep(800)"] },
+  { name: "history-commands", ...tab("history"), steps: ["click('Commands')", "click('Risky only')", "sleep(600)", "blur()"] },
+  // Usage
+  { name: "usage-tokens", ...tab("usage"), steps: ["scrollTo('Tokens')", "click('7 d')", "blur()"] },
+  { name: "usage-limits", ...tab("usage") },
+  { name: "popover-limits", ...POP },
+  { name: "popover-sessions", ...POP, steps: ["click('Sessions')"] },
+  // Config
+  { name: "config-overview", ...tab("config") },
+  { name: "config-budget", ...tab("config"), steps: ["click('Budget')", "sleep(800)", "click('Claude Code ~5.2k')", "blur()"] },
+  { name: "config-mcp", ...tab("config"), steps: ["click('MCP')", "sleep(600)", "scrollTo('3 servers')"] },
+  { name: "config-mcp-check", ...tab("config"), steps: ["click('MCP')", "sleep(600)", "click('Check', 1)", "sleep(2500)", "click('github')", "sleep(600)", "scrollTo('3 servers')", "blur()"] },
+  { name: "config-mcp-copy", ...tab("config"), steps: ["click('MCP')", "sleep(600)", "click('Add to Codex, Cursor…')", "sleep(1000)", "blur()"] },
+  { name: "config-mcp-self", ...tab("config"), steps: ["click('MCP')", "sleep(600)"] },
+  { name: "config-rules", ...tab("config"), steps: ["click('Rules')"] },
+  { name: "config-rules-drift", ...tab("config"), steps: ["click('Rules')", "click('Fix drift…')", "sleep(1200)", "blur()"] },
+  { name: "config-rules-edit", ...tab("config"), steps: ["click('Rules')", "click('Edit…', 1)", "sleep(800)", "blur()"] },
+  { name: "config-rules-backups", ...tab("config"), steps: ["click('Rules')", "click('Backups', 1)", "sleep(600)", "blur()"] },
+  { name: "config-skills", ...tab("config"), steps: ["click('Skills')"] },
+  { name: "config-skill", ...tab("config"), steps: ["click('Skills')", "click('frontend-design')", "sleep(800)"] },
+  { name: "config-skills-link", ...tab("config"), steps: ["click('Skills')", "click('Link missing everywhere…')", "sleep(1000)", "blur()"] },
+  { name: "config-skills-search", ...tab("config"), steps: ["click('Skills')", `type("${SKILL_FIELD}", 'agent skills')`, "sleep(1000)"] },
+  { name: "config-skills-install", ...tab("config"), steps: ["click('Skills')", `type("${SKILL_FIELD}", 'anthropics/skills/pdf')`, "click('Preview')", "sleep(1600)", "blur()"] },
+  { name: "config-skills-update", ...tab("config"), steps: ["click('Skills')", "click('Check for updates')", "sleep(2000)", "click('Update…')", "sleep(1400)", "blur()"] },
+  // Hygiene
+  { name: "hygiene-secrets", ...tab("hygiene"), steps: [...SCAN] },
+  { name: "hygiene-finding", ...tab("hygiene"), steps: [...SCAN, "click('GitHub token')", "blur()"] },
+  { name: "hygiene-archive", ...tab("hygiene"), steps: [...SCAN, "click('Archive all 2 chats with findings')", "sleep(800)", "blur()"] },
+  { name: "hygiene-risks", ...tab("hygiene"), steps: ["click('Risks')", "sleep(600)"] },
+  { name: "hygiene-audit", ...tab("hygiene"), steps: ["click('Audit')", "sleep(800)", "click('Add a health check endpoint')", "sleep(1000)", "blur()"] },
+  { name: "settings-hygiene", ...tab("settings"), steps: ["scrollTo('Hygiene')"] },
+  { name: "settings-appearance", ...tab("settings"), steps: ["click('Appearance')"] },
+];
+
+const [set = "all", ...only] = process.argv.slice(2);
+const jobs = [
+  ...(set === "all" || set === "landing" ? LANDING.map((s) => ({ ...s, dir: "", format: "png" })) : []),
+  ...(set === "all" || set === "docs" ? DOCS.map((s) => ({ ...s, dir: "docs/", format: "webp" })) : []),
+].filter((s) => only.length === 0 || only.includes(s.name));
+if (jobs.length === 0) throw new Error(`no shots match: ${process.argv.slice(2).join(" ")}`);
 
 const chrome = spawn(
   CHROME,
@@ -93,38 +171,72 @@ class Cdp {
   }
 }
 
+/** Runs one step expression in the page, with the shot-steps.js helpers in scope. */
+async function step(cdp, expression) {
+  const { exceptionDetails } = await cdp.send("Runtime.evaluate", {
+    expression: `(async () => {
+      const { find, click, css, rightClick, type, scrollTo, scrollBy, blur, sleep } = window.__shot;
+      await (${expression});
+    })()`,
+    awaitPromise: true,
+  });
+  if (exceptionDetails) {
+    throw new Error(`${expression}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+  }
+}
+
 async function capture(shot, scheme) {
   const target = await fetch(`http://127.0.0.1:${PORT}/json/new?about:blank`, {
     method: "PUT",
   }).then((r) => r.json());
   const cdp = await Cdp.connect(target.webSocketDebuggerUrl);
-  await cdp.send("Page.enable");
-  await cdp.send("Emulation.setDeviceMetricsOverride", {
-    width: shot.width,
-    height: shot.height,
-    deviceScaleFactor: 2,
-    mobile: false,
-  });
-  await cdp.send("Emulation.setEmulatedMedia", {
-    features: [{ name: "prefers-color-scheme", value: scheme }],
-  });
-  await cdp.send("Page.navigate", { url: APP + shot.url });
-  await sleep(2500); // first scan + skeleton settle in the mock backend
-  for (const label of shot.clicks ?? []) await click(cdp, label);
-  const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
-  const file = new URL(`${shot.name}-${scheme}.png`, OUT);
-  await writeFile(file, Buffer.from(data, "base64"));
-  cdp.ws.close();
-  await fetch(`http://127.0.0.1:${PORT}/json/close/${target.id}`);
-  console.log(`wrote ${file.pathname}`);
+  try {
+    await cdp.send("Page.enable");
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: shot.width,
+      height: shot.height,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await cdp.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: scheme }],
+    });
+    await cdp.send("Page.navigate", { url: APP + shot.url });
+    await sleep(2500); // first scan + skeleton settle in the mock backend
+    await cdp.send("Runtime.evaluate", { expression: HELPERS });
+    for (const expression of shot.steps ?? []) await step(cdp, expression);
+    await sleep(500);
+    const { data } = await cdp.send("Page.captureScreenshot", {
+      format: shot.format,
+      ...(shot.format === "webp" ? { quality: 88 } : {}),
+    });
+    const file = new URL(`${shot.dir}${shot.name}-${scheme}.${shot.format}`, OUT);
+    await writeFile(file, Buffer.from(data, "base64"));
+    console.log(`wrote ${shot.dir}${shot.name}-${scheme}.${shot.format}`);
+  } finally {
+    cdp.ws.close();
+    await fetch(`http://127.0.0.1:${PORT}/json/close/${target.id}`);
+  }
 }
 
+const failed = [];
 try {
-  await mkdir(OUT, { recursive: true });
+  await mkdir(new URL("docs/", OUT), { recursive: true });
   await waitForChrome();
-  for (const shot of SHOTS) {
-    for (const scheme of ["dark", "light"]) await capture(shot, scheme);
+  for (const shot of jobs) {
+    for (const scheme of ["dark", "light"]) {
+      try {
+        await capture(shot, scheme);
+      } catch (err) {
+        failed.push(`${shot.name}-${scheme}: ${err.message}`);
+        console.error(`FAILED ${shot.name}-${scheme}: ${err.message}`);
+      }
+    }
   }
 } finally {
   chrome.kill();
+}
+if (failed.length) {
+  console.error(`\n${failed.length} failed:\n${failed.join("\n")}`);
+  process.exitCode = 1;
 }

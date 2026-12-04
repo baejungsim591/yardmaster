@@ -50,7 +50,7 @@ three classes:
     The left list repeats the groups and targets. The popover has a **Disk** tab with free
     space, the safe total, the biggest targets, and **Open Reclaim**.
 
-    <Shot alt="Reclaim, Overview: disk bar with its legend, the four figures, the Start here card, and the Everything list by group" caption="Reclaim, Overview." />
+    <Shot src="/shots/docs/reclaim-overview-light.webp" srcDark="/shots/docs/reclaim-overview-dark.webp" alt="Reclaim, Overview: disk bar with its legend, the four figures, the Start here card, and the Everything list by group" caption="Reclaim, Overview." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -137,7 +137,7 @@ with their age.
     it comes back), and the **Items** list. A line in amber says when the target is busy
     right now. Items Yardmaster keeps (such as the default toolchain) say why.
 
-    <Shot alt="Reclaim, a target page (npm cache): class, size, About and When it goes text, and the Items list with checkboxes" caption="Reclaim, a target page." />
+    <Shot src="/shots/docs/reclaim-target-light.webp" srcDark="/shots/docs/reclaim-target-dark.webp" alt="Reclaim, a target page (npm cache): class, size, About and When it goes text, and the Items list with checkboxes" caption="Reclaim, a target page." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -176,7 +176,7 @@ moves, how big, what stays and why), then moves to the Trash only when you confi
     sheet and moves nothing. The same button is in the popover **Disk** tab, and **Start
     here** has its own **Move to the Trash** for one target.
 
-    <Shot alt="Reclaim, Overview with the Quick clean sheet open: the dry-run list, the 'stay where they are' fold, and the Move to the Trash button" caption="Quick clean, dry run." />
+    <Shot src="/shots/docs/reclaim-quick-light.webp" srcDark="/shots/docs/reclaim-quick-dark.webp" alt="Reclaim, Overview with the Quick clean sheet open: the dry-run list, the 'stay where they are' fold, and the Move to the Trash button" caption="Quick clean, dry run." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -216,7 +216,7 @@ Review items are never taken by Quick clean. You pick them one by one on the tar
     with no Safe items) and **Select none**. Click **Move N items to the Trash**, check the
     dry run, then confirm.
 
-    <Shot alt="Reclaim, a Review first target (Android virtual devices) with two items ticked and the Move 2 items to the Trash bar at the bottom" caption="Cleaning a chosen set." />
+    <Shot src="/shots/docs/reclaim-chosen-light.webp" srcDark="/shots/docs/reclaim-chosen-dark.webp" alt="Reclaim, a Review first target (Android virtual devices) with two items ticked and the Move 2 items to the Trash bar at the bottom" caption="Cleaning a chosen set." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -286,8 +286,8 @@ package downloads it again; a deleted simulator is gone, with its apps and data.
     pnpm is running. Yardmaster runs the program itself, with no shell, and ends it after 5
     minutes. It never runs one in the background.
 
-    <Shot alt="Reclaim, a Clean up elsewhere target (Ollama models) with the owner's command and Copy button, no checkboxes" caption="A Clean up elsewhere target." />
-    <Shot alt="Reclaim, Simulator devices target page: the command box with Copy and Run… buttons, and the preview open with the exact command line, the list of unavailable simulators with sizes, the no-Trash note, and Cancel and Delete buttons" caption="Run…, the preview before the second click." />
+    <Shot src="/shots/docs/reclaim-elsewhere-light.webp" srcDark="/shots/docs/reclaim-elsewhere-dark.webp" alt="Reclaim, a Clean up elsewhere target (Docker virtual disk) with the owner's own instructions and no checkboxes" caption="A Clean up elsewhere target." />
+    <Shot src="/shots/docs/reclaim-simulator-light.webp" srcDark="/shots/docs/reclaim-simulator-dark.webp" alt="Reclaim, Simulator devices target page: the command box with Copy and Run… buttons, and the preview open with the exact command line, the list of unavailable simulators with sizes, the no-Trash note, and Cancel and Delete buttons" caption="Run…, the preview before the second click." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -333,7 +333,7 @@ remove. **Recent projects** are Review first. What moves is what the next `npm i
     to the Trash as in [Clean a chosen set](#clean-a-chosen-set). Choose the folders in
     [Choose where Reclaim looks](#choose-where-reclaim-looks).
 
-    <Shot alt="Reclaim, Idle projects target page (Project build output group): About and When it goes text, and the Items list with paths like code/storefront/node_modules and their sizes and ages" caption="Reclaim, Idle projects." />
+    <Shot src="/shots/docs/reclaim-idle-light.webp" srcDark="/shots/docs/reclaim-idle-dark.webp" alt="Reclaim, Idle projects target page (Project build output group): About and When it goes text, and the Items list with paths like code/storefront/node_modules and their sizes and ages" caption="Reclaim, Idle projects." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -366,7 +366,7 @@ for access to Downloads.
     in Downloads**. A **Downloads** group then appears in <UiPath path={["Reclaim"]} /> with
     **Old installers and archives**. Tick the files you want and move them to the Trash.
 
-    <Shot alt="Reclaim, Old installers and archives target page (Downloads group): the Items list of disk images and archives with sizes and ages, one ticked, and the Move 1 item to the Trash bar" caption="Reclaim, Downloads." />
+    <Shot src="/shots/docs/reclaim-downloads-light.webp" srcDark="/shots/docs/reclaim-downloads-dark.webp" alt="Reclaim, Old installers and archives target page (Downloads group): the Items list of disk images and archives with sizes and ages, one ticked, and the Move 1 item to the Trash bar" caption="Reclaim, Downloads." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -402,7 +402,7 @@ What it will not touch:
     Click **Reclaim sessions** (or leftovers, worktrees, all) to see exactly what moves,
     then confirm.
 
-    <Shot alt="Reclaim, AI agent data: the Clean up controls (What, Not used for, Agent), the By agent bars, and the preview of what would move" caption="Reclaim, AI agent data." />
+    <Shot src="/shots/docs/reclaim-agents-light.webp" srcDark="/shots/docs/reclaim-agents-dark.webp" alt="Reclaim, AI agent data: the Clean up controls (What, Not used for, Agent), the By agent bars, and the preview of what would move" caption="Reclaim, AI agent data." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -449,7 +449,7 @@ it shows as emptied.
     **In the Trash** on the overview. Each batch (one clean) lists its items with their
     state. Click **Put back** on a batch or on one item.
 
-    <Shot alt="Reclaim, Moved to the Trash: two batches, each with items, their state, and Put back buttons" caption="Reclaim, Moved to the Trash." />
+    <Shot src="/shots/docs/reclaim-trash-light.webp" srcDark="/shots/docs/reclaim-trash-dark.webp" alt="Reclaim, Moved to the Trash: two batches, each with items, their state, and Put back buttons" caption="Reclaim, Moved to the Trash." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -516,7 +516,7 @@ your dev data grows and what grew fastest.
     row to open the target. The **Measure again** button (the refresh icon at the
     top) rescans.
 
-    <Shot alt="Reclaim, Overview: the Growth chart with the 30 d span selected and the Growing fastest list, then the Map treemap" caption="Growth and Map." />
+    <Shot src="/shots/docs/reclaim-growth-light.webp" srcDark="/shots/docs/reclaim-growth-dark.webp" alt="Reclaim, Overview: the Growth chart with the 30 d span selected and the Growing fastest list, then the Map treemap" caption="Growth and Map." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     The CLI has no growth view. `yardmaster reclaim --json` returns the current
@@ -550,7 +550,7 @@ give back. It fires again only after free space goes back above the threshold.
     clean on for the first time ticks the safe targets it finds; untick
     any you want left alone.
 
-    <Shot alt="Settings, General, Reclaim section: Auto clean control, Low space below stepper, Notify when space is low switch, and the list of Safe targets with checkboxes" caption="Settings, Reclaim." />
+    <Shot src="/shots/docs/settings-reclaim-light.webp" srcDark="/shots/docs/settings-reclaim-dark.webp" alt="Settings, General, Reclaim section: Auto clean control, Low space below stepper, Notify when space is low switch, and the list of Safe targets with checkboxes" caption="Settings, Reclaim." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh

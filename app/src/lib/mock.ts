@@ -2851,6 +2851,7 @@ const SPACE_GROUPS: { id: string; label: string }[] = [
   { id: "editors", label: "Editors and IDEs" },
   { id: "local_ai", label: "Local AI models" },
   { id: "containers", label: "Containers and VMs" },
+  { id: "downloads", label: "Downloads" },
 ];
 const SPACE_CLASS_LABEL: Record<SpaceClass, string> = {
   safe: "Safe to remove",
@@ -3042,7 +3043,7 @@ const spaceTargets: MockSpaceTarget[] = [
     about: "Dependencies and build output of projects changed in the last 30 days. Only folders a project file names and git ignores.",
     after: "The next install or build brings them back, which takes a while in a project you are working on.",
     handoff: null,
-    roots: ["~/Desktop/portkit"],
+    roots: ["~/code"],
     owner: null,
   },
   {
@@ -3065,6 +3066,17 @@ const spaceTargets: MockSpaceTarget[] = [
     after: "Docker tracks what is inside. Clean it with Docker's own commands.",
     handoff: { command: "docker system prune", app: "Docker Desktop", how: "Run the command, or use Troubleshoot, Clean / Purge data in Docker Desktop." },
     roots: ["~/Library/Containers/com.docker.docker/Data/vms"],
+    owner: null,
+  },
+  {
+    id: "downloads-installers",
+    name: "Old installers and archives",
+    group: "downloads",
+    class: "review",
+    about: "Disk images, installer packages, and archives in Downloads that have not changed for 30 days.",
+    after: "Anything you still need from them has to be downloaded again. Check each one: an archive may be the only copy of something.",
+    handoff: null,
+    roots: ["~/Downloads"],
     owner: null,
   },
 ];
@@ -3153,9 +3165,9 @@ let spaceItems: MockSpaceItem[] = [
     ["old-api/target", 1229, 75],
     ["scratch/.venv", 300, 120],
   ]),
-  ...spaceItemsOf("project-output-recent", "/Users/me/Desktop", [
-    ["portkit/target", 5325, 0],
-    ["portkit/app/node_modules", 922, 1],
+  ...spaceItemsOf("project-output-recent", "/Users/me/code", [
+    ["yardmaster/target", 5325, 0],
+    ["storefront/apps/web/node_modules", 922, 1],
   ]),
   ...spaceItemsOf("lm-studio-models", "/Users/me/.lmstudio/models", [
     ["lmstudio-community/Qwen3-14B-GGUF", 9300, 60],
@@ -3163,6 +3175,22 @@ let spaceItems: MockSpaceItem[] = [
   ]),
   ...spaceItemsOf("docker-vm-disk", "/Users/me/Library/Containers/com.docker.docker/Data/vms", [["0/data/Docker.raw", 11500, 0]]),
 ];
+
+/** Downloads is opt-in (Settings → Reclaim): its items exist only while the setting is on. */
+const DOWNLOAD_ITEMS = spaceItemsOf("downloads-installers", "/Users/me/Downloads", [
+  ["Docker.dmg", 1720, 64],
+  ["Xcode_16.1.xip", 3480, 41],
+  ["android-studio-2025.2-mac_arm.dmg", 1310, 97],
+  ["Figma-126.2.dmg", 410, 180],
+  ["design-assets-2025.zip", 860, 222],
+  ["node-v22.11.0.pkg", 92, 140],
+]);
+function syncDownloads() {
+  const on = config.app.reclaim_downloads;
+  const has = spaceItems.some((i) => i.target === "downloads-installers");
+  if (on && !has) spaceItems = [...spaceItems, ...DOWNLOAD_ITEMS];
+  if (!on && has) spaceItems = spaceItems.filter((i) => i.target !== "downloads-installers");
+}
 
 const MOCK_DISK = { name: "Macintosh HD", total: 460 * GIB, available: Math.round(71.2 * GIB) };
 const MOCK_MEASURED_AT = Date.now() - 4 * 60_000;
@@ -3610,6 +3638,7 @@ export const mockBackend = {
     }
     config.app = settings;
     applyConfig();
+    syncDownloads();
     setTimeout(() => pushLimits?.(limitsFixture()), 0);
     return Promise.resolve();
   },

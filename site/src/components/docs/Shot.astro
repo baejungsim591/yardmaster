@@ -9,12 +9,14 @@ interface Props {
   srcDark?: ImageMetadata | string;
   alt: string;
   caption?: string;
+  /** Display width in CSS px for a narrow capture (the popover); full width otherwise. */
+  width?: number;
 }
-const { src, srcDark, alt, caption } = Astro.props;
+const { src, srcDark, alt, caption, width } = Astro.props;
 const dual = Boolean(src && srcDark);
 ---
 
-<figure class="shot">
+<figure class="shot" style={width ? `--shot-w: ${width}px` : undefined}>
   {
     src ? (
       <>
@@ -53,6 +55,8 @@ const dual = Boolean(src && srcDark);
   }
   .img {
     height: auto;
+    max-width: var(--shot-w, 100%);
+    margin-inline: auto;
   }
   .placeholder {
     aspect-ratio: 16 / 10;

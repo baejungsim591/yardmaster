@@ -37,8 +37,8 @@ on disk. Where an agent keeps no such state, the session shows as running with n
 
     Sessions that ended while Yardmaster was watching move to **Finished today**.
 
-    <Shot alt="Now window with the Agents list: one session waiting for you (accent state label), one working, one idle, ports shown beside each row" caption="Now, Agents." />
-    <Shot alt="Tray menu open showing the limits lines, then two sessions listed by name with 'waiting' after each and the Launch at Login item" caption="The tray menu lists sessions waiting for you." />
+    <Shot src="/shots/docs/now-agents-light.webp" srcDark="/shots/docs/now-agents-dark.webp" alt="Now window with the Agents list: one session waiting for you (accent state label), one working, one idle, ports shown beside each row" caption="Now, Agents." />
+    <Shot src="/shots/docs/popover-sessions-light.webp" width={400} srcDark="/shots/docs/popover-sessions-dark.webp" alt="Popover on the Sessions tab, the session waiting for you at the top" caption="The popover's Sessions tab." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -78,7 +78,7 @@ in a git worktree, the worktree and branch show next to the project.
     worktree and branch, **where** it runs (for example in a terminal or in Claude Desktop),
     **process**, any **detached** trees, and the **session** id.
 
-    <Shot alt="Now window with one Claude Code session expanded: folder, worktree line, where, process with children, detached, session id, and the Go to terminal and End session buttons" caption="An expanded session." />
+    <Shot src="/shots/docs/now-session-light.webp" srcDark="/shots/docs/now-session-dark.webp" alt="Now window with one Claude Code session expanded: folder, worktree line, where, process with children, detached, session id, and the Go to terminal and End session buttons" caption="An expanded session." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     `yardmaster now` prints the same columns as above: process count, memory, CPU, ports.
@@ -128,7 +128,7 @@ in a git worktree, the worktree and branch show next to the project.
 
     From the tray, click a waiting session in the menu.
 
-    <Shot alt="A session row after clicking Go to terminal, showing the confirmation 'Brought iTerm2 to the front'" caption="Go to terminal, done." />
+    <Shot src="/shots/docs/now-terminal-light.webp" srcDark="/shots/docs/now-terminal-dark.webp" alt="A session row after clicking Go to terminal, showing the confirmation that the iTerm2 tab was brought to the front" caption="Go to terminal, done." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -161,7 +161,7 @@ separate, explicit step.
     **End session** again. If something ignores the graceful stop, the result offers
     **Leave it** or **Force stop**. That second click is the only way the app forces.
 
-    <Shot alt="Now window, an expanded session with the End session confirmation line: 'End Fix the cart totals? Stops Claude Code and ...' with Cancel and End session buttons" caption="Confirming End session." />
+    <Shot src="/shots/docs/now-end-light.webp" srcDark="/shots/docs/now-end-dark.webp" alt="Now window, an expanded session with the End session confirmation line: 'End Add a health check endpoint? Stops Claude Code and ...' with Cancel and End session buttons" caption="Confirming End session." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -202,7 +202,7 @@ and **unsure** when the same agent is still running and it cannot tell whose it 
     If **A server is left behind** is on, a notification appears when a server's session ended
     or its folder was deleted.
 
-    <Shot alt="Now window, Left behind list with two leftovers marked ended and one marked unsure, and the Stop all 2 button" caption="Left behind." />
+    <Shot src="/shots/docs/now-leftovers-light.webp" srcDark="/shots/docs/now-leftovers-dark.webp" alt="Now window, Left behind list with two leftovers marked ended and one marked unsure, and the Stop all 2 button" caption="Left behind." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -244,7 +244,7 @@ and **unsure** when the same agent is still running and it cannot tell whose it 
     ⌘F to focus it. System daemons, editor helpers and ports you hid are left out; switch on
     **Always show system, editor, and hidden ports** in <UiPath path={["Settings", "General", "List"]} /> to include them.
 
-    <Shot alt="Now window ports list: rows for storefront (Next.js 14, branch main, Claude Code session), api (Axum, branch feat/auth), and a pinned row at the top" caption="Now, Ports." />
+    <Shot src="/shots/docs/now-ports-light.webp" srcDark="/shots/docs/now-ports-dark.webp" alt="Now window ports list: rows for docs-site (Next.js 15), storefront/web (Vite 6, branch feat/checkout-flow), postgres, and api (FastAPI)" caption="Now, Ports." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -378,8 +378,8 @@ stops anything.
     Protected and hidden ports are left alone. In the filter field, typing `kill 3000` and
     pressing Return does the single-port version.
 
-    <Shot alt="Port detail for a Vite server with the confirmation line 'Stop node on 5173? Sends SIGTERM and waits.' and Cancel and Stop buttons" caption="Confirming a stop." />
-    <Shot alt="Port row detail for a Postgres port showing the word 'protected' where the Stop button would be" caption="A protected process has no Stop button." />
+    <Shot src="/shots/docs/now-stop-light.webp" srcDark="/shots/docs/now-stop-dark.webp" alt="Port detail for a Vite server with the confirmation line 'Stop node on 5173? Sends SIGTERM and waits.' and Cancel and Stop buttons" caption="Confirming a stop." />
+    <Shot src="/shots/docs/now-protected-light.webp" srcDark="/shots/docs/now-protected-dark.webp" alt="Port row detail for a Postgres port showing the word 'protected' where the Stop button would be" caption="A protected process has no Stop button." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -565,7 +565,7 @@ Labels, pins and hidden ports are saved in the one config file, keyed by protoco
     Other row actions: **Open in browser** (⌘O), **Copy URL**, **Copy port** (⌘⇧C), **Reveal
     folder**, and **Open in** an installed editor or terminal.
 
-    <Shot alt="Context menu on a port row listing Open in browser, Copy URL, Copy port, Reveal folder, Open in editors, Copy a prompt about this, Pin to top, Hide this port, Stop" caption="The port context menu." />
+    <Shot src="/shots/docs/now-menu-light.webp" srcDark="/shots/docs/now-menu-dark.webp" alt="Context menu on a port row listing Open in browser, Copy URL, Copy port, Reveal folder, Open in editors, Copy a prompt about this, Pin to top, Hide this port, Stop" caption="The port context menu." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
