@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { updateSettings } from "../lib/ipc";
+import { refreshVendorLimits, updateSettings } from "../lib/ipc";
 import {
   BarMenu,
   CardMenu,
@@ -12,6 +12,7 @@ import {
   useLimitsLayout,
 } from "./LimitsOrder";
 import { LimitGauge } from "./LimitGauge";
+import { GeminiConnect } from "./LimitsPanel";
 import { Icon } from "./icons";
 import { SectionLabel, Segmented, VendorDot, type SegmentOption } from "./ui";
 import type { AppSettings, LimitStyle, UsageLimits as Limits } from "../types";
@@ -116,6 +117,11 @@ function LimitsCard({ limits, settings, style }: { limits: Limits; settings: App
       )}
       {bars.error && <p className="mt-1 text-fine text-danger">{bars.error}</p>}
       {limits.stale && <p className="mt-2 text-fine text-ink-3">{limits.stale}</p>}
+      {limits.gemini_setup && (
+        <div className="mt-2">
+          <GeminiConnect setup={limits.gemini_setup} onCheck={() => void refreshVendorLimits().catch(() => undefined)} />
+        </div>
+      )}
     </section>
   );
 }

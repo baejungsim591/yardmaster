@@ -260,7 +260,7 @@ function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: n
  * a short "Connect CLI" guide, so Yardmaster can read the quota through the agy CLI that
  * ships with the app. The facts (reason, command) come from Rust.
  */
-function GeminiConnect({ setup, onCheck }: { setup: GeminiSetup; onCheck: () => void }) {
+export function GeminiConnect({ setup, onCheck }: { setup: GeminiSetup; onCheck: () => void }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
