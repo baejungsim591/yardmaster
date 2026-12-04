@@ -60,6 +60,7 @@ export function PopoverDisk({ space }: { space: SpacePayload | null }) {
         </span>
         {disk.low && <span className="text-accent-ink">Running low</span>}
       </div>
+      {space.trash_note && <span className="text-fine leading-snug text-ink-3">{space.trash_note}</span>}
     </div>
   );
 }

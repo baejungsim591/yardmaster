@@ -302,6 +302,7 @@ const config: Config = {
     reclaim_agent_folders: true,
     reclaim_roots: [],
     reclaim_downloads: false,
+    reclaim_scan: "daily",
     show_hidden: false,
     theme: "system",
     accent: "amber",
@@ -3453,6 +3454,7 @@ function spaceOverviewPayload(rescanned: boolean): SpacePayload {
     elsewhere_label: spaceSize(elsewhere),
     total_label: spaceSize(total),
     trash_label: spaceSize(trash),
+    trash_note: trash > 0 ? `${spaceSize(trash)} moved to the Trash comes free once the Trash is emptied.` : null,
     summary:
       rows.length === 0
         ? "Nothing Yardmaster knows about was found on this disk."

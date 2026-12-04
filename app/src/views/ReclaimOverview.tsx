@@ -76,7 +76,8 @@ export function ReclaimOverview({
         )}
 
         <DiskBar space={space} />
-        <p className="pt-2 pb-3 text-body text-ink-2 [text-wrap:pretty]">{space.summary}</p>
+        <p className={`pt-2 text-body text-ink-2 [text-wrap:pretty] ${space.trash_note ? "" : "pb-3"}`}>{space.summary}</p>
+        {space.trash_note && <p className="pt-0.5 pb-3 text-meta text-ink-3 [text-wrap:pretty]">{space.trash_note}</p>}
 
         <div className="grid grid-cols-4 gap-2">
           <StatCard

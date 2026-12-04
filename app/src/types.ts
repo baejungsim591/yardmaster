@@ -231,6 +231,9 @@ export type SearchEngine = "duckduckgo" | "google" | "kagi";
 /** Mirrors `yardmaster_core::HygieneScan`. */
 export type HygieneScan = "off" | "six_hours" | "daily" | "weekly";
 
+/** When Reclaim measures dev data in the background (`yardmaster_core::config::ReclaimScan`). */
+export type ReclaimScan = "off" | "launch" | "daily" | "every_6_hours";
+
 /** Mirrors `yardmaster_core::AppSettings`; ranges are clamped on the Rust side too. */
 export interface AppSettings {
   shortcut: string | null;
@@ -264,6 +267,8 @@ export interface AppSettings {
   reclaim_roots: string[];
   /** Offer old installers and archives in Downloads. Default false (macOS asks for access to Downloads). */
   reclaim_downloads: boolean;
+  /** When Reclaim measures in the background. Default `daily`. */
+  reclaim_scan: ReclaimScan;
   /** Agent icons in vendor colours; `false` draws them in ink. */
   colored_agent_icons: boolean;
   show_hidden: boolean;
@@ -2164,6 +2169,8 @@ export interface SpacePayload {
   elsewhere_label: string;
   total_label: string;
   trash_label: string;
+  /** What Yardmaster moved still takes room until the Trash is emptied; null when nothing of it is there. */
+  trash_note: string | null;
   summary: string;
   quick_clean: string | null;
   start_here: StartHere | null;

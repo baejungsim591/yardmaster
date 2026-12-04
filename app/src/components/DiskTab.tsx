@@ -46,6 +46,7 @@ export function DiskTab() {
             level={data.disk.low ? "near" : "ok"}
             levelLabel={data.disk.low ? "Running low" : null}
           />
+          {data.trash_note && <p className="pt-1 text-fine leading-snug text-ink-3">{data.trash_note}</p>}
         </div>
       )}
 

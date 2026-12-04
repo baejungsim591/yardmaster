@@ -16,10 +16,16 @@
 //!   minutes moves, and everything goes to the Trash. The run is recorded in
 //!   `data_dir()/reclaim/auto-clean.json` (time, counts, bytes, the Trash batch id;
 //!   never a path); the notice carries a size and a count only. The moment Weekly was
-//!   turned on is kept in `auto-armed.json` beside it;
+//!   turned on is kept in `auto-armed.json` beside it. The cached report drops what
+//!   moved and its targets are measured again, as after a click;
+//! - measures dev data in the background as `AppSettings::reclaim_scan` asks (`Launch`:
+//!   once per run; `Daily` / `Every6Hours`: when the report on hand, saved by the last
+//!   run or measured since, is that old), two walker threads; the first check comes 30 s
+//!   after launch when a scan is due then, else after 2 minutes;
 //! - records today's growth point when there is none yet, from a scan measured today
 //!   (the cached one, or a background scan with two walker threads when the cache is
-//!   from an earlier day; at most one such forced scan a day);
+//!   from an earlier day; at most one such forced scan a day). Under `Off` it never
+//!   scans for this: the point comes from the next scan the user starts;
 //! - hands the cached report and the history to [`crate::reclaim_notify`] for the
 //!   worth-cleaning and fast-growth notices (both off by default; neither scans).
 //!
@@ -34,10 +40,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
-use yardmaster_core::config::{AppSettings, AutoClean};
+use yardmaster_core::config::{AppSettings, AutoClean, ReclaimScan};
 use yardmaster_space::history::{History, Point};
 use yardmaster_space::{
-    catalog, clean_safely, plan_clean_with_threads, Env, Selection, SpaceReport, Trash,
+    catalog, clean_safely, plan_clean_with_threads, Cleaned, Env, Selection, SpaceReport, Trash,
 };
 
 use crate::poller::{self, now_ms, Notice, Shared};
@@ -57,6 +63,10 @@ const REARM_BYTES: u64 = 2 * GB;
 const TICK: Duration = Duration::from_secs(5 * 60);
 /// Nothing runs this soon after launch: the app and the machine settle first.
 const STARTUP_DELAY: Duration = Duration::from_secs(2 * 60);
+/// The first check when a background scan is due at launch (the saved report is old).
+const DUE_DELAY: Duration = Duration::from_secs(30);
+/// `ReclaimScan::Every6Hours`, ms.
+const SIX_HOURS_MS: u64 = 6 * 60 * 60 * 1000;
 /// Walker threads for a background scan.
 const BACKGROUND_THREADS: usize = 2;
 /// The record of the last auto clean, in the Reclaim state folder.
@@ -158,8 +168,16 @@ pub fn record_history(report: &SpaceReport) {
     }
 }
 
-/// Start the worker. Returns immediately.
+/// Start the worker. Returns immediately. First the cache takes the last run's scan
+/// (`data_dir()/reclaim/last-scan.json`) and saves every new one there.
 pub fn spawn(app: AppHandle, shared: Arc<Shared>, cache: SpaceCache) {
+    if let Some(path) = state_dir().map(|s| s.join(yardmaster_space::snapshot::FILE)) {
+        let settings = shared.config().app;
+        if let Some(env) = yardmaster_agents::reclaim::reclaim_env(&settings) {
+            cache.load_saved(&path, &catalog(&env));
+        }
+        cache.save_to(path);
+    }
     let builder = thread::Builder::new().name("yardmaster-reclaim".into());
     if let Err(e) = builder.spawn(move || run(&app, &shared, &cache)) {
         eprintln!("yardmaster: could not start the reclaim worker: {e}");
@@ -177,10 +195,14 @@ struct Memory {
     /// The day a scan was forced for the growth point, so a point that cannot be
     /// recorded does not start a scan every tick.
     forced_day: Option<String>,
+    /// A scheduled background scan ran in this run (`ReclaimScan::Launch` runs one).
+    scanned: bool,
 }
 
 fn run(app: &AppHandle, shared: &Shared, cache: &SpaceCache) {
-    thread::sleep(STARTUP_DELAY);
+    let mode = shared.config().app.reclaim_scan;
+    let due = scan_due(mode, cache.measured_at_ms(), false, now_ms());
+    thread::sleep(if due { DUE_DELAY } else { STARTUP_DELAY });
     let mut memory = Memory::default();
     loop {
         tick(app, shared, cache, &mut memory);
@@ -238,18 +260,31 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
             });
     if auto_due(&settings, last, armed, free, limit, trash_pending, now_ms()) {
         memory.attempted = Some(now_ms());
-        if let Some(run) = auto_clean(&settings, &env) {
+        if let Some((run, moved)) = auto_clean(&settings, &env) {
             if let Err(e) = save_last(&state, &run) {
                 eprintln!("yardmaster: auto clean record: {e}");
             }
             if run.moved > 0 {
-                cache.invalidate();
+                cache.patch(&moved, yardmaster_space::disk::disk_for(&env.home).as_ref());
                 poller::notify(app, &auto_notice(&run));
                 if let Err(e) = app.emit(EVENT_CHANGED, ()) {
                     eprintln!("yardmaster: emit {EVENT_CHANGED} failed: {e}");
                 }
+                cache.refresh(&env, &catalog(&env), BACKGROUND_THREADS);
             }
         }
+    }
+
+    if scan_due(
+        settings.reclaim_scan,
+        cache.measured_at_ms(),
+        memory.scanned,
+        now_ms(),
+    ) {
+        memory.scanned = true;
+        let targets = catalog(&env);
+        let report = cache.get_with(&env, &targets, true, now_ms(), BACKGROUND_THREADS);
+        record_history(&report);
     }
 
     let today = local_day(now_ms());
@@ -262,7 +297,7 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
         cached_day.as_deref(),
         memory.forced_day.as_deref(),
     );
-    if scan != HistoryScan::No {
+    if scan != HistoryScan::No && settings.reclaim_scan != ReclaimScan::Off {
         let force = scan == HistoryScan::Fresh;
         if force {
             memory.forced_day = Some(today);
@@ -283,6 +318,20 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
         &state,
         &local_day(now_ms()),
     );
+}
+
+/// Whether the scheduled background scan is due at `now_ms`: never under `Off`; once per
+/// run under `Launch`; under `Daily` and `Every6Hours` when nothing is measured or the
+/// report on hand (`measured_ms`) is that old. A time in the future (the clock moved
+/// back) counts as long ago.
+fn scan_due(mode: ReclaimScan, measured_ms: Option<u64>, scanned: bool, now_ms: u64) -> bool {
+    let older = |gap: u64| measured_ms.is_none_or(|m| m > now_ms || now_ms - m >= gap);
+    match mode {
+        ReclaimScan::Off => false,
+        ReclaimScan::Launch => !scanned,
+        ReclaimScan::Daily => older(DAY_MS),
+        ReclaimScan::Every6Hours => older(SIX_HOURS_MS),
+    }
 }
 
 /// What the worker does for today's growth point.
@@ -370,8 +419,8 @@ fn auto_due(
 }
 
 /// One auto clean: the dry run of the ticked safe targets, then the move, checked
-/// item by item like a click. `None` when no Trash is known.
-fn auto_clean(settings: &AppSettings, env: &Env) -> Option<AutoRun> {
+/// item by item like a click, with the items that moved. `None` when no Trash is known.
+fn auto_clean(settings: &AppSettings, env: &Env) -> Option<(AutoRun, Vec<Cleaned>)> {
     let trash = Trash::default_location()?;
     let targets = catalog(env);
     let selection = Selection::Safe {
@@ -380,20 +429,22 @@ fn auto_clean(settings: &AppSettings, env: &Env) -> Option<AutoRun> {
     let plan = plan_clean_with_threads(&targets, env, &selection, BACKGROUND_THREADS);
     let at_ms = now_ms();
     if plan.items().is_empty() {
-        return Some(AutoRun {
+        let run = AutoRun {
             at_ms,
             refused: plan.refused().len(),
             ..AutoRun::default()
-        });
+        };
+        return Some((run, Vec::new()));
     }
     let report = clean_safely(&plan, &trash);
-    Some(AutoRun {
+    let run = AutoRun {
         at_ms,
         moved: report.moved.len(),
         bytes: report.bytes,
         refused: plan.refused().len() + report.refused.len() + report.failed.len(),
         batch: report.batch,
-    })
+    };
+    Some((run, report.moved))
 }
 
 fn auto_notice(run: &AutoRun) -> Notice {
@@ -435,6 +486,45 @@ mod tests {
             auto_clean_targets: targets.iter().map(|t| (*t).to_owned()).collect(),
             ..AppSettings::default()
         }
+    }
+
+    #[test]
+    fn scheduled_scans_follow_the_setting() {
+        let now = 10 * DAY_MS;
+        let hour = 60 * 60 * 1000;
+        assert!(!scan_due(ReclaimScan::Off, None, false, now));
+        assert!(scan_due(ReclaimScan::Launch, Some(now), false, now));
+        assert!(
+            !scan_due(ReclaimScan::Launch, None, true, now),
+            "once per run"
+        );
+        assert!(
+            scan_due(ReclaimScan::Daily, None, true, now),
+            "nothing measured"
+        );
+        assert!(!scan_due(
+            ReclaimScan::Daily,
+            Some(now - 23 * hour),
+            true,
+            now
+        ));
+        assert!(scan_due(ReclaimScan::Daily, Some(now - DAY_MS), true, now));
+        assert!(!scan_due(
+            ReclaimScan::Every6Hours,
+            Some(now - 5 * hour),
+            true,
+            now
+        ));
+        assert!(scan_due(
+            ReclaimScan::Every6Hours,
+            Some(now - 6 * hour),
+            true,
+            now
+        ));
+        assert!(
+            scan_due(ReclaimScan::Daily, Some(now + hour), true, now),
+            "a time in the future counts as long ago"
+        );
     }
 
     /// `auto_due` with the common defaults: no armed time, Trash empty.

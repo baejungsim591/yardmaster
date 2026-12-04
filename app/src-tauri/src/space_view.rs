@@ -10,8 +10,8 @@ use serde::Serialize;
 use yardmaster_core::config::{AppSettings, AutoClean};
 use yardmaster_space::history::{self, Point, Span};
 use yardmaster_space::{
-    Class, CleanPlan, CleanReport, Group, Item, ItemState, RestoreReport, SpaceReport, Target,
-    TargetReport, TrashBatch,
+    Class, CleanPlan, CleanReport, Disk, Group, Item, ItemState, RestoreReport, SpaceReport,
+    Target, TargetReport, TrashBatch,
 };
 
 use yardmaster_agents::owner::{OwnerCommand, OwnerOutcome, OwnerPlan, OwnerStatus};
@@ -185,6 +185,9 @@ pub struct SpacePayload {
     pub total_label: String,
     /// `trash` as text.
     pub trash_label: String,
+    /// What Yardmaster moved still takes room until the Trash is emptied; `None` when
+    /// its moves hold nothing there.
+    pub trash_note: Option<String>,
     /// One sentence.
     pub summary: String,
     /// The Quick clean button's text.
@@ -475,6 +478,38 @@ fn measured_text(report: &SpaceReport, now_ms: u64) -> String {
     )
 }
 
+/// The disk card for `d`.
+#[must_use]
+pub fn disk_view(d: &Disk) -> DiskView {
+    #[allow(clippy::cast_precision_loss)] // a ratio for a bar
+    let used_share = if d.total == 0 {
+        0.0
+    } else {
+        (d.total.saturating_sub(d.available) as f64 / d.total as f64).clamp(0.0, 1.0)
+    };
+    DiskView {
+        name: d.name.clone(),
+        total: d.total,
+        available: d.available,
+        free: size_label(d.available),
+        free_label: format!("{} free", size_label(d.available)),
+        total_label: size_label(d.total),
+        used_share,
+        low: u128::from(d.available) * 100 < u128::from(d.total) * 15,
+    }
+}
+
+/// Beside the free space: what Yardmaster moved still takes room until the Trash is
+/// emptied. `None` when its moves hold nothing there.
+fn trash_note(trash_bytes: u64) -> Option<String> {
+    (trash_bytes > 0).then(|| {
+        format!(
+            "{} moved to the Trash comes free once the Trash is emptied.",
+            size_label(trash_bytes)
+        )
+    })
+}
+
 /// The overview: disk, totals, the best first step, and every group.
 #[must_use]
 pub fn overview(
@@ -496,24 +531,7 @@ pub fn overview(
         .max()
         .unwrap_or(0);
 
-    let disk = report.disk.as_ref().map(|d| {
-        #[allow(clippy::cast_precision_loss)] // a ratio for a bar
-        let used_share = if d.total == 0 {
-            0.0
-        } else {
-            (d.total.saturating_sub(d.available) as f64 / d.total as f64).clamp(0.0, 1.0)
-        };
-        DiskView {
-            name: d.name.clone(),
-            total: d.total,
-            available: d.available,
-            free: size_label(d.available),
-            free_label: format!("{} free", size_label(d.available)),
-            total_label: size_label(d.total),
-            used_share,
-            low: u128::from(d.available) * 100 < u128::from(d.total) * 15,
-        }
-    });
+    let disk = report.disk.as_ref().map(disk_view);
 
     let safe_label = size_label(safe);
     let summary = if report.targets.is_empty() {
@@ -559,6 +577,7 @@ pub fn overview(
         elsewhere_label: size_label(elsewhere),
         total_label: size_label(total),
         trash_label: size_label(trash_bytes),
+        trash_note: trash_note(trash_bytes),
         summary,
         start_here,
         suggestions,
@@ -567,9 +586,10 @@ pub fn overview(
     }
 }
 
-/// Every group with targets, each with its targets largest first.
+/// Every group with targets, largest group first, each with its targets largest first
+/// (ties by name, so the order is stable between scans).
 fn group_views(report: &SpaceReport, largest: u64, now_ms: u64) -> Vec<GroupView> {
-    Group::ALL
+    let mut groups: Vec<GroupView> = Group::ALL
         .iter()
         .filter_map(|&g| {
             let mut targets: Vec<&TargetReport> = report
@@ -581,7 +601,12 @@ fn group_views(report: &SpaceReport, largest: u64, now_ms: u64) -> Vec<GroupView
             if targets.is_empty() {
                 return None;
             }
-            targets.sort_by_key(|a| std::cmp::Reverse(a.total.bytes));
+            targets.sort_by(|a, b| {
+                b.total
+                    .bytes
+                    .cmp(&a.total.bytes)
+                    .then_with(|| a.name.cmp(b.name))
+            });
             let bytes = targets.iter().map(|t| t.total.bytes).sum();
             let rows: Vec<TargetRow> = targets
                 .into_iter()
@@ -602,7 +627,9 @@ fn group_views(report: &SpaceReport, largest: u64, now_ms: u64) -> Vec<GroupView
                 targets: rows,
             })
         })
-        .collect()
+        .collect();
+    groups.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.label.cmp(&b.label)));
+    groups
 }
 
 /// Suggestions kept in the list.
@@ -1734,6 +1761,11 @@ mod tests {
         assert_eq!(p.safe_label, "7.0 GB");
         assert_eq!(p.trash_label, "5.0 GB");
         assert_eq!(
+            p.trash_note.as_deref(),
+            Some("5.0 GB moved to the Trash comes free once the Trash is emptied.")
+        );
+        assert!(overview(&sample(), 0, false, NOW).trash_note.is_none());
+        assert_eq!(
             p.summary,
             "Quick clean moves 7.0 GB of caches and build data to the Trash. \
              Emptying the Trash frees the space."
@@ -1793,18 +1825,52 @@ mod tests {
     fn groups_and_targets_are_ordered() {
         let p = overview(&sample(), 0, false, NOW);
         let ids: Vec<&str> = p.groups.iter().map(|g| g.id.as_str()).collect();
-        assert_eq!(ids, ["xcode", "android", "package_caches"]);
+        // Largest group first: android 10 GB, xcode 4 GB, package caches 3 GB.
+        assert_eq!(ids, ["android", "xcode", "package_caches"]);
         let pkg = &p.groups[2];
         assert_eq!(pkg.label, "Package caches");
         assert_eq!(pkg.bytes, 3 * GB);
         let names: Vec<&str> = pkg.targets.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["gradle", "npm"]);
         // Largest target is avd (10 GB).
-        assert!((p.groups[1].targets[0].share - 1.0).abs() < 1e-9);
+        assert!((p.groups[0].targets[0].share - 1.0).abs() < 1e-9);
         assert!((pkg.targets[1].share - 0.1).abs() < 1e-9);
         assert_eq!(pkg.targets[0].group, "package_caches");
-        assert_eq!(p.groups[1].targets[0].class, "review");
-        assert_eq!(p.groups[1].targets[0].class_label, "Review first");
+        assert_eq!(p.groups[0].targets[0].class, "review");
+        assert_eq!(p.groups[0].targets[0].class_label, "Review first");
+    }
+
+    #[test]
+    fn equal_sizes_are_ordered_by_name() {
+        let r = report(vec![
+            target(
+                "yarn",
+                Group::PackageCaches,
+                Class::Safe,
+                vec![item("y", Class::Safe, GB)],
+            ),
+            target(
+                "bun",
+                Group::PackageCaches,
+                Class::Safe,
+                vec![item("b", Class::Safe, GB)],
+            ),
+            target(
+                "derived",
+                Group::Xcode,
+                Class::Safe,
+                vec![item("d", Class::Safe, 2 * GB)],
+            ),
+        ]);
+        let p = overview(&r, 0, false, NOW);
+        let ids: Vec<&str> = p.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["package_caches", "xcode"], "ties by label");
+        let names: Vec<&str> = p.groups[0]
+            .targets
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, ["bun", "yarn"]);
     }
 
     #[test]
@@ -2125,6 +2191,7 @@ mod tests {
             .map(|i| Cleaned {
                 target: "npm".to_owned(),
                 label: format!("l{i}"),
+                paths: vec![PathBuf::from(format!("/home/u/.npm/l{i}"))],
                 bytes: GB,
             })
             .collect()
