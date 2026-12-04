@@ -1832,7 +1832,11 @@ mod tests {
             .find(|g| g.id == "android")
             .expect("android");
         assert_eq!(android.safe, 0);
-        assert!(android.safe_targets.is_empty());
+        assert!(
+            android.safe_targets.is_empty(),
+            "{:?}",
+            android.safe_targets
+        );
     }
 
     #[test]

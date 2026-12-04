@@ -1172,7 +1172,11 @@ mod tests {
         // A file written before these settings existed reads with the defaults.
         let old: Config = serde_json::from_str(r#"{"app":{"theme":"dark"}}"#).expect("parse");
         assert!(old.app.popover_now);
-        assert!(old.app.popover_sections.is_empty());
+        assert!(
+            old.app.popover_sections.is_empty(),
+            "{:?}",
+            old.app.popover_sections
+        );
     }
 
     #[test]
