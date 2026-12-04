@@ -252,14 +252,18 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   - gemini.google.com: a `Cookie` header the user pastes, stored in
     `data_dir()/secrets/gemini-cookie` (0600, atomic), sent only to
     `gemini.google.com`, never returned to the UI, never read from a browser.
-  - agy CLI (`yardmaster-agents::gemini_agy`, off by default): while the Gemini app is
+  - agy CLI (`yardmaster-agents::gemini_agy`, part of the Gemini app source: one
+    Settings switch covers both, the source as a whole is off by default; the app's
+    local server is asked only while the app is open, agy only while it is closed, so a
+    closed app is a normal state and never an error): while the Gemini app is
     closed, runs the `agy` binary that ships inside it (`Gemini.app/Contents/Helpers/agy`,
     else `agy` on PATH) as `agy -p /usage --output-format json`, in its own folder
     `data_dir()/gemini-probe`, with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, stdin closed,
     and `open`/`xdg-open`/`BROWSER` stubbed so a failed sign-in can never open a
     browser; output capped at 1 MiB, ended by handle after 90 s. agy uses its own
-    sign-in, which Yardmaster never reads; a signed-out agy asks the user to run it
-    once in Terminal. The report's text is never echoed. Unix only; Windows is
+    sign-in, which Yardmaster never reads; a missing or signed-out agy is reported as a
+    setup state (`CliSetup`), which the Limits card turns into a "Connect CLI" guide
+    (run agy once in Terminal and sign in). The report's text is never echoed. Unix only; Windows is
     reported, not faked. Tests use a fake runner and a fake `agy` script.
   - A bucket that is full with no reset time is a group the plan lacks (Google lists
     Claude + GPT for every account) and is left out, also from a stored reading.

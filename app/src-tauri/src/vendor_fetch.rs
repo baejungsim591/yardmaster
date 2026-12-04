@@ -1,7 +1,7 @@
 //! Cursor's plan usage, ChatGPT's reset credits for Codex, and Gemini's quota (from the
-//! Gemini app, from its bundled `agy` CLI while the app is closed, and from
-//! gemini.google.com), each asked for only when Settings → Limits
-//! turn it on (all off by default): one worker thread that owns the fetchers (their 429
+//! Gemini app while it is open, from its bundled `agy` CLI while it is closed, one
+//! switch for both, and from gemini.google.com), each asked for only when Settings →
+//! Limits turn it on (all off by default): one worker thread that owns the fetchers (their 429
 //! holds), wakes on the limits refresh cadence, a settings change, or Refresh, and
 //! never blocks the poll loop. Readings land under
 //! `data_dir()/limits`, where the poll loop's `all_limits` picks them up.
@@ -21,7 +21,7 @@ use yardmaster_agents::cursor_limits::{
 };
 use yardmaster_agents::gemini_agy::find_agy;
 use yardmaster_agents::gemini_limits::{
-    self, app_running, hub_dir, GeminiLimitsFetcher, GeminiRequest,
+    self, app_running, hub_dir, CliSetup, GeminiLimitsFetcher, GeminiRequest,
 };
 use yardmaster_core::config::{AppSettings, CursorLimitsSource};
 
@@ -31,7 +31,7 @@ use crate::poller::{now_ms, Shared};
 const CURSOR_FLOOR: Duration = Duration::from_secs(5 * 60);
 /// Reset credits change rarely: at most every half hour in the background.
 const RESETS_FLOOR: Duration = Duration::from_secs(30 * 60);
-/// The Gemini app answers on this machine: at most every five minutes.
+/// The open Gemini app answers on this machine: at most every five minutes.
 const GEMINI_LOCAL_FLOOR: Duration = Duration::from_secs(5 * 60);
 /// gemini.google.com at most every quarter hour in the background.
 const GEMINI_WEB_FLOOR: Duration = Duration::from_secs(15 * 60);
@@ -89,6 +89,11 @@ pub struct VendorFetchStatus {
     pub gemini_cli_found: bool,
     /// The agy source's fetch.
     pub gemini_cli: SideFetch,
+    /// Where `agy` was found, for the Connect CLI steps.
+    pub gemini_agy_path: Option<String>,
+    /// Why the last agy run could not read the quota and the user can fix it; cleared
+    /// when agy or the app answers, or the source is turned off.
+    pub gemini_cli_setup: Option<CliSetup>,
 }
 
 /// Wakes the worker: `true` for a user's Refresh.
@@ -194,6 +199,10 @@ fn fetch_gemini(shared: &Shared, gemini: &mut GeminiLimitsFetcher, request: &Gem
     fetch.update(|s| {
         if request.local {
             s.gemini_local.refreshing = false;
+            if !request.cli && report.local_error.is_none() {
+                // The app answered: nothing is left to set up.
+                s.gemini_cli_setup = None;
+            }
             s.gemini_local.error = report.local_error;
             s.gemini_local.checked_ms = Some(now);
         }
@@ -205,6 +214,7 @@ fn fetch_gemini(shared: &Shared, gemini: &mut GeminiLimitsFetcher, request: &Gem
         if request.cli {
             s.gemini_cli.refreshing = false;
             s.gemini_cli.error = report.cli_error;
+            s.gemini_cli_setup = report.cli_setup;
             s.gemini_cli.checked_ms = Some(now);
         }
     });
@@ -212,38 +222,37 @@ fn fetch_gemini(shared: &Shared, gemini: &mut GeminiLimitsFetcher, request: &Gem
 }
 
 /// After the Gemini settings change: drop the windows of a source turned off and
-/// reset its row. Returns the sources just turned on, to ask at once.
+/// reset its row. Returns the sources just turned on, to ask at once. The app's server
+/// and agy share one switch (`old` and the result are `(agent, web)`).
 fn gemini_setting_changed(
     shared: &Shared,
-    old: Option<(bool, bool, bool)>,
+    old: Option<(bool, bool)>,
     app: &AppSettings,
     data_dir: Option<&Path>,
 ) -> GeminiAsk {
-    let (local, web, cli) = gemini_setting(app);
-    if old == Some((local, web, cli)) {
+    let (agent, web) = gemini_setting(app);
+    if old == Some((agent, web)) {
         return GeminiAsk::default();
     }
     if let Some(d) = data_dir {
-        // The app's server and agy read the same quota: its windows go only when
-        // both are off.
-        let _ = gemini_limits::keep_sources(d, local || cli, web);
+        let _ = gemini_limits::keep_sources(d, agent, web);
     }
     shared.vendor_fetch().update(|s| {
-        if !local {
+        if !agent {
             s.gemini_local = SideFetch::default();
+            s.gemini_cli = SideFetch::default();
+            s.gemini_cli_setup = None;
         }
         if !web {
             s.gemini_web = SideFetch::default();
         }
-        if !cli {
-            s.gemini_cli = SideFetch::default();
-        }
     });
-    let (old_local, old_web, old_cli) = old.unwrap_or((false, false, false));
+    let (old_agent, old_web) = old.unwrap_or((false, false));
+    // Which of the two agent routes runs is `gemini_ask`'s call (open or closed).
     GeminiAsk {
-        local: local && !old_local,
+        local: agent && !old_agent,
         web: web && !old_web,
-        cli: cli && !old_cli,
+        cli: agent && !old_agent,
     }
 }
 
@@ -255,12 +264,14 @@ fn gemini_flags(
     data_dir: Option<&Path>,
     agy: Option<&Path>,
 ) {
+    let agent = app.gemini_local_limits || app.gemini_cli_limits;
     s.gemini_cli_found = agy.is_some();
-    s.gemini_cli.enabled = app.gemini_cli_limits;
+    s.gemini_agy_path = agy.map(|p| p.display().to_string());
+    s.gemini_cli.enabled = agent;
     s.gemini_app_found = antigravity.is_some_and(Path::is_dir);
     s.gemini_app_running = antigravity.is_some_and(|r| app_running(&hub_dir(r)));
     s.gemini_cookie_saved = data_dir.is_some_and(gemini_limits::has_cookie);
-    s.gemini_local.enabled = app.gemini_local_limits;
+    s.gemini_local.enabled = agent;
     s.gemini_web.enabled = app.gemini_web_limits;
 }
 
@@ -289,6 +300,38 @@ fn fetch_resets(
     shared.limits_changed();
 }
 
+/// Which Gemini switches are on (the agent quota covers the app and agy).
+#[derive(Debug, Clone, Copy)]
+struct GeminiOn {
+    agent: bool,
+    web: bool,
+}
+
+/// Whether each source's background cadence (and floor) has come round.
+#[derive(Debug, Clone, Copy)]
+struct GeminiDue {
+    local: bool,
+    web: bool,
+    cli: bool,
+}
+
+/// Which Gemini sources to ask on this pass. The app's server only while the app is
+/// open (a timer, any wake, or a forced ask); `agy` only while it is closed (its
+/// floor, a click, or a forced ask). The app being closed is a normal state.
+fn gemini_ask(
+    on: GeminiOn,
+    app_open: bool,
+    wake: Option<bool>,
+    force: GeminiAsk,
+    due: GeminiDue,
+) -> GeminiAsk {
+    GeminiAsk {
+        local: on.agent && app_open && (force.local || wake.is_some() || due.local),
+        web: on.web && (force.web || wake.is_some() || due.web),
+        cli: on.agent && !app_open && (force.cli || wake == Some(true) || due.cli),
+    }
+}
+
 /// Gemini's fetcher and when each source was last asked.
 #[derive(Default)]
 struct GeminiWorker {
@@ -312,21 +355,20 @@ impl GeminiWorker {
         force: GeminiAsk,
     ) {
         let interval = app.limits_refresh.seconds();
-        let app_open = hub.is_some_and(app_running);
-        let ask = GeminiAsk {
-            local: app.gemini_local_limits
-                && (force.local
-                    || wake.is_some()
-                    || due(self.last_local, interval, GEMINI_LOCAL_FLOOR)),
-            web: app.gemini_web_limits
-                && (force.web || wake.is_some() || due(self.last_web, interval, GEMINI_WEB_FLOOR)),
-            // agy only while the app is closed (the app's server answers faster and
-            // without starting an agent); a click always tries it.
-            cli: app.gemini_cli_limits
-                && (force.cli
-                    || wake == Some(true)
-                    || (!app_open && due(self.last_cli, interval, GEMINI_CLI_FLOOR))),
-        };
+        let ask = gemini_ask(
+            GeminiOn {
+                agent: app.gemini_local_limits || app.gemini_cli_limits,
+                web: app.gemini_web_limits,
+            },
+            hub.is_some_and(app_running),
+            wake,
+            force,
+            GeminiDue {
+                local: due(self.last_local, interval, GEMINI_LOCAL_FLOOR),
+                web: due(self.last_web, interval, GEMINI_WEB_FLOOR),
+                cli: due(self.last_cli, interval, GEMINI_CLI_FLOOR),
+            },
+        );
         if ask == GeminiAsk::default() {
             return;
         }
@@ -355,12 +397,11 @@ impl GeminiWorker {
     }
 }
 
-/// Gemini's three source switches: app, web, agy.
-fn gemini_setting(app: &AppSettings) -> (bool, bool, bool) {
+/// Gemini's two switches: the agent quota (the app's server and agy share it) and web.
+fn gemini_setting(app: &AppSettings) -> (bool, bool) {
     (
-        app.gemini_local_limits,
+        app.gemini_local_limits || app.gemini_cli_limits,
         app.gemini_web_limits,
-        app.gemini_cli_limits,
     )
 }
 
@@ -408,7 +449,7 @@ fn run(shared: &Shared) {
     let mut gemini = GeminiWorker::default();
     let mut last_cursor: Option<Instant> = None;
     let mut last_resets: Option<Instant> = None;
-    let mut setting: Option<(CursorLimitsSource, bool, (bool, bool, bool))> = None;
+    let mut setting: Option<(CursorLimitsSource, bool, (bool, bool))> = None;
     loop {
         let app = shared.config().app;
         let data_dir = yardmaster_core::config::data_dir();
@@ -517,6 +558,66 @@ mod tests {
         assert!(due(None, Some(60), CURSOR_FLOOR));
         // A one-minute cadence still waits five minutes between Cursor fetches.
         assert!(!due(Some(Instant::now()), Some(60), CURSOR_FLOOR));
+    }
+
+    #[test]
+    fn gemini_asks_the_app_only_while_open_and_agy_only_while_closed() {
+        let on = GeminiOn {
+            agent: true,
+            web: false,
+        };
+        let none = GeminiAsk::default();
+        let due = GeminiDue {
+            local: true,
+            web: true,
+            cli: true,
+        };
+        let idle = GeminiDue {
+            local: false,
+            web: false,
+            cli: false,
+        };
+        // Open: the timer asks the app, never agy.
+        let open = gemini_ask(on, true, None, none, due);
+        assert_eq!((open.local, open.cli), (true, false));
+        // Closed: the timer runs agy, never the app.
+        let closed = gemini_ask(on, false, None, none, due);
+        assert_eq!((closed.local, closed.cli), (false, true));
+        // Nothing due and no wake: nothing.
+        assert_eq!(gemini_ask(on, false, None, none, idle), none);
+        assert_eq!(gemini_ask(on, true, None, none, idle), none);
+        // A click asks whichever applies.
+        let click_open = gemini_ask(on, true, Some(true), none, idle);
+        assert_eq!((click_open.local, click_open.cli), (true, false));
+        let click_closed = gemini_ask(on, false, Some(true), none, idle);
+        assert_eq!((click_closed.local, click_closed.cli), (false, true));
+        // A plain wake while closed does not start agy.
+        assert_eq!(gemini_ask(on, false, Some(false), none, idle), none);
+        // A forced ask (switch just turned on) works on either side.
+        let force = GeminiAsk {
+            local: true,
+            web: false,
+            cli: true,
+        };
+        assert!(gemini_ask(on, false, None, force, idle).cli);
+        assert!(gemini_ask(on, true, None, force, idle).local);
+        // Off: nothing at all.
+        let off = GeminiOn {
+            agent: false,
+            web: false,
+        };
+        assert_eq!(gemini_ask(off, false, Some(true), force, due), none);
+    }
+
+    #[test]
+    fn either_old_gemini_switch_turns_the_agent_quota_on() {
+        let mut app = AppSettings::default();
+        assert_eq!(gemini_setting(&app), (false, false));
+        app.gemini_cli_limits = true;
+        assert_eq!(gemini_setting(&app), (true, false));
+        app.gemini_cli_limits = false;
+        app.gemini_local_limits = true;
+        assert_eq!(gemini_setting(&app), (true, false));
     }
 
     #[test]

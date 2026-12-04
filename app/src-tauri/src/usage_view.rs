@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use yardmaster_agents::gemini_limits::CliSetup;
 use yardmaster_agents::usage::{local_format, usage_agent, usage_label, window_label};
 use yardmaster_agents::{
     vendor_order, AgentLimits, AgentTokens, GroupUsage, LimitSource, RateLimits, RateWindow,
@@ -185,6 +186,20 @@ pub struct Limits {
     /// Windows the user hid (Settings `limits_windows_hidden`), in arranged order: the
     /// card lists them on one quiet line so each can be shown again.
     pub hidden_windows: Vec<HiddenWindow>,
+    /// Gemini only: set while its source is on, the Gemini app is closed, and `agy`
+    /// cannot read the quota until the user connects it; the card then shows a short
+    /// "Connect CLI" guide instead of an error.
+    pub gemini_setup: Option<GeminiSetup>,
+}
+
+/// What the Gemini card needs to offer the Connect CLI steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GeminiSetup {
+    /// What is missing: agy itself, or its sign-in.
+    pub reason: CliSetup,
+    /// The command to run in Terminal (the agy path, shell-quoted when needed);
+    /// `None` when agy was not found.
+    pub command: Option<String>,
 }
 
 /// A window the user hid, kept so the card can offer to show it again.
@@ -581,6 +596,7 @@ pub fn live_limits(
                             l.missing = Some(gemini_missing(v, &side));
                         }
                         l.side = Some(side);
+                        l.gemini_setup = gemini_setup(v);
                     }
                 }
                 _ => {}
@@ -689,8 +705,9 @@ fn cursor_missing(side: &SideFetch) -> String {
     }
 }
 
-/// Gemini's three sources as one fetch row: on when any is, refreshing while any runs,
-/// each error named by its source, the latest check.
+/// Gemini's sources as one fetch row: on when any is, refreshing while any runs, each
+/// error named by its source, the latest check. The app's server and agy share one
+/// switch, so both rows read the same `enabled`.
 fn gemini_side(v: &VendorFetchStatus) -> SideFetch {
     let sources = [
         ("Gemini app", &v.gemini_local),
@@ -711,7 +728,35 @@ fn gemini_side(v: &VendorFetchStatus) -> SideFetch {
     }
 }
 
-/// Why Gemini has no reading, given what its sources last did.
+/// The Connect CLI offer: only while the source is on, the Gemini app is closed (the
+/// app answers on its own when open), and the last agy run found something to set up.
+fn gemini_setup(v: &VendorFetchStatus) -> Option<GeminiSetup> {
+    if !(v.gemini_local.enabled || v.gemini_cli.enabled) || v.gemini_app_running {
+        return None;
+    }
+    let reason = v.gemini_cli_setup?;
+    let command = match reason {
+        CliSetup::Missing => None,
+        CliSetup::SignedOut => v.gemini_agy_path.as_deref().map(shell_quote),
+    };
+    Some(GeminiSetup { reason, command })
+}
+
+/// `path` as one shell word: unchanged when it is plain, else in single quotes.
+fn shell_quote(path: &str) -> String {
+    let plain = !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%,~".contains(c));
+    if plain {
+        path.to_owned()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
+/// Why Gemini has no reading, given what its sources last did. The Gemini app being
+/// closed is a normal state, never named as a problem.
 fn gemini_missing(v: &VendorFetchStatus, side: &SideFetch) -> String {
     if !side.enabled {
         if v.gemini_app_found {
@@ -722,7 +767,11 @@ fn gemini_missing(v: &VendorFetchStatus, side: &SideFetch) -> String {
                 .to_owned()
         }
     } else if side.refreshing {
-        "Reading Gemini's quota…".to_owned()
+        if v.gemini_app_running {
+            "Reading Gemini's quota…".to_owned()
+        } else {
+            "Reading Gemini's quota from its agy CLI…".to_owned()
+        }
     } else if let Some(e) = &side.error {
         e.clone()
     } else {
@@ -783,6 +832,7 @@ fn without_reading(agent: Agent) -> Limits {
         resets: None,
         side: None,
         hidden_windows: Vec::new(),
+        gemini_setup: None,
     }
 }
 
@@ -1058,6 +1108,7 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
         resets: r.resets.as_ref().and_then(|x| resets_line(x, now_ms)),
         side: None,
         hidden_windows: Vec::new(),
+        gemini_setup: None,
         windows: r
             .windows
             .iter()
@@ -1396,6 +1447,66 @@ mod tests {
     }
 
     #[test]
+    fn gemini_setup_shows_only_with_the_app_closed_and_a_setup_to_do() {
+        let find = |v: &VendorFetchStatus| {
+            live_limits(&[], &[], 0, Display::default(), None, Some(v))
+                .into_iter()
+                .find(|l| l.agent == Agent::GeminiCli)
+                .unwrap()
+        };
+        let mut v = VendorFetchStatus {
+            gemini_app_found: true,
+            gemini_cli_setup: Some(CliSetup::SignedOut),
+            gemini_agy_path: Some("/Applications/Gemini.app/Contents/Helpers/agy".to_owned()),
+            ..VendorFetchStatus::default()
+        };
+        // Source off: nothing.
+        assert!(find(&v).gemini_setup.is_none());
+        v.gemini_local.enabled = true;
+        v.gemini_cli.enabled = true;
+        let row = find(&v);
+        assert_eq!(
+            row.gemini_setup,
+            Some(GeminiSetup {
+                reason: CliSetup::SignedOut,
+                command: Some("/Applications/Gemini.app/Contents/Helpers/agy".to_owned()),
+            })
+        );
+        assert!(!row.missing.unwrap().contains("not running"));
+        // The app open: it answers by itself.
+        v.gemini_app_running = true;
+        assert!(find(&v).gemini_setup.is_none());
+        v.gemini_app_running = false;
+        // Nothing to set up.
+        v.gemini_cli_setup = None;
+        assert!(find(&v).gemini_setup.is_none());
+        // Missing agy has no command; a path with spaces is quoted.
+        v.gemini_cli_setup = Some(CliSetup::Missing);
+        assert_eq!(find(&v).gemini_setup.unwrap().command, None);
+        v.gemini_cli_setup = Some(CliSetup::SignedOut);
+        v.gemini_agy_path = Some("/Users/a b/it's/agy".to_owned());
+        assert_eq!(
+            find(&v).gemini_setup.unwrap().command.as_deref(),
+            Some("'/Users/a b/it'\\''s/agy'")
+        );
+        // Every other agent never has one.
+        let rows = live_limits(&[], &[], 0, Display::default(), None, Some(&v));
+        assert!(rows
+            .iter()
+            .filter(|l| l.agent != Agent::GeminiCli)
+            .all(|l| l.gemini_setup.is_none()));
+        // No reading yet, source on, app closed: neutral wording while refreshing.
+        v.gemini_cli_setup = None;
+        v.gemini_cli.refreshing = true;
+        assert_eq!(
+            find(&v).missing.as_deref(),
+            Some("Reading Gemini's quota from its agy CLI…")
+        );
+        v.gemini_cli.refreshing = false;
+        assert_eq!(find(&v).missing.as_deref(), Some("No reading yet."));
+    }
+
+    #[test]
     fn gemini_is_one_card_for_the_cli_and_the_gemini_app() {
         let mut vendor = VendorFetchStatus::default();
         let none = live_limits(&[], &[], 0, Display::default(), None, Some(&vendor));
@@ -1422,7 +1533,7 @@ mod tests {
         let gemini = off.iter().find(|l| l.agent == Agent::GeminiCli).unwrap();
         assert!(gemini.missing.as_deref().unwrap().contains("Turn this on"));
         vendor.gemini_local.enabled = true;
-        vendor.gemini_local.error = Some("The Gemini app is not running.".to_owned());
+        vendor.gemini_local.error = Some("Could not reach the Gemini app.".to_owned());
         vendor.gemini_web.enabled = true;
         vendor.gemini_web.error = Some("Signed out.".to_owned());
         vendor.gemini_web.checked_ms = Some(5);
@@ -1433,7 +1544,7 @@ mod tests {
         assert_eq!(side.checked_ms, Some(5));
         assert_eq!(
             gemini.missing.as_deref(),
-            Some("Gemini app: The Gemini app is not running. gemini.google.com: Signed out.")
+            Some("Gemini app: Could not reach the Gemini app. gemini.google.com: Signed out.")
         );
         // With a reading from both sources, the card names both.
         let reading = AgentLimits {

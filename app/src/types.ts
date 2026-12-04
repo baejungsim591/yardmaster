@@ -288,11 +288,11 @@ export interface AppSettings {
   cursor_limits_source: CursorLimitsSource;
   /** Ask chatgpt.com for Codex's free limit resets. */
   codex_resets: boolean;
-  /** Ask the Gemini app (its built-in Antigravity agent) for its quota over loopback while it runs. */
+  /** Ask the Gemini app (its built-in Antigravity agent) for its quota over loopback while it runs. Saved together with `gemini_cli_limits`: one switch. */
   gemini_local_limits: boolean;
   /** Ask gemini.google.com for the Gemini app's quota with a cookie the user pasted. */
   gemini_web_limits: boolean;
-  /** Ask the `agy` CLI that ships with the Gemini app for its quota. */
+  /** Ask the `agy` CLI that ships with the Gemini app for its quota while the app is closed. */
   gemini_cli_limits: boolean;
   /** Agent ids in the order the user arranged the limits cards; the rest follow. */
   limits_order: string[];
@@ -1007,6 +1007,18 @@ export interface UsageLimits {
   resets: string | null;
   /** Cursor, and Codex while its reset credits are on: that optional fetch's state. */
   side: SideFetch | null;
+  /** Gemini only: the agy CLI needs connecting while the Gemini app is closed; null otherwise. */
+  gemini_setup: GeminiSetup | null;
+}
+
+/** Mirrors `gemini_limits::CliSetup`: why agy cannot read the quota yet. */
+export type CliSetup = "missing" | "signed_out";
+
+/** Mirrors `usage_view::GeminiSetup`. */
+export interface GeminiSetup {
+  reason: CliSetup;
+  /** The command to run in Terminal (the agy path, shell-quoted); null when agy was not found. */
+  command: string | null;
 }
 
 /** Mirrors `vendor_fetch::SideFetch`. */
@@ -1046,6 +1058,10 @@ export interface VendorFetchStatus {
   gemini_cli_found: boolean;
   /** The CLI source's fetch state. */
   gemini_cli: SideFetch;
+  /** Where agy was found, for the Connect CLI steps. */
+  gemini_agy_path: string | null;
+  /** Why the last agy run could not read the quota; cleared once agy or the app answers. */
+  gemini_cli_setup: CliSetup | null;
 }
 
 /** Mirrors `claude_fetch::Attempt`. */

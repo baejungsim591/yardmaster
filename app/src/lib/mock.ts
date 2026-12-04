@@ -1212,6 +1212,8 @@ function mockVendorStatus(): VendorFetchStatus {
     gemini_web: mockSide(config.app.gemini_web_limits),
     gemini_cli_found: true,
     gemini_cli: mockSide(config.app.gemini_cli_limits),
+    gemini_agy_path: "/Applications/Gemini.app/Contents/Helpers/agy",
+    gemini_cli_setup: "signed_out",
   };
 }
 
@@ -1299,6 +1301,7 @@ function limitsFixtureRaw(): RawLimits[] {
       collapsed: false,
       resets: "2 free resets · 1 expires Thu 20 Nov",
       side: null,
+      gemini_setup: null,
     }
     : {
         agent: "claude-code",
@@ -1315,6 +1318,7 @@ function limitsFixtureRaw(): RawLimits[] {
         collapsed: false,
         resets: null,
         side: null,
+        gemini_setup: null,
       };
   const cursorOn = config.app.cursor_limits_source !== "off";
   const cursor: RawLimits = cursorOn
@@ -1337,6 +1341,7 @@ function limitsFixtureRaw(): RawLimits[] {
         collapsed: false,
         resets: null,
         side: mockSide(true),
+        gemini_setup: null,
       }
     : {
         agent: "cursor",
@@ -1353,6 +1358,7 @@ function limitsFixtureRaw(): RawLimits[] {
         collapsed: false,
         resets: null,
         side: mockSide(false),
+        gemini_setup: null,
       };
   return [
     claude,
@@ -1376,6 +1382,7 @@ function limitsFixtureRaw(): RawLimits[] {
       collapsed: false,
       resets: null,
       side: mockSide(config.app.gemini_local_limits || config.app.gemini_web_limits),
+      gemini_setup: { reason: "signed_out", command: "/Applications/Gemini.app/Contents/Helpers/agy" },
     },
     cursor,
     {
@@ -1396,6 +1403,7 @@ function limitsFixtureRaw(): RawLimits[] {
       collapsed: true,
       resets: config.app.codex_resets ? "1 free reset · expires Fri 28 Nov" : null,
       side: config.app.codex_resets ? mockSide(true) : null,
+      gemini_setup: null,
     },
   ];
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { refreshClaudeLimits, refreshVendorLimits, updateSettings } from "../lib/ipc";
-import type { AppSettings, UsageLimits } from "../types";
+import { copyText, refreshClaudeLimits, refreshVendorLimits, updateSettings } from "../lib/ipc";
+import type { AppSettings, GeminiSetup, UsageLimits } from "../types";
 import { AgentTile } from "./icons";
 import { StatusLineSetup } from "./StatusLineSetup";
 import {
@@ -108,7 +108,7 @@ function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSetti
     setProblem(null);
     updateSettings(
       agent === "gemini-cli"
-        ? { ...settings, gemini_local_limits: true }
+        ? { ...settings, gemini_local_limits: true, gemini_cli_limits: true }
         : { ...settings, cursor_limits_source: "app" },
     ).catch((e: unknown) => setProblem(String(e)));
   };
@@ -126,7 +126,7 @@ function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSetti
             onClick={turnOn}
             title={
               agent === "gemini-cli"
-                ? "Ask the Gemini app on this computer for its quota"
+                ? "Ask the Gemini app while it is open, and its agy CLI while it is closed"
                 : "Ask cursor.com with Cursor's own sign-in"
             }
           >
@@ -249,7 +249,80 @@ function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: n
         {bars.error && <p className="text-fine text-danger">{bars.error}</p>}
         {limits.resets && <p className="tnum text-fine text-ink-3">{limits.resets}</p>}
         {limits.stale && <p className="text-fine text-ink-3">{limits.stale}</p>}
+        {limits.gemini_setup && <GeminiConnect setup={limits.gemini_setup} onCheck={refreshSide} />}
       </div>
     </section>
+  );
+}
+
+/**
+ * Gemini's quota while the Gemini app is closed: a neutral note (nothing is broken) and
+ * a short "Connect CLI" guide, so Yardmaster can read the quota through the agy CLI that
+ * ships with the app. The facts (reason, command) come from Rust.
+ */
+function GeminiConnect({ setup, onCheck }: { setup: GeminiSetup; onCheck: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1800);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const command = setup.command;
+  const copy = () => {
+    if (command === null) return;
+    copyText(command)
+      .then(() => setCopied(true))
+      .catch(() => setCopied(false));
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">
+        Gemini&rsquo;s quota updates while the Gemini app is open. Leave it open, or connect its CLI so Yardmaster
+        can read the quota while it is closed.
+      </p>
+      <div>
+        <Button size="sm" onClick={() => setOpen((o) => !o)}>
+          Connect CLI
+        </Button>
+      </div>
+      {open && (
+        <ol className="flex flex-col gap-1.5 rounded-control bg-wash px-2.5 py-2 text-meta leading-snug text-ink-2">
+          {setup.reason === "signed_out" && command !== null ? (
+            <>
+              <li className="flex flex-col gap-1">
+                <span>1. Open Terminal and run this.</span>
+                <span className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 break-all font-mono text-fine text-ink">{command}</span>
+                  <Button size="sm" variant="tint" onClick={copy} title="Copy the command">
+                    {copied ? "Copied" : "Copy"}
+                  </Button>
+                </span>
+              </li>
+              <li>2. Sign in with your Google account when agy asks, then quit agy.</li>
+              <li className="flex items-center gap-2">
+                <span>3.</span>
+                <Button size="sm" variant="tint" onClick={onCheck}>
+                  Check again
+                </Button>
+              </li>
+            </>
+          ) : (
+            <>
+              <li>
+                1. agy ships inside the Gemini app (Gemini.app/Contents/Helpers/agy). Install or update the Gemini
+                app.
+              </li>
+              <li className="flex items-center gap-2">
+                <span>2.</span>
+                <Button size="sm" variant="tint" onClick={onCheck}>
+                  Check again
+                </Button>
+              </li>
+            </>
+          )}
+        </ol>
+      )}
+    </div>
   );
 }
