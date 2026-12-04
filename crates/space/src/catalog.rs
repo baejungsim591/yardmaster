@@ -551,9 +551,80 @@ fn avds(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
 }
 
 /// Android Studio's own cache folders in the Google cache folder.
-fn android_studio_dir(path: &Path) -> bool {
-    file_name(path).starts_with("AndroidStudio")
+/// The sub-folders of an IntelliJ-based IDE's system folder that the IDE builds again
+/// by itself. Everything else stays: `LocalHistory` (the IDE's own history of your
+/// edits, which nothing re-creates), plugins, project settings, and whatever a future
+/// version keeps there.
+const IDE_REBUILT: &[&str] = &[
+    "caches",
+    "index",
+    "tmp",
+    "compile-server",
+    "compiler",
+    "global-model-cache",
+    "gmaven.index",
+    "jcef_cache",
+    "vcs-log",
+    "log",
+];
+
+/// One item per IDE version folder under `dir` whose name starts with one of
+/// `prefixes` and ends in a version (`AndroidStudio2024.2`, `IntelliJIdea2024.1`):
+/// its [`IDE_REBUILT`] sub-folders that are there, moved together. Other folders there
+/// (JetBrains Toolbox on Windows, Chrome under `Google`) are never items.
+fn ide_system_items(dir: &Path, prefixes: &[&str]) -> Vec<ItemSpec> {
+    let mut out = Vec::new();
+    for version in child_dirs(dir) {
+        let name = file_name(&version);
+        let known = prefixes.iter().any(|p| name.starts_with(p));
+        let versioned = name
+            .rsplit(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .next()
+            .is_some_and(|v| v.len() >= 4 && v.starts_with(|c: char| c.is_ascii_digit()));
+        if !known || !versioned {
+            continue;
+        }
+        let paths: Vec<PathBuf> = IDE_REBUILT
+            .iter()
+            .filter_map(|sub| real_subdir(&version, sub))
+            .collect();
+        if !paths.is_empty() {
+            out.push(ItemSpec {
+                paths,
+                label: name,
+                keep: None,
+            });
+        }
+    }
+    out
 }
+
+fn android_studio_items(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
+    ide_system_items(dir, &["AndroidStudio"])
+}
+
+fn jetbrains_items(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
+    ide_system_items(dir, JETBRAINS_FOLDERS)
+}
+
+/// How JetBrains names its per-version folders.
+const JETBRAINS_FOLDERS: &[&str] = &[
+    "IntelliJIdea",
+    "IdeaIC",
+    "WebStorm",
+    "PyCharm",
+    "PyCharmCE",
+    "GoLand",
+    "CLion",
+    "Rider",
+    "RustRover",
+    "PhpStorm",
+    "DataGrip",
+    "RubyMine",
+    "DataSpell",
+    "Aqua",
+    "Fleet",
+];
 
 fn android_sdk(env: &Env, out: &mut Vec<Target>) {
     let sdk_default = match env.os {
@@ -607,9 +678,10 @@ fn android_sdk(env: &Env, out: &mut Vec<Target>) {
             "android-studio-caches",
             Group::Android,
             "Android Studio caches",
-            "Indexes and caches Android Studio keeps for each version.",
+            "Indexes and caches Android Studio keeps for each version. Its local history of \
+             your edits stays.",
             "Android Studio rebuilds its indexes on the next start, which takes a few minutes.",
-            children_where(android_studio_dir),
+            Unit::Custom(android_studio_items),
             vec![env.cache_dir().join("Google")],
         )
     });
@@ -732,16 +804,21 @@ fn yarn_bun_deno(env: &Env, out: &mut Vec<Target>) {
     } else {
         env.home_join(".yarn/berry/cache")
     };
-    out.push(base(
-        "yarn-berry-cache",
-        Group::PackageCaches,
-        "Yarn global cache (v2+)",
-        "Package archives Yarn Berry shares between projects that use the global cache.",
-        "Yarn downloads the archives again on the next install; projects that keep their \
-         own .yarn/cache are not touched.",
-        Unit::Whole,
-        vec![berry],
-    ));
+    // Review, not safe: Plug'n'Play projects run straight from these archives.
+    out.push(Target {
+        class: Class::Review,
+        ..base(
+            "yarn-berry-cache",
+            Group::PackageCaches,
+            "Yarn global cache (v2+)",
+            "Package archives Yarn Berry shares between projects that use the global cache. \
+             Projects using Plug'n'Play load their packages from here.",
+            "Projects that use it stop working until you run yarn install in each; projects \
+             that keep their own .yarn/cache are not touched.",
+            Unit::Whole,
+            vec![berry],
+        )
+    });
     let bun_default = env
         .path_var("BUN_INSTALL")
         .unwrap_or_else(|| env.home_join(".bun"))
@@ -1394,10 +1471,11 @@ fn editors(env: &Env, out: &mut Vec<Target>) {
             "jetbrains-caches",
             Group::Editors,
             "JetBrains caches",
-            "Indexes and caches of each JetBrains IDE version, one folder per product and version.",
+            "Indexes and caches of each JetBrains IDE version, one item per product and \
+             version. Its local history of your edits stays.",
             "The IDE rebuilds its indexes the next time you open a project, which takes \
              minutes on a large one.",
-            children(),
+            Unit::Custom(jetbrains_items),
             vec![env.cache_dir().join("JetBrains")],
         )
     });
@@ -1687,11 +1765,36 @@ fn old_installer(path: &Path) -> bool {
         return false;
     };
     meta.is_file()
-        && meta
-            .modified()
-            .ok()
+        && arrived(&meta)
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age.as_secs() >= DOWNLOAD_DAYS * 24 * 60 * 60)
+}
+
+/// When a file last changed on this disk: the newest of its modification time and its
+/// status-change time (Unix) or creation time (Windows). Browsers often set the
+/// modification time to the server's date, so a file downloaded a minute ago can look
+/// years old by that alone; the status-change time cannot be set back.
+fn arrived(meta: &fs::Metadata) -> Option<std::time::SystemTime> {
+    #[cfg(unix)]
+    let other = {
+        use std::os::unix::fs::MetadataExt;
+        u64::try_from(meta.ctime())
+            .ok()
+            .map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s))
+    };
+    #[cfg(not(unix))]
+    let other = meta.created().ok();
+    newest(meta.modified().ok(), other)
+}
+
+fn newest(
+    a: Option<std::time::SystemTime>,
+    b: Option<std::time::SystemTime>,
+) -> Option<std::time::SystemTime> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Old installers and archives in Downloads, only when the user turned it on.
@@ -2518,9 +2621,120 @@ mod tests {
             paths_of(&env, "downloads-installers"),
             std::slice::from_ref(&dl)
         );
-        assert!(old_installer(&old));
+        // Its modification time is a month back, but it arrived just now (as when a
+        // browser keeps the server's date): not offered.
+        assert!(!old_installer(&old));
         assert!(!old_installer(&dl.join("Fresh.dmg")));
         assert!(!old_installer(&dl.join("notes.txt")));
         fs::remove_dir_all(&home).expect("cleanup");
+    }
+
+    #[test]
+    fn a_download_is_as_old_as_its_newest_time() {
+        let now = std::time::SystemTime::now();
+        let old = now - std::time::Duration::from_secs(90 * 24 * 60 * 60);
+        assert_eq!(newest(Some(old), Some(now)), Some(now));
+        assert_eq!(newest(Some(now), Some(old)), Some(now));
+        assert_eq!(newest(Some(old), None), Some(old));
+        assert_eq!(newest(None, Some(old)), Some(old));
+        assert_eq!(newest(None, None), None);
+    }
+
+    /// What an IDE keeps that nothing re-creates.
+    const IDE_KEEPS: &[&str] = &[
+        "LocalHistory",
+        "plugins",
+        "projects",
+        "options",
+        "workspace",
+    ];
+
+    fn ide_tree(root: &Path, version: &str) {
+        for sub in ["caches", "index", "log", "tmp"].iter().chain(IDE_KEEPS) {
+            mkdir(&root.join(version).join(sub));
+        }
+    }
+
+    #[test]
+    fn ide_caches_never_include_local_history_or_plugins() {
+        let home = std::env::temp_dir().join(format!("ym-cat-ide-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let env = Env::new(&home, Os::Mac, &[]);
+        let google = env.cache_dir().join("Google");
+        ide_tree(&google, "AndroidStudio2024.2");
+        ide_tree(&google, "AndroidStudioPreview2025.1.2");
+        mkdir(&google.join("Chrome/Default"));
+        mkdir(&google.join("AndroidStudio/caches")); // no version: not an IDE folder
+        let jetbrains = env.cache_dir().join("JetBrains");
+        ide_tree(&jetbrains, "IntelliJIdea2024.1");
+        ide_tree(&jetbrains, "PyCharmCE2023.3");
+        mkdir(&jetbrains.join("Toolbox/caches"));
+        mkdir(&jetbrains.join("Unknown2024.1/caches"));
+
+        for (id, want) in [
+            (
+                "android-studio-caches",
+                vec!["AndroidStudio2024.2", "AndroidStudioPreview2025.1.2"],
+            ),
+            (
+                "jetbrains-caches",
+                vec!["IntelliJIdea2024.1", "PyCharmCE2023.3"],
+            ),
+        ] {
+            let mut got = items(&env, id);
+            got.sort_by(|a, b| a.label.cmp(&b.label));
+            let labels: Vec<&str> = got.iter().map(|i| i.label.as_str()).collect();
+            assert_eq!(labels, want, "{id}");
+            for item in &got {
+                let mut subs: Vec<&str> = item
+                    .paths
+                    .iter()
+                    .map(|p| p.file_name().and_then(|n| n.to_str()).expect("name"))
+                    .collect();
+                subs.sort_unstable();
+                assert_eq!(
+                    subs,
+                    ["caches", "index", "log", "tmp"],
+                    "{id} {}",
+                    item.label
+                );
+                for p in &item.paths {
+                    assert_eq!(
+                        p.parent().map(file_name).as_deref(),
+                        Some(item.label.as_str())
+                    );
+                }
+            }
+        }
+        fs::remove_dir_all(&home).expect("cleanup");
+    }
+
+    #[test]
+    fn no_safe_target_reaches_what_an_ide_keeps() {
+        for env in all_oses() {
+            for t in catalog(&env).into_iter().filter(|t| t.class == Class::Safe) {
+                for p in &t.paths {
+                    for keep in IDE_KEEPS.iter().chain(&["Toolbox"]) {
+                        assert!(
+                            !p.components().any(|c| c.as_os_str() == *keep),
+                            "{} reaches {keep}: {}",
+                            t.id,
+                            p.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn yarn_berry_cache_is_reviewed() {
+        for env in all_oses() {
+            let t = catalog(&env)
+                .into_iter()
+                .find(|t| t.id == "yarn-berry-cache")
+                .expect("target");
+            assert_eq!(t.class, Class::Review);
+        }
     }
 }
