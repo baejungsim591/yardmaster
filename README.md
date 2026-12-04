@@ -31,7 +31,9 @@ Yardmaster shows which AI coding agents are running on your machine, what they h
 what they cost in tokens, and what they left behind. It reads the files the agents
 already keep on disk. It comes as a tray app (menu-bar popover and main window), a CLI
 (`yardmaster`, every command takes `--json`), and an MCP server your agents can ask. It is MIT licensed, has no telemetry and no
-accounts, and sends nothing over the network unless you turn a feature on.
+accounts. The app's only request on its own is reading Claude Code's plan limits with
+Claude Code's own sign-in (Settings → General → Limits, "Status line only" turns it off);
+every other network feature is off until you turn it on.
 
 **Status: pre-release.** No public release yet. Builds are unsigned, so macOS warns about
 an unidentified developer until they are signed.
@@ -139,9 +141,10 @@ cannot change configuration, install skills, or edit rules. See the
   "Set up": dry run, backup, and an exact undo.
 - **Masked secrets.** The scanner reports a kind, a key name, a fingerprint, and a masked
   preview. The value never leaves it.
-- **No telemetry, no accounts.** Nothing touches the network by default. The opt-in
-  requests are: plan limits for Claude Code, Cursor, Codex reset credits, and Gemini;
-  GitHub skill search and install; and the health check of a remote MCP server.
+- **No telemetry, no accounts.** The app reads Claude Code's plan limits from
+  Anthropic with Claude Code's own sign-in unless you choose "Status line only" in
+  Settings. Every other request is opt-in: Cursor limits, Codex reset credits, Gemini
+  limits, GitHub skill search and install, and the health check of a remote MCP server.
 
 More in [Safety](https://getyardmaster.app/docs/safety/) and
 [docs/architecture.md](docs/architecture.md).
