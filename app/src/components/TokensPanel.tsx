@@ -1,36 +1,49 @@
 import { useEffect, useState } from "react";
-import { getUsage, listSessions } from "../lib/ipc";
+import { getUsage, listSessions, openDashboard } from "../lib/ipc";
 import type { UsagePayload, UsageShare } from "../types";
 import { EmptyState } from "./EmptyState";
-import { AgentTile } from "./icons";
-import { SectionLabel, SkeletonRows } from "./ui";
+import {
+  AGENTS,
+  Chart,
+  CompactShareRow,
+  PERIODS,
+  Totals,
+  usageRequest,
+  type AgentChoice,
+  type Period,
+} from "./TokensReport";
+import { Segmented, SkeletonRows } from "./ui";
 
 /** Refresh at most this often while the tab is open. */
 const REFRESH_MS = 60_000;
-const TOP = 3;
-
 /** A fresh scan when the popover is opened again after this long. */
 const RESCAN_MS = 60_000;
+/** Rows shown before "Show all". */
+const TOP = 5;
+
+type Dist = "agents" | "projects" | "models" | "providers" | "sessions";
 
 /**
- * Today's usage, reloaded every minute while mounted (the popover shows it on open).
+ * The usage for a period and agent, reloaded every minute while mounted.
  * `get_usage` counts the sessions of the last scan, which only the dashboard used to
- * make, so this tab scans when it mounts and again when the popover is opened (its
- * window takes focus) after a minute or more; the minute ticks reuse that scan (it
- * reads every transcript, so it is not polled while the popover is hidden).
+ * make, so this scans when it mounts and again when the popover is opened (its window
+ * takes focus) after a minute or more; the minute ticks reuse that scan (it reads every
+ * transcript, so it is not polled while the popover is hidden). A changed period or
+ * agent keeps the previous payload (`stale`) until the new one arrives.
  */
-function useToday(): { usage: UsagePayload | null; error: string | null } {
-  const [usage, setUsage] = useState<UsagePayload | null>(null);
+function useUsage(period: Period, agent: AgentChoice): { usage: UsagePayload | null; error: string | null; stale: boolean } {
+  const [loaded, setLoaded] = useState<{ key: string; usage: UsagePayload } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const key = `${period}/${agent}`;
   useEffect(() => {
     let alive = true;
     let scannedAt = 0;
     const load = (scan: boolean) =>
       (scan ? listSessions().then(() => void (scannedAt = Date.now())) : Promise.resolve())
-        .then(() => getUsage({ days: 1 }))
+        .then(() => getUsage(usageRequest(period, agent)))
         .then((u) => {
           if (alive) {
-            setUsage(u);
+            setLoaded({ key, usage: u });
             setError(null);
           }
         })
@@ -46,56 +59,114 @@ function useToday(): { usage: UsagePayload | null; error: string | null } {
       clearInterval(t);
       window.removeEventListener("focus", onFocus);
     };
-  }, []);
-  return { usage, error };
+  }, [period, agent, key]);
+  return { usage: loaded?.usage ?? null, error, stale: loaded !== null && loaded.key !== key };
 }
 
 /**
- * The popover's Tokens tab: today's total, the split per agent, and the top
- * projects and models. Tokens only. All numbers and labels come from Rust.
+ * The popover's Tokens tab: a compact Usage report (period and agent, total and split,
+ * per-day bars, and the agent / project / model / session lists). Tokens only. All numbers
+ * and labels come from Rust; this picks, slices, and lays them out.
  */
 export function TokensPanel() {
-  const { usage, error } = useToday();
-  if (error && !usage) return <EmptyState title="Usage unavailable" hint={error} />;
-  if (!usage) return <SkeletonRows count={3} />;
-  if (usage.agents.length === 0) {
-    return <EmptyState title="No tokens today" hint="Use a coding agent and today's tokens show up here." />;
-  }
-  return (
-    <div className="flex flex-col gap-1">
-      <section aria-label="Tokens today">
-        <SectionLabel trailing={<span className="text-fine text-ink-3">Today</span>}>Tokens</SectionLabel>
-        <div className="px-2.5 pb-1">
-          <p className="tnum text-title font-semibold text-ink">{usage.total}</p>
-          {usage.summary && <p className="text-meta text-ink-3">{usage.summary}</p>}
-        </div>
-      </section>
-      <Shares title="By agent" rows={usage.agents} icons />
-      <Shares title="Projects" rows={usage.projects.slice(0, TOP)} />
-      <Shares title="Models" rows={usage.models.slice(0, TOP)} />
+  const [period, setPeriod] = useState<Period>("1");
+  const [agent, setAgent] = useState<AgentChoice>("all");
+  const [split, setSplit] = useState<"agent" | "kind">("agent");
+  const [dist, setDist] = useState<Dist>("agents");
+  const [all, setAll] = useState(false);
+  const { usage, error, stale } = useUsage(period, agent);
+
+  const controls = (
+    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 pt-1 pb-1">
+      <Segmented size="sm" label="Period" value={period} options={PERIODS} onChange={setPeriod} />
+      <Segmented size="sm" label="Agent" value={agent} options={AGENTS} onChange={setAgent} />
     </div>
   );
-}
 
-function Shares({ title, rows, icons = false }: { title: string; rows: UsageShare[]; icons?: boolean }) {
-  if (rows.length === 0) return null;
+  if (error && !usage) return <EmptyState title="Usage unavailable" hint={error} />;
+  if (!usage) {
+    return (
+      <div className="flex flex-col gap-1">
+        {controls}
+        <SkeletonRows count={3} />
+      </div>
+    );
+  }
+
+  const tabs: { value: Dist; label: string; rows: UsageShare[] }[] = [
+    { value: "agents", label: "Agents", rows: usage.agents },
+    { value: "projects", label: "Projects", rows: usage.projects },
+    { value: "models", label: "Models", rows: usage.models },
+    ...(usage.providers.length > 0 ? [{ value: "providers" as const, label: "Providers", rows: usage.providers }] : []),
+    { value: "sessions", label: "Sessions", rows: usage.sessions },
+  ];
+  const current = tabs.find((t) => t.value === dist) ?? tabs[0];
+  const rows = current ? (all ? current.rows : current.rows.slice(0, TOP)) : [];
+  // Today is one bar: the lists carry the same picture, so the chart waits for a longer period.
+  const showChart = usage.bars.length > 1;
+
   return (
-    <section aria-label={title}>
-      <SectionLabel>{title}</SectionLabel>
-      <ul className="flex flex-col gap-px">
-        {rows.map((r) => (
-          <li key={r.key} className="flex items-center gap-2.5 px-2.5 py-1">
-            {icons && r.agent !== null && (
-              <AgentTile agent={typeof r.agent === "string" ? r.agent : r.agent.other} label={r.label} />
+    <div className="flex flex-col gap-1">
+      {controls}
+      <div className={`flex flex-col gap-1 transition-opacity duration-150 ${stale ? "opacity-60" : ""}`}>
+        <Totals usage={usage} compact />
+        {usage.agents.length === 0 ? (
+          <EmptyState
+            title="No token use in this period"
+            hint="Agents record tokens in their session files; pick a longer period or another agent."
+          />
+        ) : (
+          <>
+            {showChart && (
+              <Chart
+                usage={usage}
+                split={usage.chart_agents.length > 1 ? split : "kind"}
+                onSplit={setSplit}
+                height={88}
+                compact
+              />
             )}
-            <span className="min-w-0 flex-1 truncate text-body text-ink" title={r.detail ?? r.label}>
-              {r.label}
-            </span>
-            <span className="tnum text-meta text-ink-3">{r.percent}%</span>
-            <span className="tnum w-14 text-right text-meta text-ink-2">{r.value}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
+            <section aria-label="Distribution" className="pt-1">
+              <div className="px-2.5 pb-1">
+                <Segmented
+                  variant="tabs"
+                  size="sm"
+                  label="Show"
+                  value={current?.value ?? "agents"}
+                  options={tabs.map(({ value, label }) => ({ value, label }))}
+                  onChange={(v) => {
+                    setDist(v);
+                    setAll(false);
+                  }}
+                />
+              </div>
+              <ul className="flex flex-col gap-px">
+                {rows.map((r) => (
+                  <CompactShareRow key={r.key} row={r} />
+                ))}
+              </ul>
+              {current && current.rows.length > TOP && (
+                <button
+                  type="button"
+                  onClick={() => setAll((a) => !a)}
+                  className="mt-0.5 rounded-row px-2.5 py-1 text-meta text-ink-3 hover:text-ink"
+                >
+                  {all ? "Show fewer" : `Show all ${current.rows.length}`}
+                </button>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+      <div className="px-2.5 py-1">
+        <button
+          type="button"
+          onClick={() => void openDashboard("usage")}
+          className="rounded-row text-meta text-ink-2 hover:text-ink"
+        >
+          Open Usage
+        </button>
+      </div>
+    </div>
   );
 }

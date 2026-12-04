@@ -961,6 +961,14 @@ function MenuBar({ settings, save }: { settings: AppSettings; save: Save }) {
           onChange={(v) => void save({ tray_attention: v })}
         />
       </Section>
+      <Section title="Popover">
+        <Switch
+          label="Show a Now tab first"
+          hint="A short summary: agents, limits, tokens today, and the disk agents use. What it shows is set on the window's Now tab."
+          checked={settings.popover_now}
+          onChange={(v) => void save({ popover_now: v })}
+        />
+      </Section>
     </div>
   );
 }

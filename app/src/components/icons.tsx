@@ -77,6 +77,35 @@ export const Icon = {
       <path d={open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} />
     </Svg>
   ),
+  /** Limit styles: a ring, a bar, a figure. */
+  LimitRing: () => (
+    <Svg>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" strokeWidth="2.4" />
+    </Svg>
+  ),
+  LimitBar: () => (
+    <Svg>
+      <path d="M2.5 5.5h11M2.5 10.5h11" />
+      <path d="M2.5 5.5h6" strokeWidth="2.4" />
+      <path d="M2.5 10.5h3.5" strokeWidth="2.4" />
+    </Svg>
+  ),
+  LimitNumber: () => (
+    <Svg>
+      <path d="M6.5 3 5 13M11 3 9.5 13M3 6h10.5M2.5 10h10.5" />
+    </Svg>
+  ),
+  ChevronLeft: () => (
+    <Svg>
+      <path d="M10 4 6 8l4 4" />
+    </Svg>
+  ),
+  ChevronRight: () => (
+    <Svg>
+      <path d="M6 4l4 4-4 4" />
+    </Svg>
+  ),
   Star: ({ filled = false }: { filled?: boolean }) => (
     <svg
       width="14"

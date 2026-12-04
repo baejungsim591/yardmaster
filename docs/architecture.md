@@ -891,11 +891,15 @@ window label is `dashboard`, else the popover `App`. The Dashboard owns the wind
 single port subscription (`usePorts`) and single session scan (`useSessions`, on mount
 and on refresh, never polled) and passes them down. Sidebar: Now (⌘1, the popover's
 `PortsView` in `window` mode: no arrow, pin, quit, or blur-hide; ⌘, opens the window's
-Settings tab; a `NowSummary` row of cards on top — agents running and waiting from the
-poller, limit rings per tool with a reading, tokens today from `get_usage { days: 1 }`
-over the window's scan, agent data on disk from the scan's `storage` — each leading to
-Usage or Reclaim; then sessions and ports in two columns that scroll on their own from
-1024 px, stacked below that), Reclaim (⌘2, below), History (⌘3,
+Settings tab; `PortsView` hands its two lists to `NowBoard`, which lays out the tiles
+of `NOW_TILES` in the order and visibility of `now_tiles` / `now_tiles_hidden`:
+agents from the poller, limits per tool in `now_limit_style`, tokens from
+`get_usage { days: 7 }` over the window's scan, agent data on disk from the scan's
+`storage`, each leading to Usage or Reclaim; then sessions and ports in two columns
+that scroll on their own from 1024 px, stacked below that; `NowCustomize` in the
+header reorders and hides tiles and sets `popover_now`, which adds a Now tab
+(`NowPopover`, its own scan on mount and on focus after 60 s) in front of the
+popover's tabs), Reclaim (⌘2, below), History (⌘3,
 session list filtered by labels and, from 3 characters after a 300 ms pause, by what
 was said; detail with the first prompt, id and resume command to copy, and Markdown
 export), Usage (⌘4, period Today / 7 d / 30 d / All and agent filter; total and split,

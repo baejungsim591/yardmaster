@@ -1,0 +1,121 @@
+import { useState } from "react";
+import { updateSettings } from "../lib/ipc";
+import {
+  BarMenu,
+  CardMenu,
+  HiddenBars,
+  HiddenDrawer,
+  HideWindowButton,
+  SortableCards,
+  limitKey,
+  useBarLayout,
+  useLimitsLayout,
+} from "./LimitsOrder";
+import { LimitGauge } from "./LimitGauge";
+import { Icon } from "./icons";
+import { SectionLabel, Segmented, VendorDot, type SegmentOption } from "./ui";
+import type { AppSettings, LimitStyle, UsageLimits as Limits } from "../types";
+
+const STYLES: readonly SegmentOption<LimitStyle>[] = [
+  { value: "ring", label: <Icon.LimitRing />, title: "Rings" },
+  { value: "bar", label: <Icon.LimitBar />, title: "Bars" },
+  { value: "number", label: <Icon.LimitNumber />, title: "Numbers" },
+];
+
+/**
+ * The Usage view's Limits section: one card per tool, which the user can reorder (drag
+ * or Move earlier / later), hide, and show again, drawn as rings, bars, or figures.
+ * Rows come from Rust (`usage_view`), already in the user's order.
+ */
+export function UsageLimits({ limits, settings }: { limits: Limits[]; settings: AppSettings }) {
+  const layout = useLimitsLayout(limits, settings);
+  const [styleError, setStyleError] = useState<string | null>(null);
+  if (limits.length === 0) return null;
+  const style = settings.usage_limit_style;
+  const setStyle = (next: LimitStyle) => {
+    setStyleError(null);
+    updateSettings({ ...settings, usage_limit_style: next }).catch((e: unknown) => setStyleError(String(e)));
+  };
+  return (
+    <section aria-label="Limits" className="mx-1 mt-1 mb-2">
+      <SectionLabel
+        trailing={<Segmented size="sm" label="Limit style" value={style} options={STYLES} onChange={setStyle} />}
+      >
+        Limits
+      </SectionLabel>
+      <SortableCards
+        axis="grid"
+        // Rows stretch (the default): cards in one row share a height, so the washes line up
+        // like a table; content stays at the top of each card.
+        className="grid gap-2 md:grid-cols-2 xl:grid-cols-3"
+        items={layout.shown.map((l) => ({
+          key: limitKey(l),
+          node: <LimitsCard limits={l} settings={settings} style={style} />,
+        }))}
+        onReorder={layout.reorder}
+        onHide={layout.hide}
+      />
+      <HiddenDrawer hidden={layout.hidden} onShow={layout.show} />
+      {(layout.error ?? styleError) && <p className="px-2.5 text-fine text-danger">{layout.error ?? styleError}</p>}
+    </section>
+  );
+}
+
+function LimitsCard({ limits, settings, style }: { limits: Limits; settings: AppSettings; style: LimitStyle }) {
+  const agent = typeof limits.agent === "string" ? limits.agent : "other";
+  const bars = useBarLayout(limits, settings);
+  const asBars = style === "bar";
+  return (
+    <section className="h-full rounded-row bg-wash px-3 py-2.5">
+      {/* A long "As of" date wraps under the title rather than squeezing it. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span className="flex min-w-0 items-center gap-2">
+          <VendorDot agent={agent} />
+          <span className="text-ui font-medium text-ink">{limits.title}</span>
+        </span>
+        <span className="ml-auto whitespace-nowrap text-fine text-ink-3">{limits.as_of}</span>
+        <CardMenu title={limits.title} />
+      </div>
+      {limits.missing && <p className="mt-1 text-meta text-ink-3">{limits.missing}</p>}
+      {limits.windows.length > 0 &&
+        (asBars ? (
+          <SortableCards
+            level="bar"
+            className="mt-2.5 flex flex-col gap-3"
+            items={limits.windows.map((w) => ({
+              key: w.key,
+              node: (
+                <LimitGauge
+                  tool={limits.title}
+                  window={w}
+                  style="bar"
+                  actions={<BarMenu title={w.label} />}
+                />
+              ),
+            }))}
+            onReorder={bars.reorder}
+            onHide={bars.hide}
+          />
+        ) : (
+          <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-3">
+            {limits.windows.map((w) => (
+              <LimitGauge
+                key={w.key}
+                tool={limits.title}
+                window={w}
+                style={style}
+                actions={<HideWindowButton title={w.label} onHide={() => bars.hide(w.key)} />}
+              />
+            ))}
+          </div>
+        ))}
+      {bars.hidden.length > 0 && (
+        <div className="mt-2">
+          <HiddenBars hidden={bars.hidden} onShow={bars.show} />
+        </div>
+      )}
+      {bars.error && <p className="mt-1 text-fine text-danger">{bars.error}</p>}
+      {limits.stale && <p className="mt-2 text-fine text-ink-3">{limits.stale}</p>}
+    </section>
+  );
+}

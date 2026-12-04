@@ -5,6 +5,7 @@ import { DiskTab } from "./components/DiskTab";
 import { EmptyState } from "./components/EmptyState";
 import { Header } from "./components/Header";
 import { LimitsPanel } from "./components/LimitsPanel";
+import { NowPopover } from "./components/NowPopover";
 import { Icon } from "./components/icons";
 import { TokensPanel } from "./components/TokensPanel";
 import { PortRowItem } from "./components/PortRow";
@@ -59,11 +60,11 @@ export function isShown(row: PortRow): boolean {
 /** `kill 3000`, `open 5173`, `copy 8080`, `pin 3000`, `hide 5000` typed into the filter. */
 const COMMAND = /^(kill|stop|open|copy|pin|hide)\s+(\d{1,5})$/i;
 
-/** The popover's tabs, in ⌘1 to ⌘5 order. */
-type PopoverTab = "limits" | "sessions" | "ports" | "tokens" | "disk";
+/** The popover's tabs, in ⌘1 to ⌘5 order (⌘6 with the Now tab in front). */
+type PopoverTab = "now" | "limits" | "sessions" | "ports" | "tokens" | "disk";
 const POPOVER_TABS: PopoverTab[] = ["limits", "sessions", "ports", "tokens", "disk"];
 /** Tabs with no list to filter: the search field is hidden there. */
-const NO_SEARCH: PopoverTab[] = ["limits", "tokens", "disk"];
+const NO_SEARCH: PopoverTab[] = ["now", "limits", "tokens", "disk"];
 
 interface Menu {
   x: number;
@@ -89,12 +90,17 @@ interface PortsViewProps {
   mode: "popover" | "window";
   /** Window mode: open the window's Settings tab (gear button, ⌘,). */
   onOpenSettings?: () => void;
-  /** Window mode: the summary row above the sessions and ports columns. */
-  summary?: ReactNode;
+  /**
+   * Window mode: the Now board. Gets the sessions and ports lists, built here (filter,
+   * selection, and row actions live in this view), and lays them out with its tiles.
+   */
+  layout?: (lists: { sessions: ReactNode; ports: ReactNode }) => ReactNode;
+  /** Window mode: buttons at the left of the header's own (the Now Customize menu). */
+  headerActions?: ReactNode;
 }
 
 /** Port list, filter, detail, and footer. Shared by the popover and the main window. */
-export function PortsView({ ports, config, mode, onOpenSettings, summary }: PortsViewProps) {
+export function PortsView({ ports, config, mode, onOpenSettings, layout, headerActions }: PortsViewProps) {
   const { rows, takenAtMs, error, ready, anchor, navigate, clearNavigate, agents, limits } = ports;
   const settings = config.config.app;
   const popover = mode === "popover";
@@ -104,8 +110,20 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
   const [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [view, setView] = useState<"list" | "settings">("list");
-  // Popover only; kept while the app runs, not saved.
-  const [tab, setTab] = useState<PopoverTab>("limits");
+  // Popover only; kept while the app runs, not saved. With the Now tab pinned it opens first.
+  const [chosen, setTab] = useState<PopoverTab>(settings.popover_now ? "now" : "limits");
+  const nowTab = popover && settings.popover_now;
+  const tab: PopoverTab = chosen === "now" && !nowTab ? "limits" : chosen;
+  const popoverTabs = nowTab ? (["now", ...POPOVER_TABS] as PopoverTab[]) : POPOVER_TABS;
+  // The setting arrives after the first render and may be switched on later: the first
+  // time it is on, the popover shows Now.
+  const nowSeeded = useRef(settings.popover_now);
+  useEffect(() => {
+    if (popover && settings.popover_now && !nowSeeded.current) {
+      nowSeeded.current = true;
+      setTab("now");
+    }
+  }, [popover, settings.popover_now]);
   const onPorts = !popover || tab === "ports";
   const [flash, setFlash] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -258,8 +276,8 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
         );
         return;
       }
-      const tabIndex = popover && mod && !e.shiftKey ? ["1", "2", "3", "4", "5"].indexOf(e.key) : -1;
-      const nextTab = POPOVER_TABS[tabIndex];
+      const tabIndex = popover && mod && !e.shiftKey ? ["1", "2", "3", "4", "5", "6"].indexOf(e.key) : -1;
+      const nextTab = popoverTabs[tabIndex];
       if (nextTab) {
         e.preventDefault();
         setTab(nextTab);
@@ -298,7 +316,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, stopAll, stoppable.length, popover, toggleSettings, tab, onPorts]);
+  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, stopAll, stoppable.length, popover, toggleSettings, tab, onPorts, popoverTabs]);
 
   let pinnedHeaderShown = false;
   let restHeaderShown = false;
@@ -355,6 +373,22 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
     </ul>
   );
 
+  const sessionsList = !agents ? (
+    <SkeletonRows count={2} />
+  ) : sessionsShown === 0 ? (
+    <>
+      <SectionLabel>Agents</SectionLabel>
+      <p className="px-2.5 pt-1 pb-3 text-meta text-ink-3">
+        {query ? "No sessions match." : "No agent running. Start a coding agent and it shows up here."}
+      </p>
+    </>
+  ) : (
+    <>
+      <AgentsSection agents={agents} query={query} />
+      <EndedSection agents={agents} query={query} />
+    </>
+  );
+
   return (
     <div className={`relative h-full ${popover ? "pt-2" : ""}`}>
       {arrowX !== null && (
@@ -371,13 +405,22 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
                 label="Show"
                 value={tab}
                 onChange={setTab}
-                tabs={[
-                  { value: "limits", label: "Limits", title: keys("Plan limits per tool (⌘1)") },
-                  { value: "sessions", label: "Sessions", count: live, title: keys("Agent sessions (⌘2)") },
-                  { value: "ports", label: "Ports", count: rows.filter((r) => showAll || isShown(r)).length, title: keys("Listening ports (⌘3)") },
-                  { value: "tokens", label: "Tokens", title: keys("Tokens used today (⌘4)") },
-                  { value: "disk", label: "Disk", title: keys("Free space and cleanup (⌘5)") },
-                ]}
+                tabs={(() => {
+                  const n = nowTab ? 1 : 0;
+                  const tabs: { value: PopoverTab; label: string; count?: number; title: string }[] = [
+                    { value: "limits", label: "Limits", title: keys(`Plan limits per tool (⌘${n + 1})`) },
+                    { value: "sessions", label: "Sessions", count: live, title: keys(`Agent sessions (⌘${n + 2})`) },
+                    {
+                      value: "ports",
+                      label: "Ports",
+                      count: rows.filter((r) => showAll || isShown(r)).length,
+                      title: keys(`Listening ports (⌘${n + 3})`),
+                    },
+                    { value: "tokens", label: "Tokens", title: keys(`Tokens your agents used (⌘${n + 4})`) },
+                    { value: "disk", label: "Disk", title: keys(`Free space and cleanup (⌘${n + 5})`) },
+                  ];
+                  return nowTab ? [{ value: "now" as const, label: "Now", title: keys("Now: agents, limits, tokens (⌘1)") }, ...tabs] : tabs;
+                })()}
               />
             ) : undefined
           }
@@ -398,6 +441,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
           onOpenWindow={popover ? () => void openDashboard() : undefined}
           settingsOpen={view === "settings"}
           onToggleSettings={popover ? toggleSettings : undefined}
+          actions={popover ? undefined : headerActions}
         />
 
         {view === "settings" ? (
@@ -416,7 +460,14 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
             {popover ? (
               <main className="scroll flex-1 overflow-y-auto px-1.5 pb-1.5">
                 {!onPorts ? (
-                  tab === "limits" ? (
+                  tab === "now" ? (
+                    <NowPopover
+                      agents={agents}
+                      limits={limits}
+                      settings={settings}
+                      onTab={(t) => setTab(t)}
+                    />
+                  ) : tab === "limits" ? (
                     <LimitsPanel limits={limits} settings={settings} />
                   ) : tab === "tokens" ? (
                     <TokensPanel />
@@ -444,34 +495,11 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
                 )}
               </main>
             ) : (
-              // Window: the summary row, then sessions and ports side by side from
-              // `lg` (each column scrolls on its own), stacked in one scroll below it.
-              <main className="scroll flex-1 overflow-y-auto px-3 pb-1.5 lg:flex lg:flex-col lg:overflow-hidden">
-                {summary && <div className="pt-0.5 pb-2 lg:shrink-0">{summary}</div>}
-                <div className="lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-2 lg:gap-4">
-                  <div className="scroll lg:min-h-0 lg:overflow-y-auto" aria-label="Agent sessions" role="region">
-                    {!agents ? (
-                      <SkeletonRows count={2} />
-                    ) : sessionsShown === 0 ? (
-                      <>
-                        <SectionLabel>Agents</SectionLabel>
-                        <p className="px-2.5 pt-1 pb-3 text-meta text-ink-3">
-                          {query
-                            ? "No sessions match."
-                            : "No agent running. Start a coding agent and it shows up here."}
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <AgentsSection agents={agents} query={query} />
-                        <EndedSection agents={agents} query={query} />
-                      </>
-                    )}
-                  </div>
-                  <div className="scroll lg:min-h-0 lg:overflow-y-auto" aria-label="Listening ports" role="region">
-                    {portsList}
-                  </div>
-                </div>
+              // Window: the Now board lays the lists out beside or under its tiles. The page
+              // scrolls as one; from `lg` the list columns fill what is left of a tall window
+              // (never less than their minimum) and scroll on their own.
+              <main className="scroll flex-1 overflow-y-auto px-3 pb-1.5 lg:flex lg:flex-col">
+                {layout?.({ sessions: sessionsList, ports: portsList })}
               </main>
             )}
 
