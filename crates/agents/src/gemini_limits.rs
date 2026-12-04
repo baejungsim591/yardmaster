@@ -670,17 +670,20 @@ fn bucket_minutes(label: &str) -> Option<u64> {
 
 /// An ISO-8601 time, or epoch seconds as a number or a string, in milliseconds.
 fn time_ms(v: &Value) -> Option<u64> {
-    if let Some(s) = v.as_str() {
+    let ms = if let Some(s) = v.as_str() {
         if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s.trim()) {
-            return u64::try_from(t.timestamp_millis()).ok();
+            u64::try_from(t.timestamp_millis()).ok()
+        } else {
+            s.trim()
+                .parse::<u64>()
+                .ok()
+                .map(|secs| secs.saturating_mul(1000))
         }
-        return s
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .map(|secs| secs.saturating_mul(1000));
-    }
-    v.as_u64().map(|secs| secs.saturating_mul(1000))
+    } else {
+        v.as_u64().map(|secs| secs.saturating_mul(1000))
+    };
+    // agy sends the epoch (0, or 1970-01-01) for a bucket with no window running.
+    ms.filter(|ms| *ms > 0)
 }
 
 /// `GetUserStatus`: the tier's name ("Google AI Pro"). Nothing else is read; the
@@ -923,7 +926,7 @@ pub fn gemini_limits(data_dir: &Path) -> Option<RateLimits> {
         // A reading stored before plan-less groups were left out: drop them the same way.
         .filter(|w| {
             w.scope.as_deref() == Some(APP_SCOPE)
-                || w.resets_at_ms.is_some()
+                || w.resets_at_ms.is_some_and(|ms| ms > 0)
                 || w.used_percent > 0.0
         })
         .filter_map(|w| {
@@ -1438,6 +1441,14 @@ mod tests {
         let none = br#"{"groups":[{"displayName":"Claude and GPT models","buckets":[
             {"bucketId":"3p-weekly","remainingFraction":1.0}]}]}"#;
         assert!(parse_quota_summary(none).is_err());
+        // agy says "no window running" with the epoch, as a number or a date.
+        let epoch: Vec<Value> = serde_json::from_str(
+            r#"[{"name":"Claude and GPT models","buckets":[
+                {"id":"3p-5h","remaining_fraction":1.0,"reset_time":0},
+                {"id":"3p-weekly","remaining_fraction":1.0,"reset_time":"1970-01-01T00:00:00Z"}]}]"#,
+        )
+        .unwrap();
+        assert!(windows_from_groups(&epoch).is_none());
 
         // A reading stored before this rule drops them on the way in.
         let dir = temp("planless");
@@ -1448,7 +1459,7 @@ mod tests {
             r#"{"at_ms":1,"source":"oauth","windows":[
               {"used_percent":0,"window_minutes":300,"resets_at_ms":1781523574000,"scope":"Gemini models"},
               {"used_percent":0,"window_minutes":300,"resets_at_ms":null,"scope":"Claude + GPT"},
-              {"used_percent":0,"window_minutes":10080,"resets_at_ms":null,"scope":"Claude + GPT"},
+              {"used_percent":0,"window_minutes":10080,"resets_at_ms":0,"scope":"Claude + GPT"},
               {"used_percent":0,"window_minutes":300,"resets_at_ms":null,"scope":"Gemini app"}]}"#,
         )
         .unwrap();
