@@ -248,8 +248,16 @@ export interface AppSettings {
   auto_clean_targets: string[];
   /** Free space in GB under which the disk counts as low (1–1000). */
   low_space_gb: number;
-  /** Notify once when free space falls under `low_space_gb`. */
+  /** Notify once when free space falls under `low_space_gb`. Default false. */
   notify_low_space: boolean;
+  /** Notify once when what is safe to clean (in all, or one target alone) passes `reclaim_worth_gb`. Default false. */
+  notify_reclaim_worth: boolean;
+  /** The "worth cleaning" size in GB (1–1000). Default 10. */
+  reclaim_worth_gb: number;
+  /** Notify once a day when dev data grew by more than `reclaim_growth_gb` since the day before. Default false. */
+  notify_reclaim_growth: boolean;
+  /** The "fast growth" size in GB per day (1–1000). Default 5. */
+  reclaim_growth_gb: number;
   /** Look for project build output in the folders agents were started in. Default true. */
   reclaim_agent_folders: boolean;
   /** Extra folders to look for project build output in (absolute paths). Default []. */
@@ -314,8 +322,24 @@ export interface AppSettings {
   now_limits_hidden: string[];
   /** Window ids (`<agent id>/<window key>`) hidden from the Now Limits tile only. */
   now_windows_hidden: string[];
-  /** Show the Now summary as the first tab of the tray popover. */
+  /** Show the Now summary as the first tab of the tray popover (on by default). */
   popover_now: boolean;
+  /** Popover Now section ids (`PopoverSectionId`) in the user's order; unknown ids are ignored, the rest follow. */
+  popover_sections: string[];
+  /** Popover Now section ids the user hid. */
+  popover_sections_hidden: string[];
+  /** Popover Now section ids folded to their title line. */
+  popover_sections_collapsed: string[];
+  /** Which windows the popover's Now Limits section shows per tool. */
+  popover_limit_windows: LimitWindows;
+  /** How the popover's Now Limits section draws each window. */
+  popover_limit_style: LimitStyle;
+  /** Agent ids hidden from the popover's Now Limits section only. */
+  popover_limits_hidden: string[];
+  /** Window ids (`<agent id>/<window key>`) hidden from the popover's Now Limits section only. */
+  popover_windows_hidden: string[];
+  /** Pace line (`8% in reserve`) under each window in the popover's Now Limits section. */
+  popover_pace: boolean;
   /** Main window sidebar stays open with labels; off: an icon rail that opens on hover. */
   sidebar_pinned: boolean;
   /** Agents whose column the Config → Skills matrix hides. */
@@ -345,6 +369,8 @@ export type LimitsShow = "used" | "left";
 export type ResetStyle = "countdown" | "clock";
 /** Mirrors `yardmaster_core::LimitStyle`: how a limit window is drawn in the main window. */
 export type LimitStyle = "ring" | "bar" | "number";
+/** Mirrors `yardmaster_core::LimitWindows`: the window nearest its limit per tool, or every window. */
+export type LimitWindows = "closest" | "all";
 
 export const WINDOW_WIDTH = { min: 340, max: 560, default: 400 } as const;
 export const WINDOW_HEIGHT = { min: 360, max: 900, default: 520 } as const;
@@ -635,8 +661,15 @@ export interface SessionsPayload {
 /** Main window tabs; mirrors `dashboard::TABS`. */
 export type DashboardTab = "now" | "reclaim" | "history" | "usage" | "config" | "hygiene" | "settings";
 
+/** The Reclaim page a request opens: a catalog target's page, or the overview (`target: null`). */
+export interface ReclaimFocus {
+  target: string | null;
+}
+
+/** Mirrors `dashboard::TabRequest`; `focus` only comes with `reclaim` (a notification's click). */
 export interface DashboardTabPayload {
   tab: DashboardTab;
+  focus?: ReclaimFocus;
 }
 
 /* --- live agent sessions (yardmaster-agents::live, app `agents_view.rs`) --------------- */
@@ -2058,7 +2091,44 @@ export interface GroupView {
   label: string;
   bytes: number;
   size: string;
+  /** Bytes of its safe targets' safe items. */
+  safe: number;
+  safe_label: string;
+  /** Its safe targets with something to move: the group's clean selection. */
+  safe_targets: string[];
   targets: TargetRow[];
+}
+
+/** Mirrors `space_view::Suggestion`: one entry of the ranked list. */
+export interface Suggestion {
+  target: TargetRow;
+  /** `clean`: preview its safe items; `review`/`elsewhere`: open its page. */
+  action: "clean" | "review" | "elsewhere";
+  headline: string;
+  why: string;
+}
+
+/** Mirrors `space_view::DrillRow`: one row behind an overview number. */
+export interface DrillRow {
+  /** The target it opens. */
+  target: string | null;
+  /** Opens the Trash page. */
+  trash: boolean;
+  /** Its safe items can be cleaned from here, through the preview. */
+  cleanable: boolean;
+  label: string;
+  meta: string;
+  bytes: number;
+  size: string;
+  /** 0 to 1. */
+  share: number;
+}
+
+/** Mirrors `space_view::Drill`: what stands behind the overview's numbers. */
+export interface Drill {
+  safe: DrillRow[];
+  review: DrillRow[];
+  free: DrillRow[];
 }
 
 /** Mirrors `space_view::SpacePayload`: the Reclaim overview. */
@@ -2081,6 +2151,9 @@ export interface SpacePayload {
   summary: string;
   quick_clean: string | null;
   start_here: StartHere | null;
+  /** Ranked: safe wins, then old items to review, then owner commands; at most 8. */
+  suggestions: Suggestion[];
+  drill: Drill;
   groups: GroupView[];
 }
 
@@ -2134,6 +2207,8 @@ export interface ItemRow {
   size: string;
   frees: string | null;
   age: string;
+  /** Every path that moves with it, with `~`, the main one first. */
+  paths: string[];
 }
 
 /** Mirrors `space_view::TargetDetail`: one target opened up. */
@@ -2260,7 +2335,12 @@ export interface GrowthRow {
 /** Mirrors `space_view::GrowthPayload`. */
 export interface GrowthPayload {
   span: GrowthSpan;
+  /** From the first recorded day on; none before the history began. */
   bars: GrowthBar[];
+  /** Bars the whole span has (30, 13, 12): the chart keeps that spacing, blank before the first bar. */
+  slots: number;
+  /** `History starts on 4 Dec` when the history began inside the span; `History starts with the next scan` with none. */
+  starts: string | null;
   /** `Dev data grew 4.2 GB since 4 Nov.`; null with fewer than two measured days in the span. */
   summary: string | null;
   /** Shown when history is short. */

@@ -97,8 +97,61 @@ pub struct GroupView {
     pub bytes: u64,
     /// `3.2 GB`.
     pub size: String,
+    /// Bytes of its safe targets' safe, not-kept items.
+    pub safe: u64,
+    /// `safe` as text.
+    pub safe_label: String,
+    /// Ids of its safe targets with something to move: the group's clean selection
+    /// (`Selection::Safe` with these ids, previewed first like every clean).
+    pub safe_targets: Vec<String>,
     /// Its targets, largest first.
     pub targets: Vec<TargetRow>,
+}
+
+/// One suggestion in the overview's ranked list.
+#[derive(Debug, Clone, Serialize)]
+pub struct Suggestion {
+    /// The target.
+    pub target: TargetRow,
+    /// `clean`: its safe items, one preview away; `review`: pick items on its page;
+    /// `elsewhere`: its owner's command, previewed on its page.
+    pub action: String,
+    /// `3.1 GB safe to remove`, `12.4 GB · changed 3 months ago`, …
+    pub headline: String,
+    /// Why, from the catalog.
+    pub why: String,
+}
+
+/// One row behind an overview number.
+#[derive(Debug, Clone, Serialize)]
+pub struct DrillRow {
+    /// The target it opens, when it is one.
+    pub target: Option<String>,
+    /// Opens the Trash page.
+    pub trash: bool,
+    /// Its safe items can be cleaned from here (through the preview).
+    pub cleanable: bool,
+    /// Name.
+    pub label: String,
+    /// `3 items · changed today`.
+    pub meta: String,
+    /// Bytes behind the number.
+    pub bytes: u64,
+    /// `bytes` as text.
+    pub size: String,
+    /// Bytes relative to the row list's largest (or the disk), 0 to 1.
+    pub share: f64,
+}
+
+/// What stands behind the overview's numbers.
+#[derive(Debug, Clone, Serialize)]
+pub struct Drill {
+    /// Safe to clean: safe targets with safe items, by bytes.
+    pub safe: Vec<DrillRow>,
+    /// Worth reviewing: targets with items to review, by bytes.
+    pub review: Vec<DrillRow>,
+    /// Free now: the disk split into free, the Trash, measured dev data, the rest.
+    pub free: Vec<DrillRow>,
 }
 
 /// The Reclaim overview.
@@ -138,6 +191,11 @@ pub struct SpacePayload {
     pub quick_clean: Option<String>,
     /// The target with the most safe bytes.
     pub start_here: Option<StartHere>,
+    /// Ranked suggestions: safe wins first, then old items worth a review, then what
+    /// an owner's command can clean; at most eight.
+    pub suggestions: Vec<Suggestion>,
+    /// The rows behind Safe to clean, Worth reviewing, and Free now.
+    pub drill: Drill,
     /// Groups with targets.
     pub groups: Vec<GroupView>,
 }
@@ -183,6 +241,8 @@ pub struct ItemRow {
     pub frees: Option<String>,
     /// `changed 3 days ago`; empty when unknown.
     pub age: String,
+    /// Every path that moves with it, with `~`, the main one first.
+    pub paths: Vec<String>,
 }
 
 /// One target opened up.
@@ -479,32 +539,9 @@ pub fn overview(
         why: t.after.to_owned(),
     });
 
-    let groups = Group::ALL
-        .iter()
-        .filter_map(|&g| {
-            let mut targets: Vec<&TargetReport> = report
-                .targets
-                .iter()
-                // A folder that exists but holds nothing is noise in the list.
-                .filter(|t| t.group == g && t.total.bytes > 0)
-                .collect();
-            if targets.is_empty() {
-                return None;
-            }
-            targets.sort_by_key(|a| std::cmp::Reverse(a.total.bytes));
-            let bytes = targets.iter().map(|t| t.total.bytes).sum();
-            Some(GroupView {
-                id: group_slug(g).to_owned(),
-                label: g.label().to_owned(),
-                bytes,
-                size: size_label(bytes),
-                targets: targets
-                    .into_iter()
-                    .map(|t| target_row(t, largest, now_ms))
-                    .collect(),
-            })
-        })
-        .collect();
+    let groups = group_views(report, largest, now_ms);
+    let suggestions = suggestions(report, largest, now_ms);
+    let drill = drill(report, trash_bytes, now_ms);
 
     SpacePayload {
         measured_at_ms: report.measured_at_ms,
@@ -524,7 +561,266 @@ pub fn overview(
         trash_label: size_label(trash_bytes),
         summary,
         start_here,
+        suggestions,
+        drill,
         groups,
+    }
+}
+
+/// Every group with targets, each with its targets largest first.
+fn group_views(report: &SpaceReport, largest: u64, now_ms: u64) -> Vec<GroupView> {
+    Group::ALL
+        .iter()
+        .filter_map(|&g| {
+            let mut targets: Vec<&TargetReport> = report
+                .targets
+                .iter()
+                // A folder that exists but holds nothing is noise in the list.
+                .filter(|t| t.group == g && t.total.bytes > 0)
+                .collect();
+            if targets.is_empty() {
+                return None;
+            }
+            targets.sort_by_key(|a| std::cmp::Reverse(a.total.bytes));
+            let bytes = targets.iter().map(|t| t.total.bytes).sum();
+            let rows: Vec<TargetRow> = targets
+                .into_iter()
+                .map(|t| target_row(t, largest, now_ms))
+                .collect();
+            let safe_rows = rows
+                .iter()
+                .filter(|r| r.class == "safe" && r.safe_bytes > 0);
+            let safe = safe_rows.clone().map(|r| r.safe_bytes).sum();
+            Some(GroupView {
+                id: group_slug(g).to_owned(),
+                label: g.label().to_owned(),
+                bytes,
+                size: size_label(bytes),
+                safe,
+                safe_label: size_label(safe),
+                safe_targets: safe_rows.map(|r| r.id.clone()).collect(),
+                targets: rows,
+            })
+        })
+        .collect()
+}
+
+/// Suggestions kept in the list.
+const SUGGESTION_CAP: usize = 8;
+/// Safe wins among them, at most.
+const SUGGEST_SAFE: usize = 5;
+/// Review items suggested only from this size …
+const SUGGEST_REVIEW_BYTES: u64 = 1_000_000_000;
+/// … and only when nothing in them changed for this long.
+const SUGGEST_REVIEW_IDLE_MS: u64 = 30 * DAY_MS;
+
+/// Bytes of a target's items of `class` that are offered (not kept).
+fn offered_bytes(t: &TargetReport, class: Class) -> u64 {
+    t.items
+        .iter()
+        .filter(|i| i.class == class && i.keep.is_none())
+        .map(|i| i.measure.bytes)
+        .sum()
+}
+
+/// Newest write among a target's offered items of `class`.
+fn offered_newest(t: &TargetReport, class: Class) -> Option<u64> {
+    t.items
+        .iter()
+        .filter(|i| i.class == class && i.keep.is_none())
+        .filter_map(|i| i.measure.newest_ms)
+        .max()
+}
+
+/// The ranked list: the biggest safe wins (what Quick clean would move, target by
+/// target), then review targets of 1 GB or more untouched for 30 days, then targets
+/// whose owner's command Yardmaster can run after a preview. Each list is ordered by
+/// bytes; the whole is capped at eight.
+fn suggestions(report: &SpaceReport, largest: u64, now_ms: u64) -> Vec<Suggestion> {
+    let mut safe: Vec<(&TargetReport, u64)> = report
+        .targets
+        .iter()
+        .filter(|t| t.class == Class::Safe)
+        .map(|t| (t, offered_bytes(t, Class::Safe)))
+        .filter(|&(_, b)| b > 0)
+        .collect();
+    safe.sort_by_key(|&(t, b)| (std::cmp::Reverse(b), t.id));
+
+    let mut review: Vec<(&TargetReport, u64)> = report
+        .targets
+        .iter()
+        .filter(|t| t.class == Class::Review)
+        .filter(|t| {
+            offered_newest(t, Class::Review)
+                .is_some_and(|n| now_ms.saturating_sub(n) >= SUGGEST_REVIEW_IDLE_MS)
+        })
+        .map(|t| (t, offered_bytes(t, Class::Review)))
+        .filter(|&(_, b)| b >= SUGGEST_REVIEW_BYTES)
+        .collect();
+    review.sort_by_key(|&(t, b)| (std::cmp::Reverse(b), t.id));
+
+    let mut owner: Vec<&TargetReport> = report
+        .targets
+        .iter()
+        .filter(|t| {
+            t.total.bytes > 0 && t.handoff.is_some() && OwnerCommand::for_target(t.id).is_some()
+        })
+        .collect();
+    owner.sort_by_key(|t| (std::cmp::Reverse(t.total.bytes), t.id));
+
+    let mut out: Vec<Suggestion> = safe
+        .iter()
+        .take(SUGGEST_SAFE)
+        .map(|&(t, b)| Suggestion {
+            target: target_row(t, largest, now_ms),
+            action: "clean".to_owned(),
+            headline: format!("{} safe to remove", size_label(b)),
+            why: t.after.to_owned(),
+        })
+        .collect();
+    out.extend(review.iter().map(|&(t, b)| {
+        let mut headline = size_label(b);
+        if let Some(changed) = changed_text(offered_newest(t, Class::Review), now_ms) {
+            let _ = write!(headline, " · {changed}");
+        }
+        Suggestion {
+            target: target_row(t, largest, now_ms),
+            action: "review".to_owned(),
+            headline,
+            why: t.about.to_owned(),
+        }
+    }));
+    out.extend(owner.iter().map(|t| {
+        Suggestion {
+            target: target_row(t, largest, now_ms),
+            action: "elsewhere".to_owned(),
+            headline: format!(
+                "{} · its owner's command cleans it",
+                size_label(t.total.bytes)
+            ),
+            why: t
+                .handoff
+                .as_ref()
+                .map_or_else(|| t.after.to_owned(), |h| h.how.to_owned()),
+        }
+    }));
+    // Leftover safe wins fill the rest.
+    out.extend(safe.iter().skip(SUGGEST_SAFE).map(|&(t, b)| Suggestion {
+        target: target_row(t, largest, now_ms),
+        action: "clean".to_owned(),
+        headline: format!("{} safe to remove", size_label(b)),
+        why: t.after.to_owned(),
+    }));
+    out.truncate(SUGGESTION_CAP);
+    out
+}
+
+#[allow(clippy::cast_precision_loss)] // a ratio for a bar
+fn ratio(part: u64, whole: u64) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        (part as f64 / whole as f64).clamp(0.0, 1.0)
+    }
+}
+
+/// Rows for one class: each target with offered items of it, largest first.
+fn drill_rows(report: &SpaceReport, class: Class, now_ms: u64) -> Vec<DrillRow> {
+    let mut rows: Vec<(&TargetReport, u64, usize)> = report
+        .targets
+        .iter()
+        .filter(|t| t.class == class)
+        .map(|t| {
+            let n = t
+                .items
+                .iter()
+                .filter(|i| i.class == class && i.keep.is_none())
+                .count();
+            (t, offered_bytes(t, class), n)
+        })
+        .filter(|&(_, b, _)| b > 0)
+        .collect();
+    rows.sort_by_key(|&(t, b, _)| (std::cmp::Reverse(b), t.id));
+    let largest = rows.first().map_or(0, |&(_, b, _)| b);
+    rows.into_iter()
+        .map(|(t, bytes, n)| {
+            let mut meta = vec![t.group.label().to_owned(), plural(n, "item", "items")];
+            meta.extend(changed_text(offered_newest(t, class), now_ms));
+            DrillRow {
+                target: Some(t.id.to_owned()),
+                trash: false,
+                cleanable: class == Class::Safe,
+                label: t.name.to_owned(),
+                meta: meta.join(" · "),
+                bytes,
+                size: size_label(bytes),
+                share: ratio(bytes, largest),
+            }
+        })
+        .collect()
+}
+
+/// The rows behind the three overview numbers.
+fn drill(report: &SpaceReport, trash_bytes: u64, now_ms: u64) -> Drill {
+    let total = report.bytes();
+    let row = |label: &str, meta: String, bytes: u64, whole: u64| DrillRow {
+        target: None,
+        trash: false,
+        cleanable: false,
+        label: label.to_owned(),
+        meta,
+        bytes,
+        size: size_label(bytes),
+        share: ratio(bytes, whole),
+    };
+    let whole = report
+        .disk
+        .as_ref()
+        .map_or(total.max(trash_bytes), |d| d.total);
+    let mut free = Vec::new();
+    if let Some(d) = &report.disk {
+        free.push(row(
+            "Free",
+            format!("of {} on {}", size_label(d.total), d.name),
+            d.available,
+            whole,
+        ));
+    }
+    if trash_bytes > 0 {
+        free.push(DrillRow {
+            trash: true,
+            ..row(
+                "In the Trash",
+                "Moved by Yardmaster; frees when you empty the Trash".to_owned(),
+                trash_bytes,
+                whole,
+            )
+        });
+    }
+    free.push(row(
+        "Dev data Yardmaster measured",
+        format!(
+            "{} safe · {} to review · {} cleaned elsewhere",
+            size_label(report.frees_of(Class::Safe)),
+            size_label(report.frees_of(Class::Review)),
+            size_label(report.bytes_of(Class::Elsewhere)),
+        ),
+        total,
+        whole,
+    ));
+    if let Some(d) = &report.disk {
+        let used = d.total.saturating_sub(d.available);
+        free.push(row(
+            "Everything else",
+            "Apps, documents, the system, and data Yardmaster does not know".to_owned(),
+            used.saturating_sub(total).saturating_sub(trash_bytes),
+            whole,
+        ));
+    }
+    Drill {
+        safe: drill_rows(report, Class::Safe, now_ms),
+        review: drill_rows(report, Class::Review, now_ms),
+        free,
     }
 }
 
@@ -545,6 +841,7 @@ fn item_row(target: &str, item: &Item, now_ms: u64) -> ItemRow {
         frees: (item.measure.frees < item.measure.bytes)
             .then(|| format!("frees {}", size_label(item.measure.frees))),
         age: changed_text(item.measure.newest_ms, now_ms).unwrap_or_default(),
+        paths: Vec::new(),
     }
 }
 
@@ -582,6 +879,7 @@ pub fn target_detail(
         .map(|i| {
             let mut row = item_row(t.id, i, now_ms);
             row.detail = detail_text(&i.paths, home);
+            row.paths = i.paths.iter().map(|p| tilde(p, home)).collect();
             row
         })
         .collect();
@@ -980,13 +1278,26 @@ pub struct GrowthRow {
 }
 
 /// One bar per bucket of `span`, split by class; unmeasured buckets are empty.
+/// The bars of `span` from the bucket holding the first recorded day on: days before
+/// the history began are left out rather than drawn as empty bars (nothing was
+/// measured then because nothing was recording), so with no point there are none.
 fn growth_bars(
     points: &[Point],
     span: Span,
     today: i64,
     class_of: &dyn Fn(&str) -> Option<Class>,
 ) -> Vec<GrowthBar> {
-    let buckets = history::buckets(points, span, today);
+    let Some(first) = points
+        .iter()
+        .filter_map(|p| history::day_number(&p.day))
+        .min()
+    else {
+        return Vec::new();
+    };
+    let buckets: Vec<_> = history::buckets(points, span, today)
+        .into_iter()
+        .filter(|b| b.last >= first)
+        .collect();
     let last = buckets.len().saturating_sub(1);
     buckets
         .iter()
@@ -1056,8 +1367,14 @@ fn growth_bars(
 pub struct GrowthPayload {
     /// The span shown.
     pub span: Span,
-    /// Bars, oldest first.
+    /// Bars, oldest first, from the first recorded day on (none before it).
     pub bars: Vec<GrowthBar>,
+    /// Bars the whole span has (30, 13, or 12): the chart keeps that spacing and
+    /// leaves the days before the history began blank.
+    pub slots: usize,
+    /// `History starts on 4 Dec`, when the history began inside the span; `History
+    /// starts with the next scan` when there is none.
+    pub starts: Option<String>,
     /// `Dev data grew 4.2 GB since 4 Nov.`; `None` with fewer than two measured days.
     pub summary: Option<String>,
     /// Shown while the history is short.
@@ -1127,15 +1444,19 @@ pub fn growth(
         .iter()
         .filter(|p| history::day_number(&p.day).is_some_and(|d| d >= first_day && d <= today))
         .count();
-    let note = (in_span < 2).then(|| match points.first() {
-        Some(p) => format!(
-            "Yardmaster records one point a day while it runs. First point: {}.",
-            history::day_number(&p.day).map_or_else(|| p.day.clone(), day_label)
-        ),
-        None => {
-            "Yardmaster records one point a day while it runs; the first comes with the next scan."
-                .to_owned()
-        }
+    let slots = history::buckets(&[], span, today).len();
+    let first_point = points
+        .iter()
+        .filter_map(|p| history::day_number(&p.day))
+        .min();
+    let starts = match first_point {
+        None => Some("History starts with the next scan".to_owned()),
+        Some(d) if bars.len() < slots => Some(format!("History starts on {}", day_label(d))),
+        Some(_) => None,
+    };
+    let note = (in_span < 2).then(|| {
+        "Yardmaster records one point a day while it runs; growth shows from the second day."
+            .to_owned()
     });
 
     let mut summary = None;
@@ -1192,6 +1513,8 @@ pub fn growth(
     GrowthPayload {
         span,
         bars,
+        slots,
+        starts,
         summary,
         note,
         fastest,
@@ -1491,6 +1814,128 @@ mod tests {
         assert_eq!(s.target.id, "derived");
         assert_eq!(s.target.safe_bytes, 4 * GB);
         assert_eq!(s.why, "It comes back.");
+    }
+
+    #[test]
+    fn groups_carry_their_safe_selection() {
+        let p = overview(&sample(), 0, false, NOW);
+        let caches = p
+            .groups
+            .iter()
+            .find(|g| g.id == "package_caches")
+            .expect("caches");
+        assert_eq!(caches.safe, 3 * GB);
+        assert_eq!(caches.safe_targets, ["gradle", "npm"]);
+        let android = p
+            .groups
+            .iter()
+            .find(|g| g.id == "android")
+            .expect("android");
+        assert_eq!(android.safe, 0);
+        assert!(android.safe_targets.is_empty());
+    }
+
+    #[test]
+    fn suggestions_rank_safe_then_old_review_then_owner() {
+        let mut old = item("old", Class::Review, 4 * GB);
+        old.measure = measure(4 * GB, Some(90));
+        let mut fresh = item("fresh", Class::Review, 9 * GB);
+        fresh.measure = measure(9 * GB, Some(3));
+        let mut kept = item("kept", Class::Safe, 40 * GB);
+        kept.keep = Some("In use".to_owned());
+        let mut store = target(
+            "pnpm-store",
+            Group::PackageCaches,
+            Class::Elsewhere,
+            vec![item("store", Class::Elsewhere, 6 * GB)],
+        );
+        store.handoff = Some(Handoff {
+            command: Some("pnpm store prune"),
+            app: None,
+            how: "Run pnpm store prune.",
+        });
+        let r = report(vec![
+            target(
+                "npm",
+                Group::PackageCaches,
+                Class::Safe,
+                vec![item("a", Class::Safe, GB)],
+            ),
+            target(
+                "derived",
+                Group::Xcode,
+                Class::Safe,
+                vec![item("d", Class::Safe, 3 * GB)],
+            ),
+            target("kept", Group::Toolchains, Class::Safe, vec![kept]),
+            target("archives", Group::Xcode, Class::Review, vec![old]),
+            target("avd", Group::Android, Class::Review, vec![fresh]),
+            store,
+        ]);
+        let p = overview(&r, 0, false, NOW);
+        let ids: Vec<(&str, &str)> = p
+            .suggestions
+            .iter()
+            .map(|s| (s.target.id.as_str(), s.action.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("derived", "clean"),
+                ("npm", "clean"),
+                ("archives", "review"),
+                ("pnpm-store", "elsewhere"),
+            ]
+        );
+        assert_eq!(p.suggestions[0].headline, "3.0 GB safe to remove");
+        assert_eq!(p.suggestions[2].headline, "4.0 GB · changed 3 months ago");
+        assert_eq!(p.suggestions[3].why, "Run pnpm store prune.");
+        assert_eq!(
+            p.start_here.map(|s| s.target.id),
+            Some(p.suggestions[0].target.id.clone())
+        );
+    }
+
+    #[test]
+    fn drill_lists_what_stands_behind_each_number() {
+        let p = overview(&sample(), 5 * GB, false, NOW);
+        let safe: Vec<(&str, u64, bool)> = p
+            .drill
+            .safe
+            .iter()
+            .map(|r| (r.target.as_deref().unwrap_or(""), r.bytes, r.cleanable))
+            .collect();
+        assert_eq!(
+            safe,
+            [
+                ("derived", 4 * GB, true),
+                ("gradle", 2 * GB, true),
+                ("npm", GB, true)
+            ]
+        );
+        assert_eq!(
+            p.drill.safe[0].meta,
+            "Xcode and simulators · 2 items · changed today"
+        );
+        assert!((p.drill.safe[1].share - 0.5).abs() < 1e-9);
+        assert_eq!(p.drill.review.len(), 1);
+        assert!(!p.drill.review[0].cleanable);
+
+        let free: Vec<(&str, u64, bool)> = p
+            .drill
+            .free
+            .iter()
+            .map(|r| (r.label.as_str(), r.bytes, r.trash))
+            .collect();
+        assert_eq!(
+            free,
+            [
+                ("Free", 71 * GB, false),
+                ("In the Trash", 5 * GB, true),
+                ("Dev data Yardmaster measured", 17 * GB, false),
+                ("Everything else", (389 - 17 - 5) * GB, false),
+            ]
+        );
     }
 
     #[test]
@@ -1877,5 +2322,47 @@ mod tests {
         let empty = clean_preview(&plan, 8, Path::new(""), None);
         assert_eq!(empty.trash_dir, "");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn growth_starts_at_the_first_recorded_day() {
+        let today = history::day_number("2026-12-06").unwrap();
+        let point = |day: &str| Point {
+            day: day.to_owned(),
+            at_ms: 0,
+            disk_total: None,
+            disk_free: None,
+            targets: std::collections::BTreeMap::new(),
+        };
+
+        let none = growth(&[], Span::Month, today, &[], None);
+        assert!(none.bars.is_empty());
+        assert_eq!(none.slots, 30);
+        assert_eq!(
+            none.starts.as_deref(),
+            Some("History starts with the next scan")
+        );
+
+        // Recording began on 4 Dec: 4, 5 (not measured), and 6 Dec, nothing before.
+        let points = [point("2026-12-04"), point("2026-12-06")];
+        let month = growth(&points, Span::Month, today, &[], None);
+        assert_eq!(month.bars.len(), 3);
+        assert_eq!(month.bars[0].key, "2026-12-04");
+        assert!(month.bars[1].value.is_empty(), "a day the app did not run");
+        assert!(month.bars[2].current);
+        assert_eq!(month.starts.as_deref(), Some("History starts on 4 Dec"));
+        assert!(month.note.is_none(), "two points in the span");
+
+        // Weeks: the week holding 4 Dec is the first bar.
+        let quarter = growth(&points[..1], Span::Quarter, today, &[], None);
+        assert_eq!(quarter.slots, 13);
+        assert_eq!(quarter.bars.len(), 1);
+        assert!(quarter.note.is_some(), "one point says growth comes later");
+
+        // A history longer than the span fills it and needs no start line.
+        let old = [point("2026-01-02"), point("2026-12-06")];
+        let full = growth(&old, Span::Month, today, &[], None);
+        assert_eq!(full.bars.len(), 30);
+        assert!(full.starts.is_none());
     }
 }

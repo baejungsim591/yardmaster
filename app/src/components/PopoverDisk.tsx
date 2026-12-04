@@ -1,0 +1,65 @@
+import type { SpacePayload } from "../types";
+import { classFill } from "../views/ReclaimClean";
+
+/** One-line summary for a collapsed section: "71.2 GB free · 12 GB safe to clean", or the measured total when there is no disk, or "—". */
+export function diskSummary(space: SpacePayload | null): string {
+  if (!space) return "—";
+  if (space.disk) return `${space.disk.free_label} · ${space.safe_label} safe to clean`;
+  return space.total_label;
+}
+
+/** The popover Now tab's Disk section body: one stacked bar of the home volume (used, safe to clean, free) with a legend. Every figure and label comes from Rust. */
+export function PopoverDisk({ space }: { space: SpacePayload | null }) {
+  if (!space) return <span className="text-meta text-ink-3">Measuring…</span>;
+  const disk = space.disk;
+  const measuring = space.scanning && " · measuring…";
+
+  if (!disk) {
+    return (
+      <div className="flex flex-col gap-0.5 text-meta text-ink-3">
+        <span className="tnum">
+          Measured <span className="font-mono text-ink-2">{space.total_label}</span>
+        </span>
+        <span className="tnum">
+          <span className="font-mono text-ink-2">{space.safe_label}</span> safe to clean
+          {measuring}
+        </span>
+      </div>
+    );
+  }
+
+  const total = Math.max(1, disk.total);
+  const used = Math.max(0, disk.total - disk.available);
+  const safe = Math.min(Math.max(0, space.safe), used);
+  const other = Math.max(0, used - safe);
+  const pct = (bytes: number) => (bytes > 0 ? Math.max(2, Math.min(100, (bytes / total) * 100)) : 0);
+  const usedPct = Math.round((used / total) * 100);
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span>
+          <span className={`tnum font-mono text-ui ${disk.low ? "text-accent-ink" : "text-ink"}`}>{disk.free}</span>
+          <span className="text-meta text-ink-3"> free</span>
+        </span>
+        <span className="text-fine text-ink-3">of {disk.total_label}</span>
+      </div>
+      <span
+        className="flex h-2 overflow-hidden rounded-full bg-track"
+        role="img"
+        aria-label={`${usedPct}% used, ${space.safe_label} of it safe to clean, ${disk.free} free`}
+      >
+        <span className={`block h-full ${disk.low ? "bg-accent" : "bg-ink-3"}`} style={{ width: `${pct(other)}%` }} />
+        <span className={`block h-full ${classFill("safe")}`} style={{ width: `${pct(safe)}%` }} />
+      </span>
+      <div className="flex flex-wrap items-center gap-x-3 text-fine text-ink-3">
+        <span className="tnum flex items-center gap-1">
+          <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${classFill("safe")}`} />
+          {space.safe_label} safe to clean
+          {measuring}
+        </span>
+        {disk.low && <span className="text-accent-ink">Running low</span>}
+      </div>
+    </div>
+  );
+}
