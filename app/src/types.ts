@@ -2069,6 +2069,34 @@ export interface HandoffView {
   command: string | null;
   app: string | null;
   how: string;
+  /** Yardmaster can run `command` after a preview (simctl delete unavailable, pnpm store prune). */
+  runnable: boolean;
+}
+
+/** Mirrors `space_view::OwnerItemRow`: one thing an owner command removes. */
+export interface OwnerItemRow {
+  label: string;
+  path: string | null;
+  size: string;
+}
+
+/** Mirrors `space_view::OwnerPreview`: the dry run of an owner command. */
+export interface OwnerPreview {
+  plan_id: number;
+  target: string;
+  command: string;
+  items: OwnerItemRow[];
+  store: string | null;
+  total: string;
+  note: string;
+  ready: boolean;
+}
+
+/** Mirrors `space_view::OwnerResult`: a finished owner command. */
+export interface OwnerResult {
+  result: "done" | "partial" | "refused" | "failed";
+  message: string;
+  output: string;
 }
 
 /** Mirrors `space_view::ItemRow`: one item of a target. */

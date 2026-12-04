@@ -361,7 +361,8 @@ fn plist_string(text: &str, key: &str) -> Option<String> {
 }
 
 /// `com.apple.CoreSimulator.SimRuntime.iOS-17-2` → `iOS 17.2`.
-fn runtime_label(runtime: &str) -> String {
+#[must_use]
+pub fn runtime_label(runtime: &str) -> String {
     let tail = runtime.rsplit_once('.').map_or(runtime, |(_, t)| t);
     match tail.split_once('-') {
         Some((os, version)) => format!("{os} {}", version.replace('-', ".")),

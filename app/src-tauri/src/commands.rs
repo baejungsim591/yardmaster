@@ -38,7 +38,7 @@ use crate::reclaim::{
     self, ArchivePayload, PendingPlan, PrunePreview, PruneRequest, ReclaimResult,
 };
 use crate::sessions::{self, SessionsPayload};
-use crate::space_cache::{PendingClean, SpaceCache};
+use crate::space_cache::{PendingClean, PendingOwner, SpaceCache};
 use crate::space_view::{self, CleanPreview, SpacePayload, TargetDetail, TrashPayload};
 use crate::usage_view::{self, UsagePayload, UsageRequest};
 use crate::vendor_archive_view::{self, VendorArchivesPayload};
@@ -49,6 +49,7 @@ use crate::write_view::{
     WritePreview, WriteResult,
 };
 use crate::{dashboard, explain, hygiene_schedule, menubar, shortcut, tray};
+use yardmaster_agents::owner::{OwnerCommand, OwnerStatus};
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
 
@@ -1331,6 +1332,63 @@ pub async fn run_clean(
         cache.invalidate();
     }
     Ok(space_view::clean_result(&report))
+}
+
+/// The dry run of an owner's cleanup command for `target` (`simulator-devices`,
+/// `pnpm-store`): its read-only listing and sizes, kept so `run_owner_command` runs
+/// exactly what was shown. Only ever on a click; nothing runs it in the background.
+///
+/// # Errors
+///
+/// Returns a message when the target has no runnable command, no home folder is known,
+/// the owner's binary is missing or running, or its listing fails.
+#[tauri::command]
+pub async fn preview_owner_command(
+    pending: State<'_, PendingOwner>,
+    target: String,
+) -> Result<space_view::OwnerPreview, String> {
+    let command = OwnerCommand::for_target(&target)
+        .ok_or_else(|| "Yardmaster does not run that command; copy it instead".to_owned())?;
+    let home = yardmaster_agents::paths::home().ok_or("no home folder known")?;
+    let (plan, shown) = tauri::async_runtime::spawn_blocking(move || {
+        let plan = yardmaster_agents::owner::plan_owner(command, &home)?;
+        let shown = space_view::owner_preview(&plan, Some(&home));
+        Ok::<_, String>((plan, shown))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    pending.put(plan);
+    Ok(shown)
+}
+
+/// Run the previewed owner command (`run_owner` checks the plan again first), then
+/// drop the cached scan so the target page shows what is left.
+///
+/// # Errors
+///
+/// Returns a message when `plan_id` is not the latest preview or the task fails.
+#[tauri::command]
+pub async fn run_owner_command(
+    app: AppHandle,
+    pending: State<'_, PendingOwner>,
+    cache: State<'_, SpaceCache>,
+    plan_id: u64,
+) -> Result<space_view::OwnerResult, String> {
+    let plan = pending
+        .take(plan_id)
+        .ok_or_else(|| "that preview is out of date; review again".to_owned())?;
+    let home = yardmaster_agents::paths::home().ok_or("no home folder known")?;
+    let command = plan.command();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        yardmaster_agents::owner::run_owner(&plan, &home)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if outcome.status != OwnerStatus::Refused {
+        cache.invalidate();
+        let _ = app.emit(crate::reclaim_schedule::EVENT_CHANGED, ());
+    }
+    Ok(space_view::owner_result(command, &outcome))
 }
 
 /// What Yardmaster moved to the Trash (dev data and agent data), newest batch first.

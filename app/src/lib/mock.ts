@@ -53,6 +53,8 @@ import type {
   PruneRequest,
   ReclaimResult,
   CleanPreview,
+  OwnerPreview,
+  OwnerResult,
   CleanSelection,
   GroupView,
   AutoCleanStatus,
@@ -2812,7 +2814,7 @@ interface MockSpaceTarget {
   class: SpaceClass;
   about: string;
   after: string;
-  handoff: HandoffView | null;
+  handoff: Omit<HandoffView, "runnable"> | null;
   roots: string[];
   /** Name of the running owner app, when its items cannot move. */
   owner: string | null;
@@ -2886,7 +2888,7 @@ const spaceTargets: MockSpaceTarget[] = [
     owner: null,
   },
   {
-    id: "xcode-simulators",
+    id: "simulator-devices",
     name: "Simulator devices",
     group: "xcode",
     class: "elsewhere",
@@ -3098,10 +3100,12 @@ let spaceItems: MockSpaceItem[] = [
     ["iPhone15,2 17.5 (21F79)", 1200, 190],
     ["iPad13,4 17.2 (21C62)", 600, 260],
   ]),
-  ...spaceItemsOf("xcode-simulators", "/Users/me/Library/Developer/CoreSimulator/Devices", [
+  ...spaceItemsOf("simulator-devices", "/Users/me/Library/Developer/CoreSimulator/Devices", [
     ["iPhone 16 Pro (iOS 18.2)", 9200, 2],
     ["iPhone 15 (iOS 17.5)", 7400, 20],
     ["iPad Air 11-inch (iOS 18.2)", 4900, 5],
+    ["iPhone 14 (iOS 16.4)", 3100, 210],
+    ["iPad (10th generation) (iOS 16.4)", 2600, 210],
   ]),
   ...spaceItemsOf("android-avd", "/Users/me/.android/avd", [
     ["Pixel_8_API_35", 6900, 9],
@@ -3170,6 +3174,12 @@ let mockTrash: MockTrashBatch[] = [
     ],
   },
 ];
+/** Mirrors `owner::OwnerCommand::for_target`: the handoffs Yardmaster can run after a preview. */
+const OWNER_TARGETS = ["simulator-devices", "pnpm-store"];
+/** In the fixtures, simulators on iOS 16.4 lost their runtime. */
+const unavailableSimulator = (i: MockSpaceItem) => i.target === "simulator-devices" && i.label.includes("iOS 16.4");
+let pendingOwner: { id: number; target: string } | null = null;
+
 let pendingClean: { id: number; items: MockSpaceItem[]; refused: { item: MockSpaceItem; reason: string }[] } | null = null;
 
 /** Mirrors `sessions::size_label`. */
@@ -3272,7 +3282,7 @@ function growthPayload(span: GrowthSpan): GrowthPayload {
     { id: "xcode-derived-data", name: "Xcode build data (DerivedData)", class: "safe", class_label: "Safe to remove", delta: "+3.1 GB", grew: true, size: "9.0 GB", on_disk: true },
     { id: "npm-cache", name: "npm cache", class: "safe", class_label: "Safe to remove", delta: "+1.4 GB", grew: true, size: "4.2 GB", on_disk: true },
     { id: "go-build-cache", name: "Go build cache", class: "safe", class_label: "Safe to remove", delta: "+0.6 GB", grew: true, size: "2.3 GB", on_disk: true },
-    { id: "xcode-simulators", name: "Simulator devices", class: "elsewhere", class_label: "Clean up elsewhere", delta: "−1.2 GB", grew: false, size: "11.8 GB", on_disk: true },
+    { id: "simulator-devices", name: "Simulator devices", class: "elsewhere", class_label: "Clean up elsewhere", delta: "−1.2 GB", grew: false, size: "11.8 GB", on_disk: true },
   ];
   return {
     span,
@@ -3389,7 +3399,7 @@ function spaceTargetDetail(id: string): TargetDetail {
     row: spaceTargetRow(t, largest),
     about: t.about,
     after: t.after,
-    handoff: t.handoff,
+    handoff: t.handoff && { ...t.handoff, runnable: OWNER_TARGETS.includes(t.id) },
     roots: t.roots,
     busy: t.owner ? `${t.owner} is running. Nothing here moves until it quits.` : null,
     items: items.slice(0, 500).map(spaceItemRow),
@@ -3850,6 +3860,64 @@ export const mockBackend = {
     ];
     const message = `Moved ${plural(items.length, "item", "items")} (${spaceSize(sumBytes(items))}) to the Trash.${refused.length ? ` ${refused.length} left in place.` : ""}`;
     return later({ result: refused.length ? "partial" : "done", message }, 900);
+  },
+  previewOwnerCommand(target: string): Promise<OwnerPreview> {
+    if (!OWNER_TARGETS.includes(target)) return Promise.reject(new Error("Yardmaster does not run that command; copy it instead"));
+    const id = Date.now();
+    pendingOwner = { id, target };
+    if (target === "simulator-devices") {
+      const gone = spaceItems.filter(unavailableSimulator);
+      return later(
+        {
+          plan_id: id,
+          target,
+          command: "/usr/bin/xcrun simctl delete unavailable",
+          items: gone.map((i) => ({ label: i.label, path: i.path.replace("/Users/me", "~"), size: spaceSize(i.bytes) })),
+          store: null,
+          total: spaceSize(sumBytes(gone)),
+          note: gone.length
+            ? "Xcode deletes only the simulators listed here, whose runtime is no longer installed, with their apps and data. They do not go to the Trash."
+            : "No simulator is unavailable; there is nothing for the command to delete.",
+          ready: gone.length > 0,
+        },
+        700,
+      );
+    }
+    return later(
+      {
+        plan_id: id,
+        target,
+        command: "/opt/homebrew/bin/pnpm store prune",
+        items: [],
+        store: "~/Library/pnpm/store/v10",
+        total: spaceSize(sumBytes(spaceItems.filter((i) => i.target === "pnpm-store"))),
+        note: "pnpm removes only packages no project links to and does not list them in advance. They do not go to the Trash; a project that needs one downloads it again.",
+        ready: true,
+      },
+      700,
+    );
+  },
+  runOwnerCommand(planId: number): Promise<OwnerResult> {
+    if (!pendingOwner || pendingOwner.id !== planId) return Promise.reject(new Error("that preview is out of date; review again"));
+    const { target } = pendingOwner;
+    pendingOwner = null;
+    if (target === "simulator-devices") {
+      const gone = spaceItems.filter(unavailableSimulator);
+      if (gone.length === 0) return later({ result: "refused", message: "Nothing ran. Those simulators are already gone.", output: "" }, 300);
+      spaceItems = spaceItems.filter((i) => !unavailableSimulator(i));
+      return later({ result: "done", message: `Xcode deleted ${plural(gone.length, "simulator", "simulators")}, freeing ${spaceSize(sumBytes(gone))}.`, output: "" }, 1400);
+    }
+    const before = sumBytes(spaceItems.filter((i) => i.target === "pnpm-store"));
+    spaceItems = spaceItems.map((i) => (i.target === "pnpm-store" ? { ...i, bytes: Math.round(i.bytes * 0.62), frees: Math.round(i.frees * 0.62) } : i));
+    const freed = before - sumBytes(spaceItems.filter((i) => i.target === "pnpm-store"));
+    return later(
+      {
+        result: "done",
+        message: `pnpm pruned its store, freeing ${spaceSize(freed)}.`,
+        output: "Removed all cached metadata files\nRemoved 1284 files\nRemoved 211 packages",
+      },
+      1600,
+    );
   },
   trashList(): Promise<TrashPayload> {
     return later(trashPayloadFor(), 200);

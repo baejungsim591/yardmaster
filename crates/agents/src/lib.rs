@@ -51,6 +51,7 @@ pub mod live;
 pub mod model;
 pub mod opencode;
 mod opencode_live;
+pub mod owner;
 pub mod paths;
 pub mod pi;
 pub mod prompts;
