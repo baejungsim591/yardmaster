@@ -130,13 +130,13 @@ Most agents have a short window (5 hours) and a weekly window. Yardmaster shows 
 
 <SafetyNote>The MCP tool and the CLI read stored readings only. Only the app, when you have a source turned on, asks a server.</SafetyNote>
 
-## Get alerts at 80 % and 95 %
+## Get alerts at 80 % and 90 %
 
-Yardmaster sends one notification when a window crosses 80 %, and one when it crosses 95 %, once per window until that window resets. The text carries percentages only.
+Yardmaster sends one notification when a window crosses 80 %, and one when it crosses 90 %, once per window until that window resets. The text carries percentages only.
 
 <Tabs syncKey="interface">
   <TabItem label="App" icon="laptop">
-    Turn it on or off under <UiPath path={["Settings", "General", "Notifications"]} /> with **Notify when plan limits pass 80 % and 95 %**. It is on by default. It works for any agent that has a reading, and Claude Code needs a source or the status line relay first.
+    Turn it on or off under <UiPath path={["Settings", "General", "Notifications"]} /> with **Notify when plan limits pass 80 % and 90 %**. It is on by default. It works for any agent that has a reading, and Claude Code needs a source or the status line relay first.
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh

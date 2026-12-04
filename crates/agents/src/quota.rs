@@ -4,8 +4,8 @@
 //! and `resets_at`) into every `token_count` event of the rollout it is working on.
 //! [`codex_limits`] reads the last such event from the tail of the newest rollout
 //! under the last two day folders, so a poll costs one small read, not a session
-//! scan. [`alerts`] turns two consecutive readings into the notices worth showing:
-//! a window crossing 80 % or 95 %, once per window until it resets.
+//! scan. [`Announced`] turns each reading into the notices worth showing:
+//! a window crossing 80 % or 90 %, once per window until it resets.
 //!
 //! Claude Code keeps no limits on disk: it hands them only to the user's statusLine
 //! command. [`relay_claude`] is what that command pipes its input to; it keeps the
@@ -33,7 +33,7 @@ const TAIL_BYTES: u64 = 64 * 1024;
 /// Day folders under `sessions/` looked at, newest first.
 const DAYS: usize = 2;
 /// The thresholds a window is announced at, in percent, lowest first.
-pub const THRESHOLDS: [u8; 2] = [80, 95];
+pub const THRESHOLDS: [u8; 2] = [80, 90];
 
 /// Rollouts tried, newest first, before giving up (a session that ended before its
 /// first `token_count` carries no limits).
@@ -403,48 +403,178 @@ pub struct QuotaAlert {
     pub body: String,
 }
 
-/// The alerts a new reading deserves, given the previous one. A window is announced
-/// when it is at or above a threshold the previous reading was below (or the
-/// previous reading was for an earlier window, by `resets_at_ms`, or there was
-/// none). Only the highest threshold crossed is reported per window. `agent` names the
-/// tool in the title (`Codex`, `Claude Code`).
+/// A window that was announced is armed again when its reset moved later by more than
+/// this (a new window), not for the jitter between sources.
+const NEW_WINDOW_MS: u64 = 60 * 60 * 1000;
+/// A window that fell below this percentage has surely been reset.
+const REARM_BELOW: f64 = 50.0;
+/// An entry not seen for this long is dropped from the record.
+const FORGET_MS: u64 = 8 * 24 * 60 * 60 * 1000;
+
+/// What was announced for one window, keyed by tool, window length, and scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Seen {
+    agent: String,
+    window_minutes: Option<u64>,
+    scope: Option<String>,
+    /// The highest threshold announced (or silently recorded) for this window.
+    threshold: u8,
+    resets_at_ms: Option<u64>,
+    last_ms: u64,
+}
+
+impl Seen {
+    fn is(&self, agent: &str, window: &RateWindow) -> bool {
+        self.agent == agent
+            && self.window_minutes == window.window_minutes
+            && self.scope == window.scope
+    }
+}
+
+/// The record of which limit thresholds were already announced, per (tool, window
+/// length, scope), kept in `limits/announced.json` under the data directory so a
+/// restart does not announce again. A threshold is announced once per window; the
+/// window is armed again only when it has reset (its reset time passed, moved later
+/// by more than an hour, or its use fell under 50 %). Jitter in `resets_at_ms`
+/// between readings or sources, other windows of the same length, and a percentage
+/// wobbling around a threshold never announce twice. Holds labels, thresholds, and
+/// times only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Announced {
+    seen: Vec<Seen>,
+}
+
+/// Where the record lives under `data_dir`.
 #[must_use]
-pub fn alerts(agent: &str, previous: Option<&RateLimits>, now: &RateLimits) -> Vec<QuotaAlert> {
-    let mut out = Vec::new();
-    for window in &now.windows {
-        let before = previous.and_then(|p| {
-            p.windows
-                .iter()
-                .find(|w| w.window_minutes == window.window_minutes)
-        });
-        let same_window = before
-            .is_some_and(|b| b.resets_at_ms.is_none() || b.resets_at_ms == window.resets_at_ms);
-        let before_percent = if same_window {
-            before.map_or(0.0, |b| b.used_percent)
-        } else {
-            0.0
+pub fn announced_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("limits").join("announced.json")
+}
+
+impl Announced {
+    /// The stored record, or an empty one when missing or unreadable.
+    #[must_use]
+    pub fn load(data_dir: &Path) -> Self {
+        let Ok(file) = File::open(announced_path(data_dir)) else {
+            return Self::default();
         };
-        let crossed = THRESHOLDS
-            .iter()
-            .rev()
-            .find(|t| window.used_percent >= f64::from(**t) && before_percent < f64::from(**t));
-        if let Some(&threshold) = crossed {
-            let label = window_label(window.window_minutes);
-            let used = window.used_percent.round();
+        let mut buf = Vec::new();
+        if file
+            .take(STORED_MAX_BYTES + 1)
+            .read_to_end(&mut buf)
+            .is_err()
+            || buf.len() as u64 > STORED_MAX_BYTES
+        {
+            return Self::default();
+        }
+        serde_json::from_slice(&buf).unwrap_or_default()
+    }
+
+    /// Store the record atomically.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error when it cannot be written.
+    pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
+        let path = announced_path(data_dir);
+        let dir = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("no parent directory"))?;
+        std::fs::create_dir_all(dir)?;
+        let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+        let tmp = dir.join(format!(".announced.json.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, &path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    }
+
+    /// Whether anything is recorded for `agent`.
+    #[must_use]
+    pub fn knows(&self, agent: &str) -> bool {
+        self.seen.iter().any(|s| s.agent == agent)
+    }
+
+    /// The alerts a reading deserves at `now_ms`, updating the record. A window is
+    /// announced at the highest threshold it is at or above that was not announced
+    /// yet for this window. With `announce` false (notifications off) the record is
+    /// updated and nothing is returned. A window with no entry yet is recorded without
+    /// an alert when `quiet_new` is set: the first reading after launch is old news
+    /// (like the first port scan), but a window already known from an earlier run
+    /// still announces what it newly crosses. `agent` names the tool in the title.
+    pub fn update(
+        &mut self,
+        agent: &str,
+        limits: &RateLimits,
+        now_ms: u64,
+        announce: bool,
+        quiet_new: bool,
+    ) -> Vec<QuotaAlert> {
+        let mut out = Vec::new();
+        for window in &limits.windows {
+            let used = window.used_at(now_ms);
+            let mut pos = self.seen.iter().position(|s| s.is(agent, window));
+            if let Some(i) = pos {
+                let e = &self.seen[i];
+                let later = matches!((e.resets_at_ms, window.resets_at_ms),
+                    (Some(old), Some(new)) if new > old.saturating_add(NEW_WINDOW_MS));
+                let passed = matches!((e.resets_at_ms, window.resets_at_ms),
+                    (Some(old), Some(new)) if old <= now_ms && new > now_ms);
+                if later || passed || used < REARM_BELOW {
+                    self.seen.remove(i);
+                    pos = None;
+                }
+            }
+            let announced = pos.map_or(0, |i| self.seen[i].threshold);
+            let crossed = THRESHOLDS
+                .iter()
+                .rev()
+                .find(|t| used >= f64::from(**t) && **t > announced)
+                .copied();
+            let Some(threshold) = crossed else {
+                if let Some(i) = pos {
+                    let e = &mut self.seen[i];
+                    e.last_ms = now_ms;
+                    e.resets_at_ms = e.resets_at_ms.or(window.resets_at_ms);
+                }
+                continue;
+            };
+            let entry = Seen {
+                agent: agent.to_owned(),
+                window_minutes: window.window_minutes,
+                scope: window.scope.clone(),
+                threshold,
+                resets_at_ms: pos
+                    .and_then(|i| self.seen[i].resets_at_ms)
+                    .or(window.resets_at_ms),
+                last_ms: now_ms,
+            };
+            match pos {
+                Some(i) => self.seen[i] = entry,
+                None => self.seen.push(entry),
+            }
+            if !announce || (quiet_new && pos.is_none()) {
+                continue;
+            }
+            let mut label = window_label(window.window_minutes);
+            if let Some(scope) = &window.scope {
+                label = format!("{scope} {label}");
+            }
             out.push(QuotaAlert {
                 window: label.clone(),
                 threshold,
                 used_percent: window.used_percent,
                 resets_at_ms: window.resets_at_ms,
-                title: format!("{agent} {label} limit at {used} %"),
+                title: format!("{agent} {label} limit at {} %", used.round()),
                 body: match window.resets_at_ms {
                     Some(at) => format!("Resets {}", crate::usage::local_format(at, "%a %H:%M")),
                     None => "The window resets later".to_owned(),
                 },
             });
         }
+        self.seen
+            .retain(|s| now_ms.saturating_sub(s.last_ms) < FORGET_MS);
+        out
     }
-    out
 }
 
 #[cfg(test)]
@@ -474,33 +604,141 @@ mod tests {
         }
     }
 
+    fn win(used: f64, resets: Option<u64>, scope: Option<&str>) -> RateWindow {
+        RateWindow {
+            used_percent: used,
+            window_minutes: Some(WEEK),
+            resets_at_ms: resets,
+            scope: scope.map(str::to_owned),
+        }
+    }
+
+    fn one(windows: Vec<RateWindow>) -> RateLimits {
+        RateLimits {
+            at_ms: 0,
+            plan: None,
+            windows,
+            resets: None,
+            source: None,
+        }
+    }
+
+    const DAY_MS: u64 = 24 * 3_600_000;
+
+    fn count(rec: &mut Announced, used: f64, resets: Option<u64>, now: u64) -> Vec<QuotaAlert> {
+        rec.update(
+            "Codex",
+            &one(vec![win(used, resets, None)]),
+            now,
+            true,
+            false,
+        )
+    }
+
     #[test]
-    fn announces_each_threshold_once_per_window() {
-        let a = limits(1, 50.0, Some(1_000_000), 10.0);
-        let rest = alerts("Codex", None, &a);
-        assert!(rest.is_empty(), "{rest:?}");
-        let b = limits(2, 83.0, Some(1_000_000), 10.0);
-        let got = alerts("Codex", Some(&a), &b);
+    fn announces_80_then_90_once_each() {
+        let mut rec = Announced::default();
+        let r = Some(10 * DAY_MS);
+        let now = DAY_MS;
+        assert!(count(&mut rec, 50.0, r, now).is_empty());
+        let got = count(&mut rec, 83.0, r, now);
+        assert_eq!((got.len(), got[0].threshold), (1, 80));
+        assert_eq!(got[0].title, "Codex weekly limit at 83 %");
+        // Wobbling around 80 and 90: nothing.
+        for used in [79.0, 85.0, 81.0, 89.9, 80.0] {
+            let got = count(&mut rec, used, r, now);
+            assert!(got.is_empty(), "{used}: {got:?}");
+        }
+        let got = count(&mut rec, 91.0, r, now);
+        assert_eq!((got.len(), got[0].threshold), (1, 90));
+        for used in [89.0, 95.0, 100.0, 91.0] {
+            assert!(count(&mut rec, used, r, now).is_empty());
+        }
+        // Jumping over both reports the higher one only.
+        let got = count(&mut Announced::default(), 97.0, r, now);
+        assert_eq!((got.len(), got[0].threshold), (1, 90));
+    }
+
+    #[test]
+    fn jittering_resets_do_not_announce_again() {
+        let mut rec = Announced::default();
+        let base = 10 * DAY_MS;
+        let now = DAY_MS;
+        assert_eq!(count(&mut rec, 85.0, Some(base), now).len(), 1);
+        // Seconds and minutes of difference between sources, or none at all.
+        for jitter in [1_000, 59_000, 400_000, 1_800_000, 0] {
+            let got = count(&mut rec, 86.0, Some(base + jitter), now + jitter);
+            assert!(got.is_empty(), "{jitter}: {got:?}");
+        }
+        assert!(count(&mut rec, 86.0, None, now).is_empty());
+    }
+
+    #[test]
+    fn same_length_windows_with_other_scopes_are_separate() {
+        let mut rec = Announced::default();
+        let r = Some(10 * DAY_MS);
+        let now = DAY_MS;
+        let a = one(vec![win(85.0, r, None), win(20.0, r, Some("Fable"))]);
+        assert_eq!(rec.update("Claude Code", &a, now, true, false).len(), 1);
+        let b = one(vec![win(85.0, r, None), win(92.0, r, Some("Fable"))]);
+        let got = rec.update("Claude Code", &b, now, true, false);
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].window, "5-hour");
-        assert_eq!(got[0].threshold, 80);
-        assert_eq!(got[0].title, "Codex 5-hour limit at 83 %");
-        // Still above 80, nothing new.
-        let rest = alerts("Codex", Some(&b), &limits(3, 90.0, Some(1_000_000), 10.0));
-        assert!(rest.is_empty(), "{rest:?}");
-        // Jumping over both thresholds reports the higher one only.
-        let c = limits(4, 97.0, Some(1_000_000), 96.0);
-        let got = alerts("Codex", Some(&b), &c);
-        assert_eq!(got.len(), 2);
-        assert_eq!((got[0].threshold, got[1].threshold), (95, 95));
-        assert_eq!(got[1].window, "weekly");
-        // A new window (different reset) starts over.
-        let d = limits(5, 85.0, Some(1_500_000), 96.0);
-        let got = alerts("Codex", Some(&c), &d);
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].threshold, 80);
-        // The very first reading above a threshold is announced.
-        assert_eq!(alerts("Codex", None, &d).len(), 2);
+        assert_eq!(got[0].threshold, 90);
+        assert_eq!(got[0].title, "Claude Code Fable weekly limit at 92 %");
+        assert!(rec.update("Claude Code", &b, now, true, false).is_empty());
+    }
+
+    #[test]
+    fn a_reset_arms_the_window_again() {
+        let mut rec = Announced::default();
+        let now = DAY_MS;
+        assert_eq!(count(&mut rec, 92.0, Some(now + 1_000), now).len(), 1);
+        // The reset moved a week later: a new window.
+        let next = Some(now + 7 * DAY_MS);
+        assert_eq!(count(&mut rec, 85.0, next, now + 2_000).len(), 1);
+        // Use fell well under: reset even with the same reset time.
+        assert!(count(&mut rec, 10.0, next, now + 3_000).is_empty());
+        assert_eq!(count(&mut rec, 82.0, next, now + 4_000).len(), 1);
+        // A stale reading past its reset time announces nothing.
+        assert!(count(&mut Announced::default(), 95.0, Some(now - 1), now).is_empty());
+    }
+
+    #[test]
+    fn a_restart_with_the_record_does_not_announce_again() {
+        let dir = temp_dir("announced");
+        let r = Some(10 * DAY_MS);
+        let now = DAY_MS;
+        let mut rec = Announced::load(&dir);
+        assert!(!rec.knows("Codex"));
+        assert_eq!(count(&mut rec, 85.0, r, now).len(), 1);
+        rec.save(&dir).unwrap();
+        let mut again = Announced::load(&dir);
+        assert!(again.knows("Codex"));
+        let quiet = |rec: &mut Announced, used, now| {
+            rec.update("Codex", &one(vec![win(used, r, None)]), now, true, true)
+        };
+        assert!(quiet(&mut again, 86.0, now + 5).is_empty());
+        // What it newly crosses since is still announced.
+        assert_eq!(quiet(&mut again, 91.0, now + 9).len(), 1);
+        let names: Vec<_> = std::fs::read_dir(dir.join("limits"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("announced.json")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_reading_after_launch_is_quiet_and_off_means_silent() {
+        let r = Some(10 * DAY_MS);
+        let now = DAY_MS;
+        let mut rec = Announced::default();
+        let w = one(vec![win(85.0, r, None)]);
+        assert!(rec.update("Codex", &w, now, true, true).is_empty());
+        assert!(count(&mut rec, 86.0, r, now).is_empty());
+        let mut off = Announced::default();
+        assert!(off.update("Codex", &w, now, false, false).is_empty());
+        assert!(count(&mut off, 86.0, r, now).is_empty());
     }
 
     #[test]
@@ -678,14 +916,5 @@ mod tests {
         assert_eq!(short_line(&r, 6_000), "5h 0% · 7d 12%");
         r.windows[0].window_minutes = Some(43_200);
         assert_eq!(short_line(&r, 0), "30d 13% · 7d 12%");
-    }
-
-    #[test]
-    fn alerts_name_the_tool() {
-        let a = limits(1, 96.0, Some(1_000_000), 10.0);
-        assert_eq!(
-            alerts("Claude Code", None, &a)[0].title,
-            "Claude Code 5-hour limit at 96 %"
-        );
     }
 }
