@@ -1185,6 +1185,59 @@ fn reclaim_changed(app: &AppHandle, cache: &SpaceCache) {
     let _ = app.emit(crate::reclaim_schedule::EVENT_CHANGED, ());
 }
 
+/// Dev data changed in the targets the cache was told about (`patch` or `touch`): every
+/// window's Reclaim readouts reload at once from the patched report, and those targets
+/// are measured again in the background, merged in, and announced with
+/// `reclaim://measured`.
+fn space_changed(app: &AppHandle, cache: &SpaceCache, settings: AppSettings) {
+    let _ = app.emit(crate::reclaim_schedule::EVENT_CHANGED, ());
+    let cache = cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(env) = space_env(&settings) else {
+            return;
+        };
+        let targets = yardmaster_space::catalog(&env);
+        cache.refresh(&env, &targets, 0);
+    });
+}
+
+/// The report a Reclaim view shows: the cached one at any age (one an hour old is
+/// measured again in the background, and the view hears `reclaim://measured`), or a
+/// new scan when there is none.
+fn view_report(
+    cache: &SpaceCache,
+    env: &yardmaster_space::Env,
+    targets: &[yardmaster_space::Target],
+    settings: &AppSettings,
+) -> Arc<yardmaster_space::SpaceReport> {
+    let Some((report, old)) = cache.for_view(now_ms()) else {
+        return cache.get(env, targets, false, now_ms());
+    };
+    if old {
+        if let Some(slot) = cache.queue() {
+            let cache = cache.clone();
+            let settings = settings.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _slot = slot;
+                let Ok(env) = space_env(&settings) else {
+                    return;
+                };
+                let targets = yardmaster_space::catalog(&env);
+                let report = cache.get(&env, &targets, false, now_ms());
+                crate::reclaim_schedule::record_history(&report);
+            });
+        }
+    }
+    report
+}
+
+/// The disk card with free space read now, not when the report was measured.
+fn fresh_disk(payload: &mut SpacePayload, home: &std::path::Path) {
+    if let Some(disk) = yardmaster_space::disk::disk_for(home) {
+        payload.disk = Some(space_view::disk_view(&disk));
+    }
+}
+
 /// Bytes Yardmaster's moves still hold in the Trash.
 fn trash_bytes(trash: Option<&yardmaster_space::Trash>) -> u64 {
     trash.map_or(0, |t| t.batches().0.iter().map(|b| b.bytes_in_trash).sum())
@@ -1207,15 +1260,21 @@ pub async fn space_overview(
     tauri::async_runtime::spawn_blocking(move || {
         let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
-        let report = cache.get(&env, &targets, rescan, now_ms());
+        let report = if rescan {
+            cache.get(&env, &targets, true, now_ms())
+        } else {
+            view_report(&cache, &env, &targets, &reclaim)
+        };
         crate::reclaim_schedule::record_history(&report);
         let trash = yardmaster_space::Trash::default_location();
-        Ok(space_view::overview(
+        let mut shown = space_view::overview(
             &report,
             trash_bytes(trash.as_ref()),
-            cache.is_scanning(),
+            cache.is_measuring(),
             now_ms(),
-        ))
+        );
+        fresh_disk(&mut shown, &env.home);
+        Ok(shown)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1306,7 +1365,7 @@ pub async fn space_target(
     tauri::async_runtime::spawn_blocking(move || {
         let env = space_env(&reclaim)?;
         let targets = yardmaster_space::catalog(&env);
-        let report = cache.get(&env, &targets, false, now_ms());
+        let report = view_report(&cache, &env, &targets, &reclaim);
         let owners = targets
             .iter()
             .find(|t| t.id == id)
@@ -1361,6 +1420,7 @@ pub async fn preview_clean(
 #[tauri::command]
 pub async fn run_clean(
     app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
     pending: State<'_, PendingClean>,
     cache: State<'_, SpaceCache>,
     plan_id: u64,
@@ -1368,13 +1428,19 @@ pub async fn run_clean(
     let plan = pending
         .take(plan_id)
         .ok_or_else(|| "that preview is out of date; review again".to_owned())?;
+    let settings = shared.config().app;
+    let home = space_env(&settings)?.home;
     let trash = trash()?;
-    let report =
-        tauri::async_runtime::spawn_blocking(move || yardmaster_space::clean_safely(&plan, &trash))
-            .await
-            .map_err(|e| e.to_string())?;
+    let (report, disk) = tauri::async_runtime::spawn_blocking(move || {
+        let report = yardmaster_space::clean_safely(&plan, &trash);
+        (report, yardmaster_space::disk::disk_for(&home))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     if report.batch.is_some() {
-        reclaim_changed(&app, &cache);
+        // The list drops what moved at once; its targets are measured again behind it.
+        cache.patch(&report.moved, disk.as_ref());
+        space_changed(&app, &cache, settings);
     }
     Ok(space_view::clean_result(&report))
 }
@@ -1415,6 +1481,7 @@ pub async fn preview_owner_command(
 #[tauri::command]
 pub async fn run_owner_command(
     app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
     pending: State<'_, PendingOwner>,
     cache: State<'_, SpaceCache>,
     plan_id: u64,
@@ -1424,9 +1491,10 @@ pub async fn run_owner_command(
         .ok_or_else(|| "that preview is out of date; review again".to_owned())?;
     let home = yardmaster_agents::paths::home().ok_or("no home folder known")?;
     let command = plan.command();
-    let (plan, outcome) = tauri::async_runtime::spawn_blocking(move || {
+    let (plan, outcome, disk) = tauri::async_runtime::spawn_blocking(move || {
         let outcome = yardmaster_agents::owner::run_owner(&plan, &home);
-        (plan, outcome)
+        let disk = yardmaster_space::disk::disk_for(&home);
+        (plan, outcome, disk)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -1435,7 +1503,9 @@ pub async fn run_owner_command(
         // say); `run_owner` checks it in full again, its age included.
         pending.put_back(plan);
     } else {
-        reclaim_changed(&app, &cache);
+        // Only its target changed: that one is measured again.
+        cache.touch([command.target().to_owned()], disk.as_ref());
+        space_changed(&app, &cache, shared.config().app);
     }
     Ok(space_view::owner_result(command, &outcome))
 }
@@ -1481,19 +1551,58 @@ pub async fn trash_list(shared: State<'_, Arc<Shared>>) -> Result<TrashPayload, 
 #[tauri::command]
 pub async fn restore_trash(
     app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
     cache: State<'_, SpaceCache>,
     batch: String,
     item: Option<u32>,
 ) -> Result<ReclaimResult, String> {
+    let settings = shared.config().app;
+    let home = space_env(&settings)?.home;
     let trash = trash()?;
-    let report = tauri::async_runtime::spawn_blocking(move || trash.restore(&batch, item))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+    let (report, touched, disk) = tauri::async_runtime::spawn_blocking(move || {
+        let touched = restored_targets(&trash.batches().0, &batch, item);
+        let report = trash.restore(&batch, item)?;
+        Ok::<_, std::io::Error>((report, touched, yardmaster_space::disk::disk_for(&home)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     if !report.restored.is_empty() {
-        reclaim_changed(&app, &cache);
+        match touched {
+            // Dev data came back: its targets are measured again.
+            Some(targets) => {
+                cache.touch(targets, disk.as_ref());
+                space_changed(&app, &cache, settings);
+            }
+            // Agent data came back: no target names it, so everything is measured.
+            None => reclaim_changed(&app, &cache),
+        }
     }
     Ok(space_view::restore_result(&report))
+}
+
+/// The catalog targets a restore of `batch` (one `item` of it, or all) puts back;
+/// `None` when any of it is agent data (`agent:<kind>`), which no target names.
+fn restored_targets(
+    batches: &[yardmaster_space::TrashBatch],
+    batch: &str,
+    item: Option<u32>,
+) -> Option<Vec<String>> {
+    let mut targets: Vec<String> = Vec::new();
+    for it in batches
+        .iter()
+        .filter(|b| b.id == batch)
+        .flat_map(|b| &b.items)
+        .filter(|i| item.is_none_or(|n| n == i.item))
+    {
+        if it.what.starts_with("agent:") {
+            return None;
+        }
+        if !targets.contains(&it.what) {
+            targets.push(it.what.clone());
+        }
+    }
+    Some(targets)
 }
 
 /// The configuration roots of this machine, for planning a change.

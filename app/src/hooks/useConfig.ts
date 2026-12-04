@@ -21,6 +21,7 @@ export const defaultSettings: AppSettings = {
   reclaim_agent_folders: true,
   reclaim_roots: [],
   reclaim_downloads: false,
+  reclaim_scan: "daily",
   show_hidden: false,
   theme: "system",
   accent: "amber",

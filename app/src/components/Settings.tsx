@@ -1246,6 +1246,22 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
 
   return (
     <Section title="Reclaim">
+      <Field label="Measure in the background" stack>
+        <Segmented
+          label="Measure in the background"
+          value={settings.reclaim_scan}
+          onChange={(v) => void save({ reclaim_scan: v })}
+          options={[
+            { value: "off", label: "Off" },
+            { value: "launch", label: "At launch" },
+            { value: "daily", label: "Daily" },
+            { value: "every_6_hours", label: "Every 6 h" },
+          ]}
+        />
+        <p className="pt-1 text-fine leading-snug text-ink-3">
+          Keeps Reclaim's sizes recent so it opens without waiting. Reads only, gently; Measure again works either way.
+        </p>
+      </Field>
       <Field label="Auto clean" stack>
         <Segmented
           label="Auto clean"

@@ -31,6 +31,65 @@ impl SpaceReport {
             .map(|i| i.measure.frees)
             .sum()
     }
+
+    /// Drops the items that moved out (target id and the item's paths, as
+    /// [`crate::Cleaned`] records them) and adds up each touched target's total again.
+    /// A target left empty stays listed until it is measured again. Returns how many
+    /// items were dropped.
+    pub fn drop_moved<'a>(
+        &mut self,
+        moved: impl IntoIterator<Item = (&'a str, &'a [PathBuf])>,
+    ) -> usize {
+        let mut dropped = 0;
+        for (id, paths) in moved {
+            let Some(target) = self.targets.iter_mut().find(|t| t.id == id) else {
+                continue;
+            };
+            let before = target.items.len();
+            target.items.retain(|i| i.paths != paths);
+            if target.items.len() != before {
+                dropped += before - target.items.len();
+                target.total = Measure::default();
+                for item in &target.items {
+                    target.total.add(&item.measure);
+                }
+            }
+        }
+        dropped
+    }
+
+    /// This report with the targets named in `ids` replaced by `fresh`'s (a scan of
+    /// just those, [`ScanOptions::only`]): a target in `ids` that `fresh` lacks is gone
+    /// from the disk, one `fresh` adds is new. Targets keep `catalog`'s order; the disk
+    /// is `fresh`'s, the time and duration this report's (the rest was measured then).
+    #[must_use]
+    pub fn merged(&self, ids: &[String], fresh: SpaceReport, catalog: &[Target]) -> SpaceReport {
+        let mut targets: Vec<TargetReport> = self
+            .targets
+            .iter()
+            .filter(|t| !ids.iter().any(|id| id == t.id))
+            .cloned()
+            .chain(
+                fresh
+                    .targets
+                    .into_iter()
+                    .filter(|t| ids.iter().any(|id| id == t.id)),
+            )
+            .collect();
+        let place = |id: &str| {
+            catalog
+                .iter()
+                .position(|t| t.id == id)
+                .unwrap_or(usize::MAX)
+        };
+        targets.sort_by_key(|t| place(t.id));
+        SpaceReport {
+            measured_at_ms: self.measured_at_ms,
+            took_ms: self.took_ms,
+            disk: fresh.disk.or_else(|| self.disk.clone()),
+            targets,
+        }
+    }
 }
 
 /// Splits each target's existing folders into items, measures them in one parallel
@@ -47,15 +106,19 @@ pub fn scan(targets: &[Target], env: &Env, options: &ScanOptions) -> SpaceReport
             .is_none_or(|ids| ids.iter().any(|id| id == t.id))
     };
 
-    // Resolve every target's items first, so one walk measures them all.
-    let mut found: Vec<(&Target, Vec<PathBuf>, Vec<ItemSpec>)> = Vec::new();
-    for target in targets.iter().filter(wanted) {
-        let (roots, specs) = resolve(target, env);
-        if roots.is_empty() {
-            continue;
-        }
-        found.push((target, roots, specs));
-    }
+    // Resolve every target's items first, so one walk measures them all. One project
+    // discovery serves both project targets.
+    let found: Vec<(&Target, Vec<PathBuf>, Vec<ItemSpec>)> =
+        crate::projects::session(options.threads, || {
+            targets
+                .iter()
+                .filter(wanted)
+                .filter_map(|target| {
+                    let (roots, specs) = resolve(target, env);
+                    (!roots.is_empty()).then_some((target, roots, specs))
+                })
+                .collect()
+        });
 
     let paths: Vec<Vec<PathBuf>> = found
         .iter()
@@ -317,6 +380,52 @@ mod tests {
             .collect();
         labels.sort_unstable();
         assert_eq!(labels, ["~/x/pkgs", "~/y/pkgs"]);
+    }
+
+    #[test]
+    fn drop_moved_and_merge_keep_the_report_in_step_with_the_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::new(home.path(), Os::Linux, &[]);
+        write(&home.path().join("a/1/f"), 4_000);
+        write(&home.path().join("a/2/f"), 8_000);
+        write(&home.path().join("b/f"), 1_000);
+        let kids = Unit::Children {
+            only: any_child,
+            label: file_name,
+        };
+        let targets = vec![
+            target("a", kids, vec![home.path().join("a")]),
+            target("b", Unit::Whole, vec![home.path().join("b")]),
+            target("c", Unit::Whole, vec![home.path().join("c")]),
+        ];
+        let mut report = scan(&targets, &env, &ScanOptions::default());
+        let gone = vec![home.path().join("a/2")];
+        assert_eq!(report.drop_moved([("a", gone.as_slice())]), 1);
+        assert_eq!(report.drop_moved([("a", gone.as_slice())]), 0, "only once");
+        let a = &report.targets[0];
+        assert_eq!(a.items.len(), 1);
+        assert_eq!(a.total.bytes, a.items[0].measure.bytes);
+
+        // `b` goes, `c` appears: a scan of just those two is merged in catalog order.
+        fs::remove_dir_all(home.path().join("b")).unwrap();
+        write(&home.path().join("c/f"), 1_000);
+        let ids = vec!["b".to_owned(), "c".to_owned()];
+        let fresh = scan(
+            &targets,
+            &env,
+            &ScanOptions {
+                only: Some(ids.clone()),
+                threads: 1,
+            },
+        );
+        let merged = report.merged(&ids, fresh, &targets);
+        let order: Vec<&str> = merged.targets.iter().map(|t| t.id).collect();
+        assert_eq!(order, ["a", "c"]);
+        assert_eq!(merged.measured_at_ms, report.measured_at_ms);
+        assert_eq!(
+            merged.targets[0], report.targets[0],
+            "untouched target kept"
+        );
     }
 
     #[cfg(unix)]

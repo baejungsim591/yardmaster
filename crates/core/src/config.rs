@@ -285,6 +285,25 @@ pub enum AutoClean {
     LowSpace,
 }
 
+/// When Reclaim measures dev data in the background, so its page opens with recent
+/// sizes. A background scan uses few walker threads; Measure again works either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReclaimScan {
+    /// Only when the user asks (Measure again, or opening Reclaim with nothing measured).
+    Off,
+    /// Once, shortly after the app starts.
+    Launch,
+    /// Shortly after the app starts when the last scan is more than a day old, then
+    /// once a day.
+    #[default]
+    Daily,
+    /// Shortly after the app starts when the last scan is more than six hours old,
+    /// then every six hours.
+    #[serde(rename = "every_6_hours")]
+    Every6Hours,
+}
+
 /// Allowed range for [`AppSettings::low_space_gb`].
 pub const LOW_SPACE_GB_RANGE: std::ops::RangeInclusive<u16> = 1..=1000;
 /// Default for [`AppSettings::low_space_gb`].
@@ -475,6 +494,8 @@ pub struct AppSettings {
     pub reclaim_roots: Vec<String>,
     /// Offer installers and archives in Downloads that are 30 days old; off by default.
     pub reclaim_downloads: bool,
+    /// When Reclaim measures in the background; daily by default.
+    pub reclaim_scan: ReclaimScan,
     /// Show system and editor helper ports without toggling.
     pub show_hidden: bool,
     /// Light, dark, or follow the OS.
@@ -627,6 +648,7 @@ impl Default for AppSettings {
             reclaim_agent_folders: true,
             reclaim_roots: Vec::new(),
             reclaim_downloads: false,
+            reclaim_scan: ReclaimScan::Daily,
             show_hidden: false,
             theme: Theme::System,
             accent: Accent::Amber,
@@ -1097,6 +1119,18 @@ mod tests {
         let text = serde_json::to_string(&AppSettings::default()).expect("serialise");
         assert!(text.contains(r#""theme":"system""#));
         assert!(text.contains(r#""search_engine":"duckduckgo""#));
+    }
+
+    #[test]
+    fn reclaim_scan_defaults_to_daily_and_old_configs_load() {
+        assert_eq!(AppSettings::default().reclaim_scan, ReclaimScan::Daily);
+        let old: Config = serde_json::from_str(r#"{"app":{"auto_clean":"weekly"}}"#).unwrap();
+        assert_eq!(old.app.reclaim_scan, ReclaimScan::Daily);
+        let cfg: Config =
+            serde_json::from_str(r#"{"app":{"reclaim_scan":"every_6_hours"}}"#).unwrap();
+        assert_eq!(cfg.app.reclaim_scan, ReclaimScan::Every6Hours);
+        let text = serde_json::to_string(&Config::default()).unwrap();
+        assert!(text.contains(r#""reclaim_scan":"daily""#));
     }
 
     #[test]

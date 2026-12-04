@@ -20,6 +20,7 @@
 //!   it was written in the last [`RECENT_WRITE_MS`](crate::busy::RECENT_WRITE_MS);
 //! - part of it could not be read, so its newest write is not known.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -231,6 +232,9 @@ pub struct Cleaned {
     pub target: String,
     /// The item's name.
     pub label: String,
+    /// Its paths as the plan listed them, the main one first (so a cached scan can drop
+    /// exactly this item).
+    pub paths: Vec<PathBuf>,
     /// Bytes moved.
     pub bytes: u64,
 }
@@ -305,6 +309,13 @@ fn plan_with(
     busy: &Busy,
     threads: usize,
 ) -> CleanPlan {
+    let candidates = crate::projects::session(threads, || candidates(targets, env, selection));
+    plan_from(candidates, targets, env, busy, threads)
+}
+
+/// The items `selection` picks, resolved from the catalog now, only for the targets
+/// it names.
+fn candidates<'a>(targets: &'a [Target], env: &Env, selection: &Selection) -> Vec<Candidate<'a>> {
     let mut candidates: Vec<Candidate<'_>> = Vec::new();
     for target in targets {
         let wanted_target = match selection {
@@ -335,7 +346,17 @@ fn plan_with(
             }
         }
     }
+    candidates
+}
 
+/// Measures the candidates in one walk and vets each one.
+fn plan_from(
+    candidates: Vec<Candidate<'_>>,
+    targets: &[Target],
+    env: &Env,
+    busy: &Busy,
+    threads: usize,
+) -> CleanPlan {
     let paths: Vec<Vec<PathBuf>> = candidates.iter().map(|c| c.spec.paths.clone()).collect();
     let measures = measure_all(&paths, threads);
     let home_dev = device(&env.home);
@@ -385,6 +406,19 @@ fn execute(plan: &CleanPlan, trash: &Trash, busy: &Busy) -> CleanReport {
     let home_dev = device(&env.home);
 
     // Resolve again: each item must still be one the catalog lists, with the same paths.
+    // Each target of the plan is resolved once, now (a project target walks its whole
+    // root), never the targets the plan does not touch.
+    let mut resolved: HashMap<&str, Vec<ItemSpec>> = HashMap::new();
+    crate::projects::session(plan.threads, || {
+        for item in &plan.items {
+            if resolved.contains_key(item.target.as_str()) {
+                continue;
+            }
+            if let Some(target) = plan.targets.iter().find(|t| t.id == item.target) {
+                resolved.insert(target.id, resolve(target, env).1);
+            }
+        }
+    });
     let mut ready: Vec<(&CleanItem, &Target, ItemSpec)> = Vec::new();
     for item in &plan.items {
         let refuse = |reason: CleanRefusal| CleanRefused {
@@ -399,9 +433,11 @@ fn execute(plan: &CleanPlan, trash: &Trash, busy: &Busy) -> CleanReport {
             report.refused.push(refuse(CleanRefusal::NotListed));
             continue;
         };
-        let (_, specs) = resolve(target, env);
-        match specs.into_iter().find(|s| s.paths == item.paths) {
-            Some(spec) => ready.push((item, target, spec)),
+        let listed = resolved
+            .get(target.id)
+            .and_then(|specs| specs.iter().find(|s| s.paths == item.paths));
+        match listed {
+            Some(spec) => ready.push((item, target, spec.clone())),
             None => report.refused.push(refuse(CleanRefusal::NotListed)),
         }
     }
@@ -448,6 +484,7 @@ fn execute(plan: &CleanPlan, trash: &Trash, busy: &Busy) -> CleanReport {
                 report.moved.push(Cleaned {
                     target: target.id.to_owned(),
                     label: spec.label,
+                    paths: spec.paths,
                     bytes: measure.bytes,
                 });
             }

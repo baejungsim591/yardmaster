@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/icons";
 import { Button, SectionLabel, SkeletonRows } from "../components/ui";
+import { useReclaimEvents } from "../hooks/useSpace";
 import { previewOwnerCommand, runOwnerCommand, spaceTarget } from "../lib/ipc";
 import type { ItemRow, OwnerPreview, OwnerResult, ReclaimResult, TargetDetail } from "../types";
 import { CleanSheet, ClassTag, ResultNote } from "./ReclaimClean";
@@ -59,6 +60,11 @@ export function ReclaimTarget({
       seq.current += 1;
     };
   }, [id, load]);
+
+  // A clean drops its items at once; the targeted scan behind it, or any other scan,
+  // brings the measured sizes. The page keeps showing what it has meanwhile.
+  const again = useCallback(() => void load(), [load]);
+  useReclaimEvents(again);
 
   useEffect(() => {
     if (!copied) return;
