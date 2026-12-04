@@ -4,7 +4,6 @@ import { usePopoverUsage } from "../hooks/usePopoverUsage";
 import { useSpace } from "../hooks/useSpace";
 import type { AgentsPayload, AppSettings, UsageLimits } from "../types";
 import { MiniTokenChart, TokenSplit, todayParts, todayValue } from "./NowStats";
-import { PopoverCustomize } from "./PopoverCustomize";
 import { diskSummary, PopoverDisk } from "./PopoverDisk";
 import { limitsSummary, PopoverLimits, PopoverLimitsMenu } from "./PopoverLimits";
 import { arrangeSections, toggled, type PopoverSectionId } from "./popoverSections";
@@ -128,7 +127,6 @@ export function NowPopover({
   const save = (patch: Partial<AppSettings>) => void updateSettings({ ...settings, ...patch }).catch(() => undefined);
   const sections = arrangeSections(settings);
   const shown = sections.filter((s) => !s.hidden);
-  const hidden = sections.length - shown.length;
 
   const running = agents?.rows.length ?? 0;
   const waiting = agents?.waiting ?? 0;
@@ -182,14 +180,8 @@ export function NowPopover({
 
   return (
     <div className="flex flex-col pb-1">
-      <div className="flex h-7 items-center gap-2 pr-1 pl-2.5">
-        <span className="min-w-0 flex-1 truncate text-fine text-ink-3">
-          {hidden > 0 ? `${hidden} hidden` : ""}
-        </span>
-        <PopoverCustomize settings={settings} />
-      </div>
       {shown.length === 0 && (
-        <p className="px-2.5 py-2 text-meta text-ink-3">Every section is hidden. Customize (the sliders above) brings them back.</p>
+        <p className="px-2.5 py-2 text-meta text-ink-3">Every section is hidden. Customize (the sliders beside the Now tab) brings them back.</p>
       )}
       {shown.map(({ def, collapsed }) => {
         const b = body(def.id);

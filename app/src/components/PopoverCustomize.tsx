@@ -10,6 +10,7 @@ import { Button } from "./ui";
 export function PopoverCustomize({ settings }: { settings: AppSettings }) {
   const save = (patch: Partial<AppSettings>) => void updateSettings({ ...settings, ...patch }).catch(() => undefined);
   const sections = arrangeSections(settings);
+  const hidden = sections.filter((s) => s.hidden).length;
   const ids: string[] = sections.map((s) => s.def.id);
   const noneCollapsed = settings.popover_sections_collapsed.length === 0;
   const pristine =
@@ -24,7 +25,7 @@ export function PopoverCustomize({ settings }: { settings: AppSettings }) {
   };
 
   return (
-    <AnchoredMenu label="Customize Now" icon={<Icon.Sliders />} width={260}>
+    <AnchoredMenu label={hidden > 0 ? `Customize Now (${hidden} hidden)` : "Customize Now"} icon={<Icon.Sliders />} width={260}>
       {() => (
         <div className="flex flex-col gap-1">
           <span className="px-1 text-fine text-ink-3">Sections</span>

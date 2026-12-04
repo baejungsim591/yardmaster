@@ -3,9 +3,11 @@ import { AgentsSection, agentsMatching, EndedSection, endedMatching } from "./co
 import { ContextMenu } from "./components/ContextMenu";
 import { DiskTab } from "./components/DiskTab";
 import { EmptyState } from "./components/EmptyState";
+import { CommandPalette } from "./components/CommandPalette";
 import { Header } from "./components/Header";
 import { LimitsPanel } from "./components/LimitsPanel";
 import { NowPopover } from "./components/NowPopover";
+import { PopoverCustomize } from "./components/PopoverCustomize";
 import { Icon } from "./components/icons";
 import { TokensPanel } from "./components/TokensPanel";
 import { PortRowItem } from "./components/PortRow";
@@ -25,6 +27,7 @@ import {
   quitApp,
   rescan,
   setPinned,
+  spaceOverview,
   stopAllDev,
   stopPort,
   toggleHidden,
@@ -32,6 +35,7 @@ import {
 } from "./lib/ipc";
 import { rowId, type ConfigPayload, type Opener, type PortRow } from "./types";
 import { keys } from "./lib/keys";
+import type { CommandContext, PopoverTab } from "./lib/commands";
 
 /** Placeholder brand name; one place to change before launch. */
 export const APP_NAME = "Yardmaster";
@@ -62,7 +66,6 @@ export function isShown(row: PortRow): boolean {
 const COMMAND = /^(kill|stop|open|copy|pin|hide)\s+(\d{1,5})$/i;
 
 /** The popover's tabs, in ⌘1 to ⌘5 order (⌘6 with the Now tab in front). */
-type PopoverTab = "now" | "limits" | "sessions" | "ports" | "tokens" | "disk";
 const POPOVER_TABS: PopoverTab[] = ["limits", "sessions", "ports", "tokens", "disk"];
 /** Tabs with no list to filter: the search field is hidden there. */
 const NO_SEARCH: PopoverTab[] = ["now", "limits", "tokens", "disk"];
@@ -131,6 +134,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
   }, [nowTab]);
   const onPorts = !popover || tab === "ports";
   const [flash, setFlash] = useState<string | null>(null);
+  const [palette, setPalette] = useState(false);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [openers, setOpeners] = useState<Opener[]>([]);
   const [stopAll, setStopAll] = useState<"idle" | "confirm" | "working">("idle");
@@ -236,6 +240,30 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
     [rows],
   );
 
+  // The palette only navigates and reads; stopping a process stays with the row actions.
+  const paletteContext = useMemo<CommandContext>(
+    () => ({
+      goTab: (t) => {
+        setTab(t);
+        setView("list");
+        setQuery("");
+      },
+      openWindow: (t) => void openDashboard(t),
+      refresh: () => void rescan(),
+      measureDisk: () => {
+        void spaceOverview(true).catch(() => undefined);
+        void openDashboard("reclaim");
+      },
+      findPort: (port) => {
+        setView("list");
+        setTab("ports");
+        setQuery(String(port));
+      },
+      openSettings: () => setView("settings"),
+    }),
+    [],
+  );
+
   const runStopAll = useCallback(() => {
     setStopAll("working");
     stopAllDev(false)
@@ -249,7 +277,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (menu) return; // the menu owns Escape while open
+      if (menu || palette) return; // the menu and the palette own their keys while open
       const mod = e.metaKey || e.ctrlKey;
       const current = visible.find((r) => rowId(r.key) === selected);
       const inField = (e.target as HTMLElement | null)?.tagName === "INPUT";
@@ -266,6 +294,11 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
       if (mod && e.key === ",") {
         e.preventDefault();
         toggleSettings();
+        return;
+      }
+      if (popover && mod && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPalette(true);
         return;
       }
       if (mod && e.key.toLowerCase() === "r") {
@@ -321,7 +354,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, stopAll, stoppable.length, popover, toggleSettings, tab, onPorts, popoverTabs]);
+  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, palette, stopAll, stoppable.length, popover, toggleSettings, tab, onPorts, popoverTabs]);
 
   let pinnedHeaderShown = false;
   let restHeaderShown = false;
@@ -410,6 +443,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
                 label="Show"
                 value={tab}
                 onChange={setTab}
+                trailing={tab === "now" ? <PopoverCustomize settings={settings} /> : undefined}
                 tabs={(() => {
                   const n = nowTab ? 1 : 0;
                   const tabs: { value: PopoverTab; label: string; count?: number; title: string }[] = [
@@ -443,6 +477,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
           pinned={pinned}
           onTogglePin={popover ? togglePinWindow : undefined}
           onRescan={() => void rescan()}
+          onOpenPalette={popover ? () => setPalette(true) : undefined}
           onOpenWindow={popover ? () => void openDashboard() : undefined}
           settingsOpen={view === "settings"}
           onToggleSettings={popover ? toggleSettings : undefined}
@@ -575,6 +610,8 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
           </>
         )}
       </div>
+
+      {popover && palette && <CommandPalette context={paletteContext} onClose={() => setPalette(false)} />}
 
       {menu && (
         <ContextMenu
