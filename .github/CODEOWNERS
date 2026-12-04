@@ -1,0 +1,12 @@
+* @bartan34
+
+# Safety-sensitive paths
+/crates/core/src/kill.rs @bartan34
+/crates/space/src/trash.rs @bartan34
+/crates/agents/src/prune.rs @bartan34
+/crates/agents/src/write/ @bartan34
+/crates/agents/src/hygiene/ @bartan34
+/crates/mcp/src/policy.rs @bartan34
+/app/src-tauri/capabilities/ @bartan34
+/.github/workflows/ @bartan34
+/SECURITY.md @bartan34

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Docs
+    url: https://getyardmaster.app/docs
+    about: Guides and reference for the app, CLI, and MCP server.
+  - name: Questions
+    url: https://github.com/bartan34/yardmaster/discussions/categories/q-a
+    about: Ask how to do something in Discussions (Q&A).
+  - name: Report a security problem
+    url: https://github.com/bartan34/yardmaster/security/advisories/new
+    about: Private reports only. Never post vulnerabilities in public issues.

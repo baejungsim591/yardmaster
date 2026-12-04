@@ -1,0 +1,21 @@
+name: Docs or website problem
+description: Something is wrong, missing, or unclear in the docs or on the site.
+labels: ["docs", "needs-triage"]
+body:
+  - type: input
+    id: url
+    attributes:
+      label: Page URL
+      placeholder: https://getyardmaster.app/docs/...
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing?
+    validations:
+      required: true
+  - type: textarea
+    id: fix
+    attributes:
+      label: Suggested fix
