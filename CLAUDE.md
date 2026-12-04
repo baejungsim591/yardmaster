@@ -286,6 +286,14 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
     fetches follow the refresh setting, at most every 5 min (app), 15 min (web), and
     15 min (agy, only while the app is closed), none under Manual. A failed source
     keeps its last windows; a source turned off loses them. Tests use fake backends.
+- **Usage ledger** (`yardmaster-agents::ledger`, `data_dir()/usage/ledger.json`, 0600,
+  atomic). Yardmaster's own record of the tokens each session used, so totals never drop
+  when a transcript is deleted or compacted. Per session it keeps the agent, session id,
+  working folder, model, and token counts per slot; never a prompt, a title, or
+  transcript text. Only the app writes it (counts only grow); the CLI and the MCP server
+  read it and never write. A file that does not parse is renamed aside (`.bad`, `.bad.N`),
+  never deleted. Only usage reads it: session lists, History, and Reclaim show what is on
+  disk.
 - **Secret values never leave the scanner.** `yardmaster-agents::hygiene` reports a
   credential as a kind, a key name, a fingerprint, and a preview with the value masked;
   no client, log, test, or report may carry the value itself. The scan record
