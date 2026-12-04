@@ -1,0 +1,23 @@
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/* Starlight theme for /docs/. Interim: the app's amber on Starlight's variables.
+   Full theming follows the design decision. Loaded by Starlight pages only. */
+:root {
+  --sl-font: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --sl-font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Dark (Starlight default) */
+:root {
+  --sl-color-accent-low: #3a2a0c;
+  --sl-color-accent: #b87a12;
+  --sl-color-accent-high: #f3c36b;
+}
+
+/* Light */
+:root[data-theme="light"] {
+  --sl-color-accent-low: #fbe9c4;
+  --sl-color-accent: #a8650a;
+  --sl-color-accent-high: #6b3f04;
+}

@@ -1,0 +1,35 @@
+---
+// A short aside about a safety guarantee, with a link to the Safety page.
+// <SafetyNote>Moves go to the system Trash and can be restored.</SafetyNote>
+interface Props {
+  title?: string;
+}
+const { title = "Safety" } = Astro.props;
+---
+
+<aside class="safety-note" aria-label={title}>
+  <p class="body"><strong>{title}.</strong> <slot /></p>
+  <a href="/docs/safety/">How Yardmaster stays safe</a>
+</aside>
+
+<style>
+  .safety-note {
+    margin: 1.5rem 0;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--sl-color-hairline);
+    border-inline-start: 3px solid var(--sl-color-accent);
+    border-radius: 0.4rem;
+    background: var(--sl-color-bg-nav);
+    font-size: var(--sl-text-sm);
+  }
+  .body {
+    margin: 0 0 0.35rem;
+  }
+  .safety-note :global(p) {
+    margin: 0;
+    display: inline;
+  }
+  a {
+    color: var(--sl-color-text-accent);
+  }
+</style>

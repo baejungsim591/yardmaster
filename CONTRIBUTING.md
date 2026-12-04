@@ -51,6 +51,23 @@ section before touching discovery, attribution, or kill code.
 - Secrets never leave the core: only allow-listed environment variable names are read
   from other processes, and command lines are redacted before any client sees them.
 
+## Docs and website
+
+The website and the documentation live in `site/` (Astro with Starlight). Docs pages are
+Markdown or MDX in `site/src/content/docs/docs/`; the file path is the URL, and every page
+has an "Edit this page" link that opens it on GitHub. To work locally:
+
+```bash
+cd site && pnpm install && pnpm dev     # landing at /, docs at /docs/
+cd site && pnpm typecheck && pnpm build
+```
+
+A pull request that touches `site/**` or `docs/**` runs the site check: typecheck, build,
+and an offline link check. How to write a page, the components (`UiPath`, `Shot`,
+`SafetyNote`, the App/CLI/MCP tabs), and the style rules are on the
+[Contributing page of the docs](site/src/content/docs/docs/contributing.mdx) and in
+`site/README.md`.
+
 ## Commits
 
 Conventional Commits: `feat(core): …`, `fix(cli): …`, `docs: …`, `chore: …`. One

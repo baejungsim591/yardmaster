@@ -1,0 +1,51 @@
+---
+title: What is Yardmaster
+description: Mission control for the AI coding agents on your machine. What it is, who it is for, and the three ways to use it.
+---
+
+Yardmaster shows what your AI coding agents are doing on your machine right now, what
+they hold, what they use, and what they leave behind. It reads the files agents keep on
+disk and the operating system's socket tables, and it never sends any of it anywhere.
+It is open source (MIT), has no accounts, and has no telemetry.
+
+## What it does
+
+- **Now.** Live agent sessions, the ports and processes each one holds, and a safe way
+  to stop them. Ports are a sub-view: every listening port is tied to the project and
+  agent that started it. See [Now and ports](/docs/features/now/).
+- **Usage.** Tokens per day, project, and model, and the plan limits each agent has
+  left. See [Usage and limits](/docs/features/usage/).
+- **Reclaim.** Disk used by agent data and developer caches, with a dry run first and a
+  move to the system Trash, never a hard delete. See [Reclaim](/docs/features/reclaim/).
+- **History.** Sessions from every supported agent in one place, searchable and
+  exportable. See [History](/docs/features/history/).
+- **Config.** What each agent loads: MCP servers, skills, rules, hooks, permissions.
+  See [Config](/docs/features/config/).
+- **Hygiene.** Credentials left in transcripts and configs, shown masked and never in
+  full, plus an audit of what each session did. See [Hygiene](/docs/features/hygiene/).
+
+## Who it is for
+
+Developers who run one or more coding agents (Claude Code, Codex, Gemini CLI, OpenCode,
+and others, see [Supported agents](/docs/concepts/supported-agents/)) and want to know
+which session owns that dev server on port 3000, how many tokens a week went where, why
+the disk is full, or whether a transcript holds a pasted API key.
+
+## Three ways to use it
+
+The same facts come from one core, so the three interfaces agree.
+
+| Interface | What it is | Start here |
+|---|---|---|
+| App | A tray app with a popover and a main window (macOS, Windows, Linux). | [The app](/docs/interfaces/app/) |
+| CLI | `yardmaster`, with `--json` on every command. | [CLI reference](/docs/reference/cli/) |
+| MCP | `yardmaster-mcp`, a stdio server your agents can ask. Read-only by design. | [MCP reference](/docs/reference/mcp/) |
+
+Feature pages show each task in an **App**, **CLI**, and **MCP** tab. Your choice of tab
+is remembered across pages.
+
+## Next
+
+1. [Install](/docs/getting-started/install/) Yardmaster.
+2. Spend the [first five minutes](/docs/getting-started/first-five-minutes/) with it.
+3. Read [Safety and privacy](/docs/safety/) to see what it will and will not do.
