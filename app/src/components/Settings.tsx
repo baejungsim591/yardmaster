@@ -177,7 +177,7 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
           onChange={(v) => void save({ notify_agents: v })}
         />
         <Switch
-          label="Notify when plan limits pass 80 % and 95 %"
+          label="Notify when plan limits pass 80 % and 90 %"
           hint="Codex from its newest session; Claude Code once the relay below is set up."
           checked={settings.notify_quota}
           onChange={(v) => void save({ notify_quota: v })}

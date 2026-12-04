@@ -439,7 +439,7 @@ pub struct AppSettings {
     pub notify_orphans: bool,
     /// Notify when an agent session finishes its turn or starts waiting for the user.
     pub notify_agents: bool,
-    /// Notify when a plan limit window (Claude Code, Codex) passes 80 % and 95 %.
+    /// Notify when a plan limit window passes 80 % and 90 %, once each per window.
     pub notify_quota: bool,
     /// How often the Hygiene secret scan runs in the background; off by default.
     pub hygiene_scan: HygieneScan,

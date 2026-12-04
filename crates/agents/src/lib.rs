@@ -92,8 +92,8 @@ pub use prune::{
     PruneRefusal, PruneReport, Roots, Scope, Selection,
 };
 pub use quota::{
-    alerts as quota_alerts, all_limits, claude_limits, claude_limits_path, codex_limits,
-    relay_claude, AgentLimits, QuotaAlert, RELAY_MAX_BYTES,
+    all_limits, announced_path, claude_limits, claude_limits_path, codex_limits, relay_claude,
+    AgentLimits, Announced, QuotaAlert, RELAY_MAX_BYTES,
 };
 pub use qwen::QwenCode;
 pub use search::{search, SearchHit, SearchOptions, SearchResult, Snippet};

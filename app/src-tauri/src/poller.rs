@@ -490,6 +490,7 @@ fn run(app: &AppHandle, shared: &Shared) {
     let mut agents_signature: Option<u64> = None;
     let mut last_quota: Vec<AgentLimits> = Vec::new();
     let mut last_quota_check: Option<Instant> = None;
+    let mut announced = load_announced();
 
     loop {
         match discovery.snapshot() {
@@ -535,6 +536,7 @@ fn run(app: &AppHandle, shared: &Shared) {
                     shared,
                     &mut last_quota,
                     &mut last_quota_check,
+                    &mut announced,
                     config.app.notify_quota,
                     full || shared.limits_dirty.swap(false, Ordering::Relaxed),
                 );
@@ -589,12 +591,14 @@ fn run(app: &AppHandle, shared: &Shared) {
 /// Read every tool's limits at most once per [`QUOTA_INTERVAL`] (or now, when
 /// `force`), store the newest readings, and return the notices for thresholds crossed
 /// since the previous ones, plus whether a read happened. A tool with no reading this
-/// time keeps its previous one; a tool's first reading after launch is never announced
-/// (a window already past 80 % is old news, like the first port scan).
+/// time keeps its previous one. What was announced is kept per window in `announced`
+/// (and `limits/announced.json`), so a threshold is announced once per window, also
+/// across restarts.
 fn poll_quota(
     shared: &Shared,
     last: &mut Vec<AgentLimits>,
     last_check: &mut Option<Instant>,
+    announced: &mut yardmaster_agents::Announced,
     notify_enabled: bool,
     force: bool,
 ) -> (Vec<Notice>, bool) {
@@ -606,35 +610,44 @@ fn poll_quota(
         yardmaster_agents::paths::codex_root().as_deref(),
         yardmaster_core::config::data_dir().as_deref(),
     );
-    let (merged, notices) = next_quota(last, now, notify_enabled);
+    let before = announced.clone();
+    let (merged, notices) = next_quota(last, now, notify_enabled, announced, now_ms());
+    if *announced != before {
+        if let Some(dir) = yardmaster_core::config::data_dir() {
+            let _ = announced.save(&dir);
+        }
+    }
     shared.set_quota(merged.clone());
     *last = merged;
     (notices, true)
 }
 
 /// The readings to keep (each new one, plus the previous one of a tool missing now)
-/// and the notices the new ones deserve.
+/// and the notices the new ones deserve. A tool's first reading after launch is not
+/// announced for a window the record has never seen (a window already past 80 % is
+/// old news, like the first port scan); with notifications off the record still
+/// follows the readings.
 fn next_quota(
     last: &[AgentLimits],
     now: Vec<AgentLimits>,
     notify_enabled: bool,
+    announced: &mut yardmaster_agents::Announced,
+    now_ms: u64,
 ) -> (Vec<AgentLimits>, Vec<Notice>) {
     let mut notices = Vec::new();
     for reading in &now {
-        let Some(before) = last.iter().find(|l| l.agent == reading.agent) else {
-            continue;
-        };
-        if notify_enabled {
-            let label = reading.agent.label();
-            notices.extend(
-                yardmaster_agents::quota_alerts(&label, Some(&before.limits), &reading.limits)
-                    .into_iter()
-                    .map(|a| Notice {
-                        title: a.title,
-                        body: a.body,
-                    }),
-            );
-        }
+        let first = !last.iter().any(|l| l.agent == reading.agent);
+        let alerts = announced.update(
+            &reading.agent.label(),
+            &reading.limits,
+            now_ms,
+            notify_enabled,
+            first,
+        );
+        notices.extend(alerts.into_iter().map(|a| Notice {
+            title: a.title,
+            body: a.body,
+        }));
     }
     let mut merged = now;
     for old in last {
@@ -643,6 +656,13 @@ fn next_quota(
         }
     }
     (merged, notices)
+}
+
+/// The record of announced limit thresholds from the last run (empty when none).
+fn load_announced() -> yardmaster_agents::Announced {
+    yardmaster_core::config::data_dir()
+        .map(|d| yardmaster_agents::Announced::load(&d))
+        .unwrap_or_default()
 }
 
 /// Milliseconds since the Unix epoch, now.
@@ -881,27 +901,55 @@ mod tests {
 
     #[test]
     fn quota_is_tracked_per_tool() {
-        let first = vec![reading(Agent::Codex, 50.0, Some(9))];
+        let mut rec = yardmaster_agents::Announced::default();
+        let t = 1_000;
+        let first = vec![reading(Agent::Codex, 50.0, Some(9_000_000))];
         // A tool's first reading is not announced, even past a threshold.
         let now = vec![
-            reading(Agent::ClaudeCode, 90.0, Some(5)),
-            reading(Agent::Codex, 60.0, Some(9)),
+            reading(Agent::ClaudeCode, 85.0, Some(9_000_000)),
+            reading(Agent::Codex, 60.0, Some(9_000_000)),
         ];
-        let (merged, notices) = next_quota(&first, now, true);
+        let (merged, notices) = next_quota(&first, now, true, &mut rec, t);
         assert!(notices.is_empty(), "{notices:?}");
         assert_eq!(merged.len(), 2);
-        // Claude crosses 95; Codex has no reading this time and keeps its last one.
+        // Claude crosses 90; Codex has no reading this time and keeps its last one.
         let (merged, notices) = next_quota(
             &merged,
-            vec![reading(Agent::ClaudeCode, 96.0, Some(5))],
+            vec![reading(Agent::ClaudeCode, 91.0, Some(9_000_000))],
             true,
+            &mut rec,
+            t,
         );
         assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].title, "Claude Code 5-hour limit at 96 %");
+        assert_eq!(notices[0].title, "Claude Code 5-hour limit at 91 %");
         assert_eq!(merged.len(), 2);
         assert!(merged.iter().any(|m| m.agent == Agent::Codex));
-        // Notifications off: no notices, readings still move on.
-        let (_, notices) = next_quota(&first, vec![reading(Agent::Codex, 97.0, Some(9))], false);
+        // Nothing more for the same window, even with the reset time jittering.
+        let (_, notices) = next_quota(
+            &merged,
+            vec![reading(Agent::ClaudeCode, 96.0, Some(9_000_500))],
+            true,
+            &mut rec,
+            t,
+        );
+        assert!(notices.is_empty(), "{notices:?}");
+        // Notifications off: no notices, the record still follows.
+        let mut off = yardmaster_agents::Announced::default();
+        let (_, notices) = next_quota(
+            &first,
+            vec![reading(Agent::Codex, 97.0, Some(9_000_000))],
+            false,
+            &mut off,
+            t,
+        );
+        assert!(notices.is_empty(), "{notices:?}");
+        let (_, notices) = next_quota(
+            &first,
+            vec![reading(Agent::Codex, 98.0, Some(9_000_000))],
+            true,
+            &mut off,
+            t,
+        );
         assert!(notices.is_empty(), "{notices:?}");
     }
 
