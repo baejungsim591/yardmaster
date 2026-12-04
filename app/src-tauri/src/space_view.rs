@@ -1,0 +1,1285 @@
+//! Reclaim v2 as the window shows it: the disk, groups of dev data, one target's items,
+//! the clean preview, and the system Trash. Pure functions from `yardmaster-space`
+//! types to serde payloads; every size, age, and sentence is worded here so the
+//! frontend only draws (`app/src/types.ts` mirrors these shapes).
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use serde::Serialize;
+use yardmaster_space::{
+    Class, CleanPlan, CleanReport, Group, Item, ItemState, RestoreReport, SpaceReport,
+    TargetReport, TrashBatch,
+};
+
+use crate::reclaim::ReclaimResult;
+use crate::sessions::{size_label, tilde};
+use crate::view::human_age;
+
+/// Items listed for one target.
+const ITEM_CAP: usize = 500;
+/// Rows listed in a clean preview, for moved and for refused items each.
+const PREVIEW_CAP: usize = 50;
+const DAY_MS: u64 = 86_400_000;
+
+/// The volume holding the home folder.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiskView {
+    /// Volume name.
+    pub name: String,
+    /// Capacity in bytes.
+    pub total: u64,
+    /// Free bytes.
+    pub available: u64,
+    /// `71.2 GB free`.
+    pub free_label: String,
+    /// `460.0 GB`.
+    pub total_label: String,
+    /// Used share, 0 to 1.
+    pub used_share: f64,
+    /// Less than 15 % free.
+    pub low: bool,
+}
+
+/// One target in a list.
+#[derive(Debug, Clone, Serialize)]
+pub struct TargetRow {
+    /// The target's id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Group slug.
+    pub group: String,
+    /// `safe`, `review`, or `elsewhere`.
+    pub class: String,
+    /// `Safe to remove`, …
+    pub class_label: String,
+    /// Bytes on disk.
+    pub bytes: u64,
+    /// `1.5 GB`.
+    pub size: String,
+    /// Bytes of its safe, not-kept items.
+    pub safe_bytes: u64,
+    /// Bytes that moving it out frees once the Trash is emptied.
+    pub frees: u64,
+    /// Item count.
+    pub items: usize,
+    /// `9 items · changed today`.
+    pub meta: String,
+    /// Bytes relative to the largest target, 0 to 1.
+    pub share: f64,
+}
+
+/// The biggest safe win, with its reason.
+#[derive(Debug, Clone, Serialize)]
+pub struct StartHere {
+    /// The target.
+    pub target: TargetRow,
+    /// Why it is safe, from the catalog.
+    pub why: String,
+}
+
+/// One group of targets.
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupView {
+    /// Group slug.
+    pub id: String,
+    /// Section label.
+    pub label: String,
+    /// Bytes of its targets.
+    pub bytes: u64,
+    /// `3.2 GB`.
+    pub size: String,
+    /// Its targets, largest first.
+    pub targets: Vec<TargetRow>,
+}
+
+/// The Reclaim overview.
+#[derive(Debug, Clone, Serialize)]
+pub struct SpacePayload {
+    /// When the scan started, Unix ms (0 before the first one).
+    pub measured_at_ms: u64,
+    /// `Measured 4 minutes ago · 2.1 s`.
+    pub measured: String,
+    /// A scan is running.
+    pub scanning: bool,
+    /// The disk, when the OS reports it.
+    pub disk: Option<DiskView>,
+    /// Bytes safe to clean.
+    pub safe: u64,
+    /// Bytes to review first.
+    pub review: u64,
+    /// Bytes cleaned up elsewhere.
+    pub elsewhere: u64,
+    /// Bytes measured.
+    pub total: u64,
+    /// Bytes in the system Trash that Yardmaster put there.
+    pub trash: u64,
+    /// `safe` as text.
+    pub safe_label: String,
+    /// `review` as text.
+    pub review_label: String,
+    /// `elsewhere` as text.
+    pub elsewhere_label: String,
+    /// `total` as text.
+    pub total_label: String,
+    /// `trash` as text.
+    pub trash_label: String,
+    /// One sentence.
+    pub summary: String,
+    /// The Quick clean button's text.
+    pub quick_clean: Option<String>,
+    /// The target with the most safe bytes.
+    pub start_here: Option<StartHere>,
+    /// Groups with targets.
+    pub groups: Vec<GroupView>,
+}
+
+/// Where to clean a target up when Yardmaster does not.
+#[derive(Debug, Clone, Serialize)]
+pub struct HandoffView {
+    /// The owner's own command.
+    pub command: Option<String>,
+    /// The app that manages it.
+    pub app: Option<String>,
+    /// How to do it there.
+    pub how: String,
+}
+
+/// One item of a target.
+#[derive(Debug, Clone, Serialize)]
+pub struct ItemRow {
+    /// The target's id.
+    pub target: String,
+    /// The item's main path; the UI sends it back as a pick.
+    pub path: String,
+    /// The item's name.
+    pub label: String,
+    /// The main path with `~`, plus `and N more`.
+    pub detail: String,
+    /// `safe`, `review`, or `elsewhere`.
+    pub class: String,
+    /// `Safe to remove`, …
+    pub class_label: String,
+    /// Why it is never offered.
+    pub keep: Option<String>,
+    /// Can be picked.
+    pub movable: bool,
+    /// Bytes on disk.
+    pub bytes: u64,
+    /// `1.2 GB`.
+    pub size: String,
+    /// `frees 1.2 GB`, when less than its size.
+    pub frees: Option<String>,
+    /// `changed 3 days ago`; empty when unknown.
+    pub age: String,
+}
+
+/// One target opened up.
+#[derive(Debug, Clone, Serialize)]
+pub struct TargetDetail {
+    /// The list row.
+    pub row: TargetRow,
+    /// What it is.
+    pub about: String,
+    /// What happens when it goes.
+    pub after: String,
+    /// Where to clean it up, for targets Yardmaster does not move.
+    pub handoff: Option<HandoffView>,
+    /// Its folders with `~`.
+    pub roots: Vec<String>,
+    /// Set while its app runs.
+    pub busy: Option<String>,
+    /// Items, largest first, up to 500.
+    pub items: Vec<ItemRow>,
+    /// Items left out of `items`.
+    pub more: usize,
+    /// Items that can be picked.
+    pub movable: usize,
+    /// Pickable items of class safe.
+    pub safe_items: usize,
+}
+
+/// One row of a clean preview.
+#[derive(Debug, Clone, Serialize)]
+pub struct CleanRow {
+    /// The target's name.
+    pub target_name: String,
+    /// The item's name.
+    pub label: String,
+    /// The main path with `~`.
+    pub detail: String,
+    /// `Safe to remove`, …
+    pub class_label: String,
+    /// `1.2 GB`.
+    pub size: String,
+}
+
+/// One item the plan leaves in place.
+#[derive(Debug, Clone, Serialize)]
+pub struct RefusedRow {
+    /// The target's name.
+    pub target_name: String,
+    /// The item's name.
+    pub label: String,
+    /// Short phrase: `its app is running`.
+    pub reason: String,
+    /// `1.2 GB`.
+    pub size: String,
+}
+
+/// A clean dry run.
+#[derive(Debug, Clone, Serialize)]
+pub struct CleanPreview {
+    /// Hand back to `run_clean`.
+    pub plan_id: u64,
+    /// Items that will move.
+    pub count: usize,
+    /// Their bytes.
+    pub bytes: u64,
+    /// `3.4 GB`.
+    pub size: String,
+    /// `frees 2.9 GB`, when less than `size`.
+    pub frees: Option<String>,
+    /// The first 50 items.
+    pub items: Vec<CleanRow>,
+    /// Items left out of `items`.
+    pub more: usize,
+    /// The first 50 items that stay.
+    pub refused: Vec<RefusedRow>,
+    /// Refused items left out of `refused`.
+    pub refused_more: usize,
+    /// The Trash folder with `~`; empty when unknown.
+    pub trash_dir: String,
+    /// What the Trash move means.
+    pub note: String,
+}
+
+/// One item in a Trash batch.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrashItemRow {
+    /// Index inside the batch, for restore.
+    pub index: u32,
+    /// The item's name.
+    pub label: String,
+    /// The target's name, or `AI agent data`.
+    pub what: String,
+    /// `1.2 GB`.
+    pub size: String,
+    /// `in_trash`, `restored`, `gone`, or `unknown`.
+    pub state: String,
+    /// `In the Trash`, …
+    pub state_label: String,
+    /// Can be put back.
+    pub restorable: bool,
+}
+
+/// One move into the Trash.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrashBatchRow {
+    /// Batch id.
+    pub id: String,
+    /// `2 days ago`.
+    pub when: String,
+    /// `12 items · 3.4 GB`.
+    pub title: String,
+    /// Bytes still in the Trash.
+    pub in_trash: u64,
+    /// Any item is still in the Trash.
+    pub restorable: bool,
+    /// Its items.
+    pub items: Vec<TrashItemRow>,
+}
+
+/// What Yardmaster moved to the Trash.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrashPayload {
+    /// The Trash folder with `~`.
+    pub bin: String,
+    /// Bytes still in the Trash.
+    pub total: u64,
+    /// `total` as text.
+    pub total_label: String,
+    /// Batches, newest first.
+    pub batches: Vec<TrashBatchRow>,
+    /// Things the journal reader could not do.
+    pub notes: Vec<String>,
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn group_slug(group: Group) -> &'static str {
+    match group {
+        Group::AgentData => "agent_data",
+        Group::Xcode => "xcode",
+        Group::Android => "android",
+        Group::PackageCaches => "package_caches",
+        Group::Toolchains => "toolchains",
+        Group::TestBrowsers => "test_browsers",
+        Group::Editors => "editors",
+        Group::LocalAi => "local_ai",
+        Group::Containers => "containers",
+        Group::Projects => "projects",
+        Group::Downloads => "downloads",
+        Group::AppCaches => "app_caches",
+    }
+}
+
+fn class_slug(class: Class) -> &'static str {
+    match class {
+        Class::Safe => "safe",
+        Class::Review => "review",
+        Class::Elsewhere => "elsewhere",
+    }
+}
+
+/// `changed today`, `changed yesterday`, `changed 9 days ago`, `changed 3 months ago`,
+/// `changed 3 years ago` (from two years on).
+fn changed_text(newest_ms: Option<u64>, now_ms: u64) -> Option<String> {
+    let days = now_ms.saturating_sub(newest_ms?) / DAY_MS;
+    Some(match days {
+        0 => "changed today".to_owned(),
+        1 => "changed yesterday".to_owned(),
+        2..=59 => format!("changed {days} days ago"),
+        60..=729 => format!(
+            "changed {} ago",
+            plural((days / 30) as usize, "month", "months")
+        ),
+        _ => format!(
+            "changed {} ago",
+            plural((days / 365) as usize, "year", "years")
+        ),
+    })
+}
+
+fn target_row(t: &TargetReport, largest: u64, now_ms: u64) -> TargetRow {
+    let safe_bytes = t
+        .items
+        .iter()
+        .filter(|i| i.class == Class::Safe && i.keep.is_none())
+        .map(|i| i.measure.bytes)
+        .sum();
+    let mut parts = vec![plural(t.items.len(), "item", "items")];
+    parts.extend(changed_text(t.total.newest_ms, now_ms));
+    if t.total.frees < t.total.bytes {
+        parts.push(format!("frees {}", size_label(t.total.frees)));
+    }
+    #[allow(clippy::cast_precision_loss)] // a ratio for a bar
+    let share = if largest == 0 {
+        0.0
+    } else {
+        t.total.bytes as f64 / largest as f64
+    };
+    TargetRow {
+        id: t.id.to_owned(),
+        name: t.name.to_owned(),
+        group: group_slug(t.group).to_owned(),
+        class: class_slug(t.class).to_owned(),
+        class_label: t.class.label().to_owned(),
+        bytes: t.total.bytes,
+        size: size_label(t.total.bytes),
+        safe_bytes,
+        frees: t.total.frees,
+        items: t.items.len(),
+        meta: parts.join(" · "),
+        share,
+    }
+}
+
+fn measured_text(report: &SpaceReport, now_ms: u64) -> String {
+    if report.measured_at_ms == 0 {
+        return "Measuring…".to_owned();
+    }
+    let took = if report.took_ms < 1000 {
+        format!("{} ms", report.took_ms)
+    } else {
+        #[allow(clippy::cast_precision_loss)] // display only
+        let secs = report.took_ms as f64 / 1000.0;
+        format!("{secs:.1} s")
+    };
+    format!(
+        "Measured {} · {took}",
+        human_age(now_ms / 1000, report.measured_at_ms / 1000)
+    )
+}
+
+/// The overview: disk, totals, the best first step, and every group.
+#[must_use]
+pub fn overview(
+    report: &SpaceReport,
+    trash_bytes: u64,
+    scanning: bool,
+    now_ms: u64,
+) -> SpacePayload {
+    let safe = report.bytes_of(Class::Safe);
+    let review = report.bytes_of(Class::Review);
+    let elsewhere = report.bytes_of(Class::Elsewhere);
+    let total = report.bytes();
+    let largest = report
+        .targets
+        .iter()
+        .map(|t| t.total.bytes)
+        .max()
+        .unwrap_or(0);
+
+    let disk = report.disk.as_ref().map(|d| {
+        #[allow(clippy::cast_precision_loss)] // a ratio for a bar
+        let used_share = if d.total == 0 {
+            0.0
+        } else {
+            (d.total.saturating_sub(d.available) as f64 / d.total as f64).clamp(0.0, 1.0)
+        };
+        DiskView {
+            name: d.name.clone(),
+            total: d.total,
+            available: d.available,
+            free_label: format!("{} free", size_label(d.available)),
+            total_label: size_label(d.total),
+            used_share,
+            low: u128::from(d.available) * 100 < u128::from(d.total) * 15,
+        }
+    });
+
+    let safe_label = size_label(safe);
+    let summary = if report.targets.is_empty() {
+        "Nothing Yardmaster knows about was found on this disk.".to_owned()
+    } else if safe > 0 {
+        format!(
+            "Quick clean moves {safe_label} of caches and build data to the Trash. \
+             Emptying the Trash frees the space."
+        )
+    } else {
+        "Nothing is safe to clean right now.".to_owned()
+    };
+
+    let mut best: Option<(&TargetReport, u64)> = None;
+    for t in &report.targets {
+        let row = target_row(t, largest, now_ms);
+        if row.safe_bytes > 0 && best.is_none_or(|(_, b)| row.safe_bytes > b) {
+            best = Some((t, row.safe_bytes));
+        }
+    }
+    let start_here = best.map(|(t, _)| StartHere {
+        target: target_row(t, largest, now_ms),
+        why: t.after.to_owned(),
+    });
+
+    let groups = Group::ALL
+        .iter()
+        .filter_map(|&g| {
+            let mut targets: Vec<&TargetReport> = report
+                .targets
+                .iter()
+                // A folder that exists but holds nothing is noise in the list.
+                .filter(|t| t.group == g && t.total.bytes > 0)
+                .collect();
+            if targets.is_empty() {
+                return None;
+            }
+            targets.sort_by_key(|a| std::cmp::Reverse(a.total.bytes));
+            let bytes = targets.iter().map(|t| t.total.bytes).sum();
+            Some(GroupView {
+                id: group_slug(g).to_owned(),
+                label: g.label().to_owned(),
+                bytes,
+                size: size_label(bytes),
+                targets: targets
+                    .into_iter()
+                    .map(|t| target_row(t, largest, now_ms))
+                    .collect(),
+            })
+        })
+        .collect();
+
+    SpacePayload {
+        measured_at_ms: report.measured_at_ms,
+        measured: measured_text(report, now_ms),
+        scanning,
+        disk,
+        safe,
+        review,
+        elsewhere,
+        total,
+        trash: trash_bytes,
+        quick_clean: (safe > 0).then(|| format!("Quick clean · {safe_label}")),
+        safe_label,
+        review_label: size_label(review),
+        elsewhere_label: size_label(elsewhere),
+        total_label: size_label(total),
+        trash_label: size_label(trash_bytes),
+        summary,
+        start_here,
+        groups,
+    }
+}
+
+fn item_row(target: &str, item: &Item, now_ms: u64) -> ItemRow {
+    let main = item.paths.first();
+    let path = main.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+    ItemRow {
+        target: target.to_owned(),
+        path,
+        label: item.label.clone(),
+        detail: String::new(),
+        class: class_slug(item.class).to_owned(),
+        class_label: item.class.label().to_owned(),
+        keep: item.keep.clone(),
+        movable: item.class != Class::Elsewhere && item.keep.is_none(),
+        bytes: item.measure.bytes,
+        size: size_label(item.measure.bytes),
+        frees: (item.measure.frees < item.measure.bytes)
+            .then(|| format!("frees {}", size_label(item.measure.frees))),
+        age: changed_text(item.measure.newest_ms, now_ms).unwrap_or_default(),
+    }
+}
+
+fn detail_text(paths: &[std::path::PathBuf], home: Option<&Path>) -> String {
+    let Some(first) = paths.first() else {
+        return String::new();
+    };
+    let mut text = tilde(first, home);
+    if paths.len() > 1 {
+        let _ = write!(text, " and {} more", paths.len() - 1);
+    }
+    text
+}
+
+/// One target with its items, or `None` for an unknown id. `owner_running` names the
+/// owning program when it runs.
+#[must_use]
+pub fn target_detail(
+    report: &SpaceReport,
+    id: &str,
+    owner_running: Option<&str>,
+    now_ms: u64,
+    home: Option<&Path>,
+) -> Option<TargetDetail> {
+    let t = report.targets.iter().find(|t| t.id == id)?;
+    let largest = report
+        .targets
+        .iter()
+        .map(|t| t.total.bytes)
+        .max()
+        .unwrap_or(0);
+    let rows: Vec<ItemRow> = t
+        .items
+        .iter()
+        .map(|i| {
+            let mut row = item_row(t.id, i, now_ms);
+            row.detail = detail_text(&i.paths, home);
+            row
+        })
+        .collect();
+    let movable = rows.iter().filter(|r| r.movable).count();
+    let safe_items = rows
+        .iter()
+        .filter(|r| r.movable && r.class == "safe")
+        .count();
+    let more = rows.len().saturating_sub(ITEM_CAP);
+    Some(TargetDetail {
+        row: target_row(t, largest, now_ms),
+        about: t.about.to_owned(),
+        after: t.after.to_owned(),
+        handoff: t.handoff.as_ref().map(|h| HandoffView {
+            command: h.command.map(str::to_owned),
+            app: h.app.map(str::to_owned),
+            how: h.how.to_owned(),
+        }),
+        roots: t.roots.iter().map(|r| tilde(r, home)).collect(),
+        busy: owner_running
+            .map(|name| format!("{name} is running. Nothing here moves until it quits.")),
+        items: rows.into_iter().take(ITEM_CAP).collect(),
+        more,
+        movable,
+        safe_items,
+    })
+}
+
+/// The dry run as the window lists it.
+#[must_use]
+pub fn clean_preview(
+    plan: &CleanPlan,
+    plan_id: u64,
+    trash_dir: &Path,
+    home: Option<&Path>,
+) -> CleanPreview {
+    let items = plan.items();
+    let refused = plan.refused();
+    CleanPreview {
+        plan_id,
+        count: items.len(),
+        bytes: plan.bytes(),
+        size: size_label(plan.bytes()),
+        frees: (plan.frees() < plan.bytes()).then(|| format!("frees {}", size_label(plan.frees()))),
+        items: items
+            .iter()
+            .take(PREVIEW_CAP)
+            .map(|i| CleanRow {
+                target_name: i.target_name.clone(),
+                label: i.label.clone(),
+                detail: detail_text(&i.paths, home),
+                class_label: i.class.label().to_owned(),
+                size: size_label(i.measure.bytes),
+            })
+            .collect(),
+        more: items.len().saturating_sub(PREVIEW_CAP),
+        refused: refused
+            .iter()
+            .take(PREVIEW_CAP)
+            .map(|r| RefusedRow {
+                target_name: r.target_name.clone(),
+                label: r.label.clone(),
+                reason: r.reason.label().to_owned(),
+                size: size_label(r.bytes),
+            })
+            .collect(),
+        refused_more: refused.len().saturating_sub(PREVIEW_CAP),
+        trash_dir: if trash_dir.as_os_str().is_empty() {
+            String::new()
+        } else {
+            tilde(trash_dir, home)
+        },
+        note: "Moved to the Trash, not deleted. Emptying the Trash frees the space.".to_owned(),
+    }
+}
+
+/// One sentence for a finished clean.
+#[must_use]
+pub fn clean_result(report: &CleanReport) -> ReclaimResult {
+    let moved = report.moved.len();
+    let refused = report.refused.len();
+    let failed = report.failed.len();
+    if moved == 0 && refused == 0 && failed == 0 {
+        return ReclaimResult {
+            result: "nothing",
+            message: "Nothing to move.".to_owned(),
+        };
+    }
+    let mut message = if moved > 0 {
+        format!(
+            "Moved {} ({}) to the Trash.",
+            plural(moved, "item", "items"),
+            size_label(report.bytes)
+        )
+    } else {
+        "Nothing moved.".to_owned()
+    };
+    if refused > 0 {
+        let _ = write!(message, " {refused} left in place.");
+    }
+    if let Some(first) = report.failed.first() {
+        let _ = write!(
+            message,
+            " {failed} could not move: {}: {}.",
+            first.label, first.error
+        );
+    }
+    let result = if moved == 0 {
+        "nothing"
+    } else if refused == 0 && failed == 0 {
+        "done"
+    } else {
+        "partial"
+    };
+    ReclaimResult { result, message }
+}
+
+/// The Trash journal as batches, newest first. `name_of` maps a target id to its name.
+#[must_use]
+pub fn trash_payload(
+    batches: &[TrashBatch],
+    notes: Vec<String>,
+    bin: &Path,
+    name_of: &dyn Fn(&str) -> Option<String>,
+    now_ms: u64,
+    home: Option<&Path>,
+) -> TrashPayload {
+    let mut sorted: Vec<&TrashBatch> = batches.iter().collect();
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.at_ms));
+    let total: u64 = batches.iter().map(|b| b.bytes_in_trash).sum();
+    let batches = sorted
+        .into_iter()
+        .map(|b| {
+            let bytes: u64 = b.items.iter().map(|i| i.bytes).sum();
+            TrashBatchRow {
+                id: b.id.clone(),
+                when: human_age(now_ms / 1000, b.at_ms / 1000),
+                title: format!(
+                    "{} · {}",
+                    plural(b.items.len(), "item", "items"),
+                    size_label(bytes)
+                ),
+                in_trash: b.bytes_in_trash,
+                restorable: b.items.iter().any(|i| i.state == ItemState::InTrash),
+                items: b
+                    .items
+                    .iter()
+                    .map(|i| {
+                        let (state, state_label) = match i.state {
+                            ItemState::InTrash => ("in_trash", "In the Trash".to_owned()),
+                            ItemState::Restored { at_ms } => (
+                                "restored",
+                                format!("Put back {}", human_age(now_ms / 1000, at_ms / 1000)),
+                            ),
+                            ItemState::Gone => ("gone", "No longer in the Trash".to_owned()),
+                            ItemState::Unknown => ("unknown", "Unknown".to_owned()),
+                        };
+                        TrashItemRow {
+                            index: i.item,
+                            label: i.label.clone(),
+                            what: name_of(&i.what).unwrap_or_else(|| {
+                                if i.what.starts_with("agent-") {
+                                    "AI agent data".to_owned()
+                                } else {
+                                    i.what.clone()
+                                }
+                            }),
+                            size: size_label(i.bytes),
+                            state: state.to_owned(),
+                            state_label,
+                            restorable: i.state == ItemState::InTrash,
+                        }
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    TrashPayload {
+        bin: tilde(bin, home),
+        total,
+        total_label: size_label(total),
+        batches,
+        notes,
+    }
+}
+
+/// One sentence for a finished restore.
+#[must_use]
+pub fn restore_result(report: &RestoreReport) -> ReclaimResult {
+    let n = report.restored.len();
+    let failed = report.failed.len();
+    let mut message = if n > 0 {
+        let bytes: u64 = report.restored.iter().map(|(_, b)| b).sum();
+        format!(
+            "Put back {} ({}).",
+            plural(n, "item", "items"),
+            size_label(bytes)
+        )
+    } else if failed > 0 {
+        "Nothing put back.".to_owned()
+    } else {
+        "Nothing to put back.".to_owned()
+    };
+    if let Some((name, why)) = report.failed.first() {
+        let _ = write!(message, " {failed} could not be put back: {name}: {why}.");
+    }
+    if n == 0 && failed == 0 {
+        if let Some((name, why)) = report.skipped.first() {
+            let _ = write!(message, " {name}: {why}.");
+        }
+    }
+    let result = if n == 0 {
+        "nothing"
+    } else if failed == 0 {
+        "done"
+    } else {
+        "partial"
+    };
+    ReclaimResult { result, message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use yardmaster_space::{CleanFailure, Cleaned, Disk, Handoff, Measure, TrashedItem};
+
+    const NOW: u64 = 1_800_000_000_000;
+    const GB: u64 = 1024 * 1024 * 1024;
+
+    fn measure(bytes: u64, newest_days: Option<u64>) -> Measure {
+        Measure {
+            bytes,
+            frees: bytes,
+            files: 3,
+            newest_ms: newest_days.map(|d| NOW - d * DAY_MS),
+            unreadable: 0,
+        }
+    }
+
+    fn item(label: &str, class: Class, bytes: u64) -> Item {
+        Item {
+            paths: vec![PathBuf::from(format!("/home/u/cache/{label}"))],
+            label: label.to_owned(),
+            class,
+            keep: None,
+            measure: measure(bytes, Some(0)),
+        }
+    }
+
+    fn target(id: &'static str, group: Group, class: Class, items: Vec<Item>) -> TargetReport {
+        let mut total = Measure::default();
+        for i in &items {
+            total.add(&i.measure);
+        }
+        TargetReport {
+            id,
+            group,
+            name: id,
+            about: "About it.",
+            after: "It comes back.",
+            class,
+            handoff: None,
+            roots: vec![PathBuf::from("/home/u/cache")],
+            items,
+            total,
+        }
+    }
+
+    fn report(targets: Vec<TargetReport>) -> SpaceReport {
+        SpaceReport {
+            measured_at_ms: NOW - 4 * 60_000,
+            took_ms: 2100,
+            disk: Some(Disk {
+                name: "Macintosh HD".to_owned(),
+                mount: PathBuf::from("/"),
+                total: 460 * GB,
+                available: 71 * GB,
+            }),
+            targets,
+        }
+    }
+
+    fn sample() -> SpaceReport {
+        report(vec![
+            target(
+                "npm",
+                Group::PackageCaches,
+                Class::Safe,
+                vec![item("a", Class::Safe, GB)],
+            ),
+            target(
+                "derived",
+                Group::Xcode,
+                Class::Safe,
+                vec![item("p1", Class::Safe, 3 * GB), item("p2", Class::Safe, GB)],
+            ),
+            target(
+                "avd",
+                Group::Android,
+                Class::Review,
+                vec![item("pixel", Class::Review, 10 * GB)],
+            ),
+            target(
+                "gradle",
+                Group::PackageCaches,
+                Class::Safe,
+                vec![item("g", Class::Safe, 2 * GB)],
+            ),
+        ])
+    }
+
+    #[test]
+    fn totals_summary_and_quick_clean() {
+        let p = overview(&sample(), 5 * GB, false, NOW);
+        assert_eq!(p.safe, 7 * GB);
+        assert_eq!(p.review, 10 * GB);
+        assert_eq!(p.elsewhere, 0);
+        assert_eq!(p.total, 17 * GB);
+        assert_eq!(p.safe_label, "7.0 GB");
+        assert_eq!(p.trash_label, "5.0 GB");
+        assert_eq!(
+            p.summary,
+            "Quick clean moves 7.0 GB of caches and build data to the Trash. \
+             Emptying the Trash frees the space."
+        );
+        assert_eq!(p.quick_clean.as_deref(), Some("Quick clean · 7.0 GB"));
+        assert_eq!(p.measured, "Measured 4 minutes ago · 2.1 s");
+        let d = p.disk.expect("disk");
+        assert_eq!(d.free_label, "71.0 GB free");
+        assert!(!d.low);
+        assert!((d.used_share - (389.0 / 460.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nothing_safe_and_empty_reports() {
+        let r = report(vec![target(
+            "avd",
+            Group::Android,
+            Class::Review,
+            vec![item("pixel", Class::Review, GB)],
+        )]);
+        let p = overview(&r, 0, false, NOW);
+        assert_eq!(p.summary, "Nothing is safe to clean right now.");
+        assert!(p.quick_clean.is_none());
+        assert!(p.start_here.is_none());
+
+        let mut empty = report(vec![]);
+        empty.measured_at_ms = 0;
+        empty.disk.as_mut().expect("disk").available = 10 * GB;
+        let p = overview(&empty, 0, true, NOW);
+        assert_eq!(
+            p.summary,
+            "Nothing Yardmaster knows about was found on this disk."
+        );
+        assert_eq!(p.measured, "Measuring…");
+        assert!(p.scanning);
+        assert!(p.disk.expect("disk").low);
+        assert!(p.groups.is_empty());
+    }
+
+    #[test]
+    fn groups_and_targets_are_ordered() {
+        let p = overview(&sample(), 0, false, NOW);
+        let ids: Vec<&str> = p.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["xcode", "android", "package_caches"]);
+        let pkg = &p.groups[2];
+        assert_eq!(pkg.label, "Package caches");
+        assert_eq!(pkg.bytes, 3 * GB);
+        let names: Vec<&str> = pkg.targets.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["gradle", "npm"]);
+        // Largest target is avd (10 GB).
+        assert!((p.groups[1].targets[0].share - 1.0).abs() < 1e-9);
+        assert!((pkg.targets[1].share - 0.1).abs() < 1e-9);
+        assert_eq!(pkg.targets[0].group, "package_caches");
+        assert_eq!(p.groups[1].targets[0].class, "review");
+        assert_eq!(p.groups[1].targets[0].class_label, "Review first");
+    }
+
+    #[test]
+    fn start_here_is_the_biggest_safe_target() {
+        let p = overview(&sample(), 0, false, NOW);
+        let s = p.start_here.expect("start here");
+        assert_eq!(s.target.id, "derived");
+        assert_eq!(s.target.safe_bytes, 4 * GB);
+        assert_eq!(s.why, "It comes back.");
+    }
+
+    #[test]
+    fn start_here_ignores_kept_items() {
+        let mut kept = item("k", Class::Safe, 50 * GB);
+        kept.keep = Some("The default toolchain".to_owned());
+        let r = report(vec![
+            target("big", Group::Toolchains, Class::Safe, vec![kept]),
+            target(
+                "small",
+                Group::Editors,
+                Class::Safe,
+                vec![item("s", Class::Safe, GB)],
+            ),
+        ]);
+        let p = overview(&r, 0, false, NOW);
+        assert_eq!(p.start_here.expect("start").target.id, "small");
+    }
+
+    #[test]
+    fn meta_wording() {
+        let t = |days: Option<u64>, n: usize| {
+            let items: Vec<Item> = (0..n)
+                .map(|i| {
+                    let mut it = item(&format!("i{i}"), Class::Safe, GB);
+                    it.measure.newest_ms = days.map(|d| NOW - d * DAY_MS - 1000);
+                    it
+                })
+                .collect();
+            target("t", Group::Editors, Class::Safe, items)
+        };
+        let meta = |tr: &TargetReport| target_row(tr, tr.total.bytes, NOW).meta;
+        assert_eq!(meta(&t(Some(0), 1)), "1 item · changed today");
+        assert_eq!(meta(&t(Some(1), 2)), "2 items · changed yesterday");
+        assert_eq!(meta(&t(Some(9), 2)), "2 items · changed 9 days ago");
+        assert_eq!(meta(&t(Some(59), 2)), "2 items · changed 59 days ago");
+        assert_eq!(meta(&t(Some(60), 2)), "2 items · changed 2 months ago");
+        assert_eq!(
+            meta(&t(Some(30 * 13), 2)),
+            "2 items · changed 13 months ago"
+        );
+        assert_eq!(
+            meta(&t(Some(365 * 3 + 100), 2)),
+            "2 items · changed 3 years ago"
+        );
+        assert_eq!(meta(&t(None, 1)), "1 item");
+
+        let mut shared = t(Some(0), 1);
+        shared.total.frees = GB / 2;
+        assert_eq!(meta(&shared), "1 item · changed today · frees 512.0 MB");
+    }
+
+    #[test]
+    fn detail_busy_movable_keep_and_elsewhere() {
+        let mut kept = item("stable", Class::Review, GB);
+        kept.keep = Some("The default toolchain".to_owned());
+        let mut multi = item("pixel", Class::Review, 2 * GB);
+        multi.paths.push(PathBuf::from("/home/u/cache/pixel.ini"));
+        let mut t = target(
+            "tool",
+            Group::Toolchains,
+            Class::Review,
+            vec![multi, kept, item("old", Class::Safe, GB)],
+        );
+        t.handoff = Some(Handoff {
+            command: Some("xcrun simctl delete unavailable"),
+            app: Some("Xcode"),
+            how: "Delete them in Xcode.",
+        });
+        let r = report(vec![t]);
+        let d = target_detail(&r, "tool", Some("Xcode"), NOW, Some(Path::new("/home/u")))
+            .expect("detail");
+        assert_eq!(
+            d.busy.as_deref(),
+            Some("Xcode is running. Nothing here moves until it quits.")
+        );
+        assert_eq!(d.movable, 2);
+        assert_eq!(d.safe_items, 1);
+        assert_eq!(d.items[0].detail, "~/cache/pixel and 1 more");
+        assert_eq!(d.items[0].path, "/home/u/cache/pixel");
+        assert!(d.items[0].movable);
+        assert!(!d.items[1].movable);
+        assert_eq!(d.items[1].keep.as_deref(), Some("The default toolchain"));
+        assert_eq!(d.roots, ["~/cache"]);
+        assert_eq!(d.handoff.expect("handoff").app.as_deref(), Some("Xcode"));
+        assert_eq!(d.items[0].age, "changed today");
+        assert!(target_detail(&r, "nope", None, NOW, None).is_none());
+
+        let elsewhere = report(vec![target(
+            "sims",
+            Group::Xcode,
+            Class::Elsewhere,
+            vec![item("s", Class::Elsewhere, GB)],
+        )]);
+        let d = target_detail(&elsewhere, "sims", None, NOW, None).expect("detail");
+        assert_eq!(d.movable, 0);
+        assert!(d.busy.is_none());
+        assert!(!d.items[0].movable);
+    }
+
+    #[test]
+    fn detail_caps_items() {
+        let items: Vec<Item> = (0..503)
+            .map(|i| item(&format!("i{i}"), Class::Safe, 1024))
+            .collect();
+        let r = report(vec![target("many", Group::Editors, Class::Safe, items)]);
+        let d = target_detail(&r, "many", None, NOW, None).expect("detail");
+        assert_eq!(d.items.len(), 500);
+        assert_eq!(d.more, 3);
+        assert_eq!(d.movable, 503);
+    }
+
+    fn trashed(item: u32, what: &str, state: ItemState) -> TrashedItem {
+        TrashedItem {
+            batch: "b1".to_owned(),
+            item,
+            what: what.to_owned(),
+            label: format!("thing{item}"),
+            bytes: GB,
+            paths: vec![],
+            state,
+        }
+    }
+
+    #[test]
+    fn trash_states_and_names() {
+        let old = TrashBatch {
+            id: "b0".to_owned(),
+            at_ms: NOW - 10 * DAY_MS,
+            bytes_in_trash: 0,
+            items: vec![trashed(0, "npm", ItemState::Gone)],
+        };
+        let new = TrashBatch {
+            id: "b1".to_owned(),
+            at_ms: NOW - 2 * DAY_MS,
+            bytes_in_trash: GB,
+            items: vec![
+                trashed(0, "npm", ItemState::InTrash),
+                trashed(
+                    1,
+                    "agent-claude-code",
+                    ItemState::Restored {
+                        at_ms: NOW - 3 * DAY_MS,
+                    },
+                ),
+                trashed(2, "weird", ItemState::Unknown),
+            ],
+        };
+        let names = |id: &str| (id == "npm").then(|| "npm cache".to_owned());
+        let p = trash_payload(
+            &[old, new],
+            vec!["a note".to_owned()],
+            Path::new("/home/u/.Trash"),
+            &names,
+            NOW,
+            Some(Path::new("/home/u")),
+        );
+        assert_eq!(p.bin, "~/.Trash");
+        assert_eq!(p.total, GB);
+        assert_eq!(p.total_label, "1.0 GB");
+        assert_eq!(p.batches[0].id, "b1");
+        assert_eq!(p.batches[0].when, "2 days ago");
+        assert_eq!(p.batches[0].title, "3 items · 3.0 GB");
+        assert!(p.batches[0].restorable);
+        assert!(!p.batches[1].restorable);
+        let it = &p.batches[0].items;
+        assert_eq!(it[0].what, "npm cache");
+        assert_eq!(it[0].state, "in_trash");
+        assert_eq!(it[0].state_label, "In the Trash");
+        assert!(it[0].restorable);
+        assert_eq!(it[1].what, "AI agent data");
+        assert_eq!(it[1].state, "restored");
+        assert_eq!(it[1].state_label, "Put back 3 days ago");
+        assert!(!it[1].restorable);
+        assert_eq!(it[2].what, "weird");
+        assert_eq!(it[2].state_label, "Unknown");
+        assert_eq!(p.batches[1].items[0].state_label, "No longer in the Trash");
+        assert_eq!(p.notes, ["a note"]);
+    }
+
+    fn cleaned(n: usize) -> Vec<Cleaned> {
+        (0..n)
+            .map(|i| Cleaned {
+                target: "npm".to_owned(),
+                label: format!("l{i}"),
+                bytes: GB,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn clean_result_wording() {
+        let none = clean_result(&CleanReport::default());
+        assert_eq!(none.result, "nothing");
+        assert_eq!(none.message, "Nothing to move.");
+
+        let done = clean_result(&CleanReport {
+            moved: cleaned(2),
+            bytes: 2 * GB,
+            ..CleanReport::default()
+        });
+        assert_eq!(done.result, "done");
+        assert_eq!(done.message, "Moved 2 items (2.0 GB) to the Trash.");
+
+        let refused = yardmaster_space::CleanRefused {
+            target: "npm".to_owned(),
+            target_name: "npm".to_owned(),
+            label: "x".to_owned(),
+            paths: vec![],
+            bytes: 1,
+            reason: yardmaster_space::CleanRefusal::Gone,
+        };
+        let failure = CleanFailure {
+            target: "npm".to_owned(),
+            label: "bad".to_owned(),
+            error: "denied".to_owned(),
+        };
+        let partial = clean_result(&CleanReport {
+            moved: cleaned(1),
+            refused: vec![refused.clone()],
+            failed: vec![failure.clone()],
+            bytes: GB,
+            ..CleanReport::default()
+        });
+        assert_eq!(partial.result, "partial");
+        assert_eq!(
+            partial.message,
+            "Moved 1 item (1.0 GB) to the Trash. 1 left in place. 1 could not move: bad: denied."
+        );
+
+        let stuck = clean_result(&CleanReport {
+            refused: vec![refused],
+            failed: vec![failure],
+            ..CleanReport::default()
+        });
+        assert_eq!(stuck.result, "nothing");
+        assert_eq!(
+            stuck.message,
+            "Nothing moved. 1 left in place. 1 could not move: bad: denied."
+        );
+    }
+
+    #[test]
+    fn restore_result_wording() {
+        let done = restore_result(&RestoreReport {
+            restored: vec![("a".to_owned(), GB), ("b".to_owned(), GB)],
+            ..RestoreReport::default()
+        });
+        assert_eq!(done.result, "done");
+        assert_eq!(done.message, "Put back 2 items (2.0 GB).");
+
+        let partial = restore_result(&RestoreReport {
+            restored: vec![("a".to_owned(), GB)],
+            failed: vec![("b".to_owned(), "exists".to_owned())],
+            ..RestoreReport::default()
+        });
+        assert_eq!(partial.result, "partial");
+        assert_eq!(
+            partial.message,
+            "Put back 1 item (1.0 GB). 1 could not be put back: b: exists."
+        );
+
+        let nothing = restore_result(&RestoreReport {
+            skipped: vec![("c".to_owned(), "already restored".to_owned())],
+            ..RestoreReport::default()
+        });
+        assert_eq!(nothing.result, "nothing");
+        assert_eq!(nothing.message, "Nothing to put back. c: already restored.");
+
+        let failed = restore_result(&RestoreReport {
+            failed: vec![("b".to_owned(), "exists".to_owned())],
+            ..RestoreReport::default()
+        });
+        assert_eq!(failed.result, "nothing");
+        assert_eq!(
+            failed.message,
+            "Nothing put back. 1 could not be put back: b: exists."
+        );
+    }
+
+    #[test]
+    fn clean_preview_from_a_real_plan() {
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+        use yardmaster_space::{Env, Os, Selection, Target, Unit};
+
+        let root = std::env::temp_dir().join(format!("ym-space-view-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let cache = home.join(".npm/_cacache");
+        fs::create_dir_all(&cache).expect("mkdir");
+        fs::write(cache.join("a"), "aaaa").expect("write");
+        let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        for p in [cache.join("a"), cache.clone()] {
+            fs::File::open(&p)
+                .expect("open")
+                .set_modified(hour_ago)
+                .expect("age");
+        }
+        let target = Target {
+            id: "npm",
+            group: Group::PackageCaches,
+            name: "npm cache",
+            about: "",
+            after: "",
+            class: Class::Safe,
+            unit: Unit::Whole,
+            paths: vec![cache.clone()],
+            owners: &[],
+            handoff: None,
+        };
+        let env = Env::new(&home, Os::Mac, &[]);
+        let plan =
+            yardmaster_space::plan_clean(&[target], &env, &Selection::Safe { targets: None });
+        let preview = clean_preview(&plan, 7, &home.join(".Trash"), Some(&home));
+        assert_eq!(preview.plan_id, 7);
+        assert_eq!(preview.count + preview.refused.len(), 1);
+        assert_eq!(preview.trash_dir, "~/.Trash");
+        assert!(preview.note.starts_with("Moved to the Trash"));
+        if let Some(row) = preview.items.first() {
+            assert_eq!(row.target_name, "npm cache");
+            assert_eq!(row.detail, "~/.npm/_cacache");
+        }
+        let empty = clean_preview(&plan, 8, Path::new(""), None);
+        assert_eq!(empty.trash_dir, "");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

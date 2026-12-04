@@ -4,8 +4,10 @@
 //! state. Stopping a
 //! process goes through [`yardmaster_core::kill_safely`] (ports) or, via `yardmaster-agents`,
 //! [`yardmaster_core::stop_process_safely`] (sessions, leftovers) like every other client.
-//! Moving or deleting agent data goes through `yardmaster_agents::prune` only, and changing
-//! what an agent loads (an MCP server, a skill link) through `yardmaster_agents::write` only.
+//! Moving agent data goes through `yardmaster_agents::prune` only, moving dev data (caches,
+//! build data) through `yardmaster_space::clean_safely` only, both into the system Trash;
+//! changing what an agent loads (an MCP server, a skill link) goes through
+//! `yardmaster_agents::write` only.
 
 // Tauri's command macro requires `State` and `AppHandle` arguments by value.
 #![allow(clippy::needless_pass_by_value)]
@@ -36,6 +38,8 @@ use crate::reclaim::{
     self, ArchivePayload, PendingPlan, PrunePreview, PruneRequest, ReclaimResult,
 };
 use crate::sessions::{self, SessionsPayload};
+use crate::space_cache::{PendingClean, SpaceCache};
+use crate::space_view::{self, CleanPreview, SpacePayload, TargetDetail, TrashPayload};
 use crate::usage_view::{self, UsagePayload, UsageRequest};
 use crate::vendor_archive_view::{self, VendorArchivesPayload};
 use crate::view::{self, RowKey, SnapshotPayload};
@@ -1101,6 +1105,182 @@ pub async fn empty_archive(ids: Option<Vec<String>>) -> Result<ReclaimResult, St
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// This machine for the dev-data catalog.
+fn space_env() -> Result<yardmaster_space::Env, String> {
+    yardmaster_space::Env::current().ok_or_else(|| "no home folder known".to_owned())
+}
+
+/// Bytes Yardmaster's moves still hold in the Trash.
+fn trash_bytes(trash: Option<&yardmaster_space::Trash>) -> u64 {
+    trash.map_or(0, |t| t.batches().0.iter().map(|b| b.bytes_in_trash).sum())
+}
+
+/// Reclaim's overview: dev data on this disk by group and class. Reuses the last scan
+/// while it is under an hour old unless `rescan` is set.
+///
+/// # Errors
+///
+/// Returns a message when no home folder is known or the task fails.
+#[tauri::command]
+pub async fn space_overview(
+    cache: State<'_, SpaceCache>,
+    rescan: bool,
+) -> Result<SpacePayload, String> {
+    let cache = cache.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = space_env()?;
+        let targets = yardmaster_space::catalog(&env);
+        let report = cache.get(&env, &targets, rescan, now_ms());
+        let trash = yardmaster_space::Trash::default_location();
+        Ok(space_view::overview(
+            &report,
+            trash_bytes(trash.as_ref()),
+            cache.is_scanning(),
+            now_ms(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// One target's page: what it is, its items, and whether its owner is running now.
+///
+/// # Errors
+///
+/// Returns a message when the target is not on this machine or the task fails.
+#[tauri::command]
+pub async fn space_target(
+    cache: State<'_, SpaceCache>,
+    id: String,
+) -> Result<TargetDetail, String> {
+    let cache = cache.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = space_env()?;
+        let targets = yardmaster_space::catalog(&env);
+        let report = cache.get(&env, &targets, false, now_ms());
+        let owners = targets
+            .iter()
+            .find(|t| t.id == id)
+            .map_or(&[][..], |t| t.owners);
+        let busy = yardmaster_space::busy::Busy::scan();
+        // Name the owner as the catalog does ("Android Studio"), not the kernel's
+        // process name ("studio" or "qemu-system-aarch64").
+        let running = owners
+            .iter()
+            .find(|o| busy.owner(&[**o]).is_some())
+            .copied();
+        space_view::target_detail(&report, &id, running, now_ms(), Some(env.home.as_path()))
+            .ok_or_else(|| format!("{id} was not found on this disk"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The clean dry run: what `selection` would move to the Trash and what stays, kept so
+/// `run_clean` moves exactly what was shown.
+///
+/// # Errors
+///
+/// Returns a message when no home or Trash folder is known or the task fails.
+#[tauri::command]
+pub async fn preview_clean(
+    pending: State<'_, PendingClean>,
+    selection: yardmaster_space::Selection,
+) -> Result<CleanPreview, String> {
+    let trash = trash()?;
+    let (plan, shown) = tauri::async_runtime::spawn_blocking(move || {
+        let env = space_env()?;
+        let targets = yardmaster_space::catalog(&env);
+        let plan = yardmaster_space::plan_clean(&targets, &env, &selection);
+        let shown =
+            space_view::clean_preview(&plan, plan.planned_at_ms(), trash.bin(), Some(&env.home));
+        Ok::<_, String>((plan, shown))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    pending.put(plan.planned_at_ms(), plan);
+    Ok(shown)
+}
+
+/// Move the previewed items to the Trash (`clean_safely` checks each again).
+///
+/// # Errors
+///
+/// Returns a message when `plan_id` is not the latest preview or the task fails.
+#[tauri::command]
+pub async fn run_clean(
+    pending: State<'_, PendingClean>,
+    cache: State<'_, SpaceCache>,
+    plan_id: u64,
+) -> Result<ReclaimResult, String> {
+    let plan = pending
+        .take(plan_id)
+        .ok_or_else(|| "that preview is out of date; review again".to_owned())?;
+    let trash = trash()?;
+    let report =
+        tauri::async_runtime::spawn_blocking(move || yardmaster_space::clean_safely(&plan, &trash))
+            .await
+            .map_err(|e| e.to_string())?;
+    if report.batch.is_some() {
+        cache.invalidate();
+    }
+    Ok(space_view::clean_result(&report))
+}
+
+/// What Yardmaster moved to the Trash (dev data and agent data), newest batch first.
+///
+/// # Errors
+///
+/// Returns a message when no Trash folder is known or the task fails.
+#[tauri::command]
+pub async fn trash_list() -> Result<TrashPayload, String> {
+    let trash = trash()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = space_env()?;
+        let targets = yardmaster_space::catalog(&env);
+        let name_of = |what: &str| {
+            targets
+                .iter()
+                .find(|t| t.id == what)
+                .map(|t| t.name.to_owned())
+        };
+        let (batches, notes) = trash.batches();
+        Ok(space_view::trash_payload(
+            &batches,
+            notes,
+            trash.bin(),
+            &name_of,
+            now_ms(),
+            Some(&env.home),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Put a batch (or one item of it) back where it came from; never overwrites.
+///
+/// # Errors
+///
+/// Returns a message when the batch is unknown, the journal is unreadable, or the task
+/// fails.
+#[tauri::command]
+pub async fn restore_trash(
+    cache: State<'_, SpaceCache>,
+    batch: String,
+    item: Option<u32>,
+) -> Result<ReclaimResult, String> {
+    let trash = trash()?;
+    let report = tauri::async_runtime::spawn_blocking(move || trash.restore(&batch, item))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if !report.restored.is_empty() {
+        cache.invalidate();
+    }
+    Ok(space_view::restore_result(&report))
 }
 
 /// The configuration roots of this machine, for planning a change.

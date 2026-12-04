@@ -52,6 +52,18 @@ import type {
   PrunePreview,
   PruneRequest,
   ReclaimResult,
+  CleanPreview,
+  CleanSelection,
+  GroupView,
+  HandoffView,
+  ItemRow,
+  SpaceClass,
+  SpacePayload,
+  TargetDetail,
+  TargetRow,
+  TrashBatchRow,
+  TrashItemRow,
+  TrashPayload,
   RowKey,
   RuleBackupsPayload,
   RuleDocument,
@@ -2766,6 +2778,582 @@ function mockMenuBar(requested: MenuSlot[]): MenuBarPreview {
   return { width: canvas.width, height: H, alpha: btoa(bin), shown: placed.length, text };
 }
 
+// ---- Reclaim v2 fixture: dev data on disk, clean preview, and the system Trash. ----
+
+interface MockSpaceItem {
+  target: string;
+  label: string;
+  path: string;
+  class: SpaceClass;
+  keep: string | null;
+  bytes: number;
+  frees: number;
+  days: number;
+  paths: number;
+}
+
+interface MockSpaceTarget {
+  id: string;
+  name: string;
+  group: string;
+  class: SpaceClass;
+  about: string;
+  after: string;
+  handoff: HandoffView | null;
+  roots: string[];
+  /** Name of the running owner app, when its items cannot move. */
+  owner: string | null;
+}
+
+interface MockTrashItem {
+  index: number;
+  state: TrashItemRow["state"];
+  restored_ms: number | null;
+  item: MockSpaceItem;
+}
+
+interface MockTrashBatch {
+  id: string;
+  at_ms: number;
+  items: MockTrashItem[];
+}
+
+const SPACE_GROUPS: { id: string; label: string }[] = [
+  { id: "agent_data", label: "AI agent data" },
+  { id: "xcode", label: "Xcode and simulators" },
+  { id: "android", label: "Android and Gradle" },
+  { id: "package_caches", label: "Package caches" },
+  { id: "toolchains", label: "Toolchains" },
+  { id: "test_browsers", label: "Test browsers" },
+  { id: "editors", label: "Editors and IDEs" },
+  { id: "local_ai", label: "Local AI models" },
+  { id: "containers", label: "Containers and VMs" },
+];
+const SPACE_CLASS_LABEL: Record<SpaceClass, string> = {
+  safe: "Safe to remove",
+  review: "Review first",
+  elsewhere: "Clean up elsewhere",
+};
+const GIB = 1024 * 1024 * 1024;
+const MIB = 1024 * 1024;
+const DAY = 86_400_000;
+const spaceTargets: MockSpaceTarget[] = [
+  {
+    id: "xcode-derived-data",
+    name: "Xcode build data (DerivedData)",
+    group: "xcode",
+    class: "safe",
+    about: "Build products and indexes Xcode keeps for each project.",
+    after: "Xcode builds them again the next time you open a project. The first build is slower.",
+    handoff: null,
+    roots: ["~/Library/Developer/Xcode/DerivedData"],
+    owner: null,
+  },
+  {
+    id: "xcode-archives",
+    name: "Xcode archives",
+    group: "xcode",
+    class: "review",
+    about: "Archived app builds, kept for App Store uploads and crash symbolication.",
+    after: "An archive cannot be rebuilt exactly. Keep the ones you may need to symbolicate.",
+    handoff: null,
+    roots: ["~/Library/Developer/Xcode/Archives"],
+    owner: null,
+  },
+  {
+    id: "xcode-device-support",
+    name: "iOS device support files",
+    group: "xcode",
+    class: "safe",
+    about: "Symbols Xcode copied from each iOS version you connected.",
+    after: "Xcode copies them again when you connect a device on that version.",
+    handoff: null,
+    roots: ["~/Library/Developer/Xcode/iOS DeviceSupport"],
+    owner: null,
+  },
+  {
+    id: "xcode-simulators",
+    name: "Simulator devices",
+    group: "xcode",
+    class: "elsewhere",
+    about: "Simulated iPhones and iPads with their apps and data.",
+    after: "Xcode tracks each device. Delete them there so its list stays correct.",
+    handoff: {
+      command: "xcrun simctl delete unavailable",
+      app: "Xcode",
+      how: "Run the command to drop devices whose runtime is gone, or delete the rest in Xcode under Window, Devices and Simulators.",
+    },
+    roots: ["~/Library/Developer/CoreSimulator/Devices"],
+    owner: null,
+  },
+  {
+    id: "android-avd",
+    name: "Android virtual devices",
+    group: "android",
+    class: "review",
+    about: "Emulator disks, one per virtual device, with the apps and files inside.",
+    after: "A device you remove has to be created and set up again.",
+    handoff: null,
+    roots: ["~/.android/avd"],
+    owner: null,
+  },
+  {
+    id: "android-system-images",
+    name: "Android system images",
+    group: "android",
+    class: "elsewhere",
+    about: "Emulator system images downloaded through the SDK manager.",
+    after: "The SDK manager tracks them. Remove them there.",
+    handoff: {
+      command: null,
+      app: "Android Studio",
+      how: "Open the SDK Manager, SDK Platforms, and untick the images you no longer use.",
+    },
+    roots: ["~/Library/Android/sdk/system-images"],
+    owner: null,
+  },
+  {
+    id: "gradle-caches",
+    name: "Gradle caches",
+    group: "android",
+    class: "safe",
+    about: "Downloaded dependencies and build caches shared by every Gradle project.",
+    after: "Gradle downloads what it needs again on the next build.",
+    handoff: null,
+    roots: ["~/.gradle/caches"],
+    owner: null,
+  },
+  {
+    id: "npm-cache",
+    name: "npm cache",
+    group: "package_caches",
+    class: "safe",
+    about: "Package tarballs npm downloaded.",
+    after: "npm downloads them again when an install needs them.",
+    handoff: null,
+    roots: ["~/.npm/_cacache"],
+    owner: null,
+  },
+  {
+    id: "pnpm-store",
+    name: "pnpm store",
+    group: "package_caches",
+    class: "elsewhere",
+    about: "pnpm's shared store; project folders link into it.",
+    after: "pnpm tracks which packages projects still use. Let it prune the rest.",
+    handoff: { command: "pnpm store prune", app: null, how: "Run the command to drop packages no project uses." },
+    roots: ["~/Library/pnpm/store"],
+    owner: null,
+  },
+  {
+    id: "go-build-cache",
+    name: "Go build cache",
+    group: "package_caches",
+    class: "safe",
+    about: "Compiled packages the Go toolchain reuses between builds.",
+    after: "Go compiles them again on the next build.",
+    handoff: null,
+    roots: ["~/Library/Caches/go-build"],
+    owner: null,
+  },
+  {
+    id: "cargo-registry",
+    name: "Cargo registry",
+    group: "package_caches",
+    class: "safe",
+    about: "Crate sources and index data Cargo downloaded.",
+    after: "Cargo downloads crates again when a build needs them.",
+    handoff: null,
+    roots: ["~/.cargo/registry"],
+    owner: null,
+  },
+  {
+    id: "rustup-toolchains",
+    name: "Rust toolchains",
+    group: "toolchains",
+    class: "review",
+    about: "Compilers installed by rustup, one folder per toolchain.",
+    after: "rustup installs a toolchain again on request, but a pinned old nightly may no longer be available.",
+    handoff: null,
+    roots: ["~/.rustup/toolchains"],
+    owner: null,
+  },
+  {
+    id: "playwright-browsers",
+    name: "Playwright browsers",
+    group: "test_browsers",
+    class: "safe",
+    about: "Chromium, Firefox, and WebKit builds Playwright downloaded for tests.",
+    after: "Playwright downloads them again with `playwright install`.",
+    handoff: null,
+    roots: ["~/Library/Caches/ms-playwright"],
+    owner: null,
+  },
+  {
+    id: "cursor-caches",
+    name: "Cursor caches",
+    group: "editors",
+    class: "safe",
+    about: "Cached data and extension downloads kept by the Cursor editor.",
+    after: "Cursor rebuilds them when it starts.",
+    handoff: null,
+    roots: ["~/Library/Application Support/Cursor/Cache", "~/Library/Application Support/Cursor/CachedData"],
+    owner: "Cursor",
+  },
+  {
+    id: "lm-studio-models",
+    name: "LM Studio models",
+    group: "local_ai",
+    class: "review",
+    about: "Language models downloaded in LM Studio.",
+    after: "You download a model again to get it back. Large ones can take hours.",
+    handoff: null,
+    roots: ["~/.lmstudio/models"],
+    owner: null,
+  },
+  {
+    id: "docker-vm-disk",
+    name: "Docker virtual disk",
+    group: "containers",
+    class: "elsewhere",
+    about: "The disk image behind Docker Desktop; it holds images, containers, and volumes.",
+    after: "Docker tracks what is inside. Clean it with Docker's own commands.",
+    handoff: { command: "docker system prune", app: "Docker Desktop", how: "Run the command, or use Troubleshoot, Clean / Purge data in Docker Desktop." },
+    roots: ["~/Library/Containers/com.docker.docker/Data/vms"],
+    owner: null,
+  },
+];
+
+function spaceItemsOf(targetId: string, root: string, rows: [string, number, number][], extra?: Partial<MockSpaceItem>): MockSpaceItem[] {
+  const cls = spaceTargets.find((t) => t.id === targetId)?.class ?? "safe";
+  return rows.map(([label, mib, days]) => ({
+    target: targetId,
+    label,
+    path: `${root}/${label}`,
+    class: cls,
+    keep: null,
+    bytes: Math.round(mib * MIB),
+    frees: Math.round(mib * MIB),
+    days,
+    paths: 1,
+    ...extra,
+  }));
+}
+
+let spaceItems: MockSpaceItem[] = [
+  ...spaceItemsOf("xcode-derived-data", "/Users/me/Library/Developer/Xcode/DerivedData", [
+    ["Atlas-bkqzdrpmtvhslxfeufgjcwqgxmae", 410, 0],
+    ["Harbor-dcmvjxhzufwqonbsgalpkdytrehi", 290, 1],
+    ["Lantern-fgsnbwzxkrjpcamdoehtyqvulgi", 220, 3],
+    ["Meridian-hqtgbxcsrnmwzlfavpdjkyoeuci", 180, 6],
+    ["Orbit-jrwkdvyhtngpxceszmbaqlfoiug", 140, 12],
+    ["Pebble-kxmeqjzaucwvhrbnstgdpylofi", 110, 19],
+    ["Quartz-lvnfrkabdwxjzsyetcmhqpgouki", 80, 31],
+    ["Relay-mwogslcbexyktatfudnirhqzvjp", 50, 44],
+    ["Signal-nxphtmdcfyzlubugvejosiarwkq", 20, 72],
+  ]),
+  ...spaceItemsOf("xcode-archives", "/Users/me/Library/Developer/Xcode/Archives", [
+    ["2026-09-14/Atlas 14.09.26, 10.12", 1100, 81],
+    ["2026-06-02/Harbor 02.06.26, 16.40", 860, 185],
+    ["2026-01-20/Lantern 20.01.26, 09.05", 480, 318],
+  ]),
+  ...spaceItemsOf("xcode-device-support", "/Users/me/Library/Developer/Xcode/iOS DeviceSupport", [
+    ["iPhone16,1 18.2 (22C152)", 2300, 40],
+    ["iPhone15,2 17.5 (21F79)", 1200, 190],
+    ["iPad13,4 17.2 (21C62)", 600, 260],
+  ]),
+  ...spaceItemsOf("xcode-simulators", "/Users/me/Library/Developer/CoreSimulator/Devices", [
+    ["iPhone 16 Pro (iOS 18.2)", 9200, 2],
+    ["iPhone 15 (iOS 17.5)", 7400, 20],
+    ["iPad Air 11-inch (iOS 18.2)", 4900, 5],
+  ]),
+  ...spaceItemsOf("android-avd", "/Users/me/.android/avd", [
+    ["Pixel_8_API_35", 6900, 9],
+    ["Pixel_Tablet_API_34", 4800, 75],
+  ]).map((i) => ({ ...i, paths: 2 })),
+  ...spaceItemsOf("android-system-images", "/Users/me/Library/Android/sdk/system-images", [
+    ["android-35/google_apis_playstore/arm64-v8a", 4400, 30],
+    ["android-34/google_apis/arm64-v8a", 4000, 140],
+  ]),
+  ...spaceItemsOf("gradle-caches", "/Users/me/.gradle/caches", [
+    ["modules-2", 1300, 4],
+    ["transforms-4", 350, 4],
+    ["build-cache-1", 190, 9],
+  ]),
+  ...spaceItemsOf("npm-cache", "/Users/me/.npm", [["_cacache", 1840, 1]]),
+  ...spaceItemsOf("pnpm-store", "/Users/me/Library/pnpm/store", [["v10", 6550, 0]]),
+  ...spaceItemsOf("go-build-cache", "/Users/me/Library/Caches", [["go-build", 2350, 2]]),
+  ...spaceItemsOf("cargo-registry", "/Users/me/.cargo/registry", [
+    ["cache", 1700, 3],
+    ["src", 1400, 3],
+  ]).map((i) => ({ ...i, frees: Math.round(i.bytes * 0.9) })),
+  ...spaceItemsOf("rustup-toolchains", "/Users/me/.rustup/toolchains", [
+    ["stable-aarch64-apple-darwin", 1500, 6],
+    ["nightly-2026-03-12-aarch64-apple-darwin", 1600, 190],
+    ["1.78.0-aarch64-apple-darwin", 1350, 330],
+  ]).map((i) => (i.label.startsWith("stable") ? { ...i, keep: "The default toolchain" } : i)),
+  ...spaceItemsOf("playwright-browsers", "/Users/me/Library/Caches/ms-playwright", [
+    ["chromium-1148", 540, 25],
+    ["firefox-1471", 380, 25],
+    ["webkit-2104", 300, 25],
+  ]),
+  ...spaceItemsOf("cursor-caches", "/Users/me/Library/Application Support/Cursor", [
+    ["Cache", 920, 0],
+    ["CachedData", 820, 0],
+  ]),
+  ...spaceItemsOf("lm-studio-models", "/Users/me/.lmstudio/models", [
+    ["lmstudio-community/Qwen3-14B-GGUF", 9300, 60],
+    ["lmstudio-community/Llama-3.1-8B-GGUF", 5350, 150],
+  ]),
+  ...spaceItemsOf("docker-vm-disk", "/Users/me/Library/Containers/com.docker.docker/Data/vms", [["0/data/Docker.raw", 11500, 0]]),
+];
+
+const MOCK_DISK = { name: "Macintosh HD", total: 460 * GIB, available: Math.round(71.2 * GIB) };
+const MOCK_MEASURED_AT = Date.now() - 4 * 60_000;
+const MOCK_BIN = "~/.Trash";
+const mockSpaceNow = Date.now();
+const trashedIn = (index: number, items: MockSpaceItem[]): MockTrashItem[] =>
+  items.map((item) => ({ index, state: "in_trash" as const, restored_ms: null, item }));
+let mockTrash: MockTrashBatch[] = [
+  {
+    id: String(mockSpaceNow - 2 * DAY),
+    at_ms: mockSpaceNow - 2 * DAY,
+    items: [
+      ...trashedIn(0, spaceItemsOf("npm-cache", "/Users/me/.npm", [["_logs", 120, 2]])),
+      ...trashedIn(1, spaceItemsOf("xcode-derived-data", "/Users/me/Library/Developer/Xcode/DerivedData", [["Beacon-oqrtuyivwxzabcdefghjklmnps", 640, 40]])),
+      ...trashedIn(2, spaceItemsOf("playwright-browsers", "/Users/me/Library/Caches/ms-playwright", [["chromium-1105", 280, 120]])),
+    ],
+  },
+];
+let pendingClean: { id: number; items: MockSpaceItem[]; refused: { item: MockSpaceItem; reason: string }[] } | null = null;
+
+/** Mirrors `sessions::size_label`. */
+function spaceSize(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
+/** Mirrors `space_view::changed_text`. */
+function changedText(days: number | null): string {
+  if (days === null) return "";
+  if (days < 1) return "changed today";
+  if (days === 1) return "changed yesterday";
+  if (days < 60) return `changed ${days} days ago`;
+  return `changed ${plural(Math.floor(days / 30), "month", "months")} ago`;
+}
+
+/** Mirrors `view::human_age`. */
+function humanAgeMs(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.floor((s + 30) / 60)} minutes ago`;
+  if (s < 129_600) return `${Math.floor((s + 1800) / 3600)} hours ago`;
+  return `${Math.floor((s + 43_200) / 86_400)} days ago`;
+}
+
+const sumBytes = (items: MockSpaceItem[]) => items.reduce((n, i) => n + i.bytes, 0);
+const isMovable = (i: MockSpaceItem) => i.class !== "elsewhere" && i.keep === null;
+
+function spaceTargetRow(t: MockSpaceTarget, largest: number): TargetRow {
+  const items = spaceItems.filter((i) => i.target === t.id);
+  const bytes = sumBytes(items);
+  const frees = items.reduce((n, i) => n + i.frees, 0);
+  const newest = items.length ? Math.min(...items.map((i) => i.days)) : null;
+  const meta = [plural(items.length, "item", "items"), changedText(newest), frees < bytes ? `frees ${spaceSize(frees)}` : ""].filter(Boolean);
+  return {
+    id: t.id,
+    name: t.name,
+    group: t.group,
+    class: t.class,
+    class_label: SPACE_CLASS_LABEL[t.class],
+    bytes,
+    size: spaceSize(bytes),
+    safe_bytes: sumBytes(items.filter((i) => i.class === "safe" && i.keep === null)),
+    frees,
+    items: items.length,
+    meta: meta.join(" · "),
+    share: largest === 0 ? 0 : bytes / largest,
+  };
+}
+
+function spaceOverviewPayload(rescanned: boolean): SpacePayload {
+  const live = spaceTargets.filter((t) => spaceItems.some((i) => i.target === t.id));
+  const largest = Math.max(0, ...live.map((t) => sumBytes(spaceItems.filter((i) => i.target === t.id))));
+  const rows = live.map((t) => spaceTargetRow(t, largest));
+  const of = (cls: SpaceClass) => sumBytes(spaceItems.filter((i) => i.class === cls && i.keep === null));
+  const safe = of("safe");
+  const review = of("review");
+  const elsewhere = of("elsewhere");
+  const total = rows.reduce((n, r) => n + r.bytes, 0);
+  const trash = mockTrash.reduce((n, b) => n + sumBytes(b.items.filter((i) => i.state === "in_trash").map((i) => i.item)), 0);
+  const best = rows.reduce<TargetRow | null>((b, r) => (r.safe_bytes > 0 && (b === null || r.safe_bytes > b.safe_bytes) ? r : b), null);
+  const safeLabel = spaceSize(safe);
+  const groups: GroupView[] = SPACE_GROUPS.flatMap((g) => {
+    const targets = rows.filter((r) => r.group === g.id).sort((a, b) => b.bytes - a.bytes);
+    if (targets.length === 0) return [];
+    const bytes = targets.reduce((n, r) => n + r.bytes, 0);
+    return [{ id: g.id, label: g.label, bytes, size: spaceSize(bytes), targets }];
+  });
+  return {
+    measured_at_ms: rescanned ? Date.now() : MOCK_MEASURED_AT,
+    measured: rescanned ? "Measured just now · 2.1 s" : "Measured 4 minutes ago · 2.1 s",
+    scanning: false,
+    disk: {
+      name: MOCK_DISK.name,
+      total: MOCK_DISK.total,
+      available: MOCK_DISK.available,
+      free_label: `${spaceSize(MOCK_DISK.available)} free`,
+      total_label: spaceSize(MOCK_DISK.total),
+      used_share: (MOCK_DISK.total - MOCK_DISK.available) / MOCK_DISK.total,
+      low: MOCK_DISK.available * 100 < MOCK_DISK.total * 15,
+    },
+    safe,
+    review,
+    elsewhere,
+    total,
+    trash,
+    safe_label: safeLabel,
+    review_label: spaceSize(review),
+    elsewhere_label: spaceSize(elsewhere),
+    total_label: spaceSize(total),
+    trash_label: spaceSize(trash),
+    summary:
+      rows.length === 0
+        ? "Nothing Yardmaster knows about was found on this disk."
+        : safe > 0
+          ? `Quick clean moves ${safeLabel} of caches and build data to the Trash. Emptying the Trash frees the space.`
+          : "Nothing is safe to clean right now.",
+    quick_clean: safe > 0 ? `Quick clean · ${safeLabel}` : null,
+    start_here: best ? { target: best, why: spaceTargets.find((t) => t.id === best.id)?.after ?? "" } : null,
+    groups,
+  };
+}
+
+function spaceItemRow(i: MockSpaceItem): ItemRow {
+  return {
+    target: i.target,
+    path: i.path,
+    label: i.label,
+    detail: `${i.path.replace("/Users/me", "~")}${i.paths > 1 ? ` and ${i.paths - 1} more` : ""}`,
+    class: i.class,
+    class_label: SPACE_CLASS_LABEL[i.class],
+    keep: i.keep,
+    movable: isMovable(i),
+    bytes: i.bytes,
+    size: spaceSize(i.bytes),
+    frees: i.frees < i.bytes ? `frees ${spaceSize(i.frees)}` : null,
+    age: changedText(i.days),
+  };
+}
+
+function spaceTargetDetail(id: string): TargetDetail {
+  const t = spaceTargets.find((x) => x.id === id);
+  if (!t) throw new Error(`no target named "${id}"`);
+  const items = spaceItems.filter((i) => i.target === id).sort((a, b) => b.bytes - a.bytes);
+  const largest = Math.max(0, ...spaceTargets.map((x) => sumBytes(spaceItems.filter((i) => i.target === x.id))));
+  return {
+    row: spaceTargetRow(t, largest),
+    about: t.about,
+    after: t.after,
+    handoff: t.handoff,
+    roots: t.roots,
+    busy: t.owner ? `${t.owner} is running. Nothing here moves until it quits.` : null,
+    items: items.slice(0, 500).map(spaceItemRow),
+    more: Math.max(0, items.length - 500),
+    movable: items.filter(isMovable).length,
+    safe_items: items.filter((i) => isMovable(i) && i.class === "safe").length,
+  };
+}
+
+function spacePreview(selection: CleanSelection): CleanPreview {
+  const targetOf = (i: MockSpaceItem) => spaceTargets.find((t) => t.id === i.target);
+  const candidates = spaceItems.filter((i) => {
+    const t = targetOf(i);
+    if (!t) return false;
+    if (selection.kind === "safe") {
+      return t.class === "safe" && i.keep === null && (selection.targets === null || selection.targets.includes(t.id));
+    }
+    if (selection.kind === "target") return t.id === selection.id;
+    return selection.items.some((p) => p.target === i.target && p.path === i.path);
+  });
+  const moving: MockSpaceItem[] = [];
+  const refused: { item: MockSpaceItem; reason: string }[] = [];
+  for (const i of candidates) {
+    if (i.class === "elsewhere") refused.push({ item: i, reason: "cleaned up by its owner" });
+    else if (i.keep !== null) refused.push({ item: i, reason: "kept" });
+    else if (targetOf(i)?.owner) refused.push({ item: i, reason: "its app is running" });
+    else moving.push(i);
+  }
+  moving.sort((a, b) => b.bytes - a.bytes);
+  const bytes = sumBytes(moving);
+  const frees = moving.reduce((n, i) => n + i.frees, 0);
+  pendingClean = { id: Date.now(), items: moving, refused };
+  return {
+    plan_id: pendingClean.id,
+    count: moving.length,
+    bytes,
+    size: spaceSize(bytes),
+    frees: frees < bytes ? `frees ${spaceSize(frees)}` : null,
+    items: moving.slice(0, 50).map((i) => ({
+      target_name: targetOf(i)?.name ?? i.target,
+      label: i.label,
+      detail: spaceItemRow(i).detail,
+      class_label: SPACE_CLASS_LABEL[i.class],
+      size: spaceSize(i.bytes),
+    })),
+    more: Math.max(0, moving.length - 50),
+    refused: refused.slice(0, 50).map((r) => ({
+      target_name: targetOf(r.item)?.name ?? r.item.target,
+      label: r.item.label,
+      reason: r.reason,
+      size: spaceSize(r.item.bytes),
+    })),
+    refused_more: Math.max(0, refused.length - 50),
+    trash_dir: MOCK_BIN,
+    note: "Moved to the Trash, not deleted. Emptying the Trash frees the space.",
+  };
+}
+
+function trashPayloadFor(): TrashPayload {
+  const now = Date.now();
+  const batches: TrashBatchRow[] = [...mockTrash]
+    .sort((a, b) => b.at_ms - a.at_ms)
+    .map((b) => {
+      const inTrash = b.items.filter((i) => i.state === "in_trash");
+      return {
+        id: b.id,
+        when: humanAgeMs(now - b.at_ms),
+        title: `${plural(b.items.length, "item", "items")} · ${spaceSize(sumBytes(b.items.map((i) => i.item)))}`,
+        in_trash: sumBytes(inTrash.map((i) => i.item)),
+        restorable: inTrash.length > 0,
+        items: b.items.map((i) => ({
+          index: i.index,
+          label: i.item.label,
+          what: spaceTargets.find((t) => t.id === i.item.target)?.name ?? i.item.target,
+          size: spaceSize(i.item.bytes),
+          state: i.state,
+          state_label:
+            i.state === "in_trash"
+              ? "In the Trash"
+              : i.state === "restored"
+                ? `Put back ${humanAgeMs(now - (i.restored_ms ?? now))}`
+                : i.state === "gone"
+                  ? "No longer in the Trash"
+                  : "Unknown",
+          restorable: i.state === "in_trash",
+        })),
+      };
+    });
+  const total = batches.reduce((n, b) => n + b.in_trash, 0);
+  return { bin: MOCK_BIN, total, total_label: spaceSize(total), batches, notes: [] };
+}
+
 export const mockBackend = {
   getSnapshot(): Promise<SnapshotPayload> {
     return Promise.resolve({ taken_at_ms: Date.now(), rows });
@@ -3089,6 +3677,48 @@ export const mockBackend = {
     archiveBatches = archiveBatches.filter((b) => !gone.includes(b));
     const bytes = gone.reduce((n, b) => n + batchBytes(b), 0);
     return later(gone.length ? { result: "done", message: `Deleted for good. Freed ${mb(bytes)}.` } : { result: "nothing", message: "Nothing was deleted." });
+  },
+  spaceOverview(rescan: boolean): Promise<SpacePayload> {
+    return later(spaceOverviewPayload(rescan), rescan ? 1200 : 300);
+  },
+  spaceTarget(id: string): Promise<TargetDetail> {
+    try {
+      return later(spaceTargetDetail(id), 150);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  },
+  previewClean(selection: CleanSelection): Promise<CleanPreview> {
+    return later(spacePreview(selection), 300);
+  },
+  runClean(planId: number): Promise<ReclaimResult> {
+    if (!pendingClean || pendingClean.id !== planId) return Promise.reject(new Error("that preview is out of date; review again"));
+    const { items, refused } = pendingClean;
+    pendingClean = null;
+    if (items.length === 0) return later({ result: "nothing", message: "Nothing to move." }, 300);
+    spaceItems = spaceItems.filter((i) => !items.includes(i));
+    const at = Date.now();
+    mockTrash = [
+      { id: String(at), at_ms: at, items: items.map((item, index) => ({ index, state: "in_trash" as const, restored_ms: null, item })) },
+      ...mockTrash,
+    ];
+    const message = `Moved ${plural(items.length, "item", "items")} (${spaceSize(sumBytes(items))}) to the Trash.${refused.length ? ` ${refused.length} left in place.` : ""}`;
+    return later({ result: refused.length ? "partial" : "done", message }, 900);
+  },
+  trashList(): Promise<TrashPayload> {
+    return later(trashPayloadFor(), 200);
+  },
+  restoreTrash(batch: string, item: number | null): Promise<ReclaimResult> {
+    const b = mockTrash.find((x) => x.id === batch);
+    if (!b) return Promise.reject(new Error(`no Trash batch named "${batch}"`));
+    const picked = b.items.filter((i) => i.state === "in_trash" && (item === null || i.index === item));
+    if (picked.length === 0) return later({ result: "nothing", message: "Nothing to put back." }, 200);
+    for (const i of picked) {
+      i.state = "restored";
+      i.restored_ms = Date.now();
+      spaceItems = [...spaceItems, i.item];
+    }
+    return later({ result: "done", message: `Put back ${plural(picked.length, "item", "items")} (${spaceSize(sumBytes(picked.map((i) => i.item)))}).` }, 600);
   },
   searchSessions(query: string): Promise<SearchPayload> {
     const q = query.trim().toLowerCase();

@@ -32,6 +32,8 @@ pub mod relay;
 pub mod sessions;
 pub mod shortcut;
 pub mod skill_view;
+pub mod space_cache;
+pub mod space_view;
 pub mod tray;
 pub mod usage_view;
 pub mod vendor_archive_view;
@@ -79,6 +81,8 @@ pub fn run() {
         .manage(Arc::clone(&shared))
         .manage(dashboard::PendingTab::default())
         .manage(reclaim::PendingPlan::default())
+        .manage(space_cache::SpaceCache::default())
+        .manage(space_cache::PendingClean::default())
         .manage(write_view::PendingWrite::default())
         .manage(history::SessionCache::default())
         .manage(history::ActivityCache::default())
@@ -159,6 +163,12 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::stop_leftovers,
         commands::preview_prune,
         commands::run_prune,
+        commands::space_overview,
+        commands::space_target,
+        commands::preview_clean,
+        commands::run_clean,
+        commands::trash_list,
+        commands::restore_trash,
         commands::get_archive,
         commands::restore_archive,
         commands::empty_archive,

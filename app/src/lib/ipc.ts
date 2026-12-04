@@ -47,6 +47,11 @@ import type {
   PrunePreview,
   PruneRequest,
   ReclaimResult,
+  CleanPreview,
+  CleanSelection,
+  SpacePayload,
+  TargetDetail,
+  TrashPayload,
   RuleBackupsPayload,
   RuleDocument,
   RuleEditRequest,
@@ -210,6 +215,18 @@ interface Backend {
   restoreArchive(id: string): Promise<ReclaimResult>;
   /** Delete batches for good: the given ones, or all when `ids` is null. */
   emptyArchive(ids: string[] | null): Promise<ReclaimResult>;
+  /** Reclaim overview of dev data on disk; `rescan` measures again instead of using the last scan. */
+  spaceOverview(rescan: boolean): Promise<SpacePayload>;
+  /** One target with its items. */
+  spaceTarget(id: string): Promise<TargetDetail>;
+  /** Dry run; nothing moves until `runClean` with its `plan_id`. */
+  previewClean(selection: CleanSelection): Promise<CleanPreview>;
+  /** Move the previewed items to the system Trash. */
+  runClean(planId: number): Promise<ReclaimResult>;
+  /** What Yardmaster moved to the Trash, newest first. */
+  trashList(): Promise<TrashPayload>;
+  /** Put a batch back, or one item of it (`item` is its index). */
+  restoreTrash(batch: string, item: number | null): Promise<ReclaimResult>;
   /** Yardmaster's own MCP server: the command, each installed agent's state, and its tools. */
   getMcpOverview(): Promise<McpOverview>;
   /** Dry run of adding Yardmaster's server to agents (every one without it when empty); nothing changes until `applyWrite`. */
@@ -327,6 +344,12 @@ const tauriBackend: Backend = {
   vendorArchives: () => invoke<VendorArchivesPayload>("vendor_archives"),
   restoreArchive: (id) => invoke<ReclaimResult>("restore_archive", { id }),
   emptyArchive: (ids) => invoke<ReclaimResult>("empty_archive", { ids }),
+  spaceOverview: (rescan) => invoke<SpacePayload>("space_overview", { rescan }),
+  spaceTarget: (id) => invoke<TargetDetail>("space_target", { id }),
+  previewClean: (selection) => invoke<CleanPreview>("preview_clean", { selection }),
+  runClean: (planId) => invoke<ReclaimResult>("run_clean", { planId }),
+  trashList: () => invoke<TrashPayload>("trash_list"),
+  restoreTrash: (batch, item) => invoke<ReclaimResult>("restore_trash", { batch, item }),
   getMcpOverview: () => invoke<McpOverview>("get_mcp_overview"),
   planMcpConnect: (to) => invoke<WritePreview>("plan_mcp_connect", { to }),
   planMcpDisconnect: (to) => invoke<WritePreview>("plan_mcp_disconnect", { to }),
@@ -417,6 +440,12 @@ export const {
   vendorArchives,
   restoreArchive,
   emptyArchive,
+  spaceOverview,
+  spaceTarget,
+  previewClean,
+  runClean,
+  trashList,
+  restoreTrash,
   getMcpOverview,
   planMcpConnect,
   planMcpDisconnect,

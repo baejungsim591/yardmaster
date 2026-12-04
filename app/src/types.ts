@@ -1973,3 +1973,183 @@ export interface CommandRow {
   text: string;
   count: number;
 }
+
+/** Mirrors `space_view::DiskView`: the volume holding the home folder. */
+export interface DiskView {
+  name: string;
+  total: number;
+  available: number;
+  /** `71.2 GB free`. */
+  free_label: string;
+  total_label: string;
+  /** Used share, 0 to 1. */
+  used_share: number;
+  /** Less than 15 % free. */
+  low: boolean;
+}
+
+export type SpaceClass = "safe" | "review" | "elsewhere";
+
+/** Mirrors `space_view::TargetRow`: one target in a Reclaim list. */
+export interface TargetRow {
+  id: string;
+  name: string;
+  /** Group slug (`package_caches`). */
+  group: string;
+  class: SpaceClass;
+  class_label: string;
+  bytes: number;
+  size: string;
+  /** Bytes of its safe, not-kept items. */
+  safe_bytes: number;
+  /** Bytes that moving it frees once the Trash is emptied. */
+  frees: number;
+  items: number;
+  meta: string;
+  /** Bytes relative to the largest target, 0 to 1. */
+  share: number;
+}
+
+/** Mirrors `space_view::StartHere`: the biggest safe win. */
+export interface StartHere {
+  target: TargetRow;
+  why: string;
+}
+
+/** Mirrors `space_view::GroupView`: one group of targets, largest first. */
+export interface GroupView {
+  id: string;
+  label: string;
+  bytes: number;
+  size: string;
+  targets: TargetRow[];
+}
+
+/** Mirrors `space_view::SpacePayload`: the Reclaim overview. */
+export interface SpacePayload {
+  /** When the scan started, Unix ms; 0 before the first scan. */
+  measured_at_ms: number;
+  measured: string;
+  scanning: boolean;
+  disk: DiskView | null;
+  safe: number;
+  review: number;
+  elsewhere: number;
+  total: number;
+  trash: number;
+  safe_label: string;
+  review_label: string;
+  elsewhere_label: string;
+  total_label: string;
+  trash_label: string;
+  summary: string;
+  quick_clean: string | null;
+  start_here: StartHere | null;
+  groups: GroupView[];
+}
+
+/** Mirrors `space_view::HandoffView`: where to clean a target up elsewhere. */
+export interface HandoffView {
+  command: string | null;
+  app: string | null;
+  how: string;
+}
+
+/** Mirrors `space_view::ItemRow`: one item of a target. */
+export interface ItemRow {
+  target: string;
+  /** The item's main path; sent back as a pick. */
+  path: string;
+  label: string;
+  detail: string;
+  class: SpaceClass;
+  class_label: string;
+  keep: string | null;
+  movable: boolean;
+  bytes: number;
+  size: string;
+  frees: string | null;
+  age: string;
+}
+
+/** Mirrors `space_view::TargetDetail`: one target opened up. */
+export interface TargetDetail {
+  row: TargetRow;
+  about: string;
+  after: string;
+  handoff: HandoffView | null;
+  roots: string[];
+  busy: string | null;
+  items: ItemRow[];
+  more: number;
+  movable: number;
+  safe_items: number;
+}
+
+/** Mirrors `space_view::CleanRow`: one item a clean will move. */
+export interface CleanRow {
+  target_name: string;
+  label: string;
+  detail: string;
+  class_label: string;
+  size: string;
+}
+
+/** Mirrors `space_view::RefusedRow`: one item a clean leaves in place. */
+export interface RefusedRow {
+  target_name: string;
+  label: string;
+  reason: string;
+  size: string;
+}
+
+/** Mirrors `space_view::CleanPreview`: a clean dry run. */
+export interface CleanPreview {
+  plan_id: number;
+  count: number;
+  bytes: number;
+  size: string;
+  frees: string | null;
+  items: CleanRow[];
+  more: number;
+  refused: RefusedRow[];
+  refused_more: number;
+  trash_dir: string;
+  note: string;
+}
+
+/** Mirrors `space_view::TrashItemRow`: one item in a Trash batch. */
+export interface TrashItemRow {
+  index: number;
+  label: string;
+  what: string;
+  size: string;
+  state: "in_trash" | "restored" | "gone" | "unknown";
+  state_label: string;
+  restorable: boolean;
+}
+
+/** Mirrors `space_view::TrashBatchRow`: one move into the Trash. */
+export interface TrashBatchRow {
+  id: string;
+  when: string;
+  title: string;
+  in_trash: number;
+  restorable: boolean;
+  items: TrashItemRow[];
+}
+
+/** Mirrors `space_view::TrashPayload`: what Yardmaster moved to the Trash. */
+export interface TrashPayload {
+  bin: string;
+  total: number;
+  total_label: string;
+  batches: TrashBatchRow[];
+  notes: string[];
+}
+
+/** What a clean takes: the safe targets (all, or the listed ones), one target, or picked items. */
+export type CleanSelection =
+  | { kind: "safe"; targets: string[] | null }
+  | { kind: "target"; id: string }
+  | { kind: "items"; items: { target: string; path: string }[] };
