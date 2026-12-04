@@ -112,9 +112,9 @@ pub struct SpacePayload {
     pub scanning: bool,
     /// The disk, when the OS reports it.
     pub disk: Option<DiskView>,
-    /// Bytes safe to clean.
+    /// Bytes that moving the safe items frees once the Trash is emptied.
     pub safe: u64,
-    /// Bytes to review first.
+    /// Bytes that moving the items to review first frees once the Trash is emptied.
     pub review: u64,
     /// Bytes cleaned up elsewhere.
     pub elsewhere: u64,
@@ -423,8 +423,10 @@ pub fn overview(
     scanning: bool,
     now_ms: u64,
 ) -> SpacePayload {
-    let safe = report.bytes_of(Class::Safe);
-    let review = report.bytes_of(Class::Review);
+    // What would come free, not bytes: a hard link shared with another target must not
+    // be promised twice.
+    let safe = report.frees_of(Class::Safe);
+    let review = report.frees_of(Class::Review);
     let elsewhere = report.bytes_of(Class::Elsewhere);
     let total = report.bytes();
     let largest = report
@@ -1249,7 +1251,7 @@ pub fn auto_status(
         AutoClean::Off => None,
         _ if !any_ticked => Some("Tick at least one cache below.".to_owned()),
         AutoClean::Weekly => Some(match last {
-            None => "First run in a few minutes.".to_owned(),
+            None => "First run a week after it was turned on.".to_owned(),
             Some(run) => {
                 let due = run.at_ms.saturating_add(crate::reclaim_schedule::WEEK_MS);
                 let left = due.saturating_sub(now_ms);
@@ -1411,6 +1413,22 @@ mod tests {
         assert_eq!(d.free_label, "71.0 GB free");
         assert!(!d.low);
         assert!((d.used_share - (389.0 / 460.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn totals_sum_what_would_come_free_not_bytes() {
+        let mut shared = item("linked", Class::Safe, 4 * GB);
+        shared.measure.frees = GB; // hard-linked from another target
+        let mut review = item("models", Class::Review, 6 * GB);
+        review.measure.frees = 2 * GB;
+        let r = report(vec![
+            target("bun", Group::PackageCaches, Class::Safe, vec![shared]),
+            target("m", Group::LocalAi, Class::Review, vec![review]),
+        ]);
+        let p = overview(&r, 0, false, NOW);
+        assert_eq!(p.safe, GB);
+        assert_eq!(p.review, 2 * GB);
+        assert_eq!(p.total, 10 * GB, "the on-disk total stays bytes");
     }
 
     #[test]

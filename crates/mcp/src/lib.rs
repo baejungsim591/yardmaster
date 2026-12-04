@@ -1212,7 +1212,8 @@ impl YardmasterServer {
                        browsers, editor caches, local AI models, container disks, project build \
                        output, and old installers, by group and by target, each `safe` (caches \
                        re-created on demand), `review`, or `elsewhere` (cleaned by its owner's \
-                       command or app). Measures the disk now, which can take several seconds. \
+                       command or app). Measures the disk, which can take several seconds; one scan runs at \
+                       a time and a result under a minute old is reused. \
                        Call it when a build fails for lack of space or before suggesting a \
                        cleanup. Pass group to narrow it, top for more targets. Read-only: it \
                        never cleans; the user does that in Yardmaster -> Reclaim.",
@@ -1231,24 +1232,30 @@ impl YardmasterServer {
             .map_err(|e| ErrorData::invalid_params(e, None))?;
         let app = Self::load_config().app;
         let out = tokio::task::spawn_blocking(move || {
-            let env = yardmaster_agents::reclaim::reclaim_env(&app)?;
-            let targets = yardmaster_space::catalog(&env);
-            let only = group.map(|g| {
-                targets
-                    .iter()
-                    .filter(|t| t.group == g)
-                    .map(|t| t.id.to_owned())
-                    .collect()
-            });
-            let report = yardmaster_space::scan(
-                &targets,
-                &env,
-                &yardmaster_space::ScanOptions { only, threads: 0 },
-            );
-            Some(disk::disk_output(&report, args.top, now_ms()))
+            // One scan at a time in this process; a result under a minute old is reused.
+            static GATE: disk::ScanGate = disk::ScanGate::new();
+            let now = now_ms();
+            let report = GATE.get(group, now, || {
+                let env = yardmaster_agents::reclaim::reclaim_env(&app)?;
+                let targets = yardmaster_space::catalog(&env);
+                let only = group.map(|g| {
+                    targets
+                        .iter()
+                        .filter(|t| t.group == g)
+                        .map(|t| t.id.to_owned())
+                        .collect()
+                });
+                Some(yardmaster_space::scan(
+                    &targets,
+                    &env,
+                    &yardmaster_space::ScanOptions { only, threads: 0 },
+                ))
+            })?;
+            Ok::<_, disk::ScanBusy>(report.map(|r| disk::disk_output(&r, args.top, now)))
         })
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+        .map_err(|busy| ErrorData::internal_error(busy.to_string(), None))?
         .ok_or_else(|| ErrorData::internal_error("no home directory known", None))?;
         Ok(Json(out))
     }

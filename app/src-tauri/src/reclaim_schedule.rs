@@ -5,16 +5,21 @@
 //! - checks free space on the home volume and, when it falls under
 //!   `AppSettings::low_space_gb`, sends one notice (again only after it rose 2 GB above
 //!   the limit), when the user allows it;
-//! - runs auto clean when it is on and due (`Weekly`: a week after the last run;
-//!   `LowSpace`: free space under the limit and no run in the last day). Auto clean is a
-//!   Quick clean of the safe targets the user ticked: `plan_clean` with
-//!   `Selection::Safe`, then `clean_safely`, the same dry run and checks as a click, so
+//! - runs auto clean when it is on and due (`Weekly`: a week after the last run, or a
+//!   week after the mode was turned on when there is no run yet; `LowSpace`: free space
+//!   under the limit, no run in the last day, and the last run's Trash batch emptied,
+//!   because everything goes to the Trash and free space only rises once it is emptied).
+//!   Auto clean is a Quick clean of the safe targets the user ticked:
+//!   `plan_clean_with_threads` with `Selection::Safe` (two walker threads), then
+//!   `clean_safely`, the same dry run and checks as a click, so
 //!   nothing outside the safe class, nothing in use, and nothing written in the last 10
 //!   minutes moves, and everything goes to the Trash. The run is recorded in
-//!   `data_dir()/reclaim/auto-clean.json` (time, counts, bytes; never a path); the
-//!   notice carries a size and a count only;
-//! - records today's growth point when there is none yet, from the cached scan or a
-//!   background scan with two walker threads.
+//!   `data_dir()/reclaim/auto-clean.json` (time, counts, bytes, the Trash batch id;
+//!   never a path); the notice carries a size and a count only. The moment Weekly was
+//!   turned on is kept in `auto-armed.json` beside it;
+//! - records today's growth point when there is none yet, from a scan measured today
+//!   (the cached one, or a background scan with two walker threads when the cache is
+//!   from an earlier day; at most one such forced scan a day).
 //!
 //! Every scan the app makes also records its day's point ([`record_history`]).
 
@@ -29,7 +34,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use yardmaster_core::config::{AppSettings, AutoClean};
 use yardmaster_space::history::{History, Point};
-use yardmaster_space::{catalog, clean_safely, plan_clean, Env, Selection, SpaceReport, Trash};
+use yardmaster_space::{
+    catalog, clean_safely, plan_clean_with_threads, Env, Selection, SpaceReport, Trash,
+};
 
 use crate::poller::{self, now_ms, Notice, Shared};
 use crate::sessions::size_label;
@@ -51,6 +58,8 @@ const STARTUP_DELAY: Duration = Duration::from_secs(2 * 60);
 const BACKGROUND_THREADS: usize = 2;
 /// The record of the last auto clean, in the Reclaim state folder.
 const AUTO_FILE: &str = "auto-clean.json";
+/// When Weekly auto clean was turned on, so its first run comes a week later.
+const ARMED_FILE: &str = "auto-armed.json";
 
 /// The last auto clean: when, and how much moved. No paths.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +72,39 @@ pub struct AutoRun {
     pub bytes: u64,
     /// Items that stayed (in use, written recently, gone, …).
     pub refused: usize,
+    /// The Trash batch the run moved into (`<ms>-<pid>-<n>`, not a path); `None` when
+    /// nothing moved or in a record from before this field.
+    #[serde(default)]
+    pub batch: Option<String>,
+}
+
+/// When Weekly was turned on with no run on record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Armed {
+    armed_ms: u64,
+}
+
+fn load_armed(state: &Path) -> Option<u64> {
+    let text = fs::read_to_string(state.join(ARMED_FILE)).ok()?;
+    serde_json::from_str::<Armed>(&text)
+        .ok()
+        .map(|a| a.armed_ms)
+}
+
+fn save_armed(state: &Path, armed_ms: u64) -> io::Result<()> {
+    fs::create_dir_all(state)?;
+    let text = serde_json::to_string(&Armed { armed_ms }).map_err(io::Error::other)?;
+    let tmp = state.join(format!(".{ARMED_FILE}.{}.tmp", std::process::id()));
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, state.join(ARMED_FILE)).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
+/// Forget the armed time (Yardmaster's own state file), so turning Weekly on again
+/// starts a new week.
+fn clear_armed(state: &Path) {
+    let _ = fs::remove_file(state.join(ARMED_FILE));
 }
 
 /// The Reclaim state folder, `data_dir()/reclaim`.
@@ -129,6 +171,9 @@ struct Memory {
     /// The last auto clean attempt, so a record that cannot be written does not make
     /// it run every tick.
     attempted: Option<u64>,
+    /// The day a scan was forced for the growth point, so a point that cannot be
+    /// recorded does not start a scan every tick.
+    forced_day: Option<String>,
 }
 
 fn run(app: &AppHandle, shared: &Shared, cache: &SpaceCache) {
@@ -152,18 +197,42 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
     let limit = u64::from(settings.low_space_gb) * GB;
 
     if let Some(free) = free {
-        let (notify, notified) = low_space(memory.low_notified, free, limit);
+        let (send, notified) =
+            low_space(memory.low_notified, free, limit, settings.notify_low_space);
         memory.low_notified = notified;
-        if notify && settings.notify_low_space {
+        if send {
             let safe = cache
                 .cached()
-                .map(|r| r.bytes_of(yardmaster_space::Class::Safe));
+                .map(|r| r.frees_of(yardmaster_space::Class::Safe));
             poller::notify(app, &low_space_notice(free, safe));
         }
     }
 
-    let last = load_last(&state).map(|r| r.at_ms).max(memory.attempted);
-    if auto_due(&settings, last, free, limit, now_ms()) {
+    let last_run = load_last(&state);
+    let last = last_run.as_ref().map(|r| r.at_ms).max(memory.attempted);
+    let armed = if settings.auto_clean == AutoClean::Weekly {
+        match (last, load_armed(&state)) {
+            (None, None) => {
+                // Turned on just now: the first run comes a week from here.
+                if let Err(e) = save_armed(&state, now_ms()) {
+                    eprintln!("yardmaster: auto clean armed time: {e}");
+                }
+                Some(now_ms())
+            }
+            (_, armed) => armed,
+        }
+    } else {
+        clear_armed(&state);
+        None
+    };
+    let trash_pending = settings.auto_clean == AutoClean::LowSpace
+        && last_run
+            .as_ref()
+            .and_then(|r| r.batch.as_deref())
+            .is_some_and(|id| {
+                Trash::default_location().is_some_and(|t| batch_in_trash(&t.batches().0, id))
+            });
+    if auto_due(&settings, last, armed, free, limit, trash_pending, now_ms()) {
         memory.attempted = Some(now_ms());
         if let Some(run) = auto_clean(&settings, &env) {
             if let Err(e) = save_last(&state, &run) {
@@ -181,18 +250,70 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
 
     let today = local_day(now_ms());
     let history = History::new(&state);
-    if history.load().last().is_none_or(|p| p.day != today) {
+    let cached_day = cache.cached().map(|r| local_day(r.measured_at_ms));
+    let points = history.load();
+    let scan = history_scan(
+        &today,
+        points.last().map(|p| p.day.as_str()),
+        cached_day.as_deref(),
+        memory.forced_day.as_deref(),
+    );
+    if scan != HistoryScan::No {
+        let force = scan == HistoryScan::Fresh;
+        if force {
+            memory.forced_day = Some(today);
+        }
         let targets = catalog(&env);
-        let report = cache.get_with(&env, &targets, false, now_ms(), BACKGROUND_THREADS);
+        let report = cache.get_with(&env, &targets, force, now_ms(), BACKGROUND_THREADS);
         record_history(&report);
     }
 }
 
-/// Whether to notify now and the new "notified" flag: once when free space is under
-/// `limit`, re-armed only after it rose [`REARM_BYTES`] above it.
-fn low_space(notified: bool, free: u64, limit: u64) -> (bool, bool) {
+/// What the worker does for today's growth point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryScan {
+    /// Today already has a point.
+    No,
+    /// Take the cached report (or a scan when it is old): it was measured today.
+    Cached,
+    /// The cached report is from an earlier day: measure again.
+    Fresh,
+}
+
+/// Whether today needs a point and where it comes from. A report measured on an
+/// earlier day would stamp the point with that day and leave today empty until the
+/// cache expires, so it forces one scan, at most once a day (`forced_day`).
+fn history_scan(
+    today: &str,
+    last_point_day: Option<&str>,
+    cached_day: Option<&str>,
+    forced_day: Option<&str>,
+) -> HistoryScan {
+    if last_point_day == Some(today) {
+        HistoryScan::No
+    } else if cached_day.is_some_and(|d| d != today) && forced_day != Some(today) {
+        HistoryScan::Fresh
+    } else {
+        HistoryScan::Cached
+    }
+}
+
+/// Whether the Trash batch `id` still holds anything.
+fn batch_in_trash(batches: &[yardmaster_space::TrashBatch], id: &str) -> bool {
+    batches.iter().any(|b| b.id == id && b.bytes_in_trash > 0)
+}
+
+/// Whether to send the notice now and the new "notified" flag: once when free space is
+/// under `limit`, re-armed only after it rose [`REARM_BYTES`] above it. The flag is set
+/// only when a notice goes out (`enabled`), so turning notices on while space is low
+/// still notifies once.
+fn low_space(notified: bool, free: u64, limit: u64, enabled: bool) -> (bool, bool) {
     if free < limit {
-        (!notified, true)
+        if enabled && !notified {
+            (true, true)
+        } else {
+            (false, notified)
+        }
     } else if free >= limit.saturating_add(REARM_BYTES) {
         (false, false)
     } else {
@@ -201,24 +322,34 @@ fn low_space(notified: bool, free: u64, limit: u64) -> (bool, bool) {
 }
 
 /// Whether auto clean should run at `now_ms`: never while off or with nothing ticked;
-/// weekly a week after the last run (at once when none is on record); on low space
-/// when free space is under `limit` and the last run is a day old. A last run dated in
-/// the future (the clock moved back) counts as long ago.
+/// weekly a week after the last run, or after `armed_ms` (when Weekly was turned on)
+/// when there is no run yet, never with neither; on low space when free space is under
+/// `limit`, the last run is a day old, and its Trash batch is no longer in the Trash
+/// (`trash_pending`: space only comes free once the Trash is emptied, so cleaning again
+/// would only move what was rebuilt meanwhile). A time in the future (the clock moved
+/// back) counts as long ago.
 fn auto_due(
     settings: &AppSettings,
     last_ms: Option<u64>,
+    armed_ms: Option<u64>,
     free: Option<u64>,
     limit: u64,
+    trash_pending: bool,
     now_ms: u64,
 ) -> bool {
     if settings.auto_clean_targets.is_empty() {
         return false;
     }
-    let since = |gap: u64| last_ms.is_none_or(|l| l > now_ms || now_ms - l >= gap);
+    let since = |from: Option<u64>, gap: u64| from.is_none_or(|l| l > now_ms || now_ms - l >= gap);
     match settings.auto_clean {
         AutoClean::Off => false,
-        AutoClean::Weekly => since(WEEK_MS),
-        AutoClean::LowSpace => free.is_some_and(|f| f < limit) && since(DAY_MS),
+        AutoClean::Weekly => {
+            let from = last_ms.or(armed_ms);
+            from.is_some() && since(from, WEEK_MS)
+        }
+        AutoClean::LowSpace => {
+            free.is_some_and(|f| f < limit) && since(last_ms, DAY_MS) && !trash_pending
+        }
     }
 }
 
@@ -230,7 +361,7 @@ fn auto_clean(settings: &AppSettings, env: &Env) -> Option<AutoRun> {
     let selection = Selection::Safe {
         targets: Some(settings.auto_clean_targets.clone()),
     };
-    let plan = plan_clean(&targets, env, &selection);
+    let plan = plan_clean_with_threads(&targets, env, &selection, BACKGROUND_THREADS);
     let at_ms = now_ms();
     if plan.items().is_empty() {
         return Some(AutoRun {
@@ -245,6 +376,7 @@ fn auto_clean(settings: &AppSettings, env: &Env) -> Option<AutoRun> {
         moved: report.moved.len(),
         bytes: report.bytes,
         refused: plan.refused().len() + report.refused.len() + report.failed.len(),
+        batch: report.batch,
     })
 }
 
@@ -252,7 +384,8 @@ fn auto_notice(run: &AutoRun) -> Notice {
     Notice {
         title: format!("Auto clean moved {} to the Trash", size_label(run.bytes)),
         body: format!(
-            "{} from safe caches. Put anything back from Reclaim → Moved to the Trash.",
+            "{} from safe caches. Empty the Trash to free the space; put anything back from \
+             Reclaim → Moved to the Trash.",
             if run.moved == 1 {
                 "1 item".to_owned()
             } else {
@@ -278,6 +411,7 @@ fn low_space_notice(free: u64, safe: Option<u64>) -> Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yardmaster_space::plan_clean;
 
     fn settings(mode: AutoClean, targets: &[&str]) -> AppSettings {
         AppSettings {
@@ -287,43 +421,68 @@ mod tests {
         }
     }
 
+    /// `auto_due` with the common defaults: no armed time, Trash empty.
+    fn due(s: &AppSettings, last: Option<u64>, free: Option<u64>, limit: u64, now: u64) -> bool {
+        auto_due(s, last, None, free, limit, false, now)
+    }
+
     #[test]
     fn auto_clean_never_runs_while_off_or_with_nothing_ticked() {
         let now = 100 * WEEK_MS;
-        assert!(!auto_due(
-            &settings(AutoClean::Off, &["npm"]),
-            None,
-            Some(0),
-            GB,
-            now
-        ));
-        assert!(!auto_due(
-            &settings(AutoClean::Weekly, &[]),
-            None,
-            Some(0),
-            GB,
-            now
-        ));
-        assert!(!auto_due(
-            &settings(AutoClean::LowSpace, &[]),
-            None,
-            Some(0),
-            GB,
-            now
-        ));
+        let off = settings(AutoClean::Off, &["npm"]);
+        let weekly = settings(AutoClean::Weekly, &[]);
+        let low = settings(AutoClean::LowSpace, &[]);
+        assert!(!due(&off, None, Some(0), GB, now));
+        assert!(!due(&weekly, Some(0), Some(0), GB, now));
+        assert!(!due(&low, None, Some(0), GB, now));
     }
 
     #[test]
     fn weekly_runs_a_week_after_the_last_run() {
         let s = settings(AutoClean::Weekly, &["npm"]);
         let last = 100 * WEEK_MS;
-        assert!(auto_due(&s, None, None, GB, last), "first run at once");
-        assert!(!auto_due(&s, Some(last), None, GB, last + WEEK_MS - 1));
-        assert!(auto_due(&s, Some(last), None, GB, last + WEEK_MS));
+        assert!(!due(&s, Some(last), None, GB, last + WEEK_MS - 1));
+        assert!(due(&s, Some(last), None, GB, last + WEEK_MS));
         assert!(
-            auto_due(&s, Some(last), None, GB, last - DAY_MS),
+            due(&s, Some(last), None, GB, last - DAY_MS),
             "clock moved back"
         );
+    }
+
+    #[test]
+    fn weekly_with_no_record_waits_a_week_from_when_it_was_armed() {
+        let s = settings(AutoClean::Weekly, &["npm"]);
+        let armed = 100 * WEEK_MS;
+        let go = |armed, now| auto_due(&s, None, armed, None, GB, false, now);
+        assert!(!go(None, armed), "nothing to count from: not at once");
+        assert!(
+            !go(Some(armed), armed + 5 * 60_000),
+            "minutes after turning on"
+        );
+        assert!(!go(Some(armed), armed + WEEK_MS - 1));
+        assert!(go(Some(armed), armed + WEEK_MS));
+        // A real run wins over the armed time.
+        assert!(!auto_due(
+            &s,
+            Some(armed + WEEK_MS),
+            Some(armed),
+            None,
+            GB,
+            false,
+            armed + WEEK_MS + DAY_MS
+        ));
+    }
+
+    #[test]
+    fn the_armed_time_round_trips_and_clears() {
+        let state = std::env::temp_dir().join(format!("ym-armed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        assert_eq!(load_armed(&state), None);
+        save_armed(&state, 77).unwrap();
+        assert_eq!(load_armed(&state), Some(77));
+        clear_armed(&state);
+        assert_eq!(load_armed(&state), None);
+        fs::remove_dir_all(&state).unwrap();
     }
 
     #[test]
@@ -331,34 +490,106 @@ mod tests {
         let s = settings(AutoClean::LowSpace, &["npm"]);
         let now = 100 * WEEK_MS;
         let limit = 15 * GB;
-        assert!(
-            !auto_due(&s, None, Some(20 * GB), limit, now),
-            "enough space"
-        );
-        assert!(!auto_due(&s, None, None, limit, now), "free space unknown");
-        assert!(auto_due(&s, None, Some(10 * GB), limit, now));
+        assert!(!due(&s, None, Some(20 * GB), limit, now), "enough space");
+        assert!(!due(&s, None, None, limit, now), "free space unknown");
+        assert!(due(&s, None, Some(10 * GB), limit, now));
+        assert!(!due(&s, Some(now - DAY_MS + 1), Some(10 * GB), limit, now));
+        assert!(due(&s, Some(now - DAY_MS), Some(10 * GB), limit, now));
+    }
+
+    #[test]
+    fn low_space_waits_while_the_last_batch_is_still_in_the_trash() {
+        let s = settings(AutoClean::LowSpace, &["npm"]);
+        let now = 100 * WEEK_MS;
+        let low = Some(10 * GB);
         assert!(!auto_due(
             &s,
-            Some(now - DAY_MS + 1),
-            Some(10 * GB),
-            limit,
+            Some(now - 3 * DAY_MS),
+            None,
+            low,
+            15 * GB,
+            true,
             now
         ));
-        assert!(auto_due(&s, Some(now - DAY_MS), Some(10 * GB), limit, now));
+        assert!(auto_due(
+            &s,
+            Some(now - 3 * DAY_MS),
+            None,
+            low,
+            15 * GB,
+            false,
+            now
+        ));
+    }
+
+    #[test]
+    fn a_batch_counts_as_pending_only_while_bytes_are_in_the_trash() {
+        let batch = |id: &str, bytes| yardmaster_space::TrashBatch {
+            id: id.to_owned(),
+            at_ms: 1,
+            bytes_in_trash: bytes,
+            items: Vec::new(),
+        };
+        let batches = [batch("1-2-0", 5), batch("3-4-0", 0)];
+        assert!(batch_in_trash(&batches, "1-2-0"));
+        assert!(!batch_in_trash(&batches, "3-4-0"), "emptied");
+        assert!(!batch_in_trash(&batches, "9-9-9"), "unknown");
+    }
+
+    #[test]
+    fn the_last_run_reads_old_records_without_a_batch() {
+        let run: AutoRun =
+            serde_json::from_str(r#"{"at_ms":1,"moved":2,"bytes":3,"refused":0}"#).unwrap();
+        assert_eq!(run.batch, None);
     }
 
     #[test]
     fn the_low_space_notice_goes_once_and_re_arms_above_the_limit() {
         let limit = 15 * GB;
-        let (notify, flag) = low_space(false, 10 * GB, limit);
+        let (notify, flag) = low_space(false, 10 * GB, limit, true);
         assert!(notify && flag);
-        let (notify, flag) = low_space(flag, 9 * GB, limit);
+        let (notify, flag) = low_space(flag, 9 * GB, limit, true);
         assert!(!notify && flag, "still low: no second notice");
-        let (notify, flag) = low_space(flag, 16 * GB, limit);
+        let (notify, flag) = low_space(flag, 16 * GB, limit, true);
         assert!(!notify && flag, "just above the limit: not re-armed yet");
-        let (notify, flag) = low_space(flag, 17 * GB, limit);
+        let (notify, flag) = low_space(flag, 17 * GB, limit, true);
         assert!(!notify && !flag, "re-armed");
-        assert!(low_space(flag, 14 * GB, limit).0);
+        assert!(low_space(flag, 14 * GB, limit, true).0);
+    }
+
+    #[test]
+    fn turning_notices_on_while_space_is_low_still_notifies() {
+        let limit = 15 * GB;
+        let (send, flag) = low_space(false, 10 * GB, limit, false);
+        assert!(!send && !flag, "off: nothing sent, nothing remembered");
+        let (send, flag) = low_space(flag, 10 * GB, limit, true);
+        assert!(send && flag, "turned on while low: one notice");
+    }
+
+    #[test]
+    fn the_growth_point_comes_from_a_report_measured_today() {
+        use HistoryScan::{Cached, Fresh, No};
+        let today = "2026-12-05";
+        assert_eq!(
+            history_scan(today, Some(today), Some("2026-12-04"), None),
+            No
+        );
+        assert_eq!(history_scan(today, Some("2026-12-04"), None, None), Cached);
+        assert_eq!(
+            history_scan(today, Some("2026-12-04"), Some(today), None),
+            Cached,
+            "cached report is from today"
+        );
+        assert_eq!(
+            history_scan(today, Some("2026-12-04"), Some("2026-12-04"), None),
+            Fresh,
+            "yesterday's report would stamp yesterday"
+        );
+        assert_eq!(
+            history_scan(today, Some("2026-12-04"), Some("2026-12-04"), Some(today)),
+            Cached,
+            "one forced scan a day"
+        );
     }
 
     #[test]
@@ -368,10 +599,12 @@ mod tests {
             moved: 12,
             bytes: 3 * GB,
             refused: 2,
+            batch: None,
         };
         let n = auto_notice(&run);
         assert_eq!(n.title, "Auto clean moved 3.0 GB to the Trash");
         assert!(n.body.starts_with("12 items from safe caches."));
+        assert!(n.body.contains("Empty the Trash to free"), "{}", n.body);
         assert!(!n.body.contains('/'));
         let low = low_space_notice(9 * GB, Some(12 * GB));
         assert_eq!(low.title, "Disk space is low: 9.0 GB free");
@@ -391,6 +624,7 @@ mod tests {
             moved: 3,
             bytes: 900,
             refused: 1,
+            batch: Some("1-2-3".to_owned()),
         };
         save_last(&dir, &run).unwrap();
         assert_eq!(load_last(&dir), Some(run));
