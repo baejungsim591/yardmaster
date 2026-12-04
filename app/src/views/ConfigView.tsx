@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { Icon } from "../components/icons";
-import { Button, IconButton, SectionLabel, Segmented, SkeletonRows } from "../components/ui";
+import { useEffect, useRef, useState } from "react";
+import { AgentTile, Icon } from "../components/icons";
+import { Button, IconButton, Segmented, SkeletonRows } from "../components/ui";
 import { RuleEditor, type EditorState } from "../components/RuleEditor";
 import { WritePanel, type WriteFlow } from "../components/WritePreview";
 import type { SessionsState } from "../hooks/useSessions";
@@ -26,7 +26,8 @@ import type {
   AgentConfigPayload,
   AgentConfigRequest,
   ConfigFinding,
-  ConfigPermission,
+  ConfigPermissionGroup,
+  ConfigPermissionSection,
   ConfigUsage,
   HealthRow,
   Agent,
@@ -38,7 +39,7 @@ import type {
 import { Budget } from "./ConfigBudget";
 import { Hooks } from "./ConfigHooks";
 import { McpList } from "./ConfigMcp";
-import { Empty, Row, RowActions, messageOf, where } from "./ConfigParts";
+import { Chevron, Empty, RowActions, WarnMark, agentKey, messageOf, useOpenSet } from "./ConfigParts";
 import { Rules } from "./ConfigRules";
 import { Footnotes } from "./ReclaimAgents";
 import { Skills } from "./ConfigSkills";
@@ -120,6 +121,13 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
   const [updates, setUpdates] = useState<Readonly<Record<string, SkillUpdateRow>>>({});
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  /**
+   * Where a finding led: the row to scroll to and flash once its section shows. `n` makes a
+   * second click on the same finding act again. The MCP and Skills views are not given it
+   * yet; they can read `focus.target` (a skill's file path) when they take a prop for it.
+   */
+  const [focus, setFocus] = useState<{ section: Section; target: string | null; n: number } | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const busy = flow.phase === "planning" || flow.phase === "applying" || editor?.phase === "loading";
 
   const plan = (note: string, ask: () => Promise<WritePreview>, label?: string) => {
@@ -177,6 +185,12 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
       .catch((err: unknown) => setFlow({ phase: "failed", message: messageOf(err) }));
   };
   const close = () => setFlow({ phase: "idle" });
+  /** Open the section a finding is about, at its row. */
+  const goTo = (f: ConfigFinding) => {
+    if (!f.section) return;
+    setSection(f.section);
+    setFocus((prev) => ({ section: f.section as Section, target: f.target, n: (prev?.n ?? 0) + 1 }));
+  };
   /** Link requests follow the agent control: one agent when one is chosen. */
   const skillAgents: SkillLinkRequest["agents"] = agent === "all" ? [] : [agent];
 
@@ -245,6 +259,21 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
     };
   }, [data, agent, reload, onWarnings]);
 
+  /* Scroll the finding's row into view and flash it, once its section has rendered. */
+  const shown = config !== null && shownFor === agent;
+  useEffect(() => {
+    if (!focus?.target || focus.section !== section || !shown) return;
+    const target = focus.target;
+    const id = window.setTimeout(() => {
+      const el = [...(mainRef.current?.querySelectorAll<HTMLElement>("[data-focus-key]") ?? [])].find((e) => e.dataset.focusKey === target);
+      if (!el) return;
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      el.setAttribute("data-flash", "");
+      window.setTimeout(() => el.removeAttribute("data-flash"), 1600);
+    }, 60);
+    return () => window.clearTimeout(id);
+  }, [focus, section, shown]);
+
   return (
     <div className="flex h-full flex-col">
       <ViewHeader
@@ -274,7 +303,7 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
         />
       )}
 
-      <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
+      <main ref={mainRef} className="scroll flex-1 overflow-y-auto px-4 pb-4">
         {(error ?? configError ?? healthError ?? usageError) && (
           <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{error ?? configError ?? healthError ?? usageError}</p>
         )}
@@ -282,7 +311,7 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
           <SkeletonRows count={5} />
         ) : (
           <div className={`transition-opacity duration-150 ${shownFor === agent ? "" : "opacity-60"}`}>
-            {section === "overview" && <Overview config={config} />}
+            {section === "overview" && <Overview config={config} onGo={goTo} />}
             {section === "budget" && <Budget rows={config.budgets} />}
             {section === "mcp" && (
               <McpList
@@ -331,7 +360,7 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
               />
             )}
             {section === "hooks" && <Hooks rows={config.hooks} />}
-            {section === "permissions" && <Permissions rows={config.permissions} />}
+            {section === "permissions" && <Permissions groups={config.permissions} focusKey={focus?.section === "permissions" ? focus.target : null} />}
             <Footnotes
               durationMs={data.duration_ms}
               lead="Config files are read here, and changed only through an agent's own command, a link, a skill you install, or a rule file you save after a diff; secret values are never copied out."
@@ -346,26 +375,69 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
 
 /* --- overview ------------------------------------------------------------------------ */
 
-function Overview({ config }: { config: AgentConfigPayload }) {
+/**
+ * Findings in two boxes: "Worth fixing" (`warn`: the one accent, a solid dot) and "Worth
+ * knowing" (`info`: neutral, a hollow ring). The box title is the legend, so the dot is
+ * never the only carrier. A finding that names a section opens it, scrolled to the row.
+ */
+function Overview({ config, onGo }: { config: AgentConfigPayload; onGo: (f: ConfigFinding) => void }) {
+  const fix = config.findings.filter((f) => f.severity === "warn");
+  const know = config.findings.filter((f) => f.severity !== "warn");
   return (
-    <>
-      <p className="px-2.5 pt-2 text-meta text-ink-3">{config.summary}</p>
-      <SectionLabel>Worth a look</SectionLabel>
+    <div className="flex flex-col gap-3 pt-2">
+      <p className="px-2.5 text-meta text-ink-3">{config.summary}</p>
       {config.findings.length === 0 ? (
         <Empty title="Nothing stands out" hint="No risky settings, drifted copies, or unreadable files were found." />
       ) : (
-        <ul className="flex flex-col gap-px">
-          {config.findings.map((f) => (
-            <FindingItem key={f.key} finding={f} />
-          ))}
-        </ul>
+        <>
+          <FindingBox warn title="Worth fixing" hint="Removes a safety net, or could not be read" items={fix} onGo={onGo} />
+          <FindingBox warn={false} title="Worth knowing" hint="Differences and notes; nothing is broken" items={know} onGo={onGo} />
+        </>
       )}
-    </>
+    </div>
   );
 }
 
-function FindingItem({ finding: f }: { finding: ConfigFinding }) {
-  const warn = f.severity === "warn";
+function SeverityDot({ warn }: { warn: boolean }) {
+  return warn ? (
+    <span className="h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden />
+  ) : (
+    <span className="h-2 w-2 shrink-0 rounded-full border border-ink-3" aria-hidden />
+  );
+}
+
+function FindingBox({
+  warn,
+  title,
+  hint,
+  items,
+  onGo,
+}: {
+  warn: boolean;
+  title: string;
+  hint: string;
+  items: ConfigFinding[];
+  onGo: (f: ConfigFinding) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <section className="rounded-panel border border-line" aria-label={title}>
+      <header className="flex items-center gap-2 border-b border-line px-3 py-2">
+        <SeverityDot warn={warn} />
+        <h3 className="text-title font-semibold text-ink">{title}</h3>
+        <span className="tnum text-meta text-ink-3">{items.length}</span>
+        <span className="ml-auto truncate text-meta text-ink-3">{hint}</span>
+      </header>
+      <ul className="flex flex-col divide-y divide-line">
+        {items.map((f) => (
+          <FindingItem key={f.key} finding={f} onGo={onGo} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function FindingItem({ finding: f, onGo }: { finding: ConfigFinding; onGo: (f: ConfigFinding) => void }) {
   const [copied, setCopied] = useState(false);
   const copyLine = () => {
     if (!f.copy_line) return;
@@ -374,25 +446,37 @@ function FindingItem({ finding: f }: { finding: ConfigFinding }) {
       window.setTimeout(() => setCopied(false), 1500);
     });
   };
-  return (
-    <li className="group/row flex items-start gap-2.5 rounded-row px-2.5 py-1.5 hover:bg-wash">
-      <span
-        className={`mt-[7px] h-2 w-2 shrink-0 rounded-full ${warn ? "bg-accent" : "bg-ink-3/50"}`}
-        title={warn ? "Worth fixing" : "Worth knowing"}
-        aria-label={warn ? "Warning" : "Info"}
-      />
-      <div className="min-w-0 flex-1">
-        <div className="text-title font-title text-ink">{f.message}</div>
-        <div className="truncate text-meta text-ink-3" title={f.path}>
-          {f.file}
-          {f.project ? ` · ${f.project}` : ""}
-        </div>
-        {f.copy_line && (
-          <div className="truncate font-mono text-meta text-ink-2" title={`Remove this from ${f.file}`}>
-            {f.copy_line}
-          </div>
-        )}
+  const goLabel = SECTIONS.find((s) => s.value === f.section)?.label;
+  const body = (
+    <>
+      <div className="text-title font-title text-ink [text-wrap:pretty]">{f.message}</div>
+      <div className="truncate text-meta text-ink-3" title={f.path}>
+        {[f.agent, f.file, f.project].filter(Boolean).join(" · ")}
       </div>
+      {f.copy_line && (
+        <div className="truncate font-mono text-meta text-ink-2" title={`Remove this from ${f.file}`}>
+          {f.copy_line}
+        </div>
+      )}
+    </>
+  );
+  return (
+    <li className="group/row flex items-start gap-2.5 px-3 py-2 transition-colors duration-150 hover:bg-wash">
+      <span className="mt-[5px]">
+        <SeverityDot warn={f.severity === "warn"} />
+      </span>
+      {goLabel ? (
+        <button
+          type="button"
+          onClick={() => onGo(f)}
+          title={`Open ${goLabel}${f.target ? " at this item" : ""}`}
+          className="min-w-0 flex-1 text-left outline-none focus-visible:underline"
+        >
+          {body}
+        </button>
+      ) : (
+        <div className="min-w-0 flex-1">{body}</div>
+      )}
       {f.copy_line && (
         <RowActions>
           <Button size="sm" title={`Copy the exact text to remove from ${f.file}; nothing is changed for you`} onClick={copyLine}>
@@ -400,32 +484,176 @@ function FindingItem({ finding: f }: { finding: ConfigFinding }) {
           </Button>
         </RowActions>
       )}
+      {goLabel && (
+        <span className="flex shrink-0 items-center gap-1 self-center text-meta text-ink-3" aria-hidden>
+          {goLabel}
+          <span className="-rotate-90">
+            <Chevron open={false} />
+          </span>
+        </span>
+      )}
     </li>
   );
 }
 
 /* --- permissions ------------------------------------------------------------------ */
 
-function Permissions({ rows }: { rows: ConfigPermission[] }) {
-  if (rows.length === 0) return <Empty title="No permission settings" hint="No agent sets an approval or sandbox mode in the files read." />;
+/** How many values of one rule list show before "Show all". */
+const VALUES_SHOWN = 6;
+
+/**
+ * One collapsible box per agent: its mark and name, a one-line summary, a warning when a
+ * finding concerns it, and inside one sub-section per file (global first, project and local
+ * folded). Groups with a warning start open, and so does the one a finding led to.
+ */
+function Permissions({ groups, focusKey }: { groups: ConfigPermissionGroup[]; focusKey: string | null }) {
+  const [toggled, toggle] = useOpenSet();
+  /* A group a finding led to opens, unless it already is (a risky one starts open). */
+  useEffect(() => {
+    const g = groups.find((x) => x.key === focusKey);
+    if (g && !g.risky && !toggled.has(g.key)) toggle(g.key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusKey]);
+  if (groups.length === 0) return <Empty title="No permission settings" hint="No agent sets an approval or sandbox mode in the files read." />;
   return (
-    <ul className="flex flex-col gap-px pt-2">
-      {rows.map((p) => {
-        const values = p.values.join(", ");
-        return (
-          <Row key={p.key}>
-            <div className="flex items-baseline gap-2">
-              <span className="font-mono text-title text-ink">{p.setting}</span>
-              <span className="text-meta text-ink-3">
-                {p.agent} · {where(p.scope, p.project)}
+    <div className="flex flex-col gap-3 pt-2">
+      {groups.map((g) => (
+        <PermissionBox
+          key={g.key}
+          group={g}
+          open={g.risky !== toggled.has(g.key)}
+          onToggle={() => toggle(g.key)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function PermissionBox({ group: g, open, onToggle }: { group: ConfigPermissionGroup; open: boolean; onToggle: () => void }) {
+  const [flipped, flip] = useOpenSet();
+  return (
+    <section
+      data-focus-key={g.key}
+      className="rounded-panel border border-line transition-colors duration-300 data-[flash]:bg-accent/15"
+      aria-label={g.agent}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left outline-none hover:bg-wash focus-visible:bg-wash"
+      >
+        <Chevron open={open} />
+        <AgentTile agent={agentKey(g.agent_id)} label={g.agent} />
+        <span className="shrink-0 text-title font-semibold text-ink">{g.agent}</span>
+        <span className="min-w-0 truncate font-mono text-meta text-ink-2" title={g.summary}>
+          {g.summary}
+        </span>
+        {g.risky && (
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-meta text-accent-ink">
+            <WarnMark />
+            {g.warnings.length === 1 ? "1 warning" : `${g.warnings.length} warnings`}
+          </span>
+        )}
+      </button>
+      {g.risky && (
+        <ul className="flex flex-col gap-0.5 px-3 pb-2 pl-[52px]">
+          {g.warnings.map((w) => (
+            <li key={w} className="text-meta text-ink-2 [text-wrap:pretty]">
+              {w}
+            </li>
+          ))}
+        </ul>
+      )}
+      {open && (
+        <div className="flex flex-col divide-y divide-line border-t border-line">
+          {g.sections.map((s) => (
+            <PermissionPart key={s.key} section={s} open={(s.scope !== "local") !== flipped.has(s.key)} onToggle={() => flip(s.key)} />
+          ))}
+          {g.trust.length > 0 && <TrustPart group={g} />}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PermissionPart({ section: s, open, onToggle }: { section: ConfigPermissionSection; open: boolean; onToggle: () => void }) {
+  const [all, toggleAll] = useOpenSet();
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full min-w-0 items-baseline gap-2 px-3 py-1.5 text-left outline-none hover:bg-wash focus-visible:bg-wash"
+      >
+        <Chevron open={open} />
+        <span className="shrink-0 text-title font-title text-ink">{s.label}</span>
+        <span className="min-w-0 truncate text-meta text-ink-3" title={s.path}>
+          {s.file}
+        </span>
+        <span className="tnum ml-auto shrink-0 text-meta text-ink-3">{s.count}</span>
+      </button>
+      {open && (
+        <ul className="flex flex-col gap-1.5 px-3 pb-2 pl-[34px]">
+          {s.rows.map((p) => {
+            const more = p.values.length - VALUES_SHOWN;
+            const shown = more > 0 && !all.has(p.key) ? p.values.slice(0, VALUES_SHOWN) : p.values;
+            return (
+              <li key={p.key} className="flex min-w-0 flex-col gap-0.5">
+                <div className="flex items-baseline gap-2">
+                  <span className="font-mono text-meta font-semibold text-ink">{p.setting}</span>
+                  {p.values.length > 1 && <span className="tnum text-meta text-ink-3">{p.values.length}</span>}
+                </div>
+                <ul className="flex flex-col">
+                  {shown.map((v, i) => (
+                    <li key={`${v}${i}`} className="truncate font-mono text-meta text-ink-2" title={v}>
+                      {v}
+                    </li>
+                  ))}
+                </ul>
+                {more > 0 && (
+                  <button type="button" onClick={() => toggleAll(p.key)} className="self-start text-meta text-ink-3 underline-offset-2 hover:text-ink hover:underline">
+                    {all.has(p.key) ? "Show fewer" : `Show all ${p.values.length}`}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** The per-project folder-trust records, folded into one line. */
+function TrustPart({ group: g }: { group: ConfigPermissionGroup }) {
+  const [open, toggle] = useOpenSet();
+  const isOpen = open.has(g.key);
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => toggle(g.key)}
+        aria-expanded={isOpen}
+        className="flex w-full min-w-0 items-baseline gap-2 px-3 py-1.5 text-left outline-none hover:bg-wash focus-visible:bg-wash"
+      >
+        <Chevron open={isOpen} />
+        <span className="shrink-0 text-title font-title text-ink">Folder trust</span>
+        <span className="min-w-0 truncate text-meta text-ink-3">{g.trust_summary}</span>
+      </button>
+      {isOpen && (
+        <ul className="flex flex-col px-3 pb-2 pl-[34px]">
+          {g.trust.map((p) => (
+            <li key={p.key} className="flex min-w-0 items-baseline gap-2 text-meta">
+              <span className="min-w-0 truncate font-mono text-ink-2" title={p.path}>
+                {p.project ?? p.file}
               </span>
-            </div>
-            <div className="truncate font-mono text-meta text-ink-2" title={`${p.values.join("\n")}\n${p.file}`}>
-              {values}
-            </div>
-          </Row>
-        );
-      })}
-    </ul>
+              <span className="ml-auto shrink-0 text-ink-3">{p.values.join(", ")}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

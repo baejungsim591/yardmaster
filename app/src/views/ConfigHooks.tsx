@@ -16,7 +16,7 @@ export function Hooks({ rows }: { rows: ConfigHook[] }) {
       <p className="px-2.5 pb-1 text-meta text-ink-3 [text-wrap:pretty]">{HOOKS_NOTE}</p>
       <ul className="flex flex-col gap-px">
         {rows.map((h) => (
-          <Row key={h.key}>
+          <Row key={h.key} focusKey={h.key}>
             <div className="flex min-w-0 items-baseline gap-2">
               <span className="min-w-0 truncate text-title font-title text-ink" title={`${h.event}${h.matcher ? ` · ${h.matcher}` : ""}`}>
                 {h.when}

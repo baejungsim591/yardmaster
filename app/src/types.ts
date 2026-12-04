@@ -1187,7 +1187,7 @@ export interface AgentConfigPayload {
   rules: ConfigRule[];
   drift: ConfigDrift[];
   hooks: ConfigHook[];
-  permissions: ConfigPermission[];
+  permissions: ConfigPermissionGroup[];
   files: ConfigFile[];
   projects: number;
   /** What every session starts with, per project (an estimate). */
@@ -1310,6 +1310,13 @@ export interface ConfigFinding {
   path: string;
   scope: ConfigScope;
   project: string | null;
+  /** The Config section the finding is about; null when the view has none for it. */
+  section: "mcp" | "skills" | "rules" | "hooks" | "permissions" | null;
+  /**
+   * The row inside that section: a rule's or hook's `key`, a permission group's `key`, a
+   * skill's file path; null means the whole section.
+   */
+  target: string | null;
 }
 
 export interface ConfigMcp {
@@ -1528,6 +1535,37 @@ export interface ConfigHookFlag {
   label: string;
   /** `talks to the network (curl)`. */
   reason: string;
+}
+
+/** Mirrors `config_view::PermissionGroup`: one agent's permission settings. */
+export interface ConfigPermissionGroup {
+  /** Also what a finding's `target` names. */
+  key: string;
+  agent: string;
+  agent_id: Agent;
+  /** `41 allow · 3 ask · defaultMode default`. */
+  summary: string;
+  risky: boolean;
+  /** The sentences of the warnings that make it risky. */
+  warnings: string[];
+  sections: ConfigPermissionSection[];
+  /** Folder-trust records, one per project. */
+  trust: ConfigPermission[];
+  /** `31 trusted, 5 not`; empty when there are none. */
+  trust_summary: string;
+}
+
+/** Mirrors `config_view::PermissionSection`: one file (and project) of one agent. */
+export interface ConfigPermissionSection {
+  key: string;
+  scope: ConfigScope;
+  /** `global`, `project · ~/code/app`, `local · ~/code/app`. */
+  label: string;
+  file: string;
+  path: string;
+  /** `3 settings`. */
+  count: string;
+  rows: ConfigPermission[];
 }
 
 export interface ConfigPermission {

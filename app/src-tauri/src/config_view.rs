@@ -10,9 +10,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::config::hooks::{hook_flags, when_label, HookFlagKind};
 use yardmaster_agents::config::{
-    tokens_label, tokens_short, AgentBudget, ConfigUsage, DriftState, Inventory, McpServer,
-    RuleFile, RuleKind, Scope, Severity, Skill, SkillInstall, SkillLink, Transport, UsageCount,
-    USAGE_DAYS,
+    tokens_label, tokens_short, AgentBudget, ConfigUsage, DriftState, Finding, FindingCode,
+    Inventory, McpServer, RuleFile, RuleKind, Scope, Severity, Skill, SkillInstall, SkillLink,
+    Transport, UsageCount, USAGE_DAYS,
 };
 use yardmaster_agents::usage::local_format;
 use yardmaster_agents::write::rules::MAX_RULE_BYTES;
@@ -52,8 +52,8 @@ pub struct ConfigPayload {
     pub drift: Vec<DriftRow>,
     /// Hooks.
     pub hooks: Vec<HookRow>,
-    /// Permission settings.
-    pub permissions: Vec<PermissionRow>,
+    /// Permission settings, one group per agent.
+    pub permissions: Vec<PermissionGroup>,
     /// Configuration files that were read.
     pub files: Vec<FileRow>,
     /// Project folders that were looked at.
@@ -222,6 +222,13 @@ pub struct FindingRow {
     pub scope: String,
     /// The project, tilde-shortened.
     pub project: Option<String>,
+    /// The Config section the finding is about (`mcp`, `skills`, `rules`, `hooks`,
+    /// `permissions`), when the view has one for it.
+    pub section: Option<String>,
+    /// The row to scroll to inside that section: a hook's or rule's `key`, a
+    /// permission group's `key`, or a skill's file path; `None` when the whole section
+    /// is meant.
+    pub target: Option<String>,
 }
 
 /// One MCP server across agents.
@@ -501,6 +508,49 @@ pub struct PermissionRow {
     pub path: String,
 }
 
+/// All permission settings of one agent: a collapsible box in the view.
+#[derive(Debug, Clone, Serialize)]
+pub struct PermissionGroup {
+    /// Stable React key; also what a finding's `target` names.
+    pub key: String,
+    /// The agent's label.
+    pub agent: String,
+    /// The agent, for its mark.
+    pub agent_id: Agent,
+    /// One line for the header: `41 allow · 3 ask · defaultMode default`.
+    pub summary: String,
+    /// A finding with severity `warn` concerns this agent's permissions.
+    pub risky: bool,
+    /// Those findings' sentences.
+    pub warnings: Vec<String>,
+    /// One section per file and project, user first, then project, then local.
+    pub sections: Vec<PermissionSection>,
+    /// Folder-trust rows (`hasTrustDialogAccepted`, `trust_level`), kept apart: there is
+    /// one per project and they would bury the rest.
+    pub trust: Vec<PermissionRow>,
+    /// `31 trusted, 5 not`, empty when there are none.
+    pub trust_summary: String,
+}
+
+/// The settings of one agent read from one file.
+#[derive(Debug, Clone, Serialize)]
+pub struct PermissionSection {
+    /// Stable React key.
+    pub key: String,
+    /// `user`, `project`, `local`.
+    pub scope: String,
+    /// `global`, `project · ~/code/app`, `local · ~/code/app`.
+    pub label: String,
+    /// Tilde path of the file.
+    pub file: String,
+    /// Absolute path.
+    pub path: String,
+    /// `3 settings`.
+    pub count: String,
+    /// The settings in this file.
+    pub rows: Vec<PermissionRow>,
+}
+
 /// One configuration file that was read.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileRow {
@@ -536,17 +586,22 @@ pub fn payload(inv: &Inventory, request: &ConfigRequest, home: Option<&Path>) ->
         .iter()
         .enumerate()
         .filter(|(_, f)| f.agent.as_ref().is_none_or(keep))
-        .map(|(i, f)| FindingRow {
-            key: format!("f{i}"),
-            severity: severity_label(f.severity).to_owned(),
-            code: f.code.label().to_owned(),
-            agent: f.agent.as_ref().map(Agent::label),
-            message: f.message.clone(),
-            copy_line: inv.remove_line(f).map(str::to_owned),
-            file: file(&f.source),
-            path: path(&f.source),
-            scope: f.scope.label().to_owned(),
-            project: proj(&f.project),
+        .map(|(i, f)| {
+            let (section, target) = finding_focus(inv, f);
+            FindingRow {
+                key: format!("f{i}"),
+                severity: severity_label(f.severity).to_owned(),
+                code: f.code.label().to_owned(),
+                agent: f.agent.as_ref().map(Agent::label),
+                message: f.message.clone(),
+                copy_line: inv.remove_line(f).map(str::to_owned),
+                file: file(&f.source),
+                path: path(&f.source),
+                scope: f.scope.label().to_owned(),
+                project: proj(&f.project),
+                section: section.map(str::to_owned),
+                target,
+            }
         })
         .collect();
     let warnings =
@@ -1039,7 +1094,7 @@ fn setting_rows(
     inv: &Inventory,
     wanted: Option<&Agent>,
     home: Option<&Path>,
-) -> (Vec<HookRow>, Vec<PermissionRow>, Vec<FileRow>) {
+) -> (Vec<HookRow>, Vec<PermissionGroup>, Vec<FileRow>) {
     let keep = |agent: &Agent| wanted.is_none_or(|w| w == agent);
     let proj = |p: &Option<std::path::PathBuf>| p.as_deref().map(|p| tilde(p, home));
     let file = |p: &Path| tilde(p, home);
@@ -1075,22 +1130,28 @@ fn setting_rows(
         })
         .collect();
 
-    let permissions: Vec<PermissionRow> = inv
+    let rows: Vec<(Scope, PermissionRow)> = inv
         .permissions
         .iter()
         .enumerate()
         .filter(|(_, p)| keep(&p.agent))
-        .map(|(i, p)| PermissionRow {
-            key: format!("p{i}"),
-            agent: p.agent.label(),
-            setting: p.setting.clone(),
-            values: p.values.clone(),
-            scope: p.scope.label().to_owned(),
-            project: proj(&p.project),
-            file: file(&p.source),
-            path: path(&p.source),
+        .map(|(i, p)| {
+            (
+                p.scope,
+                PermissionRow {
+                    key: format!("p{i}"),
+                    agent: p.agent.label(),
+                    setting: p.setting.clone(),
+                    values: p.values.clone(),
+                    scope: p.scope.label().to_owned(),
+                    project: proj(&p.project),
+                    file: file(&p.source),
+                    path: path(&p.source),
+                },
+            )
         })
         .collect();
+    let permissions = permission_groups(inv, &rows, home);
 
     let files: Vec<FileRow> = inv
         .sources
@@ -1110,6 +1171,217 @@ fn setting_rows(
         .collect();
 
     (hooks, permissions, files)
+}
+
+/// Whether a setting is a folder-trust record, one per project.
+fn is_trust(setting: &str) -> bool {
+    matches!(setting, "hasTrustDialogAccepted" | "trust_level")
+}
+
+/// Settings that hold a list of rules; the header counts them.
+fn is_list(setting: &str) -> bool {
+    matches!(
+        setting,
+        "permissions.allow"
+            | "permissions.deny"
+            | "permissions.ask"
+            | "permissions.additionalDirectories"
+    )
+}
+
+fn permission_key(agent: &Agent) -> String {
+    format!("pg-{}", agent.label().to_lowercase().replace(' ', "-"))
+}
+
+/// Finding codes about an agent's approval or sandbox settings.
+fn is_permission_code(code: FindingCode) -> bool {
+    matches!(
+        code,
+        FindingCode::BypassPermissions
+            | FindingCode::SkipPermissionPrompt
+            | FindingCode::NoGuardrails
+            | FindingCode::BlanketAllow
+            | FindingCode::FullAccess
+            | FindingCode::NeverAsk
+    )
+}
+
+/// The Config section a finding is about and, where there is one, the row in it.
+fn finding_focus(inv: &Inventory, f: &Finding) -> (Option<&'static str>, Option<String>) {
+    match f.code {
+        c if is_permission_code(c) => (Some("permissions"), f.agent.as_ref().map(permission_key)),
+        FindingCode::TrustedMcp | FindingCode::AllProjectMcp | FindingCode::McpOnlyIn => {
+            (Some("mcp"), None)
+        }
+        FindingCode::HookNetwork
+        | FindingCode::HookDestructive
+        | FindingCode::HookPipeToShell
+        | FindingCode::HookWritesOutside => {
+            let target = inv
+                .hooks
+                .iter()
+                .position(|h| h.source == f.source && Some(&h.agent) == f.agent.as_ref())
+                .map(|i| format!("h{i}"));
+            (Some("hooks"), target)
+        }
+        FindingCode::RulesDrift => (
+            Some("rules"),
+            inv.rules
+                .iter()
+                .position(|r| r.path == f.source)
+                .map(|i| format!("r{i}")),
+        ),
+        FindingCode::SkillOutOfSync
+        | FindingCode::SkillsMissing
+        | FindingCode::SkillInvalid
+        | FindingCode::SkillTooLong => (Some("skills"), Some(f.source.display().to_string())),
+        FindingCode::Unreadable => match inv.rules.iter().position(|r| r.path == f.source) {
+            Some(i) => (Some("rules"), Some(format!("r{i}"))),
+            None => (None, None),
+        },
+        _ => (None, None),
+    }
+}
+
+/// `41 allow · 3 ask · defaultMode default`: counts of the rule lists, then the single
+/// values, at most four parts.
+fn permission_summary(rows: &[&PermissionRow]) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    let mut scalars: Vec<String> = Vec::new();
+    for r in rows {
+        if is_list(&r.setting) {
+            let name = r.setting.strip_prefix("permissions.").unwrap_or(&r.setting);
+            match counts.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, c)) => *c += r.values.len(),
+                None => counts.push((name, r.values.len())),
+            }
+        } else if r.values.len() == 1 {
+            let text = format!(
+                "{} {}",
+                r.setting.trim_start_matches("permissions."),
+                r.values[0]
+            );
+            if !scalars.contains(&text) {
+                scalars.push(text);
+            }
+        }
+    }
+    let mut parts: Vec<String> = counts.iter().map(|(n, c)| format!("{c} {n}")).collect();
+    parts.extend(scalars);
+    let more = parts.len().saturating_sub(4);
+    parts.truncate(4);
+    if more > 0 {
+        parts.push(format!("{more} more"));
+    }
+    parts.join(" · ")
+}
+
+/// `31 trusted, 5 not`.
+fn trust_summary(rows: &[PermissionRow]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let yes = rows
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.values.first().map(String::as_str),
+                Some("true" | "trusted")
+            )
+        })
+        .count();
+    let no = rows.len() - yes;
+    if no == 0 {
+        format!("{yes} trusted")
+    } else {
+        format!("{yes} trusted, {no} not")
+    }
+}
+
+fn scope_rank(s: Scope) -> u8 {
+    match s {
+        Scope::User => 0,
+        Scope::Project => 1,
+        Scope::Local => 2,
+    }
+}
+
+/// Group the permission rows by agent, then by file.
+fn permission_groups(
+    inv: &Inventory,
+    rows: &[(Scope, PermissionRow)],
+    home: Option<&Path>,
+) -> Vec<PermissionGroup> {
+    let mut agents: Vec<Agent> = Vec::new();
+    for p in &inv.permissions {
+        if rows.iter().any(|(_, r)| r.agent == p.agent.label()) && !agents.contains(&p.agent) {
+            agents.push(p.agent.clone());
+        }
+    }
+    let mut groups: Vec<PermissionGroup> = agents
+        .into_iter()
+        .map(|agent| {
+            let label = agent.label();
+            let (trust, mut rest): (Vec<_>, Vec<_>) = rows
+                .iter()
+                .filter(|(_, r)| r.agent == label)
+                .partition(|(_, r)| is_trust(&r.setting));
+            let trust: Vec<PermissionRow> = trust.into_iter().map(|(_, r)| r.clone()).collect();
+            let summary = permission_summary(&rest.iter().map(|(_, r)| r).collect::<Vec<_>>());
+            rest.sort_by(|(a, ra), (b, rb)| {
+                scope_rank(*a)
+                    .cmp(&scope_rank(*b))
+                    .then_with(|| ra.project.cmp(&rb.project))
+                    .then_with(|| ra.path.cmp(&rb.path))
+            });
+            let mut sections: Vec<PermissionSection> = Vec::new();
+            for (scope, r) in rest {
+                let same = sections
+                    .last()
+                    .is_some_and(|s| s.path == r.path && s.rows[0].project == r.project);
+                if !same {
+                    sections.push(PermissionSection {
+                        key: format!("{}-s{}", permission_key(&agent), sections.len()),
+                        scope: r.scope.clone(),
+                        label: scope_label(*scope, r.project.as_deref().map(Path::new), home),
+                        file: r.file.clone(),
+                        path: r.path.clone(),
+                        count: String::new(),
+                        rows: Vec::new(),
+                    });
+                }
+                if let Some(s) = sections.last_mut() {
+                    s.rows.push(r.clone());
+                }
+            }
+            for s in &mut sections {
+                s.count = plural(s.rows.len(), "setting", "settings");
+            }
+            let warnings: Vec<String> = inv
+                .findings
+                .iter()
+                .filter(|f| {
+                    f.severity == Severity::Warn
+                        && is_permission_code(f.code)
+                        && f.agent.as_ref() == Some(&agent)
+                })
+                .map(|f| f.message.clone())
+                .collect();
+            PermissionGroup {
+                key: permission_key(&agent),
+                agent: label,
+                agent_id: agent,
+                summary,
+                risky: !warnings.is_empty(),
+                warnings,
+                sections,
+                trust_summary: trust_summary(&trust),
+                trust,
+            }
+        })
+        .collect();
+    groups.sort_by_key(|g| !g.risky);
+    groups
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -1450,6 +1722,89 @@ mod tests {
     use yardmaster_agents::config::{SkillHost, SkillInstall};
 
     use super::*;
+
+    fn perm(
+        agent: Agent,
+        scope: Scope,
+        project: Option<&str>,
+        setting: &str,
+        values: &[&str],
+    ) -> yardmaster_agents::config::Permission {
+        yardmaster_agents::config::Permission {
+            agent,
+            scope,
+            project: project.map(PathBuf::from),
+            source: PathBuf::from("/h/.claude/settings.json"),
+            setting: setting.to_owned(),
+            values: values.iter().map(|v| (*v).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)] // the inventory has many fields; the test sets two
+    fn permissions_group_by_agent_and_scope() {
+        let mut inv = Inventory::default();
+        inv.permissions = vec![
+            perm(
+                Agent::ClaudeCode,
+                Scope::Local,
+                Some("/h/a"),
+                "permissions.allow",
+                &["Bash(ls)", "Bash(cat)"],
+            ),
+            perm(
+                Agent::ClaudeCode,
+                Scope::User,
+                None,
+                "permissions.allow",
+                &["Read"],
+            ),
+            perm(
+                Agent::ClaudeCode,
+                Scope::User,
+                None,
+                "permissions.defaultMode",
+                &["default"],
+            ),
+            perm(
+                Agent::ClaudeCode,
+                Scope::Local,
+                Some("/h/a"),
+                "hasTrustDialogAccepted",
+                &["true"],
+            ),
+            perm(
+                Agent::Codex,
+                Scope::User,
+                None,
+                "sandbox_mode",
+                &["danger-full-access"],
+            ),
+        ];
+        inv.findings = vec![Finding {
+            severity: Severity::Warn,
+            code: FindingCode::FullAccess,
+            agent: Some(Agent::Codex),
+            scope: Scope::User,
+            project: None,
+            source: PathBuf::from("/h/.codex/config.toml"),
+            message: "Codex runs without a sandbox".to_owned(),
+        }];
+        let p = payload(&inv, &ConfigRequest::default(), Some(Path::new("/h")));
+        assert_eq!(p.permissions[0].agent, "Codex", "risky agents come first");
+        assert!(p.permissions[0].risky);
+        let claude = &p.permissions[1];
+        assert_eq!(claude.summary, "3 allow · defaultMode default");
+        assert_eq!(claude.sections.len(), 2);
+        assert_eq!(claude.sections[0].label, "global");
+        assert_eq!(claude.sections[1].label, "local · ~/a");
+        assert_eq!(claude.trust_summary, "1 trusted");
+        assert_eq!(p.findings[0].section.as_deref(), Some("permissions"));
+        assert_eq!(
+            p.findings[0].target.as_deref(),
+            Some(p.permissions[0].key.as_str())
+        );
+    }
 
     #[test]
     fn summary_pluralises() {

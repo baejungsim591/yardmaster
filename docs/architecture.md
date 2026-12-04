@@ -774,7 +774,11 @@ secret-in-file, which agents lack it), the skills matrix (one column per install
 `can_link` and `reads_shared`; each cell has a state, a one-word `label`, and a `detail`
 sentence made in Rust: link / shared / copy / stale / own / none / unsupported, plus a
 `skill_legend`; the columns the user hides are `AppSettings.skills_hidden_agents`), rule files with a drift list,
-hooks, permissions, and the files read. `agent` keeps that agent's servers, hooks,
+hooks, permissions (grouped per agent: `PermissionGroup` with a header summary, the warnings
+that make it risky, sections per file in user / project / local order, and the per-project
+folder-trust rows folded apart), and the files read. A finding carries `section` and `target`
+(a permission group's key, a hook's or rule's row key, a skill's file path) so the view can
+open the section it is about and flash the row; the mapping is `finding_focus`. `agent` keeps that agent's servers, hooks,
 permissions, files, and findings (plus findings without an agent) and the rules it
 reads. The view (⌘5) shows one section at a time: Overview, MCP, Skills, Rules,
 Hooks, Permissions. The app never writes an agent's files itself; changes go through
