@@ -28,6 +28,7 @@ pub mod menubar;
 pub mod openers;
 pub mod poller;
 pub mod reclaim;
+pub mod reclaim_notify;
 pub mod reclaim_schedule;
 pub mod relay;
 pub mod sessions;
@@ -61,6 +62,16 @@ fn setup(
     claude_fetch::spawn(Arc::clone(shared));
     vendor_fetch::spawn(Arc::clone(shared));
     hygiene_schedule::spawn(app.handle().clone(), Arc::clone(shared));
+    // A view that saw `scanning: true` reloads when the scan ends.
+    let handle = app.handle().clone();
+    space.on_measured(move || {
+        if let Err(e) = tauri::Emitter::emit(&handle, space_cache::EVENT_MEASURED, ()) {
+            eprintln!(
+                "yardmaster: emit {} failed: {e}",
+                space_cache::EVENT_MEASURED
+            );
+        }
+    });
     reclaim_schedule::spawn(app.handle().clone(), Arc::clone(shared), space);
     Ok(())
 }

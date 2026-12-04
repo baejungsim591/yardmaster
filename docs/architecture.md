@@ -58,7 +58,7 @@ any agent), and port verdicts and stable per-folder ports done. This document gr
 | `free_port` | First free TCP port in a range, checked against the snapshot and a real bind. `stable(snapshot, dir, from, to) -> StablePort { port, preferred, running_here }` gives a folder (or worktree) the same port every run: it starts at `preferred_port` (`from + fnv1a64(folder) % span`; the folder canonicalised, trailing separators stripped, lowercase on Windows) and walks upward with wrap-around to the first port held by a TCP listener whose cwd is inside the folder (`running_here`) or free and bindable. Nothing is stored. A port below 1024 that cannot be bound gets the "needs elevated rights" hint, not "another user". | done |
 | `verdict` | "I want to bind this port": `verdict(snapshot, port, &VerdictContext { me, cwd, extra_protected }) -> Verdict { port, kind, action, message, alternative, pid, same_project }`. Looks up the TCP listener, bind-probes when nothing visible listens, then the pure `classify` decides in order: nothing listens → `free` / `bind` or `unbindable` / `use_another_port`; another user's process → `other_user`; protected (built-in list + `Config.protected`) → `protected`; the caller's own session (`AgentOwner::same_session`) → `own_session` / `reuse`; another live agent session → `other_live_session` / `use_another_port`; a leftover (dead agent session, `CwdDeleted`, `AgentSessionEnded`; never the weak `LauncherGone`) → `ended_session` / `stop_then_retry`; anything else → `human`, `reuse` in the caller's project, else `use_another_port`. `same_project`: the listener's project root is the caller's cwd or an ancestor, or its cwd is inside the caller's; false when either side is unknown or a filesystem root, and `verdict()` ignores a caller cwd that is home or above. For `use_another_port` and `stop_then_retry` it adds `alternative` (first free port above, up to +100, else the default range). It never stops anything. | done |
 | `error` | `Error` / `Result`. | done |
-| `config` | One JSON file in the OS config dir (`~/Library/Application Support/yardmaster/config.json`, `$XDG_CONFIG_HOME/yardmaster/`, `%APPDATA%\yardmaster\`; override with `YARDMASTER_CONFIG_DIR`; a `portkit/config.json` from before the rename is carried over on the first load when the new file is missing). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles for new ports, orphans, agents, and plan limits (80 %/95 %, Claude Code and Codex), show-hidden, theme, accent, panel opacity, text size and weight, window size, tray icon/count/pulse/attention, menu-bar slots (`menu_bar`: an ordered list of `MenuSlot { module, style }`, `None` until the user arranges it, when `tray_count` decides; read through `AppSettings::menu_bar`, which keeps each module once, never returns an empty list, and skips slots a later version added), assistant, search engine, Reclaim's `auto_clean` (off by default), `auto_clean_targets`, `low_space_gb`, `notify_low_space`, and the folders it looks for project build output in (`reclaim_agent_folders`, on by default, `reclaim_roots`, and `reclaim_downloads`, off by default); enums serialise lowercase, numeric fields are clamped by `AppSettings::clamped` on load and update). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `yardmaster settings` prints it) and app. `data_dir()` is the app's own data folder (the Reclaim archive lives there): `~/Library/Application Support/yardmaster`, `$XDG_DATA_HOME/yardmaster` or `~/.local/share/yardmaster`, `%LOCALAPPDATA%\yardmaster`; override with `YARDMASTER_DATA_DIR`. | done |
+| `config` | One JSON file in the OS config dir (`~/Library/Application Support/yardmaster/config.json`, `$XDG_CONFIG_HOME/yardmaster/`, `%APPDATA%\yardmaster\`; override with `YARDMASTER_CONFIG_DIR`; a `portkit/config.json` from before the rename is carried over on the first load when the new file is missing). Holds extra protected substrings, per-port labels, pins, user-hidden ports (all keyed `tcp:3000`, not by PID), and `AppSettings` (shortcut, notification toggles for new ports, orphans, agents, and plan limits (80 %/95 %, Claude Code and Codex), show-hidden, theme, accent, panel opacity, text size and weight, window size, tray icon/count/pulse/attention, menu-bar slots (`menu_bar`: an ordered list of `MenuSlot { module, style }`, `None` until the user arranges it, when `tray_count` decides; read through `AppSettings::menu_bar`, which keeps each module once, never returns an empty list, and skips slots a later version added), assistant, search engine, Reclaim's `auto_clean` (off by default), `auto_clean_targets`, `low_space_gb`, the Reclaim notices (`notify_low_space`, `notify_reclaim_worth` with `reclaim_worth_gb`, `notify_reclaim_growth` with `reclaim_growth_gb`; all off by default, sizes 1–1000 GB), and the folders it looks for project build output in (`reclaim_agent_folders`, on by default, `reclaim_roots`, and `reclaim_downloads`, off by default); enums serialise lowercase, numeric fields are clamped by `AppSettings::clamped` on load and update). Missing file → defaults; corrupt file → `Error::Config`, never silently reset. Saves are atomic (temp file + rename). Shared by CLI (`kill` honours `protected`, `list` shows labels, `yardmaster settings` prints it) and app. `data_dir()` is the app's own data folder (the Reclaim archive lives there): `~/Library/Application Support/yardmaster`, `$XDG_DATA_HOME/yardmaster` or `~/.local/share/yardmaster`, `%LOCALAPPDATA%\yardmaster`; override with `YARDMASTER_DATA_DIR`. | done |
 
 ### Data flow
 
@@ -568,12 +568,13 @@ the workspace (CI does this).
 | `commands` | `get_snapshot`, `rescan` (a full scan: everything is sent again and the limits are re-read), `get_limits`, `hide_window`, `quit_app`, `set_pinned`, `reveal_cwd`, `stop_port`, `get_config`, `set_label`, `toggle_pin`, `toggle_hidden`, `update_settings`, `autostart_enabled`, `set_autostart`, `list_openers`, `open_in`, `stop_all_dev`, `explain_prompt`, `explain_open`, `open_dashboard`, `take_dashboard_tab`, `menu_bar_preview` (the item for a slot list with the current numbers, slots normalised by `AppSettings::menu_bar`), `list_sessions` (runs the agent scan in `spawn_blocking` and keeps the sessions in `SessionCache`), `search_sessions`, `export_session` (History, below), `get_usage` (Usage, below), `preview_prune`, `run_prune`, `get_archive`, `restore_archive`, `empty_archive`, `space_overview`, `space_target`, `preview_clean`, `run_clean`, `trash_list`, `restore_trash` (Reclaim, below). `stop_port` runs `kill_safely` in `spawn_blocking` with the config's extra protected names; the first attempt is graceful only (`force_after_grace: false`) and the UI offers an explicit force-stop when the process survives. `update_settings` clamps sizes, registers the new shortcut before saving and restores the old one if the OS rejects it, resizes the window when the size changed, and refreshes the tray. |
 | `shortcut` | Global hotkey (default `Alt+Shift+P`, chosen to avoid editor command palettes) registered from Rust via `tauri-plugin-global-shortcut`; bare keys without a modifier are rejected. Toggles the popover at the last tray-click position, or top-centre of the monitor under the cursor before any click. |
 | `openers` | Editors and terminals installed on this machine (Cursor, VS Code, Zed, Sublime, Ghostty, iTerm, Warp, kitty, Alacritty, WezTerm, Terminal, Windows Terminal, x-terminal-emulator). Detection is a bundle/`PATH` lookup, never a subprocess; opening spawns one detached process with the folder as argument. Each opener carries its icon from `app_icon` when available. |
-| `dashboard` | The main window (label `dashboard`): created on demand with `WebviewWindowBuilder` (1040×700, min 760×480, decorated, resizable), destroyed on close. While it exists macOS switches to `ActivationPolicy::Regular` (Dock icon, ⌘-Tab) and back to `Accessory` on `Destroyed`. Opening hides the popover and tells the poller someone is watching. A tab requested before the WebView listens is parked in `PendingTab` and fetched once with `take_dashboard_tab`; an open window gets `dashboard://tab`. Only known tabs (`now`, `reclaim`, `history`, `settings`) pass. |
+| `dashboard` | The main window (label `dashboard`): created on demand with `WebviewWindowBuilder` (1040×700, min 760×480, decorated, resizable), destroyed on close. While it exists macOS switches to `ActivationPolicy::Regular` (Dock icon, ⌘-Tab) and back to `Accessory` on `Destroyed`. Opening hides the popover and tells the poller someone is watching. A request (`TabRequest { tab, focus? }`) made before the WebView listens is parked in `PendingTab` and fetched once with `take_dashboard_tab`; an open window gets `dashboard://tab` with the same payload. Only known tabs pass. `focus` comes only with `reclaim` (`reclaim_request`): `{ target }` is a catalog target id checked against `catalog()` (anything else becomes the overview, `target: null`), and the Reclaim view switches to that page. |
 | `agents_view` | `AgentsPayload` for live sessions: `AgentRow { key: pid:session, display, live }` with title (session title, else project, else agent), status label, `for 4 minutes`, host (`in a terminal`, `in Claude Desktop`, …), `5 processes · 520 MB · 7% CPU` (CPU from 1 %), ports; summary `2 agents · 1 waiting`. `signature` rounds memory to 16 MB and CPU to tens of percent. `notifications`: "<agent> finished" on working → idle and "<agent> needs you" on → waiting, only between two scans, only while the popover is hidden, gated by `notify_agents`, never for `claude-desktop` sessions (the desktop app notifies itself), at most 3 per scan. |
 | `sessions` | `SessionsPayload` for History and Reclaim, built from one `yardmaster_agents::scan_all()`: `SessionRow { key, display, session }` with every label computed here (title or `Untitled`, project, `~`-shortened folder, age at scan time, size, tokens, models, tags, `title` falling back to the first prompt with `from_prompt`, `prompt`, resume command from `yardmaster_agents::resume_command`), and `Storage` grouped by agent and by folder (largest first, tail beyond 12 folded into "N other projects", percent of total). Read-only. |
 | `space_cache` | Reclaim v2 state: `SpaceCache` (the last `SpaceReport`, reused for an hour, one scan at a time, marked stale by a clean or restore), `PendingClean` (the last clean dry run, taken once by its id), and `PendingOwner` (the last dry run of each owner command, taken by its id, put back when a run is refused). |
-| `space_view` | Reclaim v2 payloads with every label made in Rust: the overview (`SpacePayload`: disk, class totals, one sentence, Quick clean label, start here, groups and target rows), a target page (`TargetDetail`: about, after, hand-off, busy notice, items), the clean preview and result, the Trash list and restore result., the growth chart (`GrowthPayload`: bars split by class, a summary, the targets that grew or shrank most), and auto clean's status for Settings (`AutoCleanStatus`). Pure functions over `yardmaster-space` types. |
+| `space_view` | Reclaim v2 payloads with every label made in Rust: the overview (`SpacePayload`: disk, class totals, one sentence, Quick clean label, start here, suggestions, the drill rows behind the totals, groups with their safe targets, and target rows), a target page (`TargetDetail`: about, after, hand-off, busy notice, items), the clean preview and result, the Trash list and restore result., the growth chart (`GrowthPayload`: bars split by class, a summary, the targets that grew or shrank most), and auto clean's status for Settings (`AutoCleanStatus`). Pure functions over `yardmaster-space` types. |
 | `reclaim_schedule` | Reclaim in the background (thread `yardmaster-reclaim`): the daily growth point, the low-space notice, and auto clean; see below. `record_history` is also called by every overview scan. |
+| `reclaim_notify` | The worth-cleaning and fast-growth decisions (pure, tested), what went out (`data_dir()/reclaim/notices.json`), and the clickable sender every Reclaim notice uses; see below. |
 | `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS. Window events go to `dashboard::on_window_event` first; the popover keeps hide-on-blur unless pinned and close → hide. The run loop refuses Tauri's "last window closed" exit request (`code: None`); only Quit (`app.exit`) ends the app. |
 | `lifecycle` | `keep_running(code)` (pure, unit-tested) decides the exit request above. One line per launch (version, build), main-window open and close, exit request, exit (Quit, or ended by the system: app-menu ⌘Q, Dock, logout, a quit Apple Event), and panic (thread and source location only, never the message) is appended to `data_dir()/logs/app.log`, rotated at 128 KiB to `app.log.1`; a log that stops without an `exit` line means the process was killed. Local only; never a project path, a setting, or scan output. |
 
@@ -664,13 +665,30 @@ plan back so Run works once the reason is gone, and otherwise marks the report s
 emits `reclaim://changed`. An error the command printed beside a result the listing
 confirms is shown with the result.
 Every label (sizes, ages, the overview sentence, class words, refusal reasons) is made
-in `space_view`.
+in `space_view`. `SpacePayload` also carries, per group, its safe bytes and
+`safe_targets` (the ids of its targets with something safe), so a group's Clean is
+`{kind: "safe", targets: safe_targets}`, the same Quick clean dry run limited to one
+group; `suggestions` (eight at most: up to five safe targets by safe bytes, then review
+targets of at least 1 GB untouched for 30 days, then targets whose owner command
+Yardmaster can run, then the remaining safe ones), each with the action the card offers
+(`clean`, `review`, `elsewhere`) and its headline and why; and `drill`, the rows behind
+Free now (free, the Trash, measured dev data, everything else), Safe to clean, and Worth
+reviewing (targets with group, item count, and age, `cleanable` only for safe ones). An
+`ItemRow` lists every path that moves with it, `~`-shortened. A scan that ends emits
+`reclaim://measured` (from the cache's guard, so also when it fails); the window then
+reloads the overview, and "Measure again" spins until it arrives.
 
 The Reclaim pillar (`views/ReclaimView.tsx`) is two columns: a list of every target
 with a size, by group (`ReclaimList.tsx`, with "AI agent data" and "Moved to the
-Trash" at the end), and a page. The overview (`ReclaimOverview.tsx`) has the disk bar
-split into safe / review / elsewhere / other, the class totals, Quick clean, "Start
-here", and everything by group or by size. A target page (`ReclaimTarget.tsx`) says
+Trash" at the end), and a page; each group folds, opens its own page (`ReclaimGroup.tsx`: size, safe share,
+"Clean this group", targets as rows), and offers Clean on hover, which opens that page
+with the dry run showing. The overview (`ReclaimOverview.tsx`) has the disk bar
+split into safe / review / elsewhere / other, the class totals (Free now, Safe to
+clean, and Worth reviewing open the drill list behind them, safe rows cleaning through
+a `CleanSheet` under the row), Quick clean, the suggestions as a carousel, the growth
+chart, a treemap coloured by group (`components/groups.tsx`), and everything by group
+or by size, as target rows that open in place on their largest items
+(`ReclaimRows.tsx`, read through `space_target`). A target page (`ReclaimTarget.tsx`) says
 what it is, what happens after it goes, the owner command and app for "clean up
 elsewhere" targets (Copy; for the two runnable ones also Run…, which opens the dry
 run: the exact command line with the resolved binary, the simulators it deletes with
@@ -692,10 +710,34 @@ the chart (30 d / 90 d / 1 y, stacked safe / review / elsewhere, "not measured" 
 left empty), the fastest growers, and a treemap of every target coloured by class.
 The worker waits 2 min after launch and checks every 5 min:
 - **Low space.** When free space on the home volume falls under
-  `AppSettings.low_space_gb` (default 15, 1–1000) and `notify_low_space` (default on)
-  allows it, one notice gives the free space and the safe total (what would come free);
-  it re-arms only after free space rises 2 GB above the limit, and a notice that was
-  off while space was low still goes out once it is turned on.
+  `AppSettings.low_space_gb` (default 15, 1–1000) and `notify_low_space` (default off,
+  like every Reclaim notice) allows it, one notice gives the free space and the safe
+  total (what would come free); it re-arms only after free space rises 2 GB above the
+  limit, and a notice that was off while space was low still goes out once it is
+  turned on.
+- **Worth cleaning** (`reclaim_notify`, `notify_reclaim_worth`, off by default). The
+  cached report (`SpaceCache::current`: never while a clean or restore made it stale or
+  a scan is replacing it; nothing is scanned for a notice) gives the safe total
+  (`frees_of(Safe)`, the overview's number) and each target's safe bytes. When the total,
+  or one target alone, reaches `reclaim_worth_gb` (default 10), one notice goes out:
+  led by the target (its page opens on click) when one crossed by itself, else by the
+  total (the overview). Each re-arms only after falling under three quarters of the
+  size; re-arming happens with the notice off too, and a notice that was off while
+  above the size goes out once it is turned on.
+- **Fast growth** (`notify_reclaim_growth`, off by default). When the newest history
+  point is today's, the one before it is yesterday's (a gap of several days is not
+  fast growth), and the targets together grew by `reclaim_growth_gb` (default 5) or
+  more, one notice a day names the target that grew most (`history::changes`) and
+  opens its page.
+- **What went out** is kept in `data_dir()/reclaim/notices.json` (the total flag, the
+  target ids notified, the growth day; no sizes, no paths), so a restart repeats
+  nothing. Notices carry sizes and catalog target names only.
+- **Clicks.** `tauri-plugin-notification` reports no clicks on desktop, so on macOS and
+  Linux Reclaim notices go through `notify-rust` (the crate the plugin uses, same
+  version) with one "Open Reclaim" action; a thread per notice waits for the answer
+  (at most 4 at once; beyond that the plain notice goes out) and a click runs
+  `dashboard::open_with(reclaim_request(target))` on the main thread. Windows shows the
+  plugin's notice, which opens nothing.
 - **Auto clean.** Off by default (`AppSettings.auto_clean`: `off` / `weekly` /
   `low_space`). It moves only the safe targets the user ticked
   (`auto_clean_targets`; turning it on in Settings ticks every safe target found) with
@@ -901,9 +943,17 @@ agents from the poller, limits per tool in `now_limit_style`, tokens from
 from `space_overview` (`useSpace`, shared with the popover's Disk tab and the
 sidebar's Reclaim readout), each leading to Usage or Reclaim; then sessions and ports in two columns
 that scroll on their own from 1024 px, stacked below that; `NowCustomize` in the
-header reorders and hides tiles and sets `popover_now`, which adds a Now tab
-(`NowPopover`, its own scan on mount and on focus after 60 s) in front of the
-popover's tabs), Reclaim (⌘2, below), History (⌘3,
+header reorders and hides tiles (`OrderList`, shared with the popover) and sets
+`popover_now` (on by default), which adds a Now tab (`NowPopover`) in front of the
+popover's tabs: sections from `POPOVER_SECTIONS` in the order, visibility, and fold
+state of `popover_sections` / `_hidden` / `_collapsed` (its own Customize menu, a
+chevron per section); limits per tool, the window nearest its limit or every window
+(`popover_limit_windows`), in `popover_limit_style`, with or without the pace line
+(`popover_pace`), filtered by `popover_limits_hidden` / `popover_windows_hidden`
+(the section's gear); tokens from `usePopoverUsage`, a module-level cache filled at
+popover start (`get_usage` straight away, then `list_sessions` + `get_usage` on focus
+at most once a minute), so the tab never mounts empty; the disk as one stacked bar
+(used, safe to clean, free) from `space_overview`), Reclaim (⌘2, below), History (⌘3,
 session list filtered by labels and, from 3 characters after a 300 ms pause, by what
 was said; detail with the first prompt, id and resume command to copy, and Markdown
 export), Usage (⌘4, period Today / 7 d / 30 d / All and agent filter; total and split,
@@ -962,7 +1012,9 @@ Dependencies (all Apache-2.0 OR MIT, Tauri working group): `tauri` (features
 `tauri-plugin-clipboard-manager`, `tauri-plugin-notification`,
 `tauri-plugin-global-shortcut`, `tauri-plugin-autostart`; plus `base64` (app icons as
 `data:` URLs) and `percent-encoding` (assistant and search URLs), both MIT OR Apache-2.0
-and already in the tree through Tauri; `ab_glyph` (Apache-2.0, pure Rust; with
+and already in the tree through Tauri; `notify-rust` (MIT OR Apache-2.0, macOS and
+Linux only; already in the tree through `tauri-plugin-notification`, same version and
+features) shows the Reclaim notices that open the main window when clicked; `ab_glyph` (Apache-2.0, pure Rust; with
 `ttf-parser`/`owned_ttf_parser`, MIT OR Apache-2.0) turns the bundled Geist Mono
 (OFL-1.1) into coverage for the menu-bar item's text. All plugin calls happen on the Rust side, so the
 WebView capability set did not grow. Note: macOS shows notifications
@@ -995,3 +1047,19 @@ Measured on an Apple Silicon Mac, release build, 2026-09-26: tray app 7.7 MB on 
 about 33 MB physical footprint and 0.4 % average CPU while hidden (10 s cadence before
 backoff). An installed build checked on 2026-11-07 showed about 95 MB RSS and 0.3 % CPU
 (after the dashboard, Usage, and agent views were added; the 33 MB figure predates them); CLI 1.3 MB, MCP server 2.4 MB, a full `list --json` scan in 0.36 s wall time.
+
+## Website (`site/`)
+
+https://getyardmaster.app is one Astro build. The landing page is a single React island
+(`src/App.tsx`, sections in `src/sections/`, every string in `src/content.ts`, styles in
+`src/styles/landing.css`). The docs at `/docs/` are Starlight pages in
+`src/content/docs/docs/`: one page per feature with App / CLI / MCP tabs, and the shared
+components `UiPath`, `Shot`, and `SafetyNote` in `src/components/docs/`.
+`reference/cli.mdx` and `reference/mcp.mdx` are generated by `site/scripts/gen-reference.mjs`
+(`pnpm gen:reference`, with `YARDMASTER_BIN` and `YARDMASTER_MCP_BIN` pointing at built
+binaries): it walks `--help` for every command and asks the MCP server for `tools/list`
+(never `tools/call`); the hand-written part of the MCP page sits between
+`hand-written:start` and `hand-written:end` markers and is kept. Screenshots in
+`public/shots/` come from the real UI with fixture data (`scripts/shots.mjs`), never from
+someone's machine. `.github/workflows/site-check.yml` builds the site and checks links on
+pull requests; deployment is described in `docs/release.md`.

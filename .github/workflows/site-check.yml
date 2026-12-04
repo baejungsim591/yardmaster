@@ -1,0 +1,74 @@
+name: Site check
+
+on:
+  pull_request:
+    paths:
+      - "site/**"
+      - "docs/**"
+      - ".github/workflows/site-check.yml"
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "docs/**"
+      - ".github/workflows/site-check.yml"
+  schedule:
+    - cron: "17 5 * * 1" # weekly external link check
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Astro collects anonymous usage data by default; Yardmaster's builds send none.
+  ASTRO_TELEMETRY_DISABLED: "1"
+
+concurrency:
+  group: site-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: site build + links
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # No `version:` here: pnpm/action-setup reads `packageManager` from
+      # site/package.json, so the two can never disagree.
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: site/.node-version
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm run --if-present typecheck
+      - name: Build
+        run: pnpm build
+      - name: Internal links (offline)
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --config site/lychee.toml --offline --no-progress --include-fragments
+            --root-dir ${{ github.workspace }}/site/dist
+            'site/dist/**/*.html'
+          fail: true
+      - name: External links (weekly or manual)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --config site/lychee.toml --no-progress --max-retries 2 --timeout 20
+            --root-dir ${{ github.workspace }}/site/dist
+            'site/dist/**/*.html'
+          fail: true

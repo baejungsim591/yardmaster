@@ -1,0 +1,248 @@
+---
+title: Skills
+description: "Link, install from GitHub, and update agent skills."
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import UiPath from '../../../../../components/docs/UiPath.astro';
+import Shot from '../../../../../components/docs/Shot.astro';
+import SafetyNote from '../../../../../components/docs/SafetyNote.astro';
+
+Which skills does each agent see, and how do you get the same ones everywhere? Yardmaster
+lists the skills every agent loads, shares a skill with several agents as a symlink,
+installs a skill from GitHub after showing you every file, and updates it when its source
+changes. It never runs anything from a skill, never replaces a folder that is already
+there, and never deletes your skills.
+
+## See the skills each agent has
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["Config", "Skills"]} />. One row per skill, one column per agent,
+    and a mark in each cell: a link, a copy, a copy that drifted from the shared one, or
+    nothing. A legend below the table explains the marks. Click a skill to open its page:
+    which agents load it and from where, spec problems, the front matter, and the text of
+    its `SKILL.md`. **Back to the skills list** returns.
+
+    <Shot src="/shots/docs/config-skills-light.webp" srcDark="/shots/docs/config-skills-dark.webp" alt="Config, Skills tab: skills as rows and agents as columns with link, copy, and missing marks" caption="Config, Skills." />
+    <Shot src="/shots/docs/config-skill-light.webp" srcDark="/shots/docs/config-skill-dark.webp" alt="Config, Skills tab, one skill opened: Loaded by list, front matter, and SKILL.md text" caption="A skill's page." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster config --what skills
+    yardmaster skills show frontend-design
+    ```
+
+    ```text title="Output (example)"
+    SKILLS
+    ┌─────────────────┬────────────────────────────────────┬─────────────┬───────┬───────────┬──────────┐
+    │ NAME            ┆ DESCRIPTION                        ┆ Claude Code ┆ Codex ┆ CANONICAL ┆ PROBLEMS │
+    ╞═════════════════╪════════════════════════════════════╪═════════════╪═══════╪═══════════╪══════════╡
+    │ frontend-design ┆ Guidance for distinctive, inten…   ┆ link        ┆ —     ┆ yes       ┆ —        │
+    │ release-notes   ┆ Draft release notes from merged…   ┆ copy        ┆ link  ┆ yes       ┆ stale    │
+    └─────────────────┴────────────────────────────────────┴─────────────┴───────┴───────────┴──────────┘
+    ```
+
+    `skills show <name>` prints the description, where each agent loads it from, and the
+    start of its `SKILL.md`. `<name>` is the folder name the table shows.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Tools: `get_config` with `what: "skills"` for the inventory, and `check_skills` for
+    problems (both read-only).
+
+    ```json title="Call"
+    { "name": "check_skills", "arguments": {} }
+    ```
+
+    ```json title="Result (abridged)"
+    {
+      "skills": 12,
+      "canonical": 10,
+      "issues": [
+        {
+          "severity": "warn",
+          "code": "out_of_sync",
+          "skill": "release-notes",
+          "agents": ["Claude Code"],
+          "message": "...",
+          "fix": "yardmaster skills link release-notes --to claude"
+        }
+      ],
+      "issues_total": 1,
+      "truncated": false
+    }
+    ```
+
+    The `code` is `broken_link`, `out_of_sync`, `invalid`, `too_long`, `missing_in`, or
+    `only_in_one_agent`. The `fix` is a command or a place in the app for you to use; the
+    tool changes nothing.
+
+    Ask your agent: "A skill does not show up in Codex. Run check_skills and tell me why."
+  </TabItem>
+</Tabs>
+
+## Share skills between agents
+
+Skills live once in `~/.agents/skills`. Sharing puts a symlink to that folder in each
+agent's skills folder, so an edit shows up everywhere.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    In <UiPath path={["Config", "Skills"]} />, click **Link missing everywhere…** above the
+    table to preview linking every shared skill into each agent that lacks it. **Remove
+    links…** on a skill row previews unlinking it. Both open a dry run; apply it to make
+    the change.
+
+    <Shot src="/shots/docs/config-skills-link-light.webp" srcDark="/shots/docs/config-skills-link-dark.webp" alt="Config, Skills tab: dry run for linking missing skills, one row per agent and skill" caption="The link dry run." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster skills link frontend-design release-notes   # dry run
+    yardmaster skills link --all --to claude,codex --yes
+    yardmaster skills unlink release-notes --from codex --yes
+    ```
+
+    `--all` takes every skill in `~/.agents/skills`. `--to` and `--from` list agents
+    (default: every agent that already has a skills folder). Without `--yes` only the
+    dry run prints.
+
+    ```text title="Output (example)"
+    Link 2 skills from ~/.agents/skills
+    ┌─────────────┬─────────────────┬────────┬───────────────────────────────────────────────────┐
+    │ AGENT       ┆ ITEM            ┆ ACTION ┆ DETAIL                                            │
+    ╞═════════════╪═════════════════╪════════╪═══════════════════════════════════════════════════╡
+    │ Codex       ┆ frontend-design ┆ link   ┆ ~/.codex/skills/frontend-design → ~/.agents/skills/… │
+    │ Claude Code ┆ release-notes   ┆ skip   ┆ a copy is already there                           │
+    └─────────────┴─────────────────┴────────┴───────────────────────────────────────────────────┘
+    1 change to make. Run again with --yes to apply.
+    ```
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP. The server is read-only by design; `check_skills` prints the
+    `skills link` command for you to run.
+  </TabItem>
+</Tabs>
+
+Skills are shared only as symlinks into `~/.agents/skills`. They are never copied and a
+link never replaces a real folder or a copy that is already there. Unlinking removes only
+a link that points into `~/.agents/skills`, never a folder.
+
+## Find a skill on GitHub
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    In <UiPath path={["Config", "Skills", "Add a skill"]} />, type words into the box.
+    After a 450 ms pause (and at least 2 characters), the box lists matching repositories
+    with their description and star count. Picking one fills the source box; nothing is
+    installed yet. Text that already reads as `owner/repo` is never searched.
+
+    <Shot src="/shots/docs/config-skills-search-light.webp" srcDark="/shots/docs/config-skills-search-dark.webp" alt="Config, Skills tab, Add a skill: typed words with GitHub repository results listed beneath" caption="Search in Add a skill." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster skills search frontend design
+    ```
+
+    ```text title="Output (example)"
+    ┌────────────────────────┬───────┬────────────┬──────────────────────────────────────┐
+    │ REPOSITORY             ┆ STARS ┆ UPDATED    ┆ DESCRIPTION                          │
+    ╞════════════════════════╪═══════╪════════════╪══════════════════════════════════════╡
+    │ example/design-skills  ┆ 1.2k  ┆ 2026-11-20 ┆ Skills for UI work                   │
+    └────────────────────────┴───────┴────────────┴──────────────────────────────────────┘
+    `yardmaster skills add <name>` previews one before anything is installed.
+    ```
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP. Searching is a network request, and the server makes none on
+    an agent's behalf.
+  </TabItem>
+</Tabs>
+
+A search is one unauthenticated GET to `api.github.com/search/repositories`, sent only
+for the text you type, with a 10 second timeout and no retry. GitHub allows about 10
+searches a minute without signing in; on a 403 or 429 you see GitHub's rate-limit
+message. No token or credential is sent.
+
+## Install a skill from GitHub
+
+The source is `owner/repo`, `owner/repo/path/to/skill`, either with `@ref`, or a
+`github.com` address.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    In <UiPath path={["Config", "Skills", "Add a skill"]} />, enter the source and click
+    **Preview** (or press Enter). The preview shows the commit, every file with its size,
+    and the text of `SKILL.md`. Apply it to install. Then link it to your agents (see
+    above).
+
+    <Shot src="/shots/docs/config-skills-install-light.webp" srcDark="/shots/docs/config-skills-install-dark.webp" alt="Config, Skills tab: install preview showing the commit, the file list, and the SKILL.md text" caption="The install preview." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster skills add example/design-skills/frontend-design@main   # dry run
+    yardmaster skills add example/design-skills/frontend-design@main --yes
+    ```
+
+    The dry run shows the commit, every file, and the `SKILL.md` text. The skill lands in
+    `~/.agents/skills/<name>`.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP. The server has no write tools.
+  </TabItem>
+</Tabs>
+
+The repository is cloned with `git clone --depth 1`, with your own and the system git
+configuration, hooks, and credential helpers switched off. The skill is written only when
+nothing is at `~/.agents/skills/<name>`, and nothing from a skill is ever run.
+
+## Check for updates and update a skill
+
+Updates work for skills whose GitHub source was recorded: skills you installed with
+Yardmaster, and skills recorded by the `skills` CLI (`npx skills add`, read from
+`~/.agents/.skill-lock.json` and never written). Checking happens only when you ask.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    In <UiPath path={["Config", "Skills"]} />, click **Check for updates**. Each skill with
+    a recorded source shows "Up to date" or "Update available" with an **Update…** button.
+    The button opens the dry run: files added, changed, and removed, and the `SKILL.md`
+    diff. If you changed the skill on disk since it was installed, the preview warns that
+    those edits move to the backup.
+
+    <Shot src="/shots/docs/config-skills-update-light.webp" srcDark="/shots/docs/config-skills-update-dark.webp" alt="Config, Skills tab: update dry run with files added, changed, and removed and the SKILL.md diff" caption="The update dry run." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster skills check
+    yardmaster skills update frontend-design        # dry run
+    yardmaster skills update frontend-design --yes
+    ```
+
+    ```text title="Output (example)"
+    ┌─────────────────┬───────────────────────────────────┬──────────────────┬──────┐
+    │ SKILL           ┆ SOURCE                            ┆ STATE            ┆ NOTE │
+    ╞═════════════════╪═══════════════════════════════════╪══════════════════╪══════╡
+    │ frontend-design ┆ example/design-skills/frontend-…  ┆ update available ┆      │
+    └─────────────────┴───────────────────────────────────┴──────────────────┴──────┘
+    1 update available. See what changes with `yardmaster skills update <name>`.
+    ```
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP. `check_skills` finds broken links and drifted copies, but it
+    does not contact GitHub.
+  </TabItem>
+</Tabs>
+
+Applying an update re-reads the folder first and refuses if anything changed since the
+dry run. The old folder is moved to Yardmaster's `skill-backups` folder (a move, never a
+delete), the new one is renamed in, and the result is read back.
+
+<SafetyNote>Skills are linked, never copied over a real folder, and nothing from a skill runs. Installs and updates show every file first, and an update moves the old folder to a backup instead of deleting it. Network use (search, install, update check) starts only when you ask.</SafetyNote>
+
+## Next
+
+- [Config](/docs/features/config/)
+- [MCP servers](/docs/features/config/mcp-servers/)
+- [Rules](/docs/features/config/rules/)
+- [CLI reference](/docs/reference/cli/)
+- [Safety](/docs/safety/)

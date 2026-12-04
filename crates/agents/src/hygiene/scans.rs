@@ -334,7 +334,7 @@ mod tests {
         let mut log = ScanLog::default();
         let a = group("aaaaaaaaaaaa", Confidence::High);
         let recorded = log.record(run(HOUR, true, &[a])).clone();
-        assert!(recorded.new.is_empty());
+        assert!(recorded.new.is_empty(), "{:?}", recorded.new);
         assert_eq!(recorded.new_high(), 0);
         assert_eq!(log.new_in_latest(), 0);
         assert!(!log.is_new("aaaaaaaaaaaa"));
@@ -359,7 +359,7 @@ mod tests {
 
         // Seen again: no longer new to the next scheduled run.
         let third = log.record(run(3 * HOUR, true, &[a, b, c])).clone();
-        assert!(third.new.is_empty());
+        assert!(third.new.is_empty(), "{:?}", third.new);
         assert_eq!(log.new_in_latest(), 0);
     }
 

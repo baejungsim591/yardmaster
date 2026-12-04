@@ -14,24 +14,35 @@ const KEY = "theme";
 const media = () => window.matchMedia("(prefers-color-scheme: dark)");
 
 function readPref(): Pref {
-  const v = localStorage.getItem(KEY);
-  return v === "light" || v === "dark" ? v : "system";
+  try {
+    const v = localStorage.getItem(KEY);
+    return v === "light" || v === "dark" ? v : "system";
+  } catch {
+    return "system";
+  }
 }
 
 /** Owns the scheme: `data-theme` on <html> (read by `color-scheme`) and the resolved
  * value the captures use to pick their dark or light file. */
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [pref, setPref] = useState<Pref>(() => readPref());
-  const [system, setSystem] = useState<Theme>(() => (media().matches ? "dark" : "light"));
+  // The page is rendered once on the server (Astro), so the first render cannot read
+  // the browser: start from the defaults, then adopt the stored and system values.
+  const [pref, setPref] = useState<Pref>("system");
+  const [system, setSystem] = useState<Theme>("light");
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     const m = media();
+    setPref(readPref());
+    setSystem(m.matches ? "dark" : "light");
+    setReady(true);
     const onChange = () => setSystem(m.matches ? "dark" : "light");
     m.addEventListener("change", onChange);
     return () => m.removeEventListener("change", onChange);
   }, []);
 
   useEffect(() => {
+    if (!ready) return;
     const root = document.documentElement;
     if (pref === "system") {
       delete root.dataset.theme;
@@ -40,7 +51,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       root.dataset.theme = pref;
       localStorage.setItem(KEY, pref);
     }
-  }, [pref]);
+  }, [pref, ready]);
 
   const resolved: Theme = pref === "system" ? system : pref;
   const toggle = useCallback(() => setPref(resolved === "dark" ? "light" : "dark"), [resolved]);

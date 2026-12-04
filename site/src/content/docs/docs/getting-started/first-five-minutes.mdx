@@ -1,0 +1,191 @@
+---
+title: First five minutes
+description: "See your ports, see your agent sessions, and connect the MCP server."
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import UiPath from '../../../../components/docs/UiPath.astro';
+import Shot from '../../../../components/docs/Shot.astro';
+import SafetyNote from '../../../../components/docs/SafetyNote.astro';
+
+You have [installed](/docs/getting-started/install/) Yardmaster. This path takes you
+through six checks, each a few seconds long. Nothing here changes your machine: every
+step reads, and the one that could clean up (Reclaim) stays a dry run.
+
+## 1. See what is running
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Click the Yardmaster icon in the menu bar for the popover, or choose **Open Window…**
+    from its menu and go to <UiPath path={["Now"]} /> (⌘1). Live agent sessions show
+    their status (working, waiting, idle), project, memory, and the ports they hold.
+
+    <Shot src="/shots/docs/now-light.webp" srcDark="/shots/docs/now-dark.webp" alt="Now tab with two live agent sessions, one waiting, and the ports each holds" caption="Now." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster now
+    ```
+
+    With no session running it prints "No agent sessions running." Start an agent in a
+    terminal and run it again.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Tool: `my_footprint` shows the processes and ports of the calling session.
+
+    Ask your agent: "What processes and ports does this session still hold?"
+  </TabItem>
+</Tabs>
+
+More in [Now](/docs/features/now/).
+
+## 2. Find who holds a port
+
+Pick any port from your dev servers (3000, 5173, 8080).
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    In <UiPath path={["Now"]} /> the ports list shows each listener with its project,
+    framework, git branch, and the agent session that started it. Click a row for details.
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster whois 3000
+    ```
+
+    ```text title="Output (example)"
+    port      tcp/3000 (localhost only)
+    process   node (pid 48213, parent 48190)
+    cwd       ~/code/storefront
+
+    Verdict:
+      kind         ended_session
+      action       stop_then_retry
+      message      A leftover from an agent session that ended. Stop it, then bind the port.
+    ```
+
+    The verdict tells you to bind, reuse the server, stop a leftover, or use another port.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Tool: `whois` with `{ "port": 3000 }`. The result has `listener` and a `verdict` with
+    `kind` and `action`.
+
+    Ask your agent: "Port 3000 is busy. Who holds it, and can I reuse it?"
+  </TabItem>
+</Tabs>
+
+## 3. Look at token usage
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["Usage"]} /> (⌘4) and pick a period (Today, 7 d, 30 d, All).
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster usage --days 7 --by agent
+    ```
+
+    ```text title="Output (example)"
+    Last 7 days (2026-11-28 – 2026-12-04): 48.1M tokens in 11 sessions
+    AGENT        TOTAL   INPUT   OUTPUT  CACHE READ  CACHE WRITE  SESSIONS
+    Claude Code  40.2M   2.6k    1.3M    36.1M       2.8M         7
+    Codex        7.9M    1.1M    0.4M    6.4M        –            4
+    ```
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Tool: `get_usage` with `{ "days": 7 }`.
+
+    Ask your agent: "How many tokens did my agents use this week, by project?"
+  </TabItem>
+</Tabs>
+
+Tokens only, read from local files, no prices. More in [Usage](/docs/features/usage/).
+
+## 4. Connect the MCP server
+
+Give your agents the same view. The server reads and cannot change configuration.
+
+<Tabs syncKey="agent-install">
+  <TabItem label="Claude Code">
+    ```sh
+    claude mcp add yardmaster -- yardmaster-mcp
+    ```
+  </TabItem>
+  <TabItem label="Codex">
+    ```sh
+    codex mcp add yardmaster -- yardmaster-mcp
+    ```
+  </TabItem>
+</Tabs>
+
+Start a new session and ask: "Use yardmaster to tell me which ports are in use and who
+owns them." The tools are listed in the [MCP reference](/docs/reference/mcp/).
+
+## 5. Run a hygiene scan
+
+Agents keep transcripts, and transcripts can contain credentials you pasted or a tool
+printed.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["Hygiene", "Secrets"]} /> (⌘6) and click **Scan again**.
+
+    <Shot src="/shots/docs/hygiene-secrets-light.webp" srcDark="/shots/docs/hygiene-secrets-dark.webp" alt="Hygiene, Secrets list with kind, confidence, masked preview and places" caption="Hygiene, Secrets." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster hygiene
+    ```
+
+    ```text title="Output (example)"
+    6 credentials in 14 places · 120.4 MB in 210 files · 4.2 s
+    KIND         WHAT                    SURE   PLACES  SESSIONS  FILES  FIRST SEEN
+    known token  npm token               high        8         1      2  tool output · ~/.claude/projects/...
+    ```
+
+    The command exits 2 when it finds a high-confidence credential.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Tool: `check_secrets` scans config files by default, or one session with
+    `scope: "session"`.
+
+    Ask your agent: "Check my agent config for credentials before I commit."
+  </TabItem>
+</Tabs>
+
+Yardmaster shows a kind, a key name, a fingerprint, and a masked preview. It never shows
+the value. More in [Hygiene](/docs/features/hygiene/).
+
+## 6. Check Reclaim, dry run only
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["Reclaim", "Overview"]} /> (⌘2). Targets are sorted by size, each with how safe it is to
+    remove. Nothing moves until you open a plan and confirm.
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster reclaim
+    ```
+
+    ```text title="Output (example)"
+    Macintosh HD · 53.6 GB free of 460.4 GB
+    GROUP           TARGET                  CLASS           ITEMS  SIZE     FREES  LAST CHANGE
+    Package caches  npm cache               Safe to remove      1  2.1 GB          3 days ago
+    ```
+
+    Without `--clean` this only measures.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP. The MCP server has no tool for disk cleanup.
+  </TabItem>
+</Tabs>
+
+<SafetyNote>Everything above only reads. When you do clean up later, every removal is a dry run first and a move to the system Trash, never a hard delete.</SafetyNote>
+
+## Next
+
+- [The app](/docs/interfaces/app/)
+- [History](/docs/features/history/)
+- [Config](/docs/features/config/)
+- [Safety](/docs/safety/)

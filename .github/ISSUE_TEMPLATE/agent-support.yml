@@ -1,0 +1,44 @@
+name: Agent support request
+description: Ask for support for another AI coding agent.
+labels: ["agent-support", "needs-triage"]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Agent name and website
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version you use
+    validations:
+      required: true
+  - type: textarea
+    id: paths
+    attributes:
+      label: Where it keeps data on disk
+      description: Sessions or transcripts, config, and skills, for each OS you know. Paths only, no contents.
+      placeholder: "macOS: ~/Library/...\nWindows: %APPDATA%\\...\nLinux: ~/.config/..."
+    validations:
+      required: true
+  - type: dropdown
+    id: mcp
+    attributes:
+      label: Does it have an `mcp add` command?
+      options: ["Yes", "No", "Not sure"]
+    validations:
+      required: true
+  - type: textarea
+    id: shapes
+    attributes:
+      label: Sample file shapes
+      description: Hand-written examples with fake values. Never paste a real transcript or config.
+      render: json
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Privacy
+      options:
+        - label: Everything above uses fake values. I pasted no real transcripts, tokens or private paths.
+          required: true

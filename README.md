@@ -1,135 +1,121 @@
+<div align="center">
+
+<!-- logo: replaced when the new brand lands (site redesign T3) -->
+<a href="https://getyardmaster.app">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/public/icon-256.png">
+    <source media="(prefers-color-scheme: light)" srcset="site/public/icon-256.png">
+    <img alt="Yardmaster" src="site/public/icon-256.png" width="96">
+  </picture>
+</a>
+
 # Yardmaster
 
-> Mission control for the AI coding agents on your machine: what is running, what it
-> holds, what it left behind, and what each agent loads, from the files the agents
-> already keep on disk.
+**Mission control for the AI coding agents on your machine.**
 
-[![CI](https://github.com/baristanriverdi/yardmaster/actions/workflows/ci.yml/badge.svg)](https://github.com/baristanriverdi/yardmaster/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/bartan34/yardmaster/actions/workflows/ci.yml/badge.svg)](https://github.com/bartan34/yardmaster/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bartan34/yardmaster?style=flat-square)](https://github.com/bartan34/yardmaster/releases)
+[![License: MIT](https://img.shields.io/github/license/bartan34/yardmaster?style=flat-square)](LICENSE)
+![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-informational?style=flat-square)
 
-**Status: pre-release.** Everything below works today on macOS, Windows, and Linux with
-Claude Code, Codex, Gemini CLI, OpenCode, Cursor (the editor's agent and `cursor-agent`),
-Antigravity, Pi, Qwen Code, and Kimi Code sessions. Models such as DeepSeek, Kimi, or
-Qwen used through any of them are counted per model and per provider in Usage. Signed
-builds are coming.
+[Website](https://getyardmaster.app) · [Docs](https://getyardmaster.app/docs) · [Install](#install) · [CLI](https://getyardmaster.app/docs/reference/cli/) · [MCP](https://getyardmaster.app/docs/reference/mcp/) · [Contributing](CONTRIBUTING.md)
 
-| Agent | History, search, audit | Usage (tokens) | Live in Now | Reclaim | Config | Copy MCP servers to it |
+<!-- hero: replaced by new captures after Reclaim v2 and the Usage rework land (T10) -->
+![Yardmaster demo: the Now, Reclaim, History, Usage, Config, and Hygiene tabs](docs/demo.gif)
+
+</div>
+
+## What it is
+
+Yardmaster shows which AI coding agents are running on your machine, what they hold,
+what they cost in tokens, and what they left behind. It reads the files the agents
+already keep on disk. It comes as a tray app (menu-bar popover and main window), a CLI
+(`yardmaster`, every command takes `--json`), and an MCP server your agents can ask. It is MIT licensed, has no telemetry and no
+accounts. The app's only request on its own is reading Claude Code's plan limits with
+Claude Code's own sign-in (Settings → General → Limits, "Status line only" turns it off);
+every other network feature is off until you turn it on.
+
+**Status: pre-release.** No public release yet. Builds are unsigned, so macOS warns about
+an unidentified developer until they are signed.
+
+## Features
+
+| | What you get | Docs |
+|---|---|---|
+| **Now** | Live agent sessions, working or waiting for you, with their project, worktree, processes, and listening ports. Stop a session or a port safely. | [Now](https://getyardmaster.app/docs/features/now/) |
+| **Usage and limits** | Tokens per day, project, and model (no prices). Plan limits for Claude Code (read by default), Codex, Cursor, and Gemini (each opt-in). | [Usage](https://getyardmaster.app/docs/features/usage/) |
+| **Reclaim** | What development left on your disk: package caches, Xcode and Android data, toolchains, editor caches, local models, project build output, old installers, and agent transcripts and worktrees. Each item is safe, review first, or left to its owner. Everything moves to the system Trash after a preview and can be put back. Growth history; auto clean is off by default. | [Reclaim](https://getyardmaster.app/docs/features/reclaim/) |
+| **Hygiene** | Credentials agents left in transcripts and config files, shown masked, never the value. Scheduled scan, risky actions, per-session audit. | [Hygiene](https://getyardmaster.app/docs/features/hygiene/) |
+| **Config** | What each agent loads: MCP servers (health check, copy between agents), skills (search, install, update, link), rule files and drift. | [Config](https://getyardmaster.app/docs/features/config/) |
+| **History** | Sessions across agents, full-text search, Markdown export, and the command to resume one. | [History](https://getyardmaster.app/docs/features/history/) |
+
+## Supported agents
+
+| Agent | History | Usage | Live in Now | Reclaim | Config | Copy MCP servers to it |
 |---|---|---|---|---|---|---|
 | Claude Code | yes | yes | yes | yes | yes | yes |
 | Codex | yes | yes | yes | yes | yes | yes |
 | Gemini CLI | yes | yes | yes | yes | yes | yes |
 | OpenCode | yes | yes | yes | no (one shared database) | yes | yes |
-| Cursor | yes | no (none on disk) | `cursor-agent` only | yes | yes | no (no add command) |
-| Antigravity | yes | yes (no model names) | no | no | MCP servers | no (no add command) |
+| Cursor | yes | no (nothing on disk) | `cursor-agent` only | yes | yes | no (no add command) |
+| Antigravity | yes | yes (no model names) | no | no | MCP servers only | no (no add command) |
 | Pi | yes | yes | yes | yes | yes | yes |
 | Qwen Code | yes | yes | yes | yes | yes | yes |
 | Kimi Code | yes | yes | yes | no (indexed folders) | yes | no (no add command) |
 
-![Yardmaster demo: the Now, Reclaim, History, Usage, Config, and Hygiene tabs](docs/demo.gif)
-
-## What it shows
-
-| Tab | Question it answers |
-|---|---|
-| **Now** | Which agent sessions are running, working or waiting for you, in which project and worktree, and which ports, dev servers, and child processes each one holds. One click brings a session's terminal to the front; ended sessions' leftovers can be stopped safely. |
-| **Reclaim** | How much disk agent data takes (transcripts, debug logs, shell snapshots, caches, worktrees), and what can go. Clean-up is a dry run first and moves everything to an archive you can restore from. |
-| **History** | Every session across vendors, full-text search, a readable transcript, Markdown export, and the command to resume it. |
-| **Usage** | Tokens per day, agent, project, model, model provider, and session, and Claude Code's and Codex's plan limits with alerts at 80 % and 95 %. Token counts only: Yardmaster shows no prices. |
-| **Config** | What each agent loads: MCP servers, skills, rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) and whether they drifted apart, hooks, permissions, and what deserves a look. Check that an MCP server starts and answers, copy a server to the other agents, install a skill from GitHub and share it, edit a rule file or fix drift, each with a preview first. |
-| **Hygiene** | Credentials agents left in transcripts, tool output, and config files (shown masked, never the value), and a per-session audit of commands run, files written, and risky actions. |
-
-Ports are a view inside Now: every listening port with its project, framework, branch,
-and the agent session that started it, and a safe stop (SIGTERM, wait, verify, then
-SIGKILL only if you ask).
+Other agents and editors (Copilot CLI, Aider, Windsurf, Zed, and more) get ports and
+processes attributed by process signature, without sessions.
 
 ## Install
 
 ```bash
-# Homebrew (macOS and Linux)
-brew tap baristanriverdi/tap
+brew tap bartan34/tap
 brew install yardmaster                # CLI + MCP server
 brew install --cask yardmaster-app     # tray app (macOS)
 ```
 
-Pre-built binaries are on the
-[Releases](https://github.com/baristanriverdi/yardmaster/releases) page: CLI and MCP
-archives for macOS (Apple Silicon, Intel), Linux (x86_64, arm64), and Windows, and the
-tray app as a macOS DMG, a Windows installer, and Linux deb and AppImage. Until builds
-are signed, macOS warns about an unidentified developer the first time; right-click →
-Open once.
+<details>
+<summary>Downloads from Releases</summary>
+
+CLI and MCP archives for macOS (Apple Silicon, Intel), Linux (x86_64, arm64), and
+Windows, plus the tray app as a macOS DMG, a Windows installer, and Linux deb and
+AppImage, on the [Releases](https://github.com/bartan34/yardmaster/releases) page.
+Until builds are signed, macOS asks you to right-click the app and choose Open once.
+More in the [install guide](https://getyardmaster.app/docs/getting-started/install/).
+</details>
+
+<details>
+<summary>From source with cargo</summary>
 
 ```bash
-# From source (Rust stable)
-cargo install --git https://github.com/baristanriverdi/yardmaster yardmaster-cli yardmaster-mcp
+cargo install --git https://github.com/bartan34/yardmaster yardmaster-cli yardmaster-mcp
 ```
 
-## Three ways to use it
+The tray app also needs Node 22+, pnpm, and the Tauri 2 prerequisites; see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+</details>
 
-**Tray app.** A menu-bar icon with a popover for what is running now, and a main window
-with the six tabs above (⌘1 to ⌘6). It lists sessions waiting for you in the tray menu,
-notifies when a dev server is left behind or a Codex limit is close, and launches at
-login if you want. `Alt+Shift+P` opens it from anywhere.
-
-**CLI** (`yardmaster`). Every command takes `--json`.
+## Quick start
 
 ```bash
-# Now
-yardmaster now                       # live agent sessions, what they hold, their terminal and worktree
-yardmaster focus <pid|session-id>    # bring a session's terminal to the front (exact tab where possible)
-yardmaster end <session-id>          # stop a session gracefully; --force to escalate
-yardmaster sweep                     # leftovers of ended sessions; dry run unless --yes
-yardmaster list                      # listening ports with project, framework, branch, agent
-yardmaster whois 3000                # what holds a port and what to do about it
-yardmaster kill 3000                 # SIGTERM, wait, verify; --force to escalate
-yardmaster free-port --stable        # the same free port for this folder every time
-yardmaster label 3000 "web"          # name a port; pin, unpin, hide, unhide work the same way
-
-# Reclaim
-yardmaster prune                     # dry run of what can go; --what caches,worktrees; --yes moves it to the archive
-yardmaster archive                   # list, restore, or empty what was archived
-
-# History and usage
-yardmaster sessions                  # every session, newest first
-yardmaster search "migration"        # full-text search across transcripts
-yardmaster export <session-id>       # one session as Markdown
-yardmaster usage --by model          # tokens per day, agent, project, model, or session
-yardmaster limits                    # Claude Code's and Codex's plan limits, no scan
-yardmaster limits relay --install   # set up Claude Code's status line relay (dry run; --yes applies)
-
-# Config
-yardmaster config                    # MCP servers, skills, rules and drift, hooks, permissions, findings
-yardmaster mcp check figma           # start the server once, list its tools, stop it; --all
-yardmaster mcp copy figma            # add a server to the other agents via their own `mcp add`
-yardmaster skills add anthropics/skills/pdf   # preview a skill from GitHub; --yes installs it
-yardmaster skills search pdf          # find skill repositories on GitHub; `skills show <name>` for an installed one
-yardmaster skills link --all         # share ~/.agents/skills with each agent as symlinks
-yardmaster rules fix ./CLAUDE.md     # make CLAUDE.md import AGENTS.md, with a backup
-yardmaster rules edit ./AGENTS.md --from new.md   # replace a rule file, with a diff and a backup
-
-yardmaster settings set theme dark  # app settings from the CLI; `settings keys` lists them
-
-# Hygiene
-yardmaster hygiene                   # credentials left on disk (masked); exits 2 on a high-confidence one
-yardmaster audit <session-id>        # what one session did; --risky
+yardmaster now                       # live agent sessions and what each holds
+yardmaster whois 3000                # what holds a port, and what to do about it
+yardmaster usage --by project        # tokens per project (--by day, model, agent, ...)
+yardmaster limits                    # plan limits that were read (nothing is fetched)
+yardmaster reclaim                   # what development left on this disk (read-only)
+yardmaster reclaim --clean           # dry run: the safe items that would go to the Trash
+yardmaster prune                     # dry run: old agent data that could go to the Trash
+yardmaster trash                     # what Yardmaster moved to the Trash; `trash restore` puts it back
+yardmaster hygiene                   # credentials left on disk, masked
+yardmaster config                    # what each agent loads
 ```
 
-Every command that changes something prints a dry run and needs `--yes`.
+Commands that change files show a dry run first and need `--yes`. The full list is in
+the [CLI reference](https://getyardmaster.app/docs/reference/cli/).
 
-**Claude Code's limits.** Claude Code keeps its 5-hour and weekly limits off disk and
-hands them only to your status line (Pro and Max plans). To see them in Yardmaster, add
-one line to your status line script after `input=$(cat)`:
+## Connect the MCP server
 
-```bash
-printf '%s' "$input" | yardmaster limits relay || true
-```
-
-It keeps the percentages and reset times and nothing else, in Yardmaster's data folder.
-No status line yet? Use `yardmaster limits relay --print` as its command; it prints
-`5h 13% · 7d 12%`. Settings → General shows the same line with the app's own path.
-Yardmaster never edits Claude Code's settings. The other agents keep no limits on disk,
-so Yardmaster shows none for them.
-
-**MCP server** (`yardmaster-mcp`), so your agents can ask the same questions.
+Give your agents the same view you have:
 
 ```bash
 claude mcp add yardmaster -- yardmaster-mcp
@@ -137,57 +123,60 @@ codex mcp add yardmaster -- yardmaster-mcp
 # other clients: { "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
 ```
 
-Tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`,
-`my_footprint`, `get_usage`, `get_config`, and `audit_session`. `kill_port` is graceful
-unless the agent passes `force`, and it refuses protected processes and any server that
-a different, still-running agent session started, so two agents on one machine cannot
-stop each other's work. The MCP server has no tools that change configuration, install
-skills, edit rules, or scan for credentials.
+It has 16 tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`,
+`my_footprint`, `get_usage`, `get_limits`, `get_config`, `audit_session`,
+`check_secrets`, `check_rules`, `check_skills`, `doctor`, `search_history`, and
+`disk_footprint` (what fills the disk and what is safe to remove; the agent asks you to
+clean in the app or with `yardmaster reclaim --clean`).
+`kill_port` is graceful unless the agent passes `force`, and it refuses protected
+processes (databases, Docker, editors, OS services), other users' processes, and
+servers started by a different live agent session. The server has no write tools: it
+cannot change configuration, install skills, edit rules, or move or delete files. See the
+[MCP reference](https://getyardmaster.app/docs/reference/mcp/).
 
-## What it will and will not touch
+## Safe by design
 
-- **Agent configuration** changes only through each vendor's own command (`claude mcp
-  add`, `codex mcp add`, `gemini mcp add`, `opencode mcp add`, `qwen mcp add`, `pi mcp
-  add`). Yardmaster never edits `~/.claude.json`, `config.toml`, `settings.json`,
-  `opencode.json`, or `mcp.json` itself, never replaces a server of the same name, and
-  never copies a server that carries environment values, headers, or credentials.
-- **Skills** are installed from GitHub only (`owner/repo`, `owner/repo/path`, `@ref`,
-  or a github.com URL) into `~/.agents/skills/<name>`, after a preview of the commit,
-  `SKILL.md`, and every file. An existing skill is never replaced, and nothing from the
-  skill runs. Agents get it as a symbolic link.
-- **Rule files** (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) are changed only after a diff
-  preview; the old file is backed up first, the new one is written atomically and read
-  back.
-- **Agent data** is never deleted directly: clean-up moves it into Yardmaster's own
-  archive, refuses live sessions, and never touches memory, config, or credentials.
-  Purging the archive is the only hard delete.
-- **Processes** stop through one engine: a protected list (databases, Docker, editors,
-  OS services), an identity re-check, SIGTERM, wait, verify, and SIGKILL only on a
-  second, explicit step. The health check ends only the server it started itself.
-- **Secrets** found by the scanner are reported as a kind, a key name, a fingerprint, and
-  a masked preview, never the value.
-- **Network:** none by default. No telemetry, no accounts, no vendor usage or OAuth
-  endpoints. The only requests are the ones you start: checking a remote MCP server (no
-  credentials sent) and fetching a skill from GitHub.
+- **One kill engine.** Every stop goes through a protected-process list, an identity
+  re-check, SIGTERM, a wait, and a verify. SIGKILL needs a second, explicit step.
+- **Trash, not delete.** Cleanup only moves files to the system Trash, after a dry run,
+  and records them so you can restore. Live sessions, running owner apps, and recent
+  writes are refused. The one exception is two owner commands in the app,
+  `xcrun simctl delete unavailable` and `pnpm store prune`: the app shows the command and
+  what it removes, and runs it only on a second click; what they remove skips the Trash.
+- **Vendor CLIs only.** Agent configuration changes through each agent's own `mcp add`
+  command. The one vendor-file edit is Claude Code's `statusLine.command`, when you click
+  "Set up": dry run, backup, and an exact undo.
+- **Masked secrets.** The scanner reports a kind, a key name, a fingerprint, and a masked
+  preview. The value never leaves it.
+- **No telemetry, no accounts.** The app reads Claude Code's plan limits from
+  Anthropic with Claude Code's own sign-in unless you choose "Status line only" in
+  Settings. Every other request is opt-in: Cursor limits, Codex reset credits, Gemini
+  limits, GitHub skill search and install, and the health check of a remote MCP server.
 
-## Build from source
+More in [Safety](https://getyardmaster.app/docs/safety/) and
+[docs/architecture.md](docs/architecture.md).
 
-Requires Rust stable, Node 22+, pnpm, and the
-[Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for the tray app.
+## Contributing
 
-```bash
-(cd app && pnpm install && pnpm build)   # the app crate embeds app/dist at compile time
-cargo build --workspace
-cargo test --workspace
-cd app && pnpm tauri dev                 # tray app with hot reload
-```
+Small, focused pull requests are the easiest to review. See
+[CONTRIBUTING.md](CONTRIBUTING.md) and the
+[good first issues](https://github.com/bartan34/yardmaster/labels/good%20first%20issue).
+The website and docs live in this repo under `site/`, so fixing a page needs no Rust
+build. Questions: [Discussions](https://github.com/bartan34/yardmaster/discussions) and
+[SUPPORT.md](SUPPORT.md).
 
-`pnpm --dir app dev` runs the UI alone in a browser with fixture data;
-`pnpm --dir site demo-gif` re-records `docs/demo.gif` from it.
+## Security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions,
-[docs/architecture.md](docs/architecture.md) for the design and invariants, and
-[docs/release.md](docs/release.md) for how releases are cut.
+Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md). Do not
+attach real transcripts or credentials to reports.
+
+## Acknowledgements
+
+Yardmaster adapts ideas and tables from MIT and Apache-2.0 projects, credited in the
+code comments where they are used: [CodexBar](https://github.com/steipete/CodexBar)
+(plan limit sources), portman, PortNanny, chrisstampar/ports, WhatThePort, PortPilot,
+runhq, portiye, fkill, portless, and am-i-vibing (port discovery, project and agent
+detection, redaction, and safe stop).
 
 ## License
 

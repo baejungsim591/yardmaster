@@ -1,0 +1,83 @@
+---
+title: Install
+description: Install the Yardmaster app, CLI, and MCP server with Homebrew, a release download, or cargo.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Yardmaster ships as a CLI (`yardmaster`), an MCP server (`yardmaster-mcp`), and a tray
+app. Pick the route that fits your system.
+
+## Homebrew (macOS and Linux)
+
+```bash
+brew tap bartan34/tap
+brew install yardmaster                # CLI + MCP server
+brew install --cask yardmaster-app     # tray app (macOS)
+```
+
+## Download from Releases
+
+The [Releases page](https://github.com/bartan34/yardmaster/releases) has:
+
+- CLI and MCP archives for macOS (Apple Silicon and Intel), Linux (x86_64 and arm64),
+  and Windows.
+- The tray app as a macOS DMG, a Windows installer, and Linux `deb` and AppImage
+  packages.
+
+Unpack an archive and put `yardmaster` and `yardmaster-mcp` on your `PATH`.
+
+### Unsigned builds
+
+Builds are not signed yet, so your system warns on first launch:
+
+- **macOS.** Gatekeeper reports an "unidentified developer". Right-click the app, choose
+  **Open**, and confirm once.
+- **Windows.** SmartScreen shows a warning until Authenticode signing is set up. Choose
+  **More info**, then **Run anyway**.
+
+## From source with cargo
+
+```bash
+cargo install --git https://github.com/bartan34/yardmaster yardmaster-cli yardmaster-mcp
+```
+
+This installs the CLI and the MCP server. The tray app also needs Node 22+, pnpm, and
+the Tauri 2 prerequisites; see the [Contributing](/docs/contributing/) page and
+`CONTRIBUTING.md` in the repository.
+
+## Check it works
+
+```bash
+yardmaster list        # everything listening on local ports, and who owns it
+yardmaster now         # live agent sessions and what each holds
+```
+
+## Connect the MCP server
+
+Add `yardmaster-mcp` to any agent that speaks MCP. It talks over stdio and cannot change
+configuration, install skills, or edit rules.
+
+<Tabs syncKey="agent-install">
+  <TabItem label="Claude Code">
+    ```bash
+    claude mcp add yardmaster -- yardmaster-mcp
+    ```
+  </TabItem>
+  <TabItem label="Codex">
+    ```bash
+    codex mcp add yardmaster -- yardmaster-mcp
+    ```
+  </TabItem>
+  <TabItem label="Other clients">
+    ```json
+    { "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
+    ```
+  </TabItem>
+</Tabs>
+
+The tools are listed in the [MCP reference](/docs/reference/mcp/).
+
+## Next
+
+[First five minutes](/docs/getting-started/first-five-minutes/)

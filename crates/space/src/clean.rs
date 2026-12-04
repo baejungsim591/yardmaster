@@ -648,7 +648,8 @@ mod tests {
         );
         let ids: Vec<&str> = plan.items().iter().map(|i| i.target.as_str()).collect();
         assert_eq!(ids, ["npm"]);
-        assert!(plan.refused().is_empty());
+        let found = plan.refused();
+        assert!(found.is_empty(), "{found:?}");
         assert!(plan.bytes() > 0);
 
         let report = execute(&plan, &w.trash, &quiet());
@@ -718,7 +719,8 @@ mod tests {
             crate::scan::now_ms(),
         );
         let plan = plan_test(&w.targets, &w.env, &all, &owner);
-        assert!(plan.items().is_empty());
+        let found = plan.items();
+        assert!(found.is_empty(), "{found:?}");
         assert!(matches!(
             plan.refused()[0].reason,
             CleanRefusal::OwnerRunning { pid: 9, .. }
@@ -768,12 +770,13 @@ mod tests {
         std::os::unix::fs::symlink(home.join(".npm"), home.join("versions/2.0")).unwrap();
 
         let report = execute(&plan, &w.trash, &quiet());
-        assert!(report.moved.is_empty());
+        assert!(report.moved.is_empty(), "{:?}", report.moved);
         assert_eq!(report.refused.len(), 2);
         assert!(home.join("versions/1.0/fresh").is_file());
         assert!(home.join(".npm/_cacache/a").is_file());
         assert!(report.batch.is_none());
-        assert!(w.trash.batches().0.is_empty());
+        let found = w.trash.batches().0;
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -785,10 +788,11 @@ mod tests {
             &Selection::Safe { targets: None },
             &Busy::unknown(crate::scan::now_ms()),
         );
-        assert!(plan.items().is_empty());
+        let found = plan.items();
+        assert!(found.is_empty(), "{found:?}");
         assert_eq!(plan.refused()[0].reason, CleanRefusal::ProcessesUnknown);
         let report = execute(&plan, &w.trash, &Busy::unknown(crate::scan::now_ms()));
-        assert!(report.moved.is_empty());
+        assert!(report.moved.is_empty(), "{:?}", report.moved);
         assert!(w.env.home.join(".npm/_cacache/a").is_file());
     }
 
@@ -825,7 +829,8 @@ mod tests {
             crate::scan::now_ms(),
         );
         let plan = plan_test(&w.targets, &w.env, &pick, &server);
-        assert!(plan.items().is_empty());
+        let found = plan.items();
+        assert!(found.is_empty(), "{found:?}");
         assert!(matches!(
             plan.refused()[0].reason,
             CleanRefusal::InUse { pid: 42, .. }
@@ -882,7 +887,8 @@ mod tests {
         if readable {
             return;
         }
-        assert!(plan.items().is_empty());
+        let found = plan.items();
+        assert!(found.is_empty(), "{found:?}");
         assert!(matches!(
             plan.refused()[0].reason,
             CleanRefusal::Unreadable { folders: 1 }

@@ -53,24 +53,33 @@ export function Button({
 export function IconButton({
   label,
   active = false,
+  busy = false,
+  disabled = false,
   onClick,
   children,
 }: {
   label: string;
   active?: boolean;
+  /** Work it started is running: the button rests (no clicks, no press) and says so. */
+  busy?: boolean;
+  /** Nothing to do (the end of a scrolling row): rests like `busy`, without saying it works. */
+  disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
+  const rest = busy || disabled;
   return (
     <button
       type="button"
       title={label}
       aria-label={label}
       aria-pressed={active}
+      aria-busy={busy || undefined}
+      disabled={rest}
       onClick={onClick}
-      className={`grid h-7 w-7 place-items-center rounded-control transition-[background-color,color,transform] duration-150 ease-out-quick hover:bg-wash active:scale-95 ${
-        active ? "bg-accent/15 text-accent-ink" : "text-ink-2 hover:text-ink"
-      }`}
+      className={`grid h-7 w-7 place-items-center rounded-control transition-[background-color,color,transform] duration-150 ease-out-quick ${
+        rest ? "cursor-default text-ink-3" : "hover:bg-wash active:scale-95"
+      } ${rest ? (disabled ? "opacity-50" : "") : active ? "bg-accent/15 text-accent-ink" : "text-ink-2 hover:text-ink"}`}
     >
       {children}
     </button>
@@ -695,6 +704,8 @@ export function BarChart({
   label,
   height = 112,
   legend = true,
+  slots = 0,
+  lead,
 }: {
   bars: ChartBar[];
   series: ChartSeries[];
@@ -703,16 +714,26 @@ export function BarChart({
   height?: number;
   /** Off where a split under the chart already names the series (a narrow card); the hover readout stays. */
   legend?: boolean;
+  /**
+   * Columns the full span has. With fewer bars than this the bars keep that spacing,
+   * sit on the right (ending today), and `lead` fills the blank on the left: days
+   * before a history began are not drawn as empty bars.
+   */
+  slots?: number;
+  /** Words in the blank before the first bar (`History starts on 4 Dec`). */
+  lead?: ReactNode;
 }) {
   const [hover, setHover] = useState<string | null>(null);
   const totals = bars.map((b) => b.values.reduce((a, v) => a + Math.max(0, v), 0));
   const max = Math.max(0, ...totals);
-  const dense = bars.length > LABEL_ALL;
+  // Density follows the column width, which the full span sets.
+  const dense = Math.max(bars.length, slots) > LABEL_ALL;
   const current = bars.findIndex((b) => b.current);
   // Dense bars are too narrow for two value labels side by side: the current bar's wins.
   const peak = max > 0 ? totals.indexOf(max) : -1;
   const tallest = dense && current >= 0 && Math.abs(peak - current) < 4 ? -1 : peak;
   const shown = bars.find((b) => b.key === hover);
+  const blank = Math.max(0, slots - bars.length);
   return (
     <div className="px-2.5 pt-1">
       <div className="flex h-5 items-center gap-3">
@@ -730,6 +751,11 @@ export function BarChart({
         </span>
       </div>
       <div className="flex items-end" style={{ height }} role="list" aria-label={label} onMouseLeave={() => setHover(null)}>
+        {blank > 0 && (
+          <div className="flex h-full min-w-0 items-end justify-end pr-2 pb-1" style={{ flex: `${blank} 1 0%` }}>
+            {lead && <span className="text-right text-fine text-ink-3 [text-wrap:pretty]">{lead}</span>}
+          </div>
+        )}
         {bars.map((b, i) => {
           const total = totals[i] ?? 0;
           const h = max > 0 ? (total / max) * (height - 16) : 0;
@@ -767,6 +793,7 @@ export function BarChart({
         })}
       </div>
       <div className="flex border-t border-line pt-1">
+        {blank > 0 && <span aria-hidden className="h-4 min-w-0" style={{ flex: `${blank} 1 0%` }} />}
         {bars.map((b, i) => {
           const visible = !dense || (bars.length - 1 - i) % 5 === 0;
           // Dense labels sit under every fifth bar and may spill into the empty

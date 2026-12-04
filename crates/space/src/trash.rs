@@ -1083,7 +1083,7 @@ mod tests {
         assert!(env.home.join(".Trash/_cacache/a").is_file());
 
         let (batches, problems) = trash.batches();
-        assert!(problems.is_empty());
+        assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].items[0].state, ItemState::InTrash);
         assert_eq!(batches[0].bytes_in_trash, 4);
@@ -1100,7 +1100,7 @@ mod tests {
 
         // A second restore skips it.
         let again = trash.restore(&batches[0].id, None).unwrap();
-        assert!(again.restored.is_empty());
+        assert!(again.restored.is_empty(), "{:?}", again.restored);
         assert_eq!(again.skipped.len(), 1);
     }
 
@@ -1144,7 +1144,8 @@ mod tests {
         assert!(avd.join("disk.img").is_file());
         assert!(ini.is_file());
         assert!(batch.is_empty());
-        assert!(trash.batches().0.is_empty());
+        let found = trash.batches().0;
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1159,7 +1160,7 @@ mod tests {
         let id = batch.id().to_owned();
         file(&dir.join("new"), "2");
         let report = trash.restore(&id, None).unwrap();
-        assert!(report.restored.is_empty());
+        assert!(report.restored.is_empty(), "{:?}", report.restored);
         assert!(report.failed[0].1.contains("something is at"));
         assert!(env.home.join(".Trash/go-build/x").is_file());
         assert!(dir.join("new").is_file());
@@ -1288,7 +1289,7 @@ mod tests {
         assert_eq!(batches[0].items[0].state, ItemState::Gone);
         assert_eq!(batches[0].bytes_in_trash, 0);
         let report = trash.restore(&id, None).unwrap();
-        assert!(report.restored.is_empty());
+        assert!(report.restored.is_empty(), "{:?}", report.restored);
         assert_eq!(report.skipped.len(), 1);
         assert!(!dir.exists());
         assert!(env.home.join(".Trash/pip/other").is_file());
@@ -1329,7 +1330,7 @@ mod tests {
         value.as_object_mut().unwrap().remove("ident");
         fs::write(trash.journal(), format!("{value}\n")).unwrap();
         let (batches, problems) = trash.batches();
-        assert!(problems.is_empty());
+        assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(batches[0].items[0].state, ItemState::InTrash);
         let report = trash.restore(&batches[0].id, None).unwrap();
         assert_eq!(report.restored.len(), 1);

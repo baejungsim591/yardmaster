@@ -50,7 +50,7 @@ mod tests {
         let dir = std::env::temp_dir();
         if let Some(d) = disk_for(&dir) {
             assert!(d.total >= d.available);
-            assert!(!d.name.is_empty());
+            assert!(!d.name.is_empty(), "{:?}", d.name);
             assert!(dir.starts_with(&d.mount));
         }
     }

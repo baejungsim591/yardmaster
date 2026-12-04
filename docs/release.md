@@ -61,7 +61,7 @@ SmartScreen warnings are expected until it is.
 
 ## 3. Homebrew
 
-The tap lives in a separate repository, `baristanriverdi/homebrew-tap`, with
+The tap lives in a separate repository, `bartan34/homebrew-tap`, with
 `Formula/yardmaster.rb` (CLI + MCP server) and `Casks/yardmaster-app.rb` (tray app).
 
 After publishing a release:
@@ -73,7 +73,7 @@ After publishing a release:
 3. Commit and push the tap. Users then run:
 
 ```bash
-brew tap baristanriverdi/tap
+brew tap bartan34/tap
 brew install yardmaster             # CLI + MCP server
 brew install --cask yardmaster-app  # tray app
 ```
@@ -82,7 +82,7 @@ Once the project is renamed, update the class/cask names in `packaging/homebrew/
 
 ## 4. Other install paths
 
-- `cargo install --git https://github.com/baristanriverdi/yardmaster yardmaster-cli yardmaster-mcp`
+- `cargo install --git https://github.com/bartan34/yardmaster yardmaster-cli yardmaster-mcp`
   works today; crates.io publishing waits for the final name.
 - Linux: the `.deb` installs to `/usr/bin/yardmaster-app`; the AppImage is self-contained.
   A tray icon requires an AppIndicator-capable desktop (GNOME needs the AppIndicator
@@ -114,3 +114,75 @@ the way to show the popover itself.
 - [ ] Apple secrets configured (or accept the Gatekeeper warning for v0.x).
 - [ ] Tap repository created.
 - [ ] README GIF recorded.
+
+## Website
+
+The site lives in `site/` (Astro with Starlight for `/docs`, the landing as a React
+island, Tailwind; pnpm version from `packageManager`, Node from `site/.node-version`). It is published on Cloudflare Pages at
+https://getyardmaster.app with root directory `site`, build command `pnpm build`, and
+output directory `dist`.
+
+### Checks on pull requests
+
+`.github/workflows/site-check.yml` runs on pull requests and pushes to `main` that touch
+`site/**`, `docs/**`, or the workflow itself. It installs with a frozen lockfile, runs
+`pnpm typecheck` and `pnpm build`, then checks internal links offline with lychee
+against `site/dist` (broken links fail the run). Once a week, and on manual dispatch, it
+also checks external links. It uses no secrets and has read-only permissions, so it is
+safe for fork pull requests. Ignored hosts (localhost, example domains) are listed in
+`site/lychee.toml`. It does not deploy.
+
+`.github/dependabot.yml` opens weekly grouped updates for GitHub Actions, `site/` and
+`app/` npm dependencies, and Cargo.
+
+### How the site deploys
+
+Cloudflare Pages with Git integration: Cloudflare watches `bartan34/yardmaster`, builds
+`site/` on every push to `main` that touches it, and publishes to getyardmaster.app.
+Nothing about the deploy lives in GitHub: no workflow, no Cloudflare token in the
+repository, so a pull request (from a fork or not) can never reach a deploy credential.
+Pull requests get the secret-free `site-check.yml` above.
+
+The old project was a Direct Upload project (no Git repository under Settings > Build),
+which cannot be converted, so the site moves to a new project once:
+
+1. Workers & Pages > Create > Pages > Connect to Git. Install the Cloudflare GitHub app
+   for `bartan34/yardmaster` only (not "All repositories") and pick the repository.
+2. Build settings: framework preset None, root directory `site`, build command
+   `pnpm build`, output directory `dist`, production branch `main`.
+3. Environment variables (Production and Preview): `PNPM_VERSION` = the version in
+   `site/package.json` `packageManager` (11.10.0 today), `NODE_VERSION` = `site/.node-version`
+   (22), and `ASTRO_TELEMETRY_DISABLED` = `1`.
+4. Save and deploy, then open the `*.pages.dev` URL and check the landing and `/docs/`.
+5. Settings > Build > Build watch paths: include `site/*`, so README or Rust changes do
+   not trigger a build. Branch control: production `main`; preview branches "All
+   non-production branches" (Pages builds branches of this repository only, never
+   forks; choose "None" to turn previews off).
+6. Move the domain: in the old project, Custom domains > remove getyardmaster.app; in the
+   new one, Custom domains > add getyardmaster.app (when the domain's DNS is on Cloudflare the
+   record is updated for you; otherwise point the CNAME at the new `*.pages.dev` name).
+   Expect a few minutes while the certificate is issued.
+7. Once the domain serves from the new project, delete the old Direct Upload project.
+
+When `PNPM_VERSION` or `.node-version` changes, update the two variables in step 3.
+
+### Who can deploy and release
+
+- **The live site** changes only on a push to `main`, so only people who can write to
+  `main` can deploy it. Fork pull requests are never built by Cloudflare and never see a
+  credential; they get `site-check.yml` only.
+- **Preview URLs** (`*.pages.dev`) are built for branches of this repository, so only
+  people with write access create them. They never change getyardmaster.app.
+- **App and CLI releases** start from a `v*` tag, so only people who can push tags
+  release.
+- **The Cloudflare account** can deploy and roll back from the dashboard: keep its
+  members to the maintainer.
+
+Before anyone else gets write access, add GitHub rulesets (Settings > Rules > Rulesets):
+
+1. Branch `main`: require a pull request, block force pushes, restrict deletions, and keep
+   the bypass list to the maintainer.
+2. Tags `v*`: restrict creation, updates, and deletion to the maintainer (bypass list).
+
+And keep Settings > Actions > General > "Require approval for all outside collaborators"
+on, so a fork's workflow runs only after the maintainer approves it.

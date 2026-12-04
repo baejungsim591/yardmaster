@@ -1,0 +1,61 @@
+import { updateSettings } from "../lib/ipc";
+import type { AppSettings } from "../types";
+import { Icon } from "./icons";
+import { AnchoredMenu } from "./NowMenu";
+import { OrderList } from "./OrderList";
+import { arrangeSections, toggled } from "./popoverSections";
+import { Button } from "./ui";
+
+/** The popover Now tab's Customize menu: which sections show, in what order, and Reset. */
+export function PopoverCustomize({ settings }: { settings: AppSettings }) {
+  const save = (patch: Partial<AppSettings>) => void updateSettings({ ...settings, ...patch }).catch(() => undefined);
+  const sections = arrangeSections(settings);
+  const ids: string[] = sections.map((s) => s.def.id);
+  const noneCollapsed = settings.popover_sections_collapsed.length === 0;
+  const pristine =
+    settings.popover_sections.length === 0 && settings.popover_sections_hidden.length === 0 && noneCollapsed;
+
+  const moveTo = (from: number, to: number) => {
+    const next = [...ids];
+    const [moved] = next.splice(from, 1);
+    if (moved === undefined) return;
+    next.splice(to, 0, moved);
+    save({ popover_sections: next });
+  };
+
+  return (
+    <AnchoredMenu label="Customize Now" icon={<Icon.Sliders />} width={260}>
+      {() => (
+        <div className="flex flex-col gap-1">
+          <span className="px-1 text-fine text-ink-3">Sections</span>
+          <OrderList
+            label="Sections"
+            items={sections.map((s) => ({ id: s.def.id, title: s.def.title, shown: !s.hidden }))}
+            onMove={moveTo}
+            onShow={(id, on) => save({ popover_sections_hidden: toggled(settings.popover_sections_hidden, id, on) })}
+          />
+          <div className="flex justify-between border-t border-line pt-1.5">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={noneCollapsed}
+              onClick={() => save({ popover_sections_collapsed: [] })}
+            >
+              Expand all
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={pristine}
+              onClick={() =>
+                save({ popover_sections: [], popover_sections_hidden: [], popover_sections_collapsed: [] })
+              }
+            >
+              Reset layout
+            </Button>
+          </div>
+        </div>
+      )}
+    </AnchoredMenu>
+  );
+}

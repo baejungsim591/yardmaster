@@ -33,6 +33,7 @@ import type {
   Config,
   ConfigPayload,
   DashboardTab,
+  DashboardTabPayload,
   Diff,
   ExportResult,
   HealthPayload,
@@ -57,6 +58,9 @@ import type {
   OwnerResult,
   CleanSelection,
   GroupView,
+  Drill,
+  DrillRow,
+  Suggestion,
   AutoCleanStatus,
   AutoTarget,
   GrowthBar,
@@ -207,29 +211,29 @@ const fixture: PortRow[] = [
     port: 3000,
     pid: 33746,
     name: "node",
-    title: "istanbul-travel-blog",
-    project: "istanbul-travel-blog",
-    framework: "Next.js 14",
+    title: "docs-site",
+    project: "docs-site",
+    framework: "Next.js 15",
     branch: "main",
     agent: "Claude Code",
     agentAlive: false,
     orphan: "agent session ended",
     scope: "network",
-    cwd: "/Users/me/repos/istanbul-blog",
-    cmd: ["next-server (v14.2.3)"],
+    cwd: "/Users/me/code/docs-site",
+    cmd: ["next-server (v15.1.0)"],
     mem: 92_667_904,
   }),
   row({
     port: 5173,
     pid: 41002,
     name: "node",
-    title: "kolay-randevu-monorepo-app/web",
-    project: "kolay-randevu-monorepo-app/web",
+    title: "storefront/web",
+    project: "storefront/web",
     framework: "Vite 6",
-    branch: "feat/booking-flow",
+    branch: "feat/checkout-flow",
     agent: "Cursor",
     agentAlive: true,
-    cwd: "/Users/me/repos/kolay/apps/web",
+    cwd: "/Users/me/code/storefront/apps/web",
     cmd: ["node", "node_modules/vite/bin/vite.js"],
     mem: 61 << 20,
   }),
@@ -250,7 +254,7 @@ const fixture: PortRow[] = [
     project: "api",
     framework: "FastAPI",
     branch: "main",
-    cwd: "/Users/me/repos/api",
+    cwd: "/Users/me/code/api",
     cmd: ["uvicorn", "app.main:app", "--reload"],
     mem: 130 << 20,
   }),
@@ -262,7 +266,7 @@ const fixture: PortRow[] = [
     project: "yardmaster-app",
     framework: "Vite 8",
     branch: "main",
-    cwd: "/Users/me/repos/yardmaster/app",
+    cwd: "/Users/me/code/yardmaster/app",
     mem: 70 << 20,
   }),
   row({ port: 5000, pid: 640, name: "ControlCenter", title: "ControlCenter", category: "system", hidden: true, protectedRow: true, mem: 30 << 20 }),
@@ -290,7 +294,11 @@ const config: Config = {
     auto_clean: "off",
     auto_clean_targets: [],
     low_space_gb: 15,
-    notify_low_space: true,
+    notify_low_space: false,
+    notify_reclaim_worth: false,
+    reclaim_worth_gb: 10,
+    notify_reclaim_growth: false,
+    reclaim_growth_gb: 5,
     reclaim_agent_folders: true,
     reclaim_roots: [],
     reclaim_downloads: false,
@@ -331,7 +339,15 @@ const config: Config = {
   now_tiles_hidden: [],
   now_limits_hidden: [],
   now_windows_hidden: [],
-  popover_now: false,
+  popover_now: true,
+  popover_sections: [],
+  popover_sections_hidden: [],
+  popover_sections_collapsed: [],
+  popover_limit_windows: "closest",
+  popover_limit_style: "bar",
+  popover_limits_hidden: [],
+  popover_windows_hidden: [],
+  popover_pace: true,
   sidebar_pinned: false,
   skills_hidden_agents: [],
   claude_config_dir: null,
@@ -1402,6 +1418,8 @@ function limitsFixtureRaw(): RawLimits[] {
 
 const query = new URLSearchParams(window.location.search);
 let initialTab = query.get("tab") as DashboardTab | null;
+/** `&target=<id>` with `tab=reclaim` opens that target's page, as a notification's click does. */
+const initialTarget = query.get("target");
 
 /* --- hygiene ---------------------------------------------------------------------------- */
 
@@ -2852,6 +2870,7 @@ const SPACE_GROUPS: { id: string; label: string }[] = [
   { id: "editors", label: "Editors and IDEs" },
   { id: "local_ai", label: "Local AI models" },
   { id: "containers", label: "Containers and VMs" },
+  { id: "downloads", label: "Downloads" },
 ];
 const SPACE_CLASS_LABEL: Record<SpaceClass, string> = {
   safe: "Safe to remove",
@@ -3043,7 +3062,7 @@ const spaceTargets: MockSpaceTarget[] = [
     about: "Dependencies and build output of projects changed in the last 30 days. Only folders a project file names and git ignores.",
     after: "The next install or build brings them back, which takes a while in a project you are working on.",
     handoff: null,
-    roots: ["~/Desktop/portkit"],
+    roots: ["~/code"],
     owner: null,
   },
   {
@@ -3066,6 +3085,17 @@ const spaceTargets: MockSpaceTarget[] = [
     after: "Docker tracks what is inside. Clean it with Docker's own commands.",
     handoff: { command: "docker system prune", app: "Docker Desktop", how: "Run the command, or use Troubleshoot, Clean / Purge data in Docker Desktop." },
     roots: ["~/Library/Containers/com.docker.docker/Data/vms"],
+    owner: null,
+  },
+  {
+    id: "downloads-installers",
+    name: "Old installers and archives",
+    group: "downloads",
+    class: "review",
+    about: "Disk images, installer packages, and archives in Downloads that have not changed for 30 days.",
+    after: "Anything you still need from them has to be downloaded again. Check each one: an archive may be the only copy of something.",
+    handoff: null,
+    roots: ["~/Downloads"],
     owner: null,
   },
 ];
@@ -3154,9 +3184,9 @@ let spaceItems: MockSpaceItem[] = [
     ["old-api/target", 1229, 75],
     ["scratch/.venv", 300, 120],
   ]),
-  ...spaceItemsOf("project-output-recent", "/Users/me/Desktop", [
-    ["portkit/target", 5325, 0],
-    ["portkit/app/node_modules", 922, 1],
+  ...spaceItemsOf("project-output-recent", "/Users/me/code", [
+    ["yardmaster/target", 5325, 0],
+    ["storefront/apps/web/node_modules", 922, 1],
   ]),
   ...spaceItemsOf("lm-studio-models", "/Users/me/.lmstudio/models", [
     ["lmstudio-community/Qwen3-14B-GGUF", 9300, 60],
@@ -3164,6 +3194,22 @@ let spaceItems: MockSpaceItem[] = [
   ]),
   ...spaceItemsOf("docker-vm-disk", "/Users/me/Library/Containers/com.docker.docker/Data/vms", [["0/data/Docker.raw", 11500, 0]]),
 ];
+
+/** Downloads is opt-in (Settings → Reclaim): its items exist only while the setting is on. */
+const DOWNLOAD_ITEMS = spaceItemsOf("downloads-installers", "/Users/me/Downloads", [
+  ["Docker.dmg", 1720, 64],
+  ["Xcode_16.1.xip", 3480, 41],
+  ["android-studio-2025.2-mac_arm.dmg", 1310, 97],
+  ["Figma-126.2.dmg", 410, 180],
+  ["design-assets-2025.zip", 860, 222],
+  ["node-v22.11.0.pkg", 92, 140],
+]);
+function syncDownloads() {
+  const on = config.app.reclaim_downloads;
+  const has = spaceItems.some((i) => i.target === "downloads-installers");
+  if (on && !has) spaceItems = [...spaceItems, ...DOWNLOAD_ITEMS];
+  if (!on && has) spaceItems = spaceItems.filter((i) => i.target !== "downloads-installers");
+}
 
 const MOCK_DISK = { name: "Macintosh HD", total: 460 * GIB, available: Math.round(71.2 * GIB) };
 const MOCK_MEASURED_AT = Date.now() - 4 * 60_000;
@@ -3271,32 +3317,41 @@ function growthBar(date: Date, gb: [number, number, number] | null, current: boo
   };
 }
 
+/** The mock history began 12 days ago: the chart starts there (mirrors `space_view::growth`). */
+const MOCK_HISTORY_DAYS = 12;
+
 function growthPayload(span: GrowthSpan): GrowthPayload {
   const count = span === "30d" ? 30 : span === "90d" ? 13 : 12;
   const step = span === "30d" ? 1 : span === "90d" ? 7 : 30;
   const now = Date.now();
-  const bars = Array.from({ length: count }, (_, i) => {
+  const from = count - 1 - Math.floor((MOCK_HISTORY_DAYS - 1) / step);
+  const start = new Date(now - (MOCK_HISTORY_DAYS - 1) * MOCK_DAY_MS);
+  const all = Array.from({ length: count }, (_, i) => {
     const back = count - 1 - i;
     const date = new Date(now - back * step * MOCK_DAY_MS);
     const t = i / (count - 1);
-    const missing = span === "30d" && (i === 3 || i === 4 || i === 11 || i === 19);
+    const missing = span === "30d" && (i === 22 || i === 26);
     const wobble = Math.sin(i * 1.7) * 0.8;
     const gb: [number, number, number] | null = missing
       ? null
       : [14 + t * 9 + wobble, 21 + t * 6 + wobble / 2, 17 + t * 1.5];
     return growthBar(date, gb, back === 0, span === "1y");
   });
+  const bars = all.slice(Math.max(0, from));
   const fastest: GrowthRow[] = [
     { id: "xcode-derived-data", name: "Xcode build data (DerivedData)", class: "safe", class_label: "Safe to remove", delta: "+3.1 GB", grew: true, size: "9.0 GB", on_disk: true },
     { id: "npm-cache", name: "npm cache", class: "safe", class_label: "Safe to remove", delta: "+1.4 GB", grew: true, size: "4.2 GB", on_disk: true },
     { id: "go-build-cache", name: "Go build cache", class: "safe", class_label: "Safe to remove", delta: "+0.6 GB", grew: true, size: "2.3 GB", on_disk: true },
     { id: "simulator-devices", name: "Simulator devices", class: "elsewhere", class_label: "Clean up elsewhere", delta: "−1.2 GB", grew: false, size: "11.8 GB", on_disk: true },
   ];
+  const startLabel = `${start.getDate()} ${GROWTH_MONTHS[start.getMonth()] ?? ""}`;
   return {
     span,
     bars,
-    summary: span === "30d" ? "Dev data grew 4.2 GB since 4 Nov." : span === "90d" ? "Dev data grew 9.8 GB since 4 Sep." : "Dev data grew 14.1 GB since 4 Oct.",
-    note: span === "1y" ? "Yardmaster records one point a day while it runs. First point: 4 Oct." : null,
+    slots: count,
+    starts: bars.length < count ? `History starts on ${startLabel}` : null,
+    summary: `Dev data grew 4.2 GB since ${startLabel}.`,
+    note: null,
     fastest,
   };
 }
@@ -3343,7 +3398,20 @@ function spaceOverviewPayload(rescanned: boolean): SpacePayload {
     const targets = rows.filter((r) => r.group === g.id).sort((a, b) => b.bytes - a.bytes);
     if (targets.length === 0) return [];
     const bytes = targets.reduce((n, r) => n + r.bytes, 0);
-    return [{ id: g.id, label: g.label, bytes, size: spaceSize(bytes), targets }];
+    const safeRows = targets.filter((r) => r.class === "safe" && r.safe_bytes > 0);
+    const groupSafe = safeRows.reduce((n, r) => n + r.safe_bytes, 0);
+    return [
+      {
+        id: g.id,
+        label: g.label,
+        bytes,
+        size: spaceSize(bytes),
+        safe: groupSafe,
+        safe_label: spaceSize(groupSafe),
+        safe_targets: safeRows.map((r) => r.id),
+        targets,
+      },
+    ];
   });
   return {
     measured_at_ms: rescanned ? Date.now() : MOCK_MEASURED_AT,
@@ -3377,8 +3445,95 @@ function spaceOverviewPayload(rescanned: boolean): SpacePayload {
           : "Nothing is safe to clean right now.",
     quick_clean: safe > 0 ? `Quick clean · ${safeLabel}` : null,
     start_here: best ? { target: best, why: spaceTargets.find((t) => t.id === best.id)?.after ?? "" } : null,
+    suggestions: mockSuggestions(rows),
+    drill: mockDrill(rows, total, trash),
     groups,
   };
+}
+
+/** Offered (not kept) items of `cls` in one target. */
+const offered = (id: string, cls: SpaceClass) => spaceItems.filter((i) => i.target === id && i.class === cls && i.keep === null);
+const groupLabel = (id: string) => SPACE_GROUPS.find((g) => g.id === id)?.label ?? id;
+
+/** Mirrors `space_view::suggestions`: 5 safe wins, old review targets of 1 GB+, owner commands, the rest safe; at most 8. */
+function mockSuggestions(rows: TargetRow[]): Suggestion[] {
+  const byId = (id: string) => spaceTargets.find((t) => t.id === id);
+  const safe = rows.filter((r) => r.class === "safe" && r.safe_bytes > 0).sort((a, b) => b.safe_bytes - a.safe_bytes);
+  const review = rows
+    .filter((r) => r.class === "review")
+    .map((r) => {
+      const items = offered(r.id, "review");
+      return { r, bytes: sumBytes(items), days: items.length ? Math.min(...items.map((i) => i.days)) : 0 };
+    })
+    .filter((x) => x.days >= 30 && x.bytes >= 1e9)
+    .sort((a, b) => b.bytes - a.bytes);
+  const owner = rows.filter((r) => OWNER_TARGETS.includes(r.id) && r.bytes > 0).sort((a, b) => b.bytes - a.bytes);
+  const clean = (r: TargetRow): Suggestion => ({
+    target: r,
+    action: "clean",
+    headline: `${spaceSize(r.safe_bytes)} safe to remove`,
+    why: byId(r.id)?.after ?? "",
+  });
+  return [
+    ...safe.slice(0, 5).map(clean),
+    ...review.map(({ r, bytes, days }): Suggestion => ({
+      target: r,
+      action: "review",
+      headline: `${spaceSize(bytes)} · ${changedText(days)}`,
+      why: byId(r.id)?.about ?? "",
+    })),
+    ...owner.map((r): Suggestion => ({
+      target: r,
+      action: "elsewhere",
+      headline: `${r.size} · its owner's command cleans it`,
+      why: byId(r.id)?.handoff?.how ?? "",
+    })),
+    ...safe.slice(5).map(clean),
+  ].slice(0, 8);
+}
+
+/** Mirrors `space_view::drill`. */
+function mockDrill(rows: TargetRow[], total: number, trash: number): Drill {
+  const forClass = (cls: SpaceClass): DrillRow[] => {
+    const list = rows
+      .filter((r) => r.class === cls)
+      .map((r) => ({ r, items: offered(r.id, cls) }))
+      .filter((x) => x.items.length > 0)
+      .map((x) => ({ ...x, bytes: sumBytes(x.items) }))
+      .sort((a, b) => b.bytes - a.bytes);
+    const largest = list[0]?.bytes ?? 0;
+    return list.map(({ r, items, bytes }) => ({
+      target: r.id,
+      trash: false,
+      cleanable: cls === "safe",
+      label: r.name,
+      meta: [groupLabel(r.group), plural(items.length, "item", "items"), changedText(Math.min(...items.map((i) => i.days)))]
+        .filter(Boolean)
+        .join(" · "),
+      bytes,
+      size: spaceSize(bytes),
+      share: largest === 0 ? 0 : bytes / largest,
+    }));
+  };
+  const d = MOCK_DISK;
+  const row = (label: string, meta: string, bytes: number, isTrash = false): DrillRow => ({
+    target: null,
+    trash: isTrash,
+    cleanable: false,
+    label,
+    meta,
+    bytes,
+    size: spaceSize(bytes),
+    share: Math.min(1, bytes / d.total),
+  });
+  const of = (cls: SpaceClass) => spaceSize(sumBytes(spaceItems.filter((i) => i.class === cls && i.keep === null)));
+  const free = [
+    row("Free", `of ${spaceSize(d.total)} on ${d.name}`, d.available),
+    ...(trash > 0 ? [row("In the Trash", "Moved by Yardmaster; frees when you empty the Trash", trash, true)] : []),
+    row("Dev data Yardmaster measured", `${of("safe")} safe · ${of("review")} to review · ${of("elsewhere")} cleaned elsewhere`, total),
+    row("Everything else", "Apps, documents, the system, and data Yardmaster does not know", Math.max(0, d.total - d.available - total - trash)),
+  ];
+  return { safe: forClass("safe"), review: forClass("review"), free };
 }
 
 function spaceItemRow(i: MockSpaceItem): ItemRow {
@@ -3395,6 +3550,10 @@ function spaceItemRow(i: MockSpaceItem): ItemRow {
     size: spaceSize(i.bytes),
     frees: i.frees < i.bytes ? `frees ${spaceSize(i.frees)}` : null,
     age: changedText(i.days),
+    paths: Array.from({ length: i.paths }, (_, k) => {
+      const main = i.path.replace("/Users/me", "~");
+      return k === 0 ? main : main.replace(/\.avd$/, "") + (k === 1 ? ".ini" : `.${k}`);
+    }),
   };
 }
 
@@ -3611,6 +3770,7 @@ export const mockBackend = {
     }
     config.app = settings;
     applyConfig();
+    syncDownloads();
     setTimeout(() => pushLimits?.(limitsFixture()), 0);
     return Promise.resolve();
   },
@@ -3713,10 +3873,11 @@ export const mockBackend = {
     window.open(`/?window=dashboard${tab ? `&tab=${tab}` : ""}`, "_blank");
     return Promise.resolve();
   },
-  takeDashboardTab(): Promise<DashboardTab | null> {
+  takeDashboardTab(): Promise<DashboardTabPayload | null> {
     const tab = initialTab;
     initialTab = null;
-    return Promise.resolve(tab);
+    if (!tab) return Promise.resolve(null);
+    return Promise.resolve(tab === "reclaim" && initialTarget ? { tab, focus: { target: initialTarget } } : { tab });
   },
   onDashboardTab(): Promise<() => void> {
     return Promise.resolve(() => undefined);
@@ -3840,6 +4001,9 @@ export const mockBackend = {
     return later(autoCleanStatusPayload(), 80);
   },
   onReclaimChanged(): Promise<() => void> {
+    return Promise.resolve(() => undefined);
+  },
+  onReclaimMeasured(): Promise<() => void> {
     return Promise.resolve(() => undefined);
   },
   spaceOverview(rescan: boolean): Promise<SpacePayload> {

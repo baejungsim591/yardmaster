@@ -1,0 +1,99 @@
+---
+title: Supported agents
+description: "Which agents Yardmaster reads, and what it can do with each."
+---
+
+Yardmaster reads the files each agent keeps on disk. It does not hook into the agents or
+proxy their traffic. Support differs by agent because each one stores less or more.
+
+## The matrix
+
+| Agent | History, search, audit | Usage tokens | Live in Now | Reclaim | Config | Copy MCP servers to it | Limits |
+|---|---|---|---|---|---|---|---|
+| Claude Code | Yes | Yes | Yes | Yes | Yes | Yes (`claude mcp add`) | Yes |
+| Codex | Yes | Yes | Yes | Yes | Yes | Yes (`codex mcp add`) | Yes |
+| Gemini CLI | Yes | Yes | Yes | Yes | Yes | Yes (`gemini mcp add`) | No |
+| OpenCode | Yes | Yes | Yes | No | Yes | Yes (`opencode mcp add`) | No |
+| Cursor | Yes | No | CLI only | Yes | Yes | No | Yes (opt-in) |
+| Antigravity | Yes | Yes | No | No | MCP servers only | No | Yes (opt-in) |
+| Pi | Yes | Yes | Yes | Yes | Yes | Yes (`pi mcp add`) | No |
+| Qwen Code | Yes | Yes | Yes | Yes | Yes | Yes (`qwen mcp add`) | No |
+| Kimi Code | Yes | Yes | Yes | No | Yes | No | No |
+
+Everything Yardmaster can do with an agent starts from its files, so an agent you have
+never run shows nothing. Yardmaster also recognizes other tools (Copilot CLI, Aider,
+Windsurf, Zed, Warp, Amp and more) by process name, so their ports and processes are
+attributed to them, but it reads no sessions for them.
+
+## Notable gaps
+
+- **Cursor.** Its transcripts hold no timestamps, model names, or token counts, so
+  Usage has nothing to count and times in History fall back to the file's last change.
+  Only the `cursor-agent` command-line tool shows up in Now (working or idle); a chat in
+  the editor has no process of its own. It has no command that adds an MCP server.
+  Plan limits come from the Cursor source in Settings, which is off by default.
+- **Antigravity.** The Gemini app's agent has no process of its own to watch, so it is
+  not live in Now (the `agy` binary is recognized by name only). Usage has no model
+  names. Config reads its MCP servers only. It has no add command. Its plan limits are
+  the "Gemini" card in Settings, off by default.
+- **OpenCode.** All sessions sit in one shared database, so Reclaim cannot move one
+  session without touching the others. In Now, OpenCode never shows as waiting because a
+  pending permission prompt lives in memory only.
+- **Kimi Code.** Sessions are indexed folders that Reclaim does not move. It has no
+  add command. It can show as waiting in Now.
+- **Pi.** Copy accepts streamable HTTP servers only.
+- **Gemini CLI, OpenCode, Pi, Qwen Code, Kimi Code.** They keep no plan limits on disk.
+
+"No add command" means the agent offers no command line way to add an MCP server. Yardmaster
+changes an agent's configuration only through that agent's own command, never by editing
+its files, so it refuses these. It tells you where to add the server by hand. See
+[MCP servers](/docs/features/config/mcp-servers/).
+
+## Where each agent's files live
+
+`~` is your home folder (`%USERPROFILE%` on Windows). Where an agent documents an override
+variable, Yardmaster honours it. An empty variable counts as unset.
+
+| Agent | Sessions | Override |
+|---|---|---|
+| Claude Code | `~/.claude/projects/<folder>/<session>.jsonl` | `CLAUDE_CONFIG_DIR` |
+| Codex | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, `~/.codex/archived_sessions/` | `CODEX_HOME` |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | `GEMINI_CLI_HOME` (replaces `~`) |
+| OpenCode | `opencode.db` in `~/.local/share/opencode` | `XDG_DATA_HOME` |
+| Cursor | `~/.cursor/projects/<folder>/agent-transcripts/<id>/<id>.jsonl` | none |
+| Antigravity | `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` | none |
+| Pi | `~/.pi/agent/sessions/--<folder>--/*.jsonl` | `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR` |
+| Qwen Code | `~/.qwen/projects/<folder>/chats/<session>.jsonl` | `QWEN_HOME`, `QWEN_RUNTIME_DIR` |
+| Kimi Code | `~/.kimi-code/sessions/<workspace>/<session>/` | `KIMI_CODE_HOME` |
+
+OpenCode uses `~/.local/share/opencode` on macOS and Windows too, because it follows
+XDG paths on every system. Other locations Yardmaster reads:
+
+- **Claude Code** also keeps live-session files in `~/.claude/sessions/`, and MCP server
+  logs in `~/Library/Caches/claude-cli-nodejs` (macOS),
+  `%LOCALAPPDATA%\claude-cli-nodejs\Cache` (Windows), or `~/.cache/claude-cli-nodejs`
+  (Linux).
+- **Cursor** matches transcript folders to projects using the editor's
+  `workspaceStorage` in `~/Library/Application Support/Cursor/User` (macOS),
+  `%APPDATA%\Cursor\User` (Windows), or `~/.config/Cursor/User` (Linux).
+- **Antigravity** settings (`mcp_config.json`, skills) live in `~/.gemini/config`,
+  which `GEMINI_CLI_HOME` does not move.
+- **Qwen Code** registers live sessions in `~/.qwen/sessions/<pid>.json`.
+- **OpenCode** configuration is in `~/.config/opencode` (or `XDG_CONFIG_HOME`).
+
+Agent files are internal formats that vendors can change. Yardmaster only reads them,
+and shows a note in History when a line could not be read.
+
+## Ask for another agent
+
+Open an issue with the agent-support form:
+[github.com/bartan34/yardmaster/issues/new?template=agent-support.yml](https://github.com/bartan34/yardmaster/issues/new?template=agent-support.yml).
+Tell us where the agent keeps its sessions, what the files look like (field names, not
+your content), and which version you use.
+
+## Next
+
+- [History](/docs/features/history/)
+- [Usage](/docs/features/usage/)
+- [Config](/docs/features/config/)
+- [Attribution](/docs/concepts/attribution/)

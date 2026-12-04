@@ -98,6 +98,7 @@ export const EVENTS = {
   dashboardTab: "dashboard://tab",
   hygieneScan: "hygiene://scan",
   reclaimChanged: "reclaim://changed",
+  reclaimMeasured: "reclaim://measured",
 } as const;
 
 /** Label of the main window (`dashboard::WINDOW_LABEL`); the popover is "main". */
@@ -152,10 +153,10 @@ interface Backend {
   windowLabel(): string;
   /** Open or focus the main window, optionally on a tab. */
   openDashboard(tab?: DashboardTab): Promise<void>;
-  /** The tab the main window was opened on, once. */
-  takeDashboardTab(): Promise<DashboardTab | null>;
+  /** The tab (and Reclaim page) the main window was opened on, once. */
+  takeDashboardTab(): Promise<DashboardTabPayload | null>;
   /** Switch requests for an already open main window. */
-  onDashboardTab(handler: (tab: DashboardTab) => void): Promise<UnlistenFn>;
+  onDashboardTab(handler: (request: DashboardTabPayload) => void): Promise<UnlistenFn>;
   /** Read-only scan of every agent's session files. */
   listSessions(): Promise<SessionsPayload>;
   /** Full-text search of prompts and replies in the last listed sessions. */
@@ -241,6 +242,8 @@ interface Backend {
   checkReclaimRoot(path: string): Promise<string>;
   /** Something moved dev data without the UI asking (an auto clean); reload. */
   onReclaimChanged(handler: () => void): Promise<UnlistenFn>;
+  /** A dev-data scan ended (the background one included); the cached overview is fresh, reload. */
+  onReclaimMeasured(handler: () => void): Promise<UnlistenFn>;
   /** What Yardmaster moved to the Trash, newest first. */
   trashList(): Promise<TrashPayload>;
   /** Put a batch back, or one item of it (`item` is its index). */
@@ -326,8 +329,8 @@ const tauriBackend: Backend = {
   },
   windowLabel: () => getCurrentWebviewWindow().label,
   openDashboard: (tab) => invoke("open_dashboard", { tab: tab ?? null }),
-  takeDashboardTab: () => invoke<DashboardTab | null>("take_dashboard_tab"),
-  onDashboardTab: (handler) => listen<DashboardTabPayload>(EVENTS.dashboardTab, (e) => handler(e.payload.tab)),
+  takeDashboardTab: () => invoke<DashboardTabPayload | null>("take_dashboard_tab"),
+  onDashboardTab: (handler) => listen<DashboardTabPayload>(EVENTS.dashboardTab, (e) => handler(e.payload)),
   listSessions: () => invoke<SessionsPayload>("list_sessions"),
   searchSessions: (query) => invoke<SearchPayload>("search_sessions", { query }),
   exportSession: (key, redact) => invoke<ExportResult>("export_session", { key, redact }),
@@ -372,6 +375,7 @@ const tauriBackend: Backend = {
   autoCleanStatus: () => invoke<AutoCleanStatus>("auto_clean_status"),
   checkReclaimRoot: (path) => invoke<string>("check_reclaim_root", { path }),
   onReclaimChanged: (handler) => listen<null>(EVENTS.reclaimChanged, () => handler()),
+  onReclaimMeasured: (handler) => listen<null>(EVENTS.reclaimMeasured, () => handler()),
   trashList: () => invoke<TrashPayload>("trash_list"),
   restoreTrash: (batch, item) => invoke<ReclaimResult>("restore_trash", { batch, item }),
   getMcpOverview: () => invoke<McpOverview>("get_mcp_overview"),
@@ -474,6 +478,7 @@ export const {
   autoCleanStatus,
   checkReclaimRoot,
   onReclaimChanged,
+  onReclaimMeasured,
   trashList,
   restoreTrash,
   getMcpOverview,

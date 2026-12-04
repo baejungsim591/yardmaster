@@ -1,0 +1,45 @@
+---
+// A path through the app's interface as an inline breadcrumb of key-caps,
+// e.g. <UiPath path={["Usage", "Limits"]} /> renders: Usage → Limits
+interface Props {
+  path: string[];
+}
+const { path } = Astro.props;
+---
+
+<span class="ui-path" aria-label={path.join(", then ")}>
+  {
+    path.map((step, i) => (
+      <>
+        {i > 0 && <span class="sep" aria-hidden="true">→</span>}
+        <kbd>{step}</kbd>
+      </>
+    ))
+  }
+</span>
+
+<style>
+  .ui-path {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.3em;
+    vertical-align: baseline;
+  }
+  kbd {
+    font-family: var(--sl-font);
+    font-size: 0.85em;
+    font-weight: 500;
+    line-height: 1.4;
+    padding: 0.05em 0.5em;
+    color: var(--sl-color-white);
+    background: var(--sl-color-bg-nav);
+    border: 1px solid var(--sl-color-gray-5);
+    border-bottom-width: 2px;
+    border-radius: 0.3rem;
+  }
+  .sep {
+    color: var(--sl-color-gray-3);
+    font-size: 0.85em;
+  }
+</style>

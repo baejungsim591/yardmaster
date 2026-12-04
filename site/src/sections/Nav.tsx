@@ -1,67 +1,60 @@
-import { useState } from "react";
-import { Moon, Sun } from "@phosphor-icons/react";
-import { motion, useMotionValueEvent, useScroll } from "motion/react";
-import { Mark } from "../components/ui";
+import { LINKS } from "../content";
+import { GitHubIcon } from "../components/ui";
 import { useTheme } from "../theme";
 
-const LINKS = [
-  { href: "#features", label: "Features" },
-  { href: "#safety", label: "Safety" },
-  { href: "#roadmap", label: "Roadmap" },
-];
-
-/** Floating frosted island. Full width at the top of the page, condenses to a
- * centred bar once the reader has scrolled; the threshold flips once, so this is
- * not a per-frame state update. */
 export function Nav() {
   const { resolved, toggle } = useTheme();
-  const { scrollY } = useScroll();
-  const [scrolled, setScrolled] = useState(false);
-  useMotionValueEvent(scrollY, "change", (y) => setScrolled(y > 32));
-
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3 pt-3 sm:px-5 sm:pt-4">
-      <motion.nav
-        layout
-        transition={{ type: "spring", stiffness: 260, damping: 32 }}
-        className={`glass pointer-events-auto flex h-14 w-full items-center justify-between rounded-panel border border-line pl-4 pr-2 ${
-          scrolled ? "max-w-[760px]" : "max-w-[1200px]"
-        }`}
-        aria-label="Main"
-      >
-        <a href="#top" className="flex items-center gap-2.5 text-[16px] font-medium tracking-[-0.01em]">
-          <Mark size={24} />
-          Yardmaster
+    <header className="masthead">
+      <div className="wrap">
+        <a className="brand" href="/" aria-label="Yardmaster home">
+          <img src="/favicon.svg" alt="" width="28" height="28" />
+          <span>Yardmaster</span>
         </a>
-        <ul className="hidden items-center gap-1 text-[14.5px] text-ink-2 md:flex">
-          {LINKS.map((l) => (
-            <li key={l.href}>
-              <a
-                href={l.href}
-                className="rounded-control px-3 py-1.5 transition-colors hover:bg-wash hover:text-ink"
-              >
-                {l.label}
-              </a>
-            </li>
-          ))}
-        </ul>
-        <div className="flex items-center gap-1.5">
+        <nav className="nav" aria-label="Main">
+          <a href={LINKS.docs}>Docs</a>
+          <a className="hide-sm" href={LINKS.changelog}>
+            Changelog
+          </a>
+          <a className="btn btn-line btn-sm" href={LINKS.github} aria-label="Star Yardmaster on GitHub">
+            <GitHubIcon />
+            <span className="hide-xs">Star on GitHub</span>
+          </a>
           <button
             type="button"
+            className="icon-btn"
             onClick={toggle}
-            className="grid h-9 w-9 place-items-center rounded-control text-ink-2 transition-colors hover:bg-wash hover:text-ink"
             aria-label={resolved === "dark" ? "Switch to light theme" : "Switch to dark theme"}
           >
-            {resolved === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+            <svg
+              className="icon-moon"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M16.5 12.2A7 7 0 0 1 7.8 3.5a7 7 0 1 0 8.7 8.7Z" />
+            </svg>
+            <svg
+              className="icon-sun"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <circle cx="10" cy="10" r="3.4" />
+              <path d="M10 1.8v2M10 16.2v2M1.8 10h2M16.2 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M4.2 15.8l1.4-1.4M14.4 5.6l1.4-1.4" />
+            </svg>
           </button>
-          <a
-            href="#soon"
-            className="inline-flex h-9 items-center gap-2 rounded-control bg-accent px-3.5 text-[14px] font-medium text-[oklch(20%_0.02_60)] transition-opacity hover:opacity-90"
-          >
-            Soon
-          </a>
-        </div>
-      </motion.nav>
-    </div>
+        </nav>
+      </div>
+    </header>
   );
 }

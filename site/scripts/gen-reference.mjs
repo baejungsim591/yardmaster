@@ -1,0 +1,305 @@
+#!/usr/bin/env node
+// Generates the CLI and MCP reference pages from the real binaries.
+//
+//   YARDMASTER_BIN      path to the `yardmaster` binary (default: `yardmaster` on PATH)
+//   YARDMASTER_MCP_BIN  path to the `yardmaster-mcp` binary (default: on PATH)
+//
+// Output is deterministic: no timestamps, no versions, no machine paths.
+// The MCP page keeps the hand-written header between the markers below.
+import { spawn, spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const outDir = join(here, "..", "src", "content", "docs", "docs", "reference");
+const CLI = process.env.YARDMASTER_BIN || "yardmaster";
+const MCP = process.env.YARDMASTER_MCP_BIN || "yardmaster-mcp";
+const START = "{/* hand-written:start */}";
+const END = "{/* hand-written:end */}";
+
+// ---------- shared text helpers ----------
+
+/** Escape MDX-sensitive characters outside inline code. */
+function esc(text) {
+  return text
+    .split(/(`[^`]*`)/g)
+    .map((part, i) =>
+      i % 2 === 1
+        ? part
+        : part
+            .replace(/\{/g, "\\{")
+            .replace(/\}/g, "\\}")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;"),
+    )
+    .join("");
+}
+
+/** Escape for a table cell. */
+function cell(text) {
+  return esc(String(text ?? "").replace(/\s+/g, " ").trim()).replace(/\|/g, "\\|");
+}
+
+function slug(text) {
+  return text.toLowerCase().replace(/[^a-z0-9 -]/g, "").replace(/ /g, "-");
+}
+
+// ---------- CLI ----------
+
+function help(args) {
+  const r = spawnSync(CLI, [...args, "--help"], {
+    encoding: "utf8",
+    env: { ...process.env, NO_COLOR: "1", COLUMNS: "100" },
+  });
+  if (r.status !== 0) throw new Error(`${CLI} ${args.join(" ")} --help failed: ${r.stderr}`);
+  return r.stdout.replace(/\s+$/, "") + "\n";
+}
+
+/** Split clap help into prose, the usage block, and named sections. */
+function parseHelp(text) {
+  const lines = text.split("\n");
+  const usageAt = lines.findIndex((l) => l.startsWith("Usage:"));
+  const prose = lines.slice(0, usageAt).join("\n").trim();
+  const rest = lines.slice(usageAt);
+  const sections = [];
+  let cur = null;
+  for (const line of rest) {
+    const m = /^([A-Z][A-Za-z &]*):\s*$/.exec(line);
+    if (m) {
+      cur = { name: m[1], lines: [] };
+      sections.push(cur);
+    } else if (cur) {
+      cur.lines.push(line);
+    }
+  }
+  // Everything from "Usage:" up to the "Run `...` for the details" footer stays in the block.
+  const block = rest.join("\n").replace(/\n+Run `[^`]*` for the details[^\n]*\s*$/, "").trim();
+  return { prose, block, sections };
+}
+
+/** Subcommand names listed in a "Commands:" style section (first column of each entry). */
+function entries(section) {
+  const out = [];
+  for (const line of section.lines) {
+    const m = /^ {2}([a-z][a-z0-9-]*)(?:\s{2,}(.*))?$/.exec(line);
+    if (m && m[1] !== "help") out.push({ name: m[1], about: m[2] ?? "" });
+  }
+  return out;
+}
+
+const COMMAND_SECTIONS = new Set(["Commands"]);
+
+function walk(path) {
+  const parsed = parseHelp(help(path));
+  const node = { path, ...parsed, children: [], groups: [] };
+  for (const s of parsed.sections) {
+    const isGroup = !["Options", "Arguments", "Commands"].includes(s.name);
+    if (COMMAND_SECTIONS.has(s.name) || isGroup) {
+      const list = entries(s);
+      if (isGroup) node.groups.push({ name: s.name, commands: list.map((e) => e.name) });
+      for (const e of list) node.children.push(walk([...path, e.name]));
+    }
+  }
+  return node;
+}
+
+function renderCommand(node, depth, out) {
+  const title = ["yardmaster", ...node.path].join(" ");
+  out.push(`${"#".repeat(depth)} ${title}`, "");
+  const prose = node.prose
+    .split(/\n{2,}/)
+    .map((p) => esc(p.split("\n").map((l) => l.trim()).join(" ")))
+    .join("\n\n");
+  if (prose) out.push(prose, "");
+  out.push("```text", node.block, "```", "");
+  for (const child of node.children) renderCommand(child, Math.min(depth + 1, 4), out);
+}
+
+function toc(root) {
+  const lines = [];
+  const link = (n) => `[\`yardmaster ${n.path.join(" ")}\`](#${slug(["yardmaster", ...n.path].join(" "))})`;
+  for (const g of root.groups) {
+    lines.push(`- **${g.name}**`);
+    for (const name of g.commands) {
+      const n = root.children.find((c) => c.path[0] === name);
+      const nest = (node, indent) => {
+        lines.push(`${" ".repeat(indent)}- ${link(node)}`);
+        for (const c of node.children) nest(c, indent + 2);
+      };
+      nest(n, 2);
+    }
+  }
+  return lines.join("\n");
+}
+
+function countCommands(n) {
+  return n.children.reduce((a, c) => a + countCommands(c), 1);
+}
+
+function genCli() {
+  const root = walk([]);
+  const out = [
+    "---",
+    "title: CLI reference",
+    'description: "Every yardmaster command and flag."',
+    "---",
+    "",
+    "{/* Generated by site/scripts/gen-reference.mjs from `yardmaster --help`. Do not edit by hand. */}",
+    "",
+    "This page lists every `yardmaster` command, subcommand, and flag, taken from the program's own help text.",
+    "",
+    "- Add `--json` to any command to get JSON instead of text.",
+    "- Commands that stop, move, or write something are a dry run until you add `--yes`. The dry run prints exactly what would happen.",
+    "- For what a command does and when to use it, read the feature pages: [Now](/docs/features/now/), [Reclaim](/docs/features/reclaim/), [History](/docs/features/history/), [Usage](/docs/features/usage/), [Config](/docs/features/config/), and [Hygiene](/docs/features/hygiene/).",
+    "- Contributors: after you change a command or a flag, run `pnpm gen:reference` in `site/` with a built CLI (`YARDMASTER_BIN` points at it) and commit the result.",
+    "",
+    "## Commands by group",
+    "",
+    toc(root),
+    "",
+  ];
+  out.push("## Global options", "", "```text", root.block.split(/\n\n(?=[A-Z][A-Za-z ]*:\n)/g).filter((b) => /^(Usage|Options):/.test(b)).join("\n\n"), "```", "");
+  for (const child of root.children) renderCommand(child, 2, out);
+  writeFileSync(join(outDir, "cli.mdx"), out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "") + "\n");
+  return countCommands(root) - 1;
+}
+
+// ---------- MCP ----------
+
+function listTools() {
+  return new Promise((resolve, reject) => {
+    const child = spawn(MCP, [], { stdio: ["pipe", "pipe", "ignore"] });
+    let buf = "";
+    const pending = new Map();
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("yardmaster-mcp timed out after 10 s"));
+    }, 10_000);
+    child.on("error", reject);
+    child.stdout.on("data", (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (msg.id !== undefined && pending.has(msg.id)) pending.get(msg.id)(msg);
+      }
+    });
+    const send = (m) => child.stdin.write(JSON.stringify(m) + "\n");
+    const call = (id, method, params) =>
+      new Promise((res) => {
+        pending.set(id, res);
+        send({ jsonrpc: "2.0", id, method, params });
+      });
+    (async () => {
+      const init = await call(1, "initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "yardmaster-docs", version: "0" },
+      });
+      if (init.error) throw new Error(JSON.stringify(init.error));
+      send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      const tools = [];
+      let cursor;
+      for (;;) {
+        const r = await call(10 + tools.length, "tools/list", cursor ? { cursor } : {});
+        if (r.error) throw new Error(JSON.stringify(r.error));
+        tools.push(...r.result.tools);
+        cursor = r.result.nextCursor;
+        if (!cursor) break;
+      }
+      return tools;
+    })()
+      .then(resolve, reject)
+      .finally(() => {
+        clearTimeout(timer);
+        child.stdin.end();
+        child.kill();
+      });
+  });
+}
+
+function typeOf(schema, defs) {
+  if (!schema) return "any";
+  if (schema.$ref) {
+    const d = defs?.[schema.$ref.split("/").pop()];
+    return d ? typeOf(d, defs) : "object";
+  }
+  if (schema.enum) return schema.enum.map((v) => JSON.stringify(v)).join(" | ");
+  if (schema.oneOf || schema.anyOf) {
+    const parts = (schema.oneOf || schema.anyOf).map((s) => typeOf(s, defs)).filter((t) => t !== "null");
+    return [...new Set(parts)].join(" | ") || "any";
+  }
+  const t = Array.isArray(schema.type) ? schema.type.filter((x) => x !== "null") : [schema.type];
+  const base = t.join(" | ") || "any";
+  if (base === "array") return `${typeOf(schema.items, defs)}[]`;
+  return base;
+}
+
+function descOf(schema, defs) {
+  if (schema.description) return schema.description;
+  if (schema.$ref) return defs?.[schema.$ref.split("/").pop()]?.description ?? "";
+  for (const s of schema.oneOf || schema.anyOf || []) if (s.description) return s.description;
+  return "";
+}
+
+function renderTool(tool, out) {
+  out.push(`## \`${tool.name}\``, "");
+  if (tool.description) out.push(esc(tool.description.trim().replace(/\n{2,}/g, "\n\n")), "");
+  const a = tool.annotations ?? {};
+  const hints = [];
+  if (a.readOnlyHint !== undefined) hints.push(`read-only: ${a.readOnlyHint ? "yes" : "no"}`);
+  if (a.destructiveHint !== undefined) hints.push(`destructive: ${a.destructiveHint ? "yes" : "no"}`);
+  if (a.idempotentHint !== undefined) hints.push(`idempotent: ${a.idempotentHint ? "yes" : "no"}`);
+  if (a.openWorldHint !== undefined) hints.push(`open world: ${a.openWorldHint ? "yes" : "no"}`);
+  if (hints.length) out.push(`Annotations: ${hints.join(", ")}.`, "");
+  const schema = tool.inputSchema ?? {};
+  const defs = schema.$defs ?? schema.definitions;
+  const props = Object.entries(schema.properties ?? {});
+  if (!props.length) {
+    out.push("Takes no arguments.", "");
+    return;
+  }
+  const required = new Set(schema.required ?? []);
+  out.push("| Parameter | Type | Required | Description |", "| --- | --- | --- | --- |");
+  for (const [name, s] of props) {
+    out.push(`| \`${name}\` | ${cell(typeOf(s, defs)).replace(/ \\\| /g, " or ")} | ${required.has(name) ? "yes" : "no"} | ${cell(descOf(s, defs))} |`);
+  }
+  out.push("");
+}
+
+async function genMcp() {
+  const tools = await listTools();
+  const path = join(outDir, "mcp.mdx");
+  const existing = readFileSync(path, "utf8");
+  const end = existing.indexOf(END);
+  if (end < 0 || existing.indexOf(START) < 0) throw new Error("mcp.mdx lost its hand-written markers");
+  const header = existing.slice(0, end + END.length);
+  const out = [
+    header,
+    "",
+    "{/* Everything below is generated by site/scripts/gen-reference.mjs from the server's `tools/list`. Do not edit by hand. */}",
+    "",
+    `## Tools (${tools.length})`,
+    "",
+    "The server offers these tools, in the order it lists them. You can switch tools off in **Settings** or with `yardmaster mcp tools --disable <names>`; a tool that is off is missing from this list for your agents.",
+    "",
+    tools.map((t) => `- [\`${t.name}\`](#${t.name.replace(/_/g, "_")})`).join("\n"),
+    "",
+  ];
+  for (const t of tools) renderTool(t, out);
+  writeFileSync(path, out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "") + "\n");
+  return tools.length;
+}
+
+const cmds = genCli();
+const tools = await genMcp();
+console.log(`CLI: ${cmds} commands, MCP: ${tools} tools`);

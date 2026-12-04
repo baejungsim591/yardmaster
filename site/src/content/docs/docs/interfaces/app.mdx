@@ -1,0 +1,173 @@
+---
+title: The app
+description: "The tray icon, popover, main window, and Settings."
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import UiPath from '../../../../components/docs/UiPath.astro';
+import Shot from '../../../../components/docs/Shot.astro';
+import SafetyNote from '../../../../components/docs/SafetyNote.astro';
+
+The app lives in your menu bar (system tray on Windows and Linux). It has three parts: a
+tray icon with a menu, a small popover for a quick look, and a main window with one tab
+per feature. Everything it shows comes from the same engine as the CLI and the MCP server.
+On Windows and Linux, read ⌘ as Ctrl.
+
+## The tray icon and menu
+
+Click the icon to open the popover. Right-click it (or use the secondary click on your
+system) for the menu:
+
+- Limit lines, one per tool that has a reading (greyed out, for information).
+- **Open Yardmaster** shows the popover. **Open Window…** opens the main window.
+  **Rescan Now** (⌘R) reads everything again.
+- Sessions waiting for you, one per line. Click one to bring its terminal to the front.
+  When none wait, the line reads "Nothing waiting for you".
+- **Launch at Login**, a check item.
+- **Settings…** (⌘,) and **Quit Yardmaster** (⌘Q).
+
+
+The icon can carry a count and other values; configure it in
+<UiPath path={["Settings", "Menu bar"]} />.
+
+## The popover
+
+A small panel for a glance. It has five tabs, switched with ⌘1 to ⌘5:
+
+| Tab | Shows |
+|---|---|
+| **Limits** (⌘1) | Plan limits per tool |
+| **Sessions** (⌘2) | Live agent sessions |
+| **Ports** (⌘3) | Listening ports with project and owner |
+| **Tokens** (⌘4) | Tokens used today |
+| **Disk** (⌘5) | Free space and cleanup |
+
+The header has buttons to rescan, keep the popover open (it closes on blur otherwise), open the
+main window, and open Settings. In **Ports**, ⌘F focuses the filter, which also takes
+typed commands such as `kill 3000`, `open 5173`, `copy 8080`, `pin 3000`, and `hide 5000`.
+⌘⇧K stops all dev servers after a confirmation.
+
+<Shot src="/shots/docs/popover-sessions-light.webp" width={400} srcDark="/shots/docs/popover-sessions-dark.webp" alt="Popover on the Sessions tab with two live sessions and the five tab labels" caption="The popover, Sessions tab." />
+
+### Open it from the keyboard
+
+The global shortcut toggles the popover from any app. The default is `Alt+Shift+P`, picked so it
+does not clash with the command palette in editors. Change or disable it in
+<UiPath path={["Settings", "General", "Shortcut"]} />: type a binding (modifiers are Alt,
+Shift, Control, Super, CmdOrCtrl) or leave it empty to turn it off. A binding needs at
+least one modifier, and the operating system may refuse one that another app owns.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Edit the field in <UiPath path={["Settings", "General", "Shortcut"]} /> and press Enter.
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster settings get shortcut
+    yardmaster settings set shortcut "Alt+Shift+Y"
+    yardmaster settings set shortcut none     # disable
+    ```
+  </TabItem>
+</Tabs>
+
+## The main window
+
+Open it from the tray menu (**Open Window…**) or the window button in the popover. The left rail has six
+tabs and Settings:
+
+| Tab | Shortcut | Page |
+|---|---|---|
+| **Now** | ⌘1 | [Now](/docs/features/now/): live sessions, what they hold, ports |
+| **Reclaim** | ⌘2 | [Reclaim](/docs/features/reclaim/): disk use and cleanup |
+| **History** | ⌘3 | [History](/docs/features/history/): sessions, search, export |
+| **Usage** | ⌘4 | [Usage](/docs/features/usage/): tokens and plan limits |
+| **Config** | ⌘5 | [Config](/docs/features/config/): what each agent loads |
+| **Hygiene** | ⌘6 | [Hygiene](/docs/features/hygiene/): credentials and risky actions |
+| **Settings** | ⌘, | Everything below |
+
+Some tabs show a badge: the number of listening ports on Now, the size of agent data on Reclaim, the
+number of stored sessions on History, and the number of warnings on Config.
+
+<Shot src="/shots/docs/now-light.webp" srcDark="/shots/docs/now-dark.webp" alt="Main window with the left rail (Now, Reclaim, History, Usage, Config, Hygiene, Settings) and the Now tab selected" caption="The main window." />
+
+## Notifications
+
+All are off or on in <UiPath path={["Settings", "General"]} />. Notices carry counts and
+percentages, never credential text.
+
+| Notice | Setting | Default |
+|---|---|---|
+| A new dev server appears (only while the popover is hidden) | `notify_new_ports` | off |
+| A server is left behind (its session ended or its folder is gone) | `notify_orphans` | off |
+| An agent finishes or needs you | `notify_agents` | on |
+| Plan limits pass 80 % and 95 % | `notify_quota` | on |
+| A scheduled scan finds new credentials | `notify_hygiene` | on, needs a scan schedule |
+| Free space is low | `notify_low_space` | on |
+
+## Settings map
+
+Open <UiPath path={["Settings"]} /> (⌘,). It has four sections.
+
+**General**
+
+- **Shortcut**: the global shortcut above.
+- **Notifications**: the first four notices in the table.
+- **Hygiene**: a scheduled secret scan (Off, Every 6 h, Daily, Weekly) and its notice. See [Hygiene](/docs/features/hygiene/).
+- **Reclaim**: auto clean mode, the targets it may move, the low-space threshold, and its notice. See [Reclaim](/docs/features/reclaim/).
+- **Limits**: where plan limits come from (Claude Code, Cursor, Gemini, Codex resets), how often they refresh, how they look, and Keychain access. Network sources are opt-in. See [Usage](/docs/features/usage/).
+- **Claude Code status line**: one-click setup and undo of the limits relay.
+- **List**: always show system, editor, and hidden ports.
+- **Startup**: launch at login.
+- **What is this?**: which assistant and search engine the "Ask" and "Search" row actions open. Nothing is sent until you press them.
+
+**Appearance**: Theme (colour scheme, accent, panel opacity), Text (size, weight), Agents (colour agent icons), and Window (width and height).
+
+**Menu bar**: a preview, presets, which values show in the menu bar and which only in the panel, and the icon: shape, pulse when the port count changes, and an attention dot.
+
+**Keys**: the keyboard shortcuts in the popover and the path of the config file.
+
+The config file is shared with the CLI, so the two never disagree.
+
+### Appearance options
+
+- **Colour scheme**: System, Light, or Dark.
+- **Accent**: Amber, Blue, Green, Violet, Rose, Teal, or Graphite. One accent colors selection, focus, pins, and the brand mark.
+- **Text size**: Small, Default, or Large. **Text weight**: Light, Regular, or Bold.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["Settings", "Appearance"]} />.
+
+    <Shot src="/shots/docs/settings-appearance-light.webp" srcDark="/shots/docs/settings-appearance-dark.webp" alt="Settings, Appearance section with colour scheme, accent swatches, opacity and text size" caption="Settings, Appearance." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster settings keys                 # every setting and its current value
+    yardmaster settings get theme
+    yardmaster settings set theme dark
+    yardmaster settings set accent teal
+    yardmaster settings set text_size large
+    ```
+
+    ```text title="Output (example)"
+    accent                violet
+    notify_agents         true
+    shortcut              Alt+Shift+P
+    text_size             medium
+    theme                 system
+    ```
+
+    Values are the ones the config file holds: `true` or `false` for toggles, a number for
+    sizes, and the lowercase name for choices. A wrong value is refused with the list of
+    accepted ones.
+  </TabItem>
+</Tabs>
+
+<SafetyNote>Settings change how Yardmaster looks and when it speaks. Network features (limits sources, skill search) stay off until you turn them on here.</SafetyNote>
+
+## Next
+
+- [First five minutes](/docs/getting-started/first-five-minutes/)
+- [Now](/docs/features/now/)
+- [CLI reference](/docs/reference/cli/)
+- [Safety](/docs/safety/)

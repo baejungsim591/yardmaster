@@ -4,6 +4,7 @@ import { Button, SectionLabel, SkeletonRows } from "../components/ui";
 import { previewOwnerCommand, runOwnerCommand, spaceTarget } from "../lib/ipc";
 import type { ItemRow, OwnerPreview, OwnerResult, ReclaimResult, TargetDetail } from "../types";
 import { CleanSheet, ClassTag, ResultNote } from "./ReclaimClean";
+import { Paths } from "./ReclaimRows";
 
 /**
  * One Reclaim target opened up: what it is, what happens when it goes, its items
@@ -28,6 +29,7 @@ export function ReclaimTarget({
   const [copied, setCopied] = useState(false);
   const [running, setRunning] = useState(false);
   const [ownerResult, setOwnerResult] = useState<OwnerResult | null>(null);
+  const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
 
   // Only the newest request may set state, so a slow older answer never overwrites a newer one.
   const seq = useRef(0);
@@ -69,6 +71,14 @@ export function ReclaimTarget({
     [detail, picked],
   );
 
+  const togglePaths = (path: string) =>
+    setShown((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+
   const toggle = (path: string) =>
     setPicked((prev) => {
       const next = new Set(prev);
@@ -79,7 +89,7 @@ export function ReclaimTarget({
 
   const back = (
     <Button size="sm" icon={<span className="inline-flex rotate-180"><Icon.Chevron open={false} /></span>} onClick={onBack}>
-      Overview
+      All
     </Button>
   );
 
@@ -252,9 +262,23 @@ export function ReclaimTarget({
                     <span className="truncate text-ui text-ink" title={item.label}>
                       {item.label}
                     </span>
-                    <span className="truncate text-fine text-ink-3" title={item.detail}>
-                      {item.detail}
+                    <span className="flex min-w-0 items-baseline gap-1.5">
+                      <span className="truncate text-fine text-ink-3" title={item.detail}>
+                        {item.detail}
+                      </span>
+                      {/* A button inside the label does not tick the box. */}
+                      {item.paths.length > 1 && (
+                        <button
+                          type="button"
+                          aria-expanded={shown.has(item.path)}
+                          onClick={() => togglePaths(item.path)}
+                          className="shrink-0 rounded-control text-fine text-accent-ink hover:underline"
+                        >
+                          {shown.has(item.path) ? "Hide paths" : "Show paths"}
+                        </button>
+                      )}
                     </span>
+                    {shown.has(item.path) && <Paths paths={item.paths} />}
                     {item.keep && <span className="truncate text-fine text-accent-ink">{item.keep}</span>}
                   </span>
                   <span className="shrink-0 text-right text-fine text-ink-3">

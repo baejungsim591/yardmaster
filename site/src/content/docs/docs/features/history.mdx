@@ -1,0 +1,262 @@
+---
+title: History
+description: "Browse, search, and export agent sessions from every vendor."
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import UiPath from '../../../../components/docs/UiPath.astro';
+import Shot from '../../../../components/docs/Shot.astro';
+import SafetyNote from '../../../../components/docs/SafetyNote.astro';
+
+History answers "where did I do that, and what did the agent say?" It reads the
+conversations each agent keeps on disk, across all nine supported agents, and lets you
+list, search, export, and audit them. It never edits a transcript and never sends one
+anywhere.
+
+## List your sessions
+
+Every stored session, newest first, with its agent, project, title, last activity, turns,
+tokens, and size. You can also filter by agent.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["History", "Sessions"]} /> (⌘3). Use the **Agent** switch in the
+    header to narrow the list to one agent. Click a row to open its details: the first
+    prompt, session id, folder, version, activity window, and size on disk. **Copy** next to the id
+    copies it. **Scan again** reloads the list.
+
+    <Shot src="/shots/docs/history-sessions-light.webp" srcDark="/shots/docs/history-sessions-dark.webp" alt="History, Sessions list across several agents, one row expanded to show id, resume command and export buttons" caption="History, Sessions." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster sessions                      # 20 newest
+    yardmaster sessions --agent codex --limit 50
+    yardmaster sessions --limit 0            # all of them
+    ```
+
+    ```text title="Output (example)"
+    AGENT        ID        PROJECT     TITLE                    ACTIVE   TURNS  TOKENS  SIZE
+    Claude Code  1a2b3c4d  storefront  Fix the checkout total   2h ago      14  1.2M    3.4 MB
+    Codex        9f8e7d6c  api         Add health endpoint      1d ago       6  410k    900 KB
+    ```
+
+    The ID column is what `export`, `audit`, and `prune --session` take (the first
+    characters are enough). `--agent` accepts `claude`, `codex`, `gemini`, `opencode`,
+    `cursor`, `antigravity`, `pi`, `qwen`, and `kimi`. Add `--json` for scripts.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP as a plain list. Use `search_history` (below) to find sessions
+    by what was said.
+  </TabItem>
+</Tabs>
+
+## Find a conversation by what was said
+
+Full-text search covers your prompts and the agent's replies. It does not search tool
+output, reasoning, or subagent transcripts. Matching is case-insensitive and treats your
+query as one phrase.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    In <UiPath path={["History", "Sessions"]} /> press ⌘F and type in the search box. The list
+    filters by title, folder, model, branch, and session id at once. After three
+    characters and a short pause, it also searches the conversations, and matching rows
+    show snippets with the match highlighted and a match count.
+
+    <Shot src="/shots/docs/history-search-light.webp" srcDark="/shots/docs/history-search-dark.webp" alt="History, Sessions filtered by the search text 'rate limiter', rows showing highlighted snippets" caption="History search with snippets." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster search checkout total
+    yardmaster search "rate limit" --agent claude --limit 5
+    ```
+
+    ```text title="Output (example)"
+    2 sessions mention "checkout total" (searched 412.0 MB in 0.31 s)
+
+    Claude Code · storefront · Fix the checkout total · 2 days ago · 4 matches · 1a2b3c4d
+      You: why does the [checkout total] ignore the discount code
+      Claude Code: The [checkout total] is computed before the discount is applied...
+
+    Open one with `yardmaster export <id>`.
+    ```
+
+    Snippets are masked the same way an export is, so they are safe to screen-share. The
+    query needs at least 2 characters.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Tool: `search_history` (read-only). `query` is required (2 characters or more);
+    `agent`, `project` (an absolute folder), and `limit` (default 10, at most 30) are
+    optional.
+
+    ```json title="Call"
+    { "name": "search_history", "arguments": { "query": "retry backoff", "agent": "codex" } }
+    ```
+
+    ```json title="Result (abridged)"
+    {
+      "query": "retry backoff",
+      "total": 3,
+      "sessions": [
+        {
+          "agent": "Codex",
+          "session_id": "9f8e7d6c-...",
+          "title": "Add retries to the client",
+          "cwd": "/Users/you/code/api",
+          "matches": 5,
+          "snippets": [{ "speaker": "assistant", "text": "...exponential backoff with jitter..." }]
+        }
+      ],
+      "hint": "..."
+    }
+    ```
+
+    Snippets are redacted and capped at three per session. Pass a `session_id` on to
+    `audit_session` to see what that session did.
+
+    Ask your agent: "Search my history for how I set up retry backoff last month."
+  </TabItem>
+</Tabs>
+
+## Export a session as Markdown
+
+An export has a header (agent, folder, branch, times, models, session id, resume
+command), then your prompts, the agent's replies, and one line per tool call. Tool
+output, reasoning, and injected context are left out.
+
+Exports mask secrets by default. Text goes through a best-effort filter that masks
+values such as `API_KEY=...`, `--token ...`, `Bearer ...`, URL passwords, and keys in
+well-known formats (`sk-...`, `ghp_...`, `AKIA...`) as `***`. The export header says so.
+It is a filter, not a guarantee: a secret in an unusual shape passes through, so read the
+file before you share it.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open a row in <UiPath path={["History", "Sessions"]} /> and click **Save as Markdown**. The file goes to your Downloads
+    folder with secrets masked, and Yardmaster reveals it. **Save unmasked** keeps API
+    keys, tokens, and passwords exactly as written. Subagent sessions have no export.
+
+    <Shot src="/shots/docs/history-sessions-light.webp" srcDark="/shots/docs/history-sessions-dark.webp" alt="History, an expanded session with the Save as Markdown and Save unmasked buttons" caption="Export buttons in a session's details." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster export 1a2b3c4d                    # Markdown to stdout
+    yardmaster export 1a2b3c4d -o ~/notes/checkout-fix.md
+    yardmaster export 1a2b3c4d --no-redact        # keep secrets as stored
+    ```
+
+    ```text title="Output (example)"
+    Wrote 18.2 kB to /Users/you/notes/checkout-fix.md. Secrets in common formats are masked; check before sharing.
+    ```
+
+    `-o` never overwrites an existing file. With `--json` the entries are printed as JSON
+    (masked unless `--no-redact`).
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP. Use `search_history` to find a session, then export it from
+    the app or the CLI.
+  </TabItem>
+</Tabs>
+
+## Resume a session
+
+Yardmaster shows the command that reopens a session in its own folder. It does not run it.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Expand a row in <UiPath path={["History", "Sessions"]} />. When the agent has a resume command, it appears on the
+    **resume** line with a **Copy** button. Paste it into a terminal.
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster sessions --resume
+    ```
+
+    ```text title="Output (example)"
+    AGENT        ID        PROJECT     TITLE                   ...  RESUME
+    Claude Code  1a2b3c4d  storefront  Fix the checkout total  ...  cd ~/code/storefront && claude --resume 1a2b3c4d-...
+    ```
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP.
+  </TabItem>
+</Tabs>
+
+## See what you typed
+
+One list of your prompts across agents and projects, newest first. Agents that keep no
+prompt history (the footer names them) show each session's first prompt instead.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["History", "Prompts"]} />. Filter by agent, project, and days (7 d, 30 d, 90 d, All), or
+    search with "Search what you asked". Copy a prompt, or open the session it came from.
+
+    <Shot src="/shots/docs/history-prompts-light.webp" srcDark="/shots/docs/history-prompts-dark.webp" alt="History, Prompts list with Agent, Project and Days filters" caption="History, Prompts." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster prompts                       # last 30 days
+    yardmaster prompts migration --agent claude --days 7
+    yardmaster prompts --project ~/code/api --limit 0
+    ```
+
+    ```text title="Output (example)"
+    41 prompts in the last 30 days (1.20 s), newest 30 shown
+
+    Thu 3 Dec 09:12  Claude Code  ~/code/storefront
+      fix the checkout total when a discount code is applied
+    ```
+
+    Text is masked. `--days 0` covers everything on disk.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP. `search_history` covers prompts and replies together.
+  </TabItem>
+</Tabs>
+
+## See commands and files agents touched
+
+Two views over the same transcripts. Commands lists the shell commands agents ran, with
+risk flags. Files lists the files they wrote or edited, grouped by project.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["History", "Commands"]} /> or <UiPath path={["History", "Files"]} />. Both take the same filters as Prompts. Commands also has
+    **Risk**: **All** or **Risky only** (deletes, force pushes, root, pipes to a shell).
+    **Open its session** jumps to the session in Sessions.
+
+    <Shot src="/shots/docs/history-commands-light.webp" srcDark="/shots/docs/history-commands-dark.webp" alt="History, Commands list with the Risky only filter on and flagged commands" caption="History, Commands, Risky only." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster activity                      # commands, newest first
+    yardmaster activity --risky --days 7
+    yardmaster activity --files --project ~/code/api
+    yardmaster activity --query "rm -rf"
+    ```
+
+    ```text title="Output (example)"
+    210 commands in the last 30 days from 12 sessions, 9 flagged (12 sessions read in 2.10 s), newest 30 shown
+    WHEN             AGENT        PROJECT          COMMAND             FLAGS
+    Thu 3 Dec 09:40  Claude Code  ~/code/storefront  rm -rf build/      delete
+    ```
+
+    With `--files` the output is grouped by project, one line per file with its change
+    count. Some agents record no time per command or change; the footer says so and the
+    session's last activity is used.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Not available over MCP as a list. `audit_session` returns one session's tool calls,
+    commands, and files written, with risk flags.
+  </TabItem>
+</Tabs>
+
+<SafetyNote>History is read-only: Yardmaster never edits a transcript. Exports and search snippets mask secrets by default, and `--no-redact` or **Save unmasked** is always an explicit choice.</SafetyNote>
+
+## Next
+
+- [Hygiene](/docs/features/hygiene/): scan transcripts for credentials and audit a session.
+- [Usage](/docs/features/usage/): tokens per day, project, and model.
+- [Reclaim](/docs/features/reclaim/): move old sessions to the Trash.
+- [Supported agents](/docs/concepts/supported-agents/)

@@ -1,0 +1,148 @@
+---
+title: Config
+description: "What each agent loads: MCP servers, skills, rules, hooks, and permissions."
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import UiPath from '../../../../../components/docs/UiPath.astro';
+import Shot from '../../../../../components/docs/Shot.astro';
+import SafetyNote from '../../../../../components/docs/SafetyNote.astro';
+
+Config answers one question: what does each of my agents load when it starts? It reads
+the files agents keep on disk and lists MCP servers, skills, rule files (and where two of
+them have drifted apart), hooks, permissions, and anything that deserves a look. Reading
+never writes and never uses the network. When you do want a change, Yardmaster shows a
+dry run first and applies it only through the agent's own command.
+
+Config covers all nine supported agents: Claude Code, Codex, Gemini CLI, OpenCode,
+Cursor, Antigravity, Pi, Qwen Code, and Kimi Code. Which files each one contributes is
+on [Supported agents](/docs/concepts/supported-agents/).
+
+## See what your agents load
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["Config"]} /> (⌘5, Ctrl+5 on Windows and Linux). The section
+    switch at the top has seven tabs:
+
+    - <UiPath path={["Config", "Overview"]} />: what deserves a look, with the file to open
+      for each finding.
+    - <UiPath path={["Config", "Budget"]} />: what every session in a project starts with,
+      in estimated tokens (rule files, skills, and MCP servers that load at the start).
+      It is an estimate (characters divided by four), not a tokenizer's count.
+    - <UiPath path={["Config", "MCP"]} />: servers grouped across agents, plus the
+      **Yardmaster MCP** panel. See [MCP servers](/docs/features/config/mcp-servers/).
+    - <UiPath path={["Config", "Skills"]} />: skills each agent sees. See
+      [Skills](/docs/features/config/skills/).
+    - <UiPath path={["Config", "Rules"]} />: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and
+      Cursor rules. See [Rules](/docs/features/config/rules/).
+    - <UiPath path={["Config", "Hooks"]} />: commands agents run on events, with the tool
+      matcher and risk flags.
+    - <UiPath path={["Config", "Permissions"]} />: approval and sandbox settings.
+
+    The **Agent** switch next to it narrows every tab to one agent. **Scan again**
+    re-reads the files.
+
+    <Shot src="/shots/docs/config-overview-light.webp" srcDark="/shots/docs/config-overview-dark.webp" alt="Config, Overview tab: Worth a look list with warnings and the file to open for each" caption="Config, Overview." />
+    <Shot src="/shots/docs/config-budget-light.webp" srcDark="/shots/docs/config-budget-dark.webp" alt="Config, Budget tab: per-project estimated tokens with the breakdown opened for one project" caption="Config, Budget." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster config
+    yardmaster config --what mcp,skills --agent claude --limit 10
+    yardmaster config --what budget --project ~/code/storefront
+    yardmaster config --usage
+    ```
+
+    `--what` takes any of `mcp`, `skills`, `rules`, `hooks`, `permissions`, `findings`,
+    `budget`, `files` (repeat the flag or separate with commas). `--project` keeps
+    user-level items plus one folder's. `--agent` takes `claude`, `codex`, `gemini`,
+    `opencode`, `cursor`, `antigravity`, `pi`, `qwen`, or `kimi`. `--limit` caps rows per
+    table (0 shows all). `--usage` also counts how often each MCP server and skill was
+    used in the last 30 days from your transcripts (counts only, slower because it reads
+    them all). Add `--json` for machine output.
+
+    ```text title="Output (example)"
+    4 MCP servers · 12 skills · 9 rule files · 3 hooks · 2 warnings · 5 projects
+
+    MCP SERVERS
+    ┌────────────┬──────────────────────────────────┬────────────────────────────┐
+    │ NAME       ┆ HOW                              ┆ AGENTS                     │
+    ╞════════════╪══════════════════════════════════╪════════════════════════════╡
+    │ docs       ┆ https://docs.example.com/mcp     ┆ Codex, Claude Code         │
+    │ storefront ┆ npx -y storefront-mcp            ┆ Claude Code                │
+    └────────────┴──────────────────────────────────┴────────────────────────────┘
+
+    RULES
+    ┌──────────────────────────────┬─────────────┬───────┬────────┬───────────────┬─────────────────┐
+    │ FILE                         ┆ READ BY     ┆ LINES ┆ SIZE   ┆ TOKENS (est.) ┆ LOADED IN       │
+    ╞══════════════════════════════╪═════════════╪═══════╪════════╪═══════════════╪═════════════════╡
+    │ ~/code/storefront/CLAUDE.md  ┆ Claude Code ┆ 38    ┆ 908 B  ┆ ~227 tokens   ┆ ~/code/storefront │
+    └──────────────────────────────┴─────────────┴───────┴────────┴───────────────┴─────────────────┘
+    CLAUDE.md ↔ AGENTS.md in ~/code/storefront: DIFFERENT
+    CLAUDE.md ↔ AGENTS.md in ~/code/api: imported
+    ```
+
+    All flags are in the [CLI reference](/docs/reference/cli/).
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    Tools: `get_config` (the inventory) and `doctor` (a one-screen summary). Both are
+    read-only.
+
+    ```json title="Call"
+    { "name": "get_config", "arguments": { "what": "rules", "project": "/Users/you/code/storefront" } }
+    ```
+
+    `what` is `mcp`, `skills`, `rules`, `hooks`, `permissions`, `findings`, or `all`
+    (default). The result has the matching arrays and a `notes` list for files that could
+    not be read. It never carries secret values, environment values, or arguments.
+
+    ```json title="Result (abridged)"
+    {
+      "mcp": [{ "name": "docs", "agents": ["Codex", "Claude Code"], "transport": "http https://docs.example.com/mcp", "enabled": true, "has_secrets": false }],
+      "rules": [{ "kind": "CLAUDE.md", "readers": ["Claude Code"], "scope": "project", "lines": 38 }],
+      "drift": [{ "left": "CLAUDE.md", "right": "AGENTS.md", "state": "different" }],
+      "findings": [{ "severity": "warn", "code": "...", "message": "..." }]
+    }
+    ```
+
+    ```json title="Call"
+    { "name": "doctor", "arguments": {} }
+    ```
+
+    `doctor` returns `status` (`ok` or `attention`), a one-sentence `summary`, `counts`,
+    and up to 15 findings, each with a `severity`, an `area` (credentials, permissions,
+    hooks, mcp, skills, rules, processes, limits, config), a `message`, and a `fix` hint.
+    Credentials appear as counts by kind only.
+
+    Ask your agent: "Run doctor and tell me what needs attention in my agent setup."
+  </TabItem>
+</Tabs>
+
+## How changes work
+
+Most of Config is a mirror. A handful of actions change what an agent loads, and they all
+follow the same path:
+
+1. **Dry run.** Yardmaster builds a plan and shows it: every step, the exact command or
+   link, and anything it would refuse. A plan cannot be built any other way.
+2. **Apply.** Only when you confirm (**Apply** in the app, `--yes` on the command line).
+   Each step is re-checked right before it runs.
+3. **Verify.** After each step Yardmaster reads the result back from disk.
+
+Configuration changes run the agent's own CLI (`claude mcp add`, `codex mcp add`, and
+so on). Yardmaster never edits `~/.claude.json`, `config.toml`, `settings.json`, or
+`opencode.json` itself. Skills are shared as symlinks, and rule files change only after
+a diff preview with a backup. Transcripts are never edited. The one place Yardmaster
+edits an agent settings file directly is the Claude Code status line, which the
+[Usage page](/docs/features/usage/) covers.
+
+<SafetyNote>Config reads local files and never touches the network. Every change is a dry run first, goes through the agent's own command or a backed-up atomic write, and is read back afterwards. The MCP server has no write tools.</SafetyNote>
+
+## Next
+
+- [MCP servers](/docs/features/config/mcp-servers/): check, copy, and connect.
+- [Skills](/docs/features/config/skills/): share, search, install, and update.
+- [Rules](/docs/features/config/rules/): drift, edit, backups.
+- [Hygiene](/docs/features/hygiene/): credentials left in config files.
+- [Safety](/docs/safety/)

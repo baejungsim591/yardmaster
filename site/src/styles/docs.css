@@ -1,0 +1,230 @@
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/hubot-sans/wdth.css";
+
+/* Starlight theme for /docs/: the landing's palette (landing.css :root) mapped onto
+   Starlight's variables. Dark is graphite, light is warm paper, one amber accent.
+   Hubot Sans for headings, Geist for reading, Geist Mono for code. Unlayered, so it
+   wins over Starlight's layered defaults. Loaded by Starlight pages only. */
+:root {
+  --sl-font: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --sl-font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ym-display: "Hubot Sans Variable", "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --ym-surface: #1f2125;
+}
+
+/* Dark: graphite */
+:root,
+::backdrop {
+  --sl-color-black: #151618;
+  --sl-color-gray-6: #1c1d20;
+  --sl-color-gray-5: #2c2d31;
+  --sl-color-gray-4: #6f6e6a;
+  --sl-color-gray-3: #9a9893;
+  --sl-color-gray-2: #c2c0ba;
+  --sl-color-gray-1: #eceae5;
+  --sl-color-white: #eceae5;
+
+  --sl-color-accent-low: #3a2a0c;
+  --sl-color-accent: #f2a54a;
+  --sl-color-accent-high: #f4b163;
+  --sl-color-text-accent: #f4b163;
+  --sl-color-text-invert: #3a2a0c;
+
+  --sl-color-bg-nav: #1c1d20;
+  --sl-color-bg-sidebar: #1c1d20;
+  --sl-color-bg-inline-code: #1f2125;
+  --sl-color-hairline: rgba(236, 234, 229, 0.14);
+  --sl-color-hairline-light: rgba(236, 234, 229, 0.14);
+  --sl-color-hairline-shade: rgba(236, 234, 229, 0.07);
+
+  /* Muted aside tints: neutral note, soft green tip, amber caution, soft red danger */
+  --ym-note-bg: #1f2125;
+  --ym-note-edge: #9a9893;
+  --ym-note-ink: #c2c0ba;
+  --ym-tip-bg: #1a2219;
+  --ym-tip-edge: #6f9a63;
+  --ym-tip-ink: #a9cf9d;
+  --ym-caution-bg: #2a2111;
+  --ym-caution-edge: #f2a54a;
+  --ym-caution-ink: #f4b163;
+  --ym-danger-bg: #2a1a1a;
+  --ym-danger-edge: #d9776f;
+  --ym-danger-ink: #eba29b;
+  --ym-fade: #151618;
+}
+
+/* Light: warm paper */
+:root[data-theme="light"],
+[data-theme="light"] ::backdrop {
+  --ym-surface: #eceae6;
+  --sl-color-black: #f5f4f1;
+  --sl-color-gray-7: #fcfbf9;
+  --sl-color-gray-6: #eceae6;
+  --sl-color-gray-5: #d6d4cf;
+  --sl-color-gray-4: #8a8c91;
+  --sl-color-gray-3: #62646a;
+  --sl-color-gray-2: #45474d;
+  --sl-color-gray-1: #1d1e21;
+  --sl-color-white: #1d1e21;
+
+  --sl-color-accent-low: #fbe9c4;
+  --sl-color-accent: #e8952f;
+  --sl-color-accent-high: #6b3f04;
+  --sl-color-text-accent: #985000;
+  --sl-color-text-invert: #1d1e21;
+
+  --sl-color-bg-nav: #fcfbf9;
+  --sl-color-bg-sidebar: #fcfbf9;
+  --sl-color-bg-inline-code: #eceae6;
+  --sl-color-hairline: rgba(29, 30, 33, 0.14);
+  --sl-color-hairline-light: rgba(29, 30, 33, 0.14);
+  --sl-color-hairline-shade: rgba(29, 30, 33, 0.07);
+
+  --ym-note-bg: #eceae6;
+  --ym-note-edge: #62646a;
+  --ym-note-ink: #45474d;
+  --ym-tip-bg: #e8efe3;
+  --ym-tip-edge: #5d8a50;
+  --ym-tip-ink: #2f5a24;
+  --ym-caution-bg: #fbe9c4;
+  --ym-caution-edge: #e8952f;
+  --ym-caution-ink: #7a4000;
+  --ym-danger-bg: #f6e1de;
+  --ym-danger-edge: #c4524a;
+  --ym-danger-ink: #8a2a22;
+  --ym-fade: #f5f4f1;
+}
+
+/* ---------- headings ---------- */
+
+h1#_top,
+.sl-markdown-content :is(h2, h3),
+.site-title,
+.sidebar-content summary .large,
+.sidebar-content .large {
+  font-family: var(--ym-display);
+  font-weight: 600;
+  font-stretch: 104%;
+  letter-spacing: -0.015em;
+  font-style: normal;
+}
+h1#_top {
+  letter-spacing: -0.02em;
+}
+.sidebar-content summary .large {
+  font-size: var(--sl-text-sm);
+}
+
+/* ---------- sidebar ---------- */
+
+.sidebar-content a[aria-current="page"],
+.sidebar-content a[aria-current="page"]:hover,
+.sidebar-content a[aria-current="page"]:focus {
+  background-color: var(--sl-color-accent-low);
+  border-radius: 5px;
+  font-weight: 600;
+}
+:root[data-theme="light"] .sidebar-content a[aria-current="page"] {
+  color: #1d1e21;
+}
+:root:not([data-theme="light"]) .sidebar-content a[aria-current="page"] {
+  color: #eceae5;
+}
+.sidebar-content a {
+  border-radius: 5px;
+}
+
+/* ---------- code ---------- */
+
+.sl-markdown-content :not(pre) > code:not(:where(.not-content *)) {
+  background-color: var(--sl-color-bg-inline-code);
+  border: 0;
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-size: 0.875em;
+}
+.expressive-code {
+  --ec-brdRad: 8px;
+  --ec-brdCol: var(--sl-color-hairline);
+}
+.expressive-code .frame {
+  box-shadow: none;
+}
+
+/* ---------- asides ---------- */
+
+.starlight-aside {
+  border: 1px solid var(--sl-color-hairline);
+  border-inline-start-width: 3px;
+  border-radius: 6px;
+}
+.starlight-aside--note {
+  --sl-color-asides-text-accent: var(--ym-note-ink);
+  --sl-color-asides-border: var(--ym-note-edge);
+  background-color: var(--ym-note-bg);
+}
+.starlight-aside--tip {
+  --sl-color-asides-text-accent: var(--ym-tip-ink);
+  --sl-color-asides-border: var(--ym-tip-edge);
+  background-color: var(--ym-tip-bg);
+}
+.starlight-aside--caution {
+  --sl-color-asides-text-accent: var(--ym-caution-ink);
+  --sl-color-asides-border: var(--ym-caution-edge);
+  background-color: var(--ym-caution-bg);
+}
+.starlight-aside--danger {
+  --sl-color-asides-text-accent: var(--ym-danger-ink);
+  --sl-color-asides-border: var(--ym-danger-edge);
+  background-color: var(--ym-danger-bg);
+}
+.starlight-aside {
+  border-color: var(--sl-color-asides-border);
+  border-inline-start-width: 3px;
+}
+
+/* ---------- tables ---------- */
+
+/* Starlight sets display:block + overflow:auto, which cuts wide tables silently.
+   Smaller text, tighter cells, wrapping code, so tables fit; scrolling is the
+   fallback and shows a fade at the edge plus a visible scrollbar. */
+.sl-markdown-content table:not(:where(.not-content *)) {
+  font-size: 0.875em;
+  max-width: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sl-color-gray-4) transparent;
+  background:
+    linear-gradient(to right, var(--ym-fade) 30%, transparent) left center / 2.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--ym-fade) 30%, transparent) right center / 2.5rem 100% no-repeat local,
+    linear-gradient(to right, var(--sl-color-hairline-light), transparent) left center / 0.75rem 100% no-repeat scroll,
+    linear-gradient(to left, var(--sl-color-hairline-light), transparent) right center / 0.75rem 100% no-repeat scroll;
+}
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+  border-bottom: 1px solid var(--sl-color-hairline);
+  padding: 0.4rem 0.6rem;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+.sl-markdown-content :is(th:first-child, td:first-child):not(:where(.not-content *)) {
+  padding-inline-start: 0.25rem;
+}
+.sl-markdown-content :is(th:last-child, td:last-child):not(:where(.not-content *)) {
+  padding-inline-end: 0.25rem;
+}
+.sl-markdown-content th:not(:where(.not-content *)) {
+  white-space: normal;
+  font-size: 0.92em;
+}
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 0.92em;
+}
+.sl-markdown-content table:not(:where(.not-content *))::-webkit-scrollbar {
+  height: 8px;
+}
+.sl-markdown-content table:not(:where(.not-content *))::-webkit-scrollbar-thumb {
+  background: var(--sl-color-gray-4);
+  border-radius: 4px;
+}
