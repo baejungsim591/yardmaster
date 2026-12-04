@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 /** One block of a `Treemap`. */
 export interface TreemapItem {
   id: string;
   /** Area weight; items with a weight of 0 or less are left out. */
   weight: number;
-  /** Background class (a colour token) for the block. */
+  /** CSS colour (a token, `var(--group-…)`): the block is a tint of it with a solid top edge. */
   fill: string;
   name: string;
   size: string;
@@ -117,15 +117,14 @@ export function Treemap({
           aria-label={item.title}
           onClick={() => onOpen(item.id)}
           className="group absolute p-px outline-none"
-          style={{ left: x, top: y, width: w, height: h }}
+          style={{ left: x, top: y, width: w, height: h, "--tile": item.fill } as CSSProperties}
         >
-          <span
-            className={`flex size-full flex-col justify-end overflow-hidden rounded-[3px] px-1.5 py-1 text-left text-white opacity-70 transition-opacity duration-150 ease-out-quick group-hover:opacity-100 group-focus-visible:opacity-100 group-focus-visible:ring-2 group-focus-visible:ring-ink ${item.fill}`}
-          >
+          {/* Text stays in ink; the colour is the tint and the 2px top edge. */}
+          <span className="treemap-tile flex size-full flex-col justify-end overflow-hidden rounded-[3px] px-1.5 py-1 text-left text-ink group-focus-visible:ring-2 group-focus-visible:ring-ink">
             {w >= MIN_LABEL_W && h >= MIN_LABEL_H && (
               <>
                 <span className="w-full truncate text-fine font-medium">{item.name}</span>
-                <span className="tnum w-full truncate font-mono text-fine opacity-90">{item.size}</span>
+                <span className="tnum w-full truncate font-mono text-fine text-ink-2">{item.size}</span>
               </>
             )}
           </span>

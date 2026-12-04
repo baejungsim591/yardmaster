@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { BarChart, SectionLabel, Segmented, type ChartBar, type ChartSeries } from "../components/ui";
+import { GroupSwatch, groupColor } from "../components/groups";
 import { Treemap, type TreemapItem } from "../components/Treemap";
 import { spaceGrowth } from "../lib/ipc";
-import type { GrowthPayload, GrowthRow, GrowthSpan, SpaceClass, TargetRow } from "../types";
-import { classFill, ClassTag } from "./ReclaimClean";
+import type { GroupView, GrowthPayload, GrowthRow, GrowthSpan } from "../types";
+import { ClassTag } from "./ReclaimClean";
 
 const SERIES: ChartSeries[] = [
   { key: "safe", label: "Safe to clean", color: "var(--live)" },
@@ -72,7 +73,7 @@ export function ReclaimGrowth({ version, onOpen }: { version: number; onOpen: (i
         <div className="mx-2.5 h-[132px] rounded-row bg-wash" aria-hidden />
       ) : (
         <>
-          <BarChart bars={bars} series={SERIES} label="Dev data over time" />
+          <BarChart bars={bars} series={SERIES} label="Dev data over time" slots={growth.slots} lead={growth.starts} />
           {growth.summary ? (
             <p className="px-2.5 pt-2 text-meta text-ink-2 [text-wrap:pretty]">{growth.summary}</p>
           ) : null}
@@ -123,42 +124,50 @@ function FastRow({ row, onOpen }: { row: GrowthRow; onOpen: (id: string) => void
   );
 }
 
-const CLASS_WORD: Record<SpaceClass, string> = {
-  safe: "Safe to remove",
-  review: "Review first",
-  elsewhere: "Clean up elsewhere",
-};
-
-/** Map: every target as a block sized by bytes and coloured by class. */
-export function ReclaimMap({ targets, onOpen }: { targets: TargetRow[]; onOpen: (id: string) => void }) {
+/** Map: every target as a block sized by bytes and tinted by its group; the legend opens a group. */
+export function ReclaimMap({
+  groups,
+  onOpen,
+  onGroup,
+}: {
+  groups: GroupView[];
+  onOpen: (id: string) => void;
+  onGroup: (id: string) => void;
+}) {
   const items = useMemo<TreemapItem[]>(
     () =>
-      targets
-        .filter((t) => t.bytes > 0)
-        .map((t) => ({
-          id: t.id,
-          weight: t.bytes,
-          fill: classFill(t.class),
-          name: t.name,
-          size: t.size,
-          title: `${t.name} · ${t.size} · ${t.class_label}`,
-        })),
-    [targets],
+      groups.flatMap((g) =>
+        g.targets
+          .filter((t) => t.bytes > 0)
+          .map((t) => ({
+            id: t.id,
+            weight: t.bytes,
+            fill: groupColor(g.id),
+            name: t.name,
+            size: t.size,
+            title: `${t.name} · ${t.size} · ${g.label} · ${t.class_label}`,
+          })),
+      ),
+    [groups],
   );
   if (items.length === 0) return null;
-  const seen = (["safe", "review", "elsewhere"] as const).map((c) => ({
-    cls: c,
-    label: targets.find((t) => t.class === c)?.class_label ?? CLASS_WORD[c],
-  }));
   return (
     <section>
       <SectionLabel>Map</SectionLabel>
       <div className="px-2.5">
-        <Treemap items={items} onOpen={onOpen} label="Dev data by size and class" />
-        <ul className="flex flex-wrap gap-x-4 gap-y-0.5 pt-1.5">
-          {seen.map((s) => (
-            <li key={s.cls}>
-              <ClassTag cls={s.cls} label={s.label} />
+        <Treemap items={items} onOpen={onOpen} label="Dev data by size and group" />
+        <ul className="flex flex-wrap gap-x-3 gap-y-0.5 pt-1.5">
+          {groups.map((g) => (
+            <li key={g.id}>
+              <button
+                type="button"
+                onClick={() => onGroup(g.id)}
+                className="flex items-center gap-1.5 rounded-control text-fine text-ink-3 transition-colors duration-150 ease-out-quick hover:text-ink"
+              >
+                <GroupSwatch id={g.id} />
+                {g.label}
+                <span className="tnum font-mono text-ink-2">{g.size}</span>
+              </button>
             </li>
           ))}
         </ul>

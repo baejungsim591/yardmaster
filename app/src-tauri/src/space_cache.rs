@@ -4,10 +4,14 @@
 //! a time; a caller that waited for a running scan gets its result instead of starting
 //! another. Every move happens in `yardmaster_space::clean_safely`; this module only
 //! keeps the plan so "Move to the Trash" runs exactly what was shown.
+//!
+//! A view that got `scanning: true` (a background scan was running) learns that the
+//! scan ended through [`EVENT_MEASURED`], which the app sends from the hook set with
+//! [`SpaceCache::on_measured`]; nothing polls.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use yardmaster_agents::owner::{OwnerCommand, OwnerPlan};
 use yardmaster_space::{scan, CleanPlan, Env, ScanOptions, SpaceReport, Target};
@@ -15,14 +19,37 @@ use yardmaster_space::{scan, CleanPlan, Env, ScanOptions, SpaceReport, Target};
 /// A report older than this is measured again when the view asks for it.
 pub const MAX_AGE_MS: u64 = 60 * 60 * 1000;
 
+/// Event sent after every scan, finished or not; Reclaim's readouts reload (the cached
+/// report is fresh then, so the reload does not scan).
+pub const EVENT_MEASURED: &str = "reclaim://measured";
+
+type Hook = Box<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 struct Inner {
     report: Mutex<Option<Arc<SpaceReport>>>,
     /// Held for the length of a scan, so scans never overlap.
     scan_lock: Mutex<()>,
     scanning: AtomicBool,
+    /// When the running (or last) scan started, Unix ms.
+    started_ms: AtomicU64,
     /// Set after a clean or restore: the cached report no longer matches the disk.
     stale: AtomicBool,
+    /// Called after every scan.
+    measured: OnceLock<Hook>,
+}
+
+/// Clears the scanning flag and calls the hook when a scan ends, also when it
+/// panicked, so a view never waits for a scan that is gone.
+struct Scanning<'a>(&'a Inner);
+
+impl Drop for Scanning<'_> {
+    fn drop(&mut self) {
+        self.0.scanning.store(false, Ordering::SeqCst);
+        if let Some(hook) = self.0.measured.get() {
+            hook();
+        }
+    }
 }
 
 /// The cached scan. Managed Tauri state; cheap to clone into a blocking task.
@@ -54,6 +81,11 @@ impl SpaceCache {
         self.0.scanning.load(Ordering::SeqCst)
     }
 
+    /// Calls `hook` after every scan from now on (once set, it stays).
+    pub fn on_measured(&self, hook: impl Fn() + Send + Sync + 'static) {
+        let _ = self.0.measured.set(Box::new(hook));
+    }
+
     /// Marks the cached report out of date; the next [`Self::get`] scans again.
     pub fn invalidate(&self) {
         self.0.stale.store(true, Ordering::SeqCst);
@@ -61,7 +93,9 @@ impl SpaceCache {
 
     /// The cached report when it is fresh and `force` is off; otherwise a new scan of
     /// `targets` (blocking). `now_ms` is when the caller asked: a scan that started
-    /// after that, finished while this call waited for the lock, is returned as is.
+    /// after that, finished while this call waited for the lock, is returned as is, and
+    /// so is a scan that was already running when the caller asked (Measure again while
+    /// the background scan runs waits for it instead of measuring twice).
     pub fn get(&self, env: &Env, targets: &[Target], force: bool, now_ms: u64) -> Arc<SpaceReport> {
         self.get_with(env, targets, force, now_ms, 0)
     }
@@ -81,14 +115,23 @@ impl SpaceCache {
                 return report;
             }
         }
+        let since = if self.is_scanning() {
+            self.0.started_ms.load(Ordering::SeqCst).min(now_ms)
+        } else {
+            now_ms
+        };
         let _scan = lock(&self.0.scan_lock);
         if let Some(report) = self.cached() {
             let stale = self.0.stale.load(Ordering::SeqCst);
-            if !stale && report.measured_at_ms >= now_ms {
+            if !stale && report.measured_at_ms >= since {
                 return report;
             }
         }
+        self.0
+            .started_ms
+            .store(crate::poller::now_ms(), Ordering::SeqCst);
         self.0.scanning.store(true, Ordering::SeqCst);
+        let _done = Scanning(&self.0);
         self.0.stale.store(false, Ordering::SeqCst);
         let options = ScanOptions {
             only: None,
@@ -96,7 +139,6 @@ impl SpaceCache {
         };
         let report = Arc::new(scan(targets, env, &options));
         *lock(&self.0.report) = Some(Arc::clone(&report));
-        self.0.scanning.store(false, Ordering::SeqCst);
         report
     }
 
@@ -205,6 +247,45 @@ mod tests {
         let after_clean = cache.get(&env, &targets, false, 0);
         assert!(!Arc::ptr_eq(&old, &after_clean), "stale after a clean");
         assert!(!cache.is_scanning());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn measure_again_during_a_running_scan_takes_that_scan() {
+        let home = temp("running");
+        let env = Env::new(&home, Os::Mac, &[]);
+        let targets = yardmaster_space::catalog(&env);
+        let cache = SpaceCache::default();
+        let calls = Arc::new(AtomicU64::new(0));
+        let seen = Arc::clone(&calls);
+        cache.on_measured(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let first = cache.get(&env, &targets, false, 0);
+        assert!(!cache.is_scanning(), "the flag clears when the scan ends");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the hook runs after a scan"
+        );
+
+        // As if `first` were still running when Measure again was clicked: the click
+        // waits for it and takes its result instead of measuring twice.
+        cache.0.scanning.store(true, Ordering::SeqCst);
+        cache
+            .0
+            .started_ms
+            .store(first.measured_at_ms, Ordering::SeqCst);
+        let clicked = cache.get(&env, &targets, true, first.measured_at_ms + 5000);
+        assert!(Arc::ptr_eq(&first, &clicked));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no second scan");
+
+        // Not running: a forced call measures again.
+        cache.0.scanning.store(false, Ordering::SeqCst);
+        let again = cache.get(&env, &targets, true, first.measured_at_ms + 5000);
+        assert!(!Arc::ptr_eq(&first, &again));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         std::fs::remove_dir_all(&home).unwrap();
     }
 

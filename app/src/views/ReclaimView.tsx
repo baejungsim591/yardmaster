@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
-import { onReclaimChanged, spaceOverview } from "../lib/ipc";
+import { useReclaimEvents } from "../hooks/useSpace";
+import { spaceOverview } from "../lib/ipc";
 import type { ReclaimFocus, SpacePayload } from "../types";
 import { ReclaimAgents } from "./ReclaimAgents";
+import { ReclaimGroup } from "./ReclaimGroup";
 import { ReclaimList } from "./ReclaimList";
 import { ReclaimOverview } from "./ReclaimOverview";
 import { ReclaimTarget } from "./ReclaimTarget";
@@ -15,6 +17,7 @@ export type ReclaimPage =
   | { kind: "overview" }
   | { kind: "agents" }
   | { kind: "trash" }
+  | { kind: "group"; id: string; clean?: boolean }
   | { kind: "target"; id: string };
 
 /**
@@ -36,9 +39,12 @@ export function ReclaimView({ sessions, focus = null }: { sessions: SessionsStat
   // Only the newest request may set state.
   const seq = useRef(0);
 
+  // `busy` is a Measure again the user asked for; a plain reload is quick (Rust keeps
+  // the scan) and must not flash "Measuring…". A scan running anyway shows through
+  // `space.scanning`, and its end reloads through `useReclaimEvents`.
   const reload = useCallback((rescan: boolean) => {
     const mine = ++seq.current;
-    setBusy(true);
+    setBusy(rescan);
     spaceOverview(rescan)
       .then((p) => {
         if (seq.current !== mine) return;
@@ -57,24 +63,15 @@ export function ReclaimView({ sessions, focus = null }: { sessions: SessionsStat
     reload(false);
   }, [reload]);
 
-  // An auto clean moved things in the background; Rust already dropped its cache.
-  useEffect(() => {
-    let off: (() => void) | undefined;
-    let gone = false;
-    void onReclaimChanged(() => reload(false)).then((un) => {
-      if (gone) un();
-      else off = un;
-    });
-    return () => {
-      gone = true;
-      off?.();
-    };
-  }, [reload]);
+  // Something moved in the background (Rust already dropped its cache), or a scan
+  // ended: without this a payload that said `scanning` would stay "Measuring…".
+  const again = useCallback(() => reload(false), [reload]);
+  useReclaimEvents(again);
 
   if (!space) {
     return (
       <div className="flex h-full min-h-0">
-        <div className="w-[220px] shrink-0 border-r border-line px-2 pt-3">
+        <div className="w-[248px] shrink-0 border-r border-line px-2 pt-3">
           <SkeletonRows count={8} />
         </div>
         <div className="min-w-0 flex-1 px-5 pt-4">
@@ -110,6 +107,19 @@ export function ReclaimView({ sessions, focus = null }: { sessions: SessionsStat
         )}
         {page.kind === "agents" && <ReclaimAgents sessions={sessions} />}
         {page.kind === "trash" && <ReclaimTrash space={space} reload={reload} />}
+        {page.kind === "group" && (
+          <main className="scroll min-h-0 flex-1 overflow-y-auto">
+            <ReclaimGroup
+              key={`${page.id}:${page.clean ? "clean" : ""}`}
+              space={space}
+              id={page.id}
+              clean={page.clean ?? false}
+              onBack={back}
+              onOpen={(id) => setPage({ kind: "target", id })}
+              onChanged={() => reload(false)}
+            />
+          </main>
+        )}
         {page.kind === "target" && (
           <main className="scroll min-h-0 flex-1 overflow-y-auto">
             <ReclaimTarget key={page.id} id={page.id} onBack={back} onChanged={() => reload(false)} />

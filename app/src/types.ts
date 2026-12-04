@@ -2073,7 +2073,44 @@ export interface GroupView {
   label: string;
   bytes: number;
   size: string;
+  /** Bytes of its safe targets' safe items. */
+  safe: number;
+  safe_label: string;
+  /** Its safe targets with something to move: the group's clean selection. */
+  safe_targets: string[];
   targets: TargetRow[];
+}
+
+/** Mirrors `space_view::Suggestion`: one entry of the ranked list. */
+export interface Suggestion {
+  target: TargetRow;
+  /** `clean`: preview its safe items; `review`/`elsewhere`: open its page. */
+  action: "clean" | "review" | "elsewhere";
+  headline: string;
+  why: string;
+}
+
+/** Mirrors `space_view::DrillRow`: one row behind an overview number. */
+export interface DrillRow {
+  /** The target it opens. */
+  target: string | null;
+  /** Opens the Trash page. */
+  trash: boolean;
+  /** Its safe items can be cleaned from here, through the preview. */
+  cleanable: boolean;
+  label: string;
+  meta: string;
+  bytes: number;
+  size: string;
+  /** 0 to 1. */
+  share: number;
+}
+
+/** Mirrors `space_view::Drill`: what stands behind the overview's numbers. */
+export interface Drill {
+  safe: DrillRow[];
+  review: DrillRow[];
+  free: DrillRow[];
 }
 
 /** Mirrors `space_view::SpacePayload`: the Reclaim overview. */
@@ -2096,6 +2133,9 @@ export interface SpacePayload {
   summary: string;
   quick_clean: string | null;
   start_here: StartHere | null;
+  /** Ranked: safe wins, then old items to review, then owner commands; at most 8. */
+  suggestions: Suggestion[];
+  drill: Drill;
   groups: GroupView[];
 }
 
@@ -2149,6 +2189,8 @@ export interface ItemRow {
   size: string;
   frees: string | null;
   age: string;
+  /** Every path that moves with it, with `~`, the main one first. */
+  paths: string[];
 }
 
 /** Mirrors `space_view::TargetDetail`: one target opened up. */
@@ -2275,7 +2317,12 @@ export interface GrowthRow {
 /** Mirrors `space_view::GrowthPayload`. */
 export interface GrowthPayload {
   span: GrowthSpan;
+  /** From the first recorded day on; none before the history began. */
   bars: GrowthBar[];
+  /** Bars the whole span has (30, 13, 12): the chart keeps that spacing, blank before the first bar. */
+  slots: number;
+  /** `History starts on 4 Dec` when the history began inside the span; `History starts with the next scan` with none. */
+  starts: string | null;
   /** `Dev data grew 4.2 GB since 4 Nov.`; null with fewer than two measured days in the span. */
   summary: string | null;
   /** Shown when history is short. */

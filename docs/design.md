@@ -90,6 +90,9 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
   (`view::safety`) beside the Stop button; Stop confirm → result → optional Force.
 - **Footer**: counts · live dot / "3 s ago" / transient flash · Stop all (⌘⇧K, with
   inline confirm) · Quit.
+- **IconButton** (`ui.tsx`): a square ghost button with a glyph and an `aria-label`.
+  `busy` spins the glyph and ignores clicks (Measure again while a scan runs);
+  `disabled` rests it at 50 % (a carousel arrow at its end).
 - **Option switch** (`Segmented`, `components/Segmented.tsx`, re-exported from
   `ui.tsx`): one choice out of a few, chosen in place. Props stay
   `value · options · onChange · label`; all new ones are optional.
@@ -175,21 +178,52 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
   text, the match as a `mark` on `accent/25` in `ink`). Export is a `tint` "Save as
   Markdown" with "to Downloads, secrets masked." in `ink-3` and a ghost "Save
   unmasked"; the result is a flash in the header subtitle.
-- **Reclaim** (main window, ⌘2): two columns. On the left `ReclaimList`: every target
-  with a mono size, by group, then "AI agent data" and "Moved to the Trash". On the
-  right a page. The overview starts with the disk: free space in mono `text-figure`
+- **Reclaim** (main window, ⌘2): two columns. On the left `ReclaimList` (248 px):
+  "All" with the measured total, then every group as a header (fold chevron, the
+  group's glyph in its group colour, name, mono size) over its targets, then "AI agent
+  data" and "Moved to the Trash". Folding is per window, in memory only. When part of a
+  group is safe, hovering or focusing its header swaps the size for a `tint`
+  "Clean 4.2 GB", which only opens the group page with its dry run showing. The group
+  page has a header with the glyph, the size, "N places · X safe to remove in M of
+  them", "Clean this group" (a `CleanSheet` limited to the group's safe targets) and
+  its targets as rows that open in place. On the right is a page. The overview starts with the disk: free space in mono `text-figure`
   (`level-warn` under the low-space limit), a 10 px bar on `wash` split into clean up
   elsewhere · review first · safe to remove · other (`ink-3/40`), and a legend of words
-  with mono sizes. Then one Rust sentence in `ink-2`, four `StatCard`s (Free now · Safe
-  to clean · Worth reviewing · In the Trash, with Show), "Start here" (a wash card for
-  the one target most worth a look: name, size, why, Show and a `tint` "Move to the
-  Trash"), the growth chart (`Segmented` 30 d ·
-  90 d · 1 y, stacked by class, days without a scan left empty, the fastest growers
-  under it), a treemap of every target, and everything as rows (`Segmented` By group ·
-  By size).
+  with mono sizes. Then one Rust sentence in `ink-2`, then four `StatCard`s. Free now,
+  Safe to clean, and Worth reviewing are buttons: each opens a drill panel beneath
+  them (the active card gets a 1 px accent ring) listing what stands behind the number,
+  every row with its name, a Rust meta line, a 4 px bar, and a mono size. Safe rows have
+  a Clean button that opens a `CleanSheet` under the row, review rows have Review, and
+  the safe panel also has Quick clean. In the Trash keeps Show. Next come
+  "Suggestions": a row of 272 px wash cards that snap as they scroll sideways, with
+  ‹ › `IconButton`s that rest disabled at either end. Each card shows glyph, name, a
+  mono headline, and why in two lines. It offers "Move to the Trash" + Show for a safe
+  target, "Review items" for a large untouched review target, or "Show the command"
+  for one whose owner cleans it. The Rust side ranks them, eight at most. Then the
+  growth chart (`Segmented` 30 d · 90 d · 1 y, stacked by class, days without a scan
+  left empty, the fastest growers under it), a treemap of every target, and everything
+  as rows (`Segmented` By group · By size). In By group each group folds; every target
+  row has a chevron that peeks at its six largest items (a multi-path item lists its
+  paths under it), and its name opens the page.
 - **Class colours** (Reclaim only): safe `live`, review first `accent`, clean up
-  elsewhere `level-ok`. They mark a 6 px square, a bar, a chart segment, or a map block,
-  always beside the class in words (`ClassTag`); text never takes them.
+  elsewhere `level-ok`. They mark a 6 px square, a bar, a chart segment, or a row's
+  bar, always beside the class in words (`ClassTag`); text never takes them.
+- **Group colours** (Reclaim only, `--group-*` in `styles.css`, `components/groups.tsx`):
+  one categorical hue per group, so the map and the list read as one picture. The class
+  colours answer "can it go?"; a map of 30 tiles in three class colours could not show
+  which tiles belong together. These are the only new colours, and they mark identity
+  only: the list glyph, the legend swatch, the map tile. Text stays ink. Fixed order,
+  never cycled: Xcode blue, package caches orange, Android green-teal, project build
+  output amber, editors pink, toolchains green, local AI violet, containers red. Every
+  other group (test browsers, Downloads, app caches) folds into a neutral
+  `--group-other` rather than a ninth hue. Light and dark use separate steps, checked
+  with the dataviz palette validator on 2026-12-04: on light `surface` the worst
+  adjacent pair is ΔE 11.8 under colour-blind simulation and 20.5 with normal vision; on
+  dark it is 10.1 and 21.1, with every step at least 3:1 against the surface. On light,
+  four steps fall below 3:1, so a tile never relies on its colour. The map tints each
+  tile with 26 % of its group colour on `surface` under a 2 px top edge in full colour
+  (44 % on hover and focus), names it in ink, and has a legend of group buttons beneath
+  (swatch, name, mono size) that open the group. Clicking a tile opens its target.
 - **Target page**: name in `text-title`, what it is and what happens after it goes in
   `ink-2`, a busy notice in `accent-ink` while its owner app runs. A "clean up
   elsewhere" target shows the owner's command in mono with Copy, and for the two Yardmaster
