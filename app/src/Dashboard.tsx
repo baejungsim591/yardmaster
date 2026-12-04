@@ -6,7 +6,8 @@ import { useAppearance } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
 import { useSessions } from "./hooks/useSessions";
-import { NowSummary } from "./components/NowSummary";
+import { NowCustomize } from "./components/NowCustomize";
+import { NowBoard } from "./components/NowTiles";
 import { getUsage, onDashboardTab, takeDashboardTab } from "./lib/ipc";
 import type { DashboardTab, UsagePayload } from "./types";
 import { ConfigView } from "./views/ConfigView";
@@ -45,8 +46,8 @@ export function Dashboard() {
    * raise a macOS folder-access prompt, so opening the window must not do it.
    */
   const [configWarnings, setConfigWarnings] = useState(0);
-  /** Today's tokens over the window's one scan, for the Now summary. */
-  const [today, setToday] = useState<UsagePayload | null>(null);
+  /** The last week's tokens over the window's one scan, for the Now tiles (today is its current bar). */
+  const [usage, setUsage] = useState<UsagePayload | null>(null);
   /** Kept views opened so far; the shown one counts from its first render. */
   const [opened, setOpened] = useState<ReadonlySet<DashboardTab>>(() => new Set());
   const mounted = (t: KeptTab) => t === tab || opened.has(t);
@@ -94,12 +95,12 @@ export function Dashboard() {
   useEffect(() => {
     if (!sessions.data) return;
     let cancelled = false;
-    getUsage({ days: 1 })
+    getUsage({ days: 7 })
       .then((u) => {
-        if (!cancelled) setToday(u);
+        if (!cancelled) setUsage(u);
       })
       .catch(() => {
-        if (!cancelled) setToday(null);
+        if (!cancelled) setUsage(null);
       });
     return () => {
       cancelled = true;
@@ -174,19 +175,18 @@ export function Dashboard() {
             config={config}
             mode="window"
             onOpenSettings={openSettings}
-            summary={
-              <NowSummary
+            headerActions={<NowCustomize settings={config.config.app} />}
+            layout={(lists) => (
+              <NowBoard
+                settings={config.config.app}
                 agents={ports.agents}
-                limits={
-                  ports.limits?.filter(
-                    (l) => !config.config.app.limits_hidden.includes(typeof l.agent === "string" ? l.agent : l.agent.other),
-                  ) ?? null
-                }
-                today={today}
+                limits={ports.limits}
+                usage={usage}
                 storage={storage ?? null}
                 onOpen={setTab}
+                lists={lists}
               />
-            }
+            )}
           />
         )}
         {mounted("reclaim") && (

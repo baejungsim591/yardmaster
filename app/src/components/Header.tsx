@@ -29,6 +29,8 @@ interface Props {
   settingsOpen: boolean;
   /** Popover only; the main window has a Settings tab. */
   onToggleSettings?: (() => void) | undefined;
+  /** Extra buttons before the rescan one (the Now tab's Customize menu). */
+  actions?: ReactNode;
 }
 
 export function Header(p: Props) {
@@ -54,6 +56,7 @@ export function Header(p: Props) {
           </span>
         )}
         <div className="flex-1" />
+        {p.actions}
         {p.onToggleShowAll && (
           <IconButton
             label={p.showAll ? "Hide system and editor ports" : `Show ${p.hiddenCount} hidden`}

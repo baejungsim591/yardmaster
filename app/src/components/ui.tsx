@@ -691,12 +691,15 @@ export function BarChart({
   series,
   label,
   height = 112,
+  legend = true,
 }: {
   bars: ChartBar[];
   series: ChartSeries[];
   /** Spoken name of the chart. */
   label: string;
   height?: number;
+  /** Off where a split under the chart already names the series (a narrow card); the hover readout stays. */
+  legend?: boolean;
 }) {
   const [hover, setHover] = useState<string | null>(null);
   const totals = bars.map((b) => b.values.reduce((a, v) => a + Math.max(0, v), 0));
@@ -707,7 +710,8 @@ export function BarChart({
   return (
     <div className="px-2.5 pt-1">
       <div className="flex h-5 items-center gap-3">
-        {series.length > 1 &&
+        {legend &&
+          series.length > 1 &&
           series.map((s, si) => (
             <span key={s.key} className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-fine text-ink-2">
               <span aria-hidden className="h-2 w-2 rounded-[2px]" style={{ background: s.color }} />
