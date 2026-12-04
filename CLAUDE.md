@@ -95,8 +95,10 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
 
 ## Rules for Claude
 
-- **Never commit, push, tag, or create PRs.** The maintainer does all git write
-  operations by hand. Stage nothing. You may run read-only git commands.
+- **Commit, never push.** Claude and its subagents may commit verified work
+  (Conventional Commits, the maintainer's own git identity, no Claude co-author trailer),
+  staging only the files they own. Pushing, tagging, merging to `main`, and creating PRs
+  stay with the maintainer.
 - **Do not add dependencies casually.** Every new crate must be justified in the PR
   description / chat: what it does, license (MIT/Apache/BSD only), maintenance status.
   Avoid `kill-port` (npm, compromised history). Do not copy code from FSL-licensed
