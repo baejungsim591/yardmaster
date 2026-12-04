@@ -688,7 +688,8 @@ mod tests {
                 targets: Some(review),
             },
         );
-        assert!(none.items().is_empty());
+        let found = none.items();
+        assert!(found.is_empty(), "{found:?}");
         fs::remove_dir_all(&root).unwrap();
     }
 }

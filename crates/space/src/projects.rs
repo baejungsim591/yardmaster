@@ -505,7 +505,8 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, root.join("linked")).unwrap();
         touch(&root.join("p/Cargo.toml"));
         std::os::unix::fs::symlink(elsewhere.join("target"), root.join("p/target")).unwrap();
-        assert!(find(&root).is_empty());
+        let found = find(&root);
+        assert!(found.is_empty(), "{found:?}");
         fs::remove_dir_all(&root).unwrap();
         fs::remove_dir_all(&elsewhere).unwrap();
     }

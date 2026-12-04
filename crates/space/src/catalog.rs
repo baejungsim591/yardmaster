@@ -2461,7 +2461,8 @@ mod tests {
                 }
             }
         }
-        assert!(items(&env, "cursor-caches").is_empty());
+        let found = items(&env, "cursor-caches");
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[cfg(unix)]
@@ -2474,20 +2475,25 @@ mod tests {
         mkdir(&models.join("pub"));
         std::os::unix::fs::symlink(outside.path(), models.join("pub/linked")).expect("symlink");
         std::os::unix::fs::symlink(outside.path(), models.join("evil")).expect("symlink");
-        assert!(items(&env, "lm-studio-models").is_empty());
+        let found = items(&env, "lm-studio-models");
+        assert!(found.is_empty(), "{found:?}");
 
         let code = tmp.path().join(".config/Code");
         mkdir(&code);
         std::os::unix::fs::symlink(outside.path(), code.join("Cache")).expect("symlink");
-        assert!(items(&env, "vscode-caches").is_empty());
+        let found = items(&env, "vscode-caches");
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
     fn unreadable_or_missing_folders_give_no_items() {
         let env = Env::new("/nonexistent-home", Os::Linux, &[]);
-        assert!(child_dirs(Path::new("/nonexistent-home/x")).is_empty());
-        assert!(avds(Path::new("/nonexistent-home/x"), &env).is_empty());
-        assert!(rustup_toolchains(Path::new("/nonexistent-home/x"), &env).is_empty());
+        let found = child_dirs(Path::new("/nonexistent-home/x"));
+        assert!(found.is_empty(), "{found:?}");
+        let found = avds(Path::new("/nonexistent-home/x"), &env);
+        assert!(found.is_empty(), "{found:?}");
+        let found = rustup_toolchains(Path::new("/nonexistent-home/x"), &env);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -2581,7 +2587,8 @@ mod tests {
         touch(&home.join("elsewhere/Cargo.toml"));
         touch(&home.join("elsewhere/target/x"));
         let none = Env::new(&home, Os::Mac, &[]);
-        assert!(paths_of(&none, "project-output-recent").is_empty());
+        let found = paths_of(&none, "project-output-recent");
+        assert!(found.is_empty(), "{found:?}");
         let env = Env::new(&home, Os::Mac, &[]).with_projects([
             home.clone(),
             home.join("code"),
@@ -2594,7 +2601,8 @@ mod tests {
             .map(|i| i.label)
             .collect();
         assert_eq!(recent, ["code/app/node_modules"]);
-        assert!(items(&env, "project-output-idle").is_empty());
+        let found = items(&env, "project-output-idle");
+        assert!(found.is_empty(), "{found:?}");
         fs::remove_dir_all(&home).expect("cleanup");
     }
 
@@ -2615,7 +2623,8 @@ mod tests {
             .expect("open")
             .set_modified(month_ago)
             .expect("set mtime");
-        assert!(paths_of(&Env::new(&home, Os::Mac, &[]), "downloads-installers").is_empty());
+        let found = paths_of(&Env::new(&home, Os::Mac, &[]), "downloads-installers");
+        assert!(found.is_empty(), "{found:?}");
         let env = Env::new(&home, Os::Mac, &[]).with_downloads(true);
         assert_eq!(
             paths_of(&env, "downloads-installers"),

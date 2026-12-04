@@ -1034,7 +1034,11 @@ mod tests {
     fn auto_clean_is_off_by_default_and_low_space_is_clamped() {
         let app = AppSettings::default();
         assert_eq!(app.auto_clean, AutoClean::Off);
-        assert!(app.auto_clean_targets.is_empty());
+        assert!(
+            app.auto_clean_targets.is_empty(),
+            "{:?}",
+            app.auto_clean_targets
+        );
         let cfg: Config = serde_json::from_str(
             r#"{"app":{"auto_clean":"low_space","auto_clean_targets":["npm"],"low_space_gb":0}}"#,
         )
@@ -1050,7 +1054,7 @@ mod tests {
     fn reclaim_folders_default_to_agent_folders_only() {
         let app = AppSettings::default();
         assert!(app.reclaim_agent_folders);
-        assert!(app.reclaim_roots.is_empty());
+        assert!(app.reclaim_roots.is_empty(), "{:?}", app.reclaim_roots);
         assert!(!app.reclaim_downloads);
         let cfg: Config = serde_json::from_str(
             r#"{"app":{"reclaim_agent_folders":false,"reclaim_roots":["~/code"],"reclaim_downloads":true}}"#,
