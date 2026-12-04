@@ -947,7 +947,10 @@ impl YardmasterServer {
                 .then(yardmaster_core::config::data_dir)
                 .flatten()
                 .and_then(|d| yardmaster_agents::claude_limits(&d));
-            (yardmaster_agents::usage(&scan.sessions, &options), claude)
+            // The app's usage ledger keeps sessions whose transcripts were deleted;
+            // read only, never written here.
+            let sessions = yardmaster_agents::ledger::with_saved(scan.sessions);
+            (yardmaster_agents::usage(&sessions, &options), claude)
         })
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
