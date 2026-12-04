@@ -289,6 +289,13 @@ pub enum AutoClean {
 pub const LOW_SPACE_GB_RANGE: std::ops::RangeInclusive<u16> = 1..=1000;
 /// Default for [`AppSettings::low_space_gb`].
 pub const DEFAULT_LOW_SPACE_GB: u16 = 15;
+/// Allowed range for [`AppSettings::reclaim_worth_gb`] and
+/// [`AppSettings::reclaim_growth_gb`].
+pub const RECLAIM_NOTICE_GB_RANGE: std::ops::RangeInclusive<u16> = 1..=1000;
+/// Default for [`AppSettings::reclaim_worth_gb`].
+pub const DEFAULT_RECLAIM_WORTH_GB: u16 = 10;
+/// Default for [`AppSettings::reclaim_growth_gb`].
+pub const DEFAULT_RECLAIM_GROWTH_GB: u16 = 5;
 
 /// Whether a limit meter shows what is used or what is left.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,8 +443,20 @@ pub struct AppSettings {
     /// Free space, in GB, under which the home volume counts as low: auto clean's
     /// `LowSpace` trigger and the low-space notice. See [`LOW_SPACE_GB_RANGE`].
     pub low_space_gb: u16,
-    /// Notify once when free space on the home volume falls under `low_space_gb`.
+    /// Notify once when free space on the home volume falls under `low_space_gb`. Off by
+    /// default, like every Reclaim notice.
     pub notify_low_space: bool,
+    /// Notify once when what Reclaim can clean safely (in all, or one target alone)
+    /// passes `reclaim_worth_gb`; again only after it fell back well under it. Off by
+    /// default.
+    pub notify_reclaim_worth: bool,
+    /// The "worth cleaning" size, in GB. See [`RECLAIM_NOTICE_GB_RANGE`].
+    pub reclaim_worth_gb: u16,
+    /// Notify once a day when dev data grew by more than `reclaim_growth_gb` since the
+    /// day before, in the recorded growth history. Off by default.
+    pub notify_reclaim_growth: bool,
+    /// The "fast growth" size, in GB per day. See [`RECLAIM_NOTICE_GB_RANGE`].
+    pub reclaim_growth_gb: u16,
     /// Look for project build output in the folders agents were started in.
     pub reclaim_agent_folders: bool,
     /// More folders to look for project build output in (absolute, `~` allowed). The
@@ -568,7 +587,11 @@ impl Default for AppSettings {
             auto_clean: AutoClean::Off,
             auto_clean_targets: Vec::new(),
             low_space_gb: DEFAULT_LOW_SPACE_GB,
-            notify_low_space: true,
+            notify_low_space: false,
+            notify_reclaim_worth: false,
+            reclaim_worth_gb: DEFAULT_RECLAIM_WORTH_GB,
+            notify_reclaim_growth: false,
+            reclaim_growth_gb: DEFAULT_RECLAIM_GROWTH_GB,
             reclaim_agent_folders: true,
             reclaim_roots: Vec::new(),
             reclaim_downloads: false,
@@ -665,6 +688,12 @@ impl AppSettings {
         self.low_space_gb = self
             .low_space_gb
             .clamp(*LOW_SPACE_GB_RANGE.start(), *LOW_SPACE_GB_RANGE.end());
+        let notice = (
+            *RECLAIM_NOTICE_GB_RANGE.start(),
+            *RECLAIM_NOTICE_GB_RANGE.end(),
+        );
+        self.reclaim_worth_gb = self.reclaim_worth_gb.clamp(notice.0, notice.1);
+        self.reclaim_growth_gb = self.reclaim_growth_gb.clamp(notice.0, notice.1);
         self
     }
 }
@@ -1044,6 +1073,25 @@ mod tests {
         assert_eq!(cfg.app.clamped().low_space_gb, 1);
         let text = serde_json::to_string(&Config::default()).unwrap();
         assert!(text.contains(r#""auto_clean":"off""#));
+    }
+
+    #[test]
+    fn reclaim_notices_are_off_by_default_and_their_sizes_clamped() {
+        let app = AppSettings::default();
+        assert!(!app.notify_low_space && !app.notify_reclaim_worth && !app.notify_reclaim_growth);
+        assert_eq!(app.reclaim_worth_gb, DEFAULT_RECLAIM_WORTH_GB);
+        assert_eq!(app.reclaim_growth_gb, DEFAULT_RECLAIM_GROWTH_GB);
+        // A file from before these fields keeps its own low-space choice.
+        let old: Config =
+            serde_json::from_str(r#"{"app":{"notify_low_space":true,"low_space_gb":20}}"#).unwrap();
+        assert!(old.app.notify_low_space);
+        assert!(!old.app.notify_reclaim_worth);
+        let wild: Config =
+            serde_json::from_str(r#"{"app":{"reclaim_worth_gb":0,"reclaim_growth_gb":5000}}"#)
+                .unwrap();
+        let app = wild.app.clamped();
+        assert_eq!(app.reclaim_worth_gb, 1);
+        assert_eq!(app.reclaim_growth_gb, 1000);
     }
 
     #[test]

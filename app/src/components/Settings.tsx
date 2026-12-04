@@ -1203,7 +1203,7 @@ function Keys({ payload }: { payload: ConfigPayload }) {
   );
 }
 
-/** Settings → Reclaim: auto clean mode, low-space threshold, and the safe targets it may move. */
+/** Settings → Reclaim: auto clean mode, low-space threshold, the safe targets it may move, and the notices. */
 function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save }) {
   const [status, setStatus] = useState<AutoCleanStatus | null>(null);
   const [rootText, setRootText] = useState("");
@@ -1283,12 +1283,6 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
           onChange={(v) => void saveThen({ low_space_gb: v })}
         />
       </Field>
-      <Switch
-        label="Notify when space is low"
-        hint="Once, when free space falls under the number above."
-        checked={settings.notify_low_space}
-        onChange={(v) => void save({ notify_low_space: v })}
-      />
       {status?.last && <p className="px-0.5 text-fine text-ink-3">{status.last}</p>}
       {status?.next && <p className="px-0.5 text-fine text-ink-3">{status.next}</p>}
       {groups.length > 0 && (
@@ -1319,6 +1313,7 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
           ))}
         </div>
       )}
+      <ReclaimNotices settings={settings} save={save} />
       <div className="pt-1">
         <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">Project build output</h4>
         <div className="flex flex-col gap-1.5">
@@ -1378,6 +1373,61 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
         </div>
       </div>
     </Section>
+  );
+}
+
+/** Settings → Reclaim → Notifications: low space, worth cleaning, fast growth. All off by default. */
+function ReclaimNotices({ settings, save }: { settings: AppSettings; save: Save }) {
+  return (
+    <div className="pt-1">
+      <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">Notifications</h4>
+      <div className="flex flex-col gap-1.5">
+        <Switch
+          label="Disk space is low"
+          hint="Once, when free space falls under the low-space size above."
+          checked={settings.notify_low_space}
+          onChange={(v) => void save({ notify_low_space: v })}
+        />
+        <Switch
+          label="A lot is safe to clean"
+          hint="Once when safe caches pass the size below, in all or in one place alone; again only after they fell well under it."
+          checked={settings.notify_reclaim_worth}
+          onChange={(v) => void save({ notify_reclaim_worth: v })}
+        />
+        <Field label="Safe to clean above" disabled={!settings.notify_reclaim_worth}>
+          <Stepper
+            label="Safe to clean threshold"
+            value={settings.reclaim_worth_gb}
+            min={1}
+            max={1000}
+            step={5}
+            unit="GB"
+            onChange={(v) => void save({ reclaim_worth_gb: v })}
+          />
+        </Field>
+        <Switch
+          label="Dev data grows fast"
+          hint="At most once a day, from the daily growth record. Names what grew most."
+          checked={settings.notify_reclaim_growth}
+          onChange={(v) => void save({ notify_reclaim_growth: v })}
+        />
+        <Field label="Growth in a day above" disabled={!settings.notify_reclaim_growth}>
+          <Stepper
+            label="Daily growth threshold"
+            value={settings.reclaim_growth_gb}
+            min={1}
+            max={1000}
+            step={1}
+            unit="GB"
+            onChange={(v) => void save({ reclaim_growth_gb: v })}
+          />
+        </Field>
+        <p className="px-0.5 text-fine leading-snug text-ink-3">
+          Read from the last measurement; nothing scans for them. A notice shows sizes and names only
+          {IS_WINDOWS ? "." : ", and clicking it opens Reclaim on that item."}
+        </p>
+      </div>
+    </div>
   );
 }
 

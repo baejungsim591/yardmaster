@@ -8,6 +8,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 use crate::poller::Shared;
@@ -16,7 +17,8 @@ use crate::tray;
 /// Window label; the frontend renders the dashboard when it runs in this window.
 pub const WINDOW_LABEL: &str = "dashboard";
 
-/// Event asking an open dashboard to switch tab, payload `{ "tab": "history" }`.
+/// Event asking an open dashboard to switch tab, payload a [`TabRequest`]:
+/// `{ "tab": "history" }`, or `{ "tab": "reclaim", "focus": { "target": "npm" } }`.
 pub const EVENT_TAB: &str = "dashboard://tab";
 
 /// Tabs the frontend knows. Anything else is ignored rather than forwarded.
@@ -27,18 +29,36 @@ const TABS: [&str; 7] = [
 const DEFAULT_SIZE: (f64, f64) = (1040.0, 700.0);
 const MIN_SIZE: (f64, f64) = (760.0, 480.0);
 
+/// The Reclaim page a request opens: a catalog target's page, or the overview when
+/// `target` is `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReclaimFocus {
+    /// A catalog target id (`npm`, `xcode-derived-data`).
+    pub target: Option<String>,
+}
+
+/// A tab to switch to and, for Reclaim, the page to show there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TabRequest {
+    /// One of the known tabs.
+    pub tab: &'static str,
+    /// Set only for `reclaim`; without it the view keeps its page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<ReclaimFocus>,
+}
+
 /// Tab requested before the window's WebView was ready to listen for [`EVENT_TAB`].
 #[derive(Debug, Default)]
-pub struct PendingTab(Mutex<Option<String>>);
+pub struct PendingTab(Mutex<Option<TabRequest>>);
 
 impl PendingTab {
-    /// Take the pending tab, leaving none.
-    pub fn take(&self) -> Option<String> {
+    /// Take the pending request, leaving none.
+    pub fn take(&self) -> Option<TabRequest> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    fn set(&self, tab: Option<String>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = tab;
+    fn set(&self, request: Option<TabRequest>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = request;
     }
 }
 
@@ -49,6 +69,18 @@ pub fn known_tab(tab: Option<&str>) -> Option<&'static str> {
     TABS.iter().copied().find(|t| *t == tab)
 }
 
+/// The request for Reclaim on `target`'s page when `known` (the catalog's target ids)
+/// lists it, else on the overview. Anything else the caller passes never reaches the
+/// WebView.
+#[must_use]
+pub fn reclaim_request(target: Option<&str>, known: &[&str]) -> TabRequest {
+    let target = target.filter(|t| known.contains(t)).map(str::to_owned);
+    TabRequest {
+        tab: "reclaim",
+        focus: Some(ReclaimFocus { target }),
+    }
+}
+
 /// Show the main window (creating it if needed), focus it, and switch to `tab` when
 /// given. Hides the popover: the window takes over.
 ///
@@ -56,18 +88,28 @@ pub fn known_tab(tab: Option<&str>) -> Option<&'static str> {
 ///
 /// Returns the Tauri error when the window cannot be created or shown.
 pub fn open(app: &AppHandle, tab: Option<&str>) -> tauri::Result<()> {
-    let tab = known_tab(tab);
+    let request = known_tab(tab).map(|tab| TabRequest { tab, focus: None });
+    open_with(app, request)
+}
+
+/// [`open`] with a checked request ([`reclaim_request`] for a Reclaim page). A Reclaim
+/// notification's click lands here.
+///
+/// # Errors
+///
+/// Returns the Tauri error when the window cannot be created or shown.
+pub fn open_with(app: &AppHandle, tab: Option<TabRequest>) -> tauri::Result<()> {
     tray::hide(app);
     if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
         let _ = window.unminimize();
         window.show()?;
         window.set_focus()?;
         if let Some(tab) = tab {
-            app.emit_to(WINDOW_LABEL, EVENT_TAB, serde_json::json!({ "tab": tab }))?;
+            app.emit_to(WINDOW_LABEL, EVENT_TAB, tab)?;
         }
     } else {
         if let Some(pending) = app.try_state::<PendingTab>() {
-            pending.set(tab.map(str::to_owned));
+            pending.set(tab);
         }
         WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
             .title("Yardmaster")
@@ -122,7 +164,34 @@ fn set_regular_app(_app: &AppHandle, _regular: bool) {}
 
 #[cfg(test)]
 mod tests {
-    use super::known_tab;
+    use super::{known_tab, reclaim_request, ReclaimFocus, TabRequest};
+
+    #[test]
+    fn a_reclaim_request_keeps_only_a_catalog_target() {
+        let known = ["npm", "simulator-devices"];
+        let focus = |r: TabRequest| r.focus.and_then(|f| f.target);
+        assert_eq!(
+            focus(reclaim_request(Some("simulator-devices"), &known)),
+            Some("simulator-devices".to_owned())
+        );
+        assert_eq!(focus(reclaim_request(Some("../etc"), &known)), None);
+        assert_eq!(focus(reclaim_request(None, &known)), None);
+        let overview = reclaim_request(Some("bogus"), &known);
+        assert_eq!(overview.tab, "reclaim");
+        assert_eq!(overview.focus, Some(ReclaimFocus { target: None }));
+        assert_eq!(
+            serde_json::to_value(reclaim_request(Some("npm"), &known)).unwrap(),
+            serde_json::json!({ "tab": "reclaim", "focus": { "target": "npm" } })
+        );
+        assert_eq!(
+            serde_json::to_value(TabRequest {
+                tab: "history",
+                focus: None
+            })
+            .unwrap(),
+            serde_json::json!({ "tab": "history" })
+        );
+    }
 
     #[test]
     fn only_known_tabs_pass() {

@@ -33,6 +33,7 @@ import type {
   Config,
   ConfigPayload,
   DashboardTab,
+  DashboardTabPayload,
   Diff,
   ExportResult,
   HealthPayload,
@@ -290,7 +291,11 @@ const config: Config = {
     auto_clean: "off",
     auto_clean_targets: [],
     low_space_gb: 15,
-    notify_low_space: true,
+    notify_low_space: false,
+    notify_reclaim_worth: false,
+    reclaim_worth_gb: 10,
+    notify_reclaim_growth: false,
+    reclaim_growth_gb: 5,
     reclaim_agent_folders: true,
     reclaim_roots: [],
     reclaim_downloads: false,
@@ -1402,6 +1407,8 @@ function limitsFixtureRaw(): RawLimits[] {
 
 const query = new URLSearchParams(window.location.search);
 let initialTab = query.get("tab") as DashboardTab | null;
+/** `&target=<id>` with `tab=reclaim` opens that target's page, as a notification's click does. */
+const initialTarget = query.get("target");
 
 /* --- hygiene ---------------------------------------------------------------------------- */
 
@@ -3713,10 +3720,11 @@ export const mockBackend = {
     window.open(`/?window=dashboard${tab ? `&tab=${tab}` : ""}`, "_blank");
     return Promise.resolve();
   },
-  takeDashboardTab(): Promise<DashboardTab | null> {
+  takeDashboardTab(): Promise<DashboardTabPayload | null> {
     const tab = initialTab;
     initialTab = null;
-    return Promise.resolve(tab);
+    if (!tab) return Promise.resolve(null);
+    return Promise.resolve(tab === "reclaim" && initialTarget ? { tab, focus: { target: initialTarget } } : { tab });
   },
   onDashboardTab(): Promise<() => void> {
     return Promise.resolve(() => undefined);

@@ -152,10 +152,10 @@ interface Backend {
   windowLabel(): string;
   /** Open or focus the main window, optionally on a tab. */
   openDashboard(tab?: DashboardTab): Promise<void>;
-  /** The tab the main window was opened on, once. */
-  takeDashboardTab(): Promise<DashboardTab | null>;
+  /** The tab (and Reclaim page) the main window was opened on, once. */
+  takeDashboardTab(): Promise<DashboardTabPayload | null>;
   /** Switch requests for an already open main window. */
-  onDashboardTab(handler: (tab: DashboardTab) => void): Promise<UnlistenFn>;
+  onDashboardTab(handler: (request: DashboardTabPayload) => void): Promise<UnlistenFn>;
   /** Read-only scan of every agent's session files. */
   listSessions(): Promise<SessionsPayload>;
   /** Full-text search of prompts and replies in the last listed sessions. */
@@ -326,8 +326,8 @@ const tauriBackend: Backend = {
   },
   windowLabel: () => getCurrentWebviewWindow().label,
   openDashboard: (tab) => invoke("open_dashboard", { tab: tab ?? null }),
-  takeDashboardTab: () => invoke<DashboardTab | null>("take_dashboard_tab"),
-  onDashboardTab: (handler) => listen<DashboardTabPayload>(EVENTS.dashboardTab, (e) => handler(e.payload.tab)),
+  takeDashboardTab: () => invoke<DashboardTabPayload | null>("take_dashboard_tab"),
+  onDashboardTab: (handler) => listen<DashboardTabPayload>(EVENTS.dashboardTab, (e) => handler(e.payload)),
   listSessions: () => invoke<SessionsPayload>("list_sessions"),
   searchSessions: (query) => invoke<SearchPayload>("search_sessions", { query }),
   exportSession: (key, redact) => invoke<ExportResult>("export_session", { key, redact }),
