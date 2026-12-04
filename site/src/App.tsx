@@ -1,11 +1,12 @@
+import { AskAgent } from "./sections/AskAgent";
+import { Closing } from "./sections/Closing";
+import { Features } from "./sections/Features";
 import { Footer } from "./sections/Footer";
 import { Hero } from "./sections/Hero";
+import { Interfaces } from "./sections/Interfaces";
 import { Nav } from "./sections/Nav";
-import { Pillars } from "./sections/Pillars";
-import { Roadmap } from "./sections/Roadmap";
+import { OpenSource } from "./sections/OpenSource";
 import { Safety } from "./sections/Safety";
-import { Soon } from "./sections/Soon";
-import { Ways } from "./sections/Ways";
 import { WorksWith } from "./sections/WorksWith";
 
 export function App() {
@@ -14,12 +15,18 @@ export function App() {
       <Nav />
       <main>
         <Hero />
+        <hr className="rule" />
         <WorksWith />
-        <Pillars />
+        <hr className="rule" />
+        <AskAgent />
+        <hr className="rule" />
+        <Features />
+        <hr className="rule" />
+        <Interfaces />
+        <hr className="rule" />
         <Safety />
-        <Ways />
-        <Roadmap />
-        <Soon />
+        <OpenSource />
+        <Closing />
       </main>
       <Footer />
     </>

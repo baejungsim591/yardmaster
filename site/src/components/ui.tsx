@@ -1,6 +1,4 @@
-import { useId, useRef, type ComponentPropsWithoutRef, type PointerEvent, type ReactNode } from "react";
-import { motion, useReducedMotion } from "motion/react";
-import { useTheme } from "../theme";
+import { Fragment, useId, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 
 const MARK_FRAME = "translate(18 18) scale(0.97) translate(-18.2 -17.9)";
 const MARK_BODY =
@@ -28,7 +26,7 @@ export function Mark({ size = 22, accent = true }: { size?: number; accent?: boo
     />
   );
   return (
-    <svg width={size} height={size} viewBox="0 0 36 36" aria-hidden className="shrink-0">
+    <svg width={size} height={size} viewBox="0 0 36 36" aria-hidden="true" focusable="false">
       <mask id={id} maskUnits="userSpaceOnUse" x="0" y="0" width="36" height="36">
         <g transform={MARK_FRAME}>
           <path d={MARK_BODY} fill="#fff" />
@@ -52,142 +50,152 @@ export function Mark({ size = 22, accent = true }: { size?: number; accent?: boo
   );
 }
 
-type ButtonProps = ComponentPropsWithoutRef<"a"> & { tone?: "primary" | "ghost" | "accent" };
-
-/** Anchor styled as a button; radius follows the app's control radius, no pills. */
-export function Button({ tone = "ghost", className = "", children, ...rest }: ButtonProps) {
-  const base =
-    "inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-control px-4 text-[15px] font-medium transition-[transform,background-color,border-color,opacity] duration-150 ease-out active:scale-[0.98]";
-  const tones = {
-    primary: "bg-ink text-surface hover:opacity-90",
-    accent: "bg-accent text-[oklch(20%_0.02_60)] hover:opacity-90",
-    ghost: "border border-line-2 bg-transparent text-ink hover:bg-wash",
-  };
+/** Renders `backticks` in content strings as inline code. */
+export function Rich({ text }: { text: string }) {
+  const parts = text.split("`");
   return (
-    <a className={`${base} ${tones[tone]} ${className}`} {...rest}>
+    <>
+      {parts.map((p, i) => (i % 2 === 1 ? <code key={i}>{p}</code> : <Fragment key={i}>{p}</Fragment>))}
+    </>
+  );
+}
+
+const GITHUB_PATH =
+  "M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12";
+
+export function GitHubIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d={GITHUB_PATH} />
+    </svg>
+  );
+}
+
+type ButtonProps = ComponentPropsWithoutRef<"a"> & { tone?: "ink" | "line"; small?: boolean };
+
+/** A link styled as a button. */
+export function Button({ tone = "line", small = false, className = "", children, ...rest }: ButtonProps) {
+  return (
+    <a className={`btn btn-${tone}${small ? " btn-sm" : ""} ${className}`} {...rest}>
       {children}
     </a>
   );
 }
 
-/** A real capture of the app; the file follows the resolved theme. */
-export function Shot({
-  name,
+/**
+ * A capture of the app in both schemes. Both files are in the markup and CSS shows
+ * the one that matches the page (`.th-lt` / `.th-dk`), so the first paint is right
+ * before React hydrates; lazy images that are not displayed are never fetched.
+ */
+export function ThemedShot({ name, alt }: { name: string; alt: string }) {
+  return (
+    <>
+      <img className="th-lt" src={`/shots/${name}-light.png`} alt={alt} loading="lazy" decoding="async" />
+      <img className="th-dk" src={`/shots/${name}-dark.png`} alt={alt} loading="lazy" decoding="async" />
+    </>
+  );
+}
+
+/**
+ * A framed capture with its "placeholder" tag. The frame owns the aspect ratio and
+ * the image fills it with `object-fit: cover` from the top left, so a new capture
+ * with the same file name drops in without touching this code.
+ */
+export function Frame({
+  shot,
   alt,
-  width,
-  height,
   className = "",
-  priority = false,
+  tag = "placeholder",
 }: {
-  name: string;
+  shot: string;
   alt: string;
-  width: number;
-  height: number;
   className?: string;
-  priority?: boolean;
+  tag?: string | null;
 }) {
-  const { resolved } = useTheme();
   return (
-    <img
-      src={`/shots/${name}-${resolved}.png`}
-      alt={alt}
-      width={width}
-      height={height}
-      loading={priority ? "eager" : "lazy"}
-      fetchPriority={priority ? "high" : "auto"}
-      decoding="async"
-      className={`block h-auto w-full ${className}`}
-    />
+    <div className={`frame ${className}`}>
+      {tag && <span className="ph-tag">{tag}</span>}
+      <ThemedShot name={shot} alt={alt} />
+    </div>
   );
 }
 
-/** Terminal-style block: always graphite, in both schemes, like the real thing. */
-export function Code({ children, className = "" }: { children: string; className?: string }) {
+/** Tool names as small chips; `kill_port`, the one tool that acts, is marked. */
+export function Tools({ names, label }: { names: string[]; label: string }) {
   return (
-    <pre
-      className={`overflow-x-auto rounded-row bg-code p-5 font-mono text-[13px] leading-[1.6] text-code-ink tnum ${className}`}
-    >
-      <code>{children}</code>
-    </pre>
+    <ul className="tools" aria-label={label}>
+      {names.map((n) => (
+        <li key={n} className={n === "kill_port" ? "guard" : undefined}>
+          {n}
+        </li>
+      ))}
+    </ul>
   );
 }
 
-/** Enters once when scrolled into view, out of a slight blur; static under reduced motion. */
-export function Reveal({
-  children,
-  className = "",
-  delay = 0,
-}: {
-  children: ReactNode;
-  className?: string;
-  delay?: number;
-}) {
-  const reduce = useReducedMotion();
-  return (
-    <motion.div
-      className={className}
-      initial={reduce ? false : { opacity: 0, y: 16, filter: "blur(3px)" }}
-      whileInView={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-      viewport={{ once: true, amount: 0.15 }}
-      transition={{ duration: 0.6, delay, ease: [0.22, 1, 0.36, 1] }}
-    >
-      {children}
-    </motion.div>
-  );
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall through to the textarea route
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
-/** A card whose 1px edge lights up under the pointer. Position goes straight to CSS
- * variables on the element, never through React state. */
-export function SpotlightCard({
-  children,
-  className = "",
-  as: Tag = "article",
-}: {
-  children: ReactNode;
-  className?: string;
-  as?: "article" | "div";
-}) {
-  const ref = useRef<HTMLElement>(null);
-  const onMove = (e: PointerEvent<HTMLElement>) => {
-    const el = ref.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    el.style.setProperty("--mx", `${e.clientX - r.left}px`);
-    el.style.setProperty("--my", `${e.clientY - r.top}px`);
+/** Copies `text` (always the full text, even when the line shows it cut off). */
+export function CopyButton({ text, label = "Copy command" }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  const onClick = async () => {
+    if (await writeClipboard(text)) {
+      setDone(true);
+      window.setTimeout(() => setDone(false), 1600);
+    }
   };
   return (
-    <Tag ref={ref as never} onPointerMove={onMove} className={`spot ring-1 ring-line ${className}`}>
-      {children}
-    </Tag>
+    <>
+    <button type="button" className="copy" onClick={onClick} data-done={done || undefined} aria-label={label}>
+      {done ? (
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+          <path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" />
+        </svg>
+      )}
+      <span className="copy-text" aria-hidden="true">
+        {done ? "Copied" : "Copy"}
+      </span>
+    </button>
+    <span className="sr-only" aria-live="polite">
+      {done ? "Copied to the clipboard" : ""}
+    </span>
+    </>
   );
 }
 
-export function Section({
-  id,
-  children,
-  className = "",
-}: {
-  id?: string;
-  children: ReactNode;
-  className?: string;
-}) {
+export function Kicker({ children, led = false }: { children: ReactNode; led?: boolean }) {
   return (
-    <section id={id} className={`mx-auto w-full max-w-[1200px] px-5 sm:px-8 ${className}`}>
+    <p className="kicker">
+      {led && <span className="led" aria-hidden="true" />}
       {children}
-    </section>
+    </p>
   );
-}
-
-export function H2({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return (
-    <h2
-      className={`text-balance text-[2rem] font-medium leading-[1.08] tracking-[-0.025em] sm:text-[2.6rem] ${className}`}
-    >
-      {children}
-    </h2>
-  );
-}
-
-export function Lede({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <p className={`max-w-[60ch] text-[17px] leading-relaxed text-ink-2 ${className}`}>{children}</p>;
 }
