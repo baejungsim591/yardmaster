@@ -16,9 +16,9 @@ export function Composite() {
           <Mark size={15} accent={false} />
         </span>
       </div>
-      <Frame className="comp-reclaim" shot="reclaim" alt={c.reclaim} />
-      <Frame className="comp-now" shot="now" alt={c.now} />
-      <Frame className="comp-pop" shot="popover" alt={c.popover} />
+      <Frame className="comp-reclaim" shot="reclaim" eager alt={c.reclaim} />
+      <Frame className="comp-now" shot="now" eager alt={c.now} />
+      <Frame className="comp-pop" shot="popover" eager alt={c.popover} />
     </div>
   );
 }

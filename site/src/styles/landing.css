@@ -281,12 +281,12 @@ figcaption b {
 }
 .hero-grid {
   display: grid;
-  grid-template-columns: minmax(0, 590px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 520px) minmax(0, 1fr);
   grid-template-rows: auto 1fr;
   grid-template-areas:
     "head comp"
     "rest comp";
-  column-gap: 56px;
+  column-gap: 48px;
 }
 .hero-head {
   grid-area: head;
@@ -297,6 +297,12 @@ figcaption b {
 .hero .comp {
   grid-area: comp;
   align-self: center;
+}
+/* Wide screens: let the windows run into the right margin so the app reads first. */
+@media (min-width: 1360px) {
+  .hero .comp {
+    width: calc(100% + 56px);
+  }
 }
 .hero h1 {
   font: 400 clamp(40px, 4.1vw, 58px) / 1.04 var(--serif);
@@ -445,8 +451,8 @@ figcaption b {
 .ph-tag {
   position: absolute;
   z-index: 2;
-  top: 8px;
-  left: 8px;
+  right: 8px;
+  bottom: 8px;
   font: 500 10.5px/1 var(--mono);
   letter-spacing: 0.04em;
   color: var(--ink-3);
@@ -1283,8 +1289,8 @@ section {
     top: 32px;
   }
   .ph-tag {
-    top: 6px;
-    left: 6px;
+    right: 6px;
+    bottom: 6px;
     font-size: 9.5px;
     padding: 3px 4px;
   }

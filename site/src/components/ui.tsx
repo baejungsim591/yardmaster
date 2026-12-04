@@ -87,11 +87,20 @@ export function Button({ tone = "line", small = false, className = "", children,
  * the one that matches the page (`.th-lt` / `.th-dk`), so the first paint is right
  * before React hydrates; lazy images that are not displayed are never fetched.
  */
-export function ThemedShot({ name, alt }: { name: string; alt: string }) {
+export function ThemedShot({
+  name,
+  alt,
+  eager = false,
+}: {
+  name: string;
+  alt: string;
+  eager?: boolean;
+}) {
+  const loading = eager ? "eager" : "lazy";
   return (
     <>
-      <img className="th-lt" src={`/shots/${name}-light.png`} alt={alt} loading="lazy" decoding="async" />
-      <img className="th-dk" src={`/shots/${name}-dark.png`} alt={alt} loading="lazy" decoding="async" />
+      <img className="th-lt" src={`/shots/${name}-light.png`} alt={alt} loading={loading} decoding="async" />
+      <img className="th-dk" src={`/shots/${name}-dark.png`} alt={alt} loading={loading} decoding="async" />
     </>
   );
 }
@@ -106,16 +115,19 @@ export function Frame({
   alt,
   className = "",
   tag = "placeholder",
+  eager = false,
 }: {
   shot: string;
   alt: string;
   className?: string;
   tag?: string | null;
+  /** Above-the-fold captures (the hero) load at once instead of lazily. */
+  eager?: boolean;
 }) {
   return (
     <div className={`frame ${className}`}>
       {tag && <span className="ph-tag">{tag}</span>}
-      <ThemedShot name={shot} alt={alt} />
+      <ThemedShot name={shot} alt={alt} eager={eager} />
     </div>
   );
 }
