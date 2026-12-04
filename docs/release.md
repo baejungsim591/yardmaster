@@ -114,3 +114,48 @@ the way to show the popover itself.
 - [ ] Apple secrets configured (or accept the Gatekeeper warning for v0.x).
 - [ ] Tap repository created.
 - [ ] README GIF recorded.
+
+## Website
+
+The site lives in `site/` (Vite, React, Tailwind; pnpm version from `packageManager`,
+Node from `site/.node-version`). It is published on Cloudflare Pages at
+https://getyardmaster.app with root directory `site`, build command `pnpm build`, and
+output directory `dist`.
+
+### Checks on pull requests
+
+`.github/workflows/site-check.yml` runs on pull requests and pushes to `main` that touch
+`site/**`, `docs/**`, or the workflow itself. It installs with a frozen lockfile, runs
+`pnpm typecheck` and `pnpm build`, then checks internal links offline with lychee
+against `site/dist` (broken links fail the run). Once a week, and on manual dispatch, it
+also checks external links. It uses no secrets and has read-only permissions, so it is
+safe for fork pull requests. Ignored hosts (localhost, example domains) are listed in
+`site/lychee.toml`. It does not deploy.
+
+`.github/dependabot.yml` opens weekly grouped updates for GitHub Actions, `site/` and
+`app/` npm dependencies, and Cargo.
+
+### How the site deploys
+
+Which kind of Pages project this is has not been checked yet. In the Cloudflare
+dashboard, open Workers & Pages, the project, then Settings > Build.
+
+- If it shows a Git repository, build command, and branch control, it uses Git
+  integration. Each deployment in the Deployments tab shows a commit.
+- If there is no Git repository and deployments show "Upload", it is a direct upload
+  project. A direct upload project cannot be converted to Git integration; a new
+  project is needed, and the custom domain is then moved over.
+
+Also confirm that getyardmaster.app is listed under Custom domains.
+
+### Recommended setup
+
+Git integration: production branch `main`, build watch paths `site/*`, root directory
+`site`, build command `pnpm build`, output `dist`, and environment variable
+`PNPM_VERSION` set to the version in `site/package.json` `packageManager`. Enable
+previews for same-repo branches only; fork pull requests get no preview.
+
+Direct upload: add a deploy workflow that runs `pnpm build` and then
+`cloudflare/wrangler-action` (`pages deploy dist`). Use an API token limited to
+Cloudflare Pages Edit, stored as a secret in a `production` GitHub environment that only
+allows `main`. Add this workflow only once this option is chosen.

@@ -1,0 +1,6 @@
+# Link check settings for .github/workflows/site-check.yml.
+# Local addresses and example/placeholder hosts are not real targets.
+exclude = [
+  '^https?://(localhost|127\.0\.0\.1|\[::1\])',
+  '^https?://example\.(com|org|net)',
+]
