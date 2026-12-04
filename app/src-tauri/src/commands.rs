@@ -1815,6 +1815,49 @@ pub async fn plan_rule_edit(
     keep_rule_plan(&pending, plan, backups, None)
 }
 
+/// The dry run of one permission change (Claude Code's `permissions.allow/ask/deny/
+/// defaultMode`, Codex's `approval_policy` / `sandbox_mode`) in a settings file the
+/// configuration inventory found. Writes nothing; keeps the plan so `apply_write` runs
+/// exactly what was shown.
+///
+/// # Errors
+///
+/// Returns a message when the file is not an editable settings file, the setting or a
+/// value is not one Yardmaster writes, no backup folder is known, or the task fails.
+#[tauri::command]
+pub async fn plan_permission_edit(
+    app: AppHandle,
+    pending: State<'_, PendingWrite>,
+    request: yardmaster_agents::write::PermissionEdit,
+) -> Result<WritePreview, String> {
+    let agent = request.agent.clone();
+    let (plan, backups) = tauri::async_runtime::spawn_blocking(move || {
+        let backups = rule_backups()?;
+        let (_, inv) = config_inventory(&app)?;
+        let plan = yardmaster_agents::write::plan_permission_edit(&inv, &request)
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>((plan, backups))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let plan_id = write_view::next_plan_id();
+    let shown = write_view::permission_preview(
+        plan_id,
+        &agent,
+        &plan,
+        &backups,
+        yardmaster_agents::paths::home().as_deref(),
+    );
+    pending.store(
+        plan_id,
+        WritePlan::Permission {
+            plan: Box::new(plan),
+            backups,
+        },
+    )?;
+    Ok(shown)
+}
+
 /// The dry run of the drift fix: the file (`CLAUDE.md` or `GEMINI.md`) becomes one
 /// import of the `AGENTS.md` next to it. Writes nothing; keeps the plan so `apply_write`
 /// runs exactly what was shown.

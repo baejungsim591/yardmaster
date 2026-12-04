@@ -170,7 +170,13 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   other byte kept, the result must parse to the expected JSON), a backup in
   `data_dir()/rule-backups`, an atomic rename, and a read-back; the user's own command is
   kept inside a wrapper and restored byte for byte on undo; a relay added by hand is
-  never removed. Skills are shared only as symlinks into `~/.agents/skills`: never copied,
+  never removed. The second exception is permissions (`write::permissions`, app only,
+  on the user's Save): Claude Code's `permissions.allow` / `ask` / `deny` /
+  `defaultMode` in a `settings.json` or `settings.local.json` the inventory found, and
+  Codex's top-level `approval_policy` / `sandbox_mode` in `config.toml`, nothing else in
+  those files and never `~/.claude.json`; same dry run, one-value text edit that must
+  parse to the expected document, backup, atomic rename, and read-back. It never writes
+  `bypassPermissions` or `danger-full-access` (set by hand). Skills are shared only as symlinks into `~/.agents/skills`: never copied,
   never replacing a real folder, and unlinking removes only a link that points into
   that folder. Transcripts are never edited. Nothing with environment values, headers,
   or a credential-shaped argument or URL is copied, so no secret reaches a command

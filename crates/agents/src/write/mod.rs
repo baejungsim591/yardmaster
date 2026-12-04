@@ -14,6 +14,12 @@
 //!   its user `settings.json` ([`statusline`]), because Claude Code has no command
 //!   for it and hands its plan limits only to that command. Only that one value (or
 //!   member) changes, with a diff preview, a backup, and an undo.
+//! - **Permission settings are edited directly** ([`permissions`]), because neither
+//!   agent has a command for them: Claude Code's `permissions.allow/ask/deny/defaultMode`
+//!   in a `settings.json` / `settings.local.json` the inventory found, and Codex's
+//!   top-level `approval_policy` / `sandbox_mode` in `config.toml`. Only that one value
+//!   changes, with a diff preview, a backup, and a read-back; the modes that turn every
+//!   check off (`bypassPermissions`, `danger-full-access`) are never written.
 //! - **One server is ever removed: Yardmaster's own** ([`connect`]). Connecting adds
 //!   it like a copy; disconnecting runs the vendor's own `mcp remove`, only for an
 //!   entry that starts Yardmaster ([`connect::is_self_entry`]), and is refused for
@@ -36,6 +42,7 @@ pub(crate) mod cli;
 pub mod connect;
 pub mod install;
 pub mod mcp;
+pub mod permissions;
 pub mod rules;
 pub mod skills;
 pub mod statusline;
@@ -50,6 +57,9 @@ pub use install::{
     SkillSource,
 };
 pub use mcp::{apply_mcp_copy, plan_mcp_copy, McpCopyPlan, McpPick};
+pub use permissions::{
+    apply_permission_edit, plan_permission_edit, PermissionEdit, PermissionPlan,
+};
 pub use rules::{
     apply_rule_edit, plan_drift_fix, plan_rule_edit, read_rule, rule_backup_dir, DiffLine, DiffTag,
     RuleChange, RuleEditPlan,

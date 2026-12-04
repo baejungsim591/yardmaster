@@ -526,13 +526,13 @@ impl StatusLinePlan {
 /* --- text edits at a value's byte span --------------------------------------------------- */
 
 /// One `"key": value` of an object: where the key starts and the value's span.
-struct Member {
-    key: String,
-    start: usize,
-    value: (usize, usize),
+pub(super) struct Member {
+    pub(super) key: String,
+    pub(super) start: usize,
+    pub(super) value: (usize, usize),
 }
 
-fn skip_ws(b: &[u8], mut i: usize) -> usize {
+pub(super) fn skip_ws(b: &[u8], mut i: usize) -> usize {
     while i < b.len() && b[i].is_ascii_whitespace() {
         i += 1;
     }
@@ -590,7 +590,7 @@ fn skip_value(b: &[u8], i: usize) -> Option<usize> {
 }
 
 /// The members of the object whose `{` is at `open`, and the index of its `}`.
-fn object(text: &str, open: usize) -> Option<(Vec<Member>, usize)> {
+pub(super) fn object(text: &str, open: usize) -> Option<(Vec<Member>, usize)> {
     let b = text.as_bytes();
     if b.get(open) != Some(&b'{') {
         return None;
@@ -625,14 +625,14 @@ fn object(text: &str, open: usize) -> Option<(Vec<Member>, usize)> {
 }
 
 /// The top-level object's `{`, its members, and its `}`.
-fn top(text: &str) -> Option<(usize, Vec<Member>, usize)> {
+pub(super) fn top(text: &str) -> Option<(usize, Vec<Member>, usize)> {
     let open = skip_ws(text.as_bytes(), 0);
     let (members, close) = object(text, open)?;
     Some((open, members, close))
 }
 
 /// The one member called `key`; a duplicate key is refused.
-fn only<'a>(members: &'a [Member], key: &str) -> Option<(usize, &'a Member)> {
+pub(super) fn only<'a>(members: &'a [Member], key: &str) -> Option<(usize, &'a Member)> {
     let mut found = members.iter().enumerate().filter(|(_, m)| m.key == key);
     let first = found.next()?;
     found.next().is_none().then_some(first)
@@ -691,7 +691,7 @@ fn remove_statusline(text: &str) -> Option<String> {
 
 /// The indentation of a line that holds only whitespace before `at`, else `None` (a
 /// one-line file).
-fn indent_before(text: &str, at: usize) -> Option<&str> {
+pub(super) fn indent_before(text: &str, at: usize) -> Option<&str> {
     let line_start = text[..at].rfind('\n')? + 1;
     let ind = &text[line_start..at];
     (!ind.is_empty() && ind.bytes().all(|c| c == b' ' || c == b'\t')).then_some(ind)

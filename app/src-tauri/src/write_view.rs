@@ -11,11 +11,11 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::write::{
-    apply_mcp_copy, apply_mcp_disconnect, apply_rule_edit, apply_skill_install, apply_skill_links,
-    apply_skill_update, apply_statusline, Applied, DiffLine, DiffTag, McpCopyPlan, McpRemovePlan,
-    OriginKind, Outcome, PlanKind, Planned, RuleChange, RuleEditPlan, SkillInstallPlan,
-    SkillLinkPlan, SkillOrigin, SkillUpdateCheck, SkillUpdatePlan, StatusLineChange,
-    StatusLinePlan, UpdateState, WriteReport,
+    apply_mcp_copy, apply_mcp_disconnect, apply_permission_edit, apply_rule_edit,
+    apply_skill_install, apply_skill_links, apply_skill_update, apply_statusline, Applied,
+    DiffLine, DiffTag, McpCopyPlan, McpRemovePlan, OriginKind, Outcome, PermissionPlan, PlanKind,
+    Planned, RuleChange, RuleEditPlan, SkillInstallPlan, SkillLinkPlan, SkillOrigin,
+    SkillUpdateCheck, SkillUpdatePlan, StatusLineChange, StatusLinePlan, UpdateState, WriteReport,
 };
 use yardmaster_core::Agent;
 
@@ -67,6 +67,15 @@ pub enum WritePlan {
         /// Where the current file is copied before it is replaced.
         backups: PathBuf,
     },
+    /// Change one permission setting (Claude Code's `permissions.*`, Codex's
+    /// `approval_policy` / `sandbox_mode`); the backup folder was resolved when it was
+    /// planned.
+    Permission {
+        /// The reviewed change.
+        plan: Box<PermissionPlan>,
+        /// Where the current file is copied before it is replaced.
+        backups: PathBuf,
+    },
 }
 
 impl WritePlan {
@@ -84,6 +93,7 @@ impl WritePlan {
             Self::SkillUpdate { plan, data } => apply_skill_update(plan, data),
             Self::Rule { plan, backups } => apply_rule_edit(plan, backups),
             Self::StatusLine { plan, backups } => apply_statusline(plan, backups),
+            Self::Permission { plan, backups } => apply_permission_edit(plan, backups),
         }
     }
 }
@@ -784,6 +794,53 @@ pub fn statusline_preview(
         }));
     }
     shown
+}
+
+/// A permission change as the view shows it: the rule-edit diff view.
+#[must_use]
+pub fn permission_preview(
+    plan_id: u64,
+    agent: &Agent,
+    plan: &PermissionPlan,
+    backups: &Path,
+    home: Option<&Path>,
+) -> WritePreview {
+    let title = format!("Change {}", plan.setting);
+    let mut shown = preview(plan_id, &title, std::slice::from_ref(&plan.step));
+    if plan.writes() {
+        let warning = permission_warning(&plan.setting, &plan.values);
+        shown.extra = Some(PreviewExtra::RuleEdit(RuleEditView {
+            apply: "Save".to_owned(),
+            file: tilde(&plan.path, home),
+            project: None,
+            readers: readers_label(std::slice::from_ref(agent)),
+            change: "permissions",
+            headline: plan.step.detail.clone(),
+            warning,
+            backup: tilde(backups, home),
+            added: plan.added,
+            removed: plan.removed,
+            diff: plan.diff.iter().map(diff_row).collect(),
+        }));
+    }
+    shown
+}
+
+/// A caution for the settings that let an agent act without asking.
+fn permission_warning(setting: &str, values: &[String]) -> Option<String> {
+    let value = values.first().map(String::as_str);
+    match (setting, value) {
+        ("approval_policy", Some("never")) => {
+            Some("Codex will run commands without asking; failures go back to the model".to_owned())
+        }
+        ("permissions.defaultMode", Some("acceptEdits")) => {
+            Some("Claude Code will edit files without asking".to_owned())
+        }
+        ("permissions.allow", _) if values.iter().any(|v| v == "Bash" || v == "Bash(*)") => {
+            Some("Bash without a specifier lets Claude Code run any command".to_owned())
+        }
+        _ => None,
+    }
 }
 
 /// A rule file's text and who loads it.

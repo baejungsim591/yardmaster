@@ -155,6 +155,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::vendor_archives,
         commands::limits_relay,
         commands::plan_statusline,
+        commands::plan_permission_edit,
         commands::get_agent_config,
         commands::get_config_usage,
         commands::scan_secrets,

@@ -115,6 +115,7 @@ import type {
   UsageRequest,
   UsageShare,
   WritePreview,
+  PermissionEdit,
   WriteResult,
   WriteStepRow,
 } from "../types";
@@ -1202,6 +1203,44 @@ function statuslinePreview(undo: boolean): WritePreview {
       readers: "Loaded by Claude Code.",
       change: "status_line",
       headline: undo ? "Removes the status line Yardmaster added" : "Adds a status line that hands its input to Yardmaster and shows the limits",
+      warning: null,
+      backup: RULE_BACKUPS,
+      added,
+      removed,
+      diff,
+    },
+  };
+}
+
+function permissionPreview(request: PermissionEdit): WritePreview {
+  const list = !["permissions.defaultMode", "approval_policy", "sandbox_mode"].includes(request.setting);
+  const codex = request.setting === "approval_policy" || request.setting === "sandbox_mode";
+  const key = request.setting.replace(/^permissions\./, "");
+  const after = codex
+    ? `${key} = "${request.values[0] ?? ""}"\n`
+    : list
+      ? `  "${key}": [\n${request.values.map((v) => `    ${JSON.stringify(v)}`).join(",\n")}\n  ]\n`
+      : `  "${key}": ${JSON.stringify(request.values[0] ?? "")}\n`;
+  const what = list ? `set ${request.setting} to ${request.values.length} rules` : `set ${request.setting} to ${request.values[0] ?? ""}`;
+  const step: MockStep = {
+    agent: codex ? "Codex" : "Claude Code",
+    item: request.setting,
+    kind: "write",
+    detail: `${what}; ${request.path} is backed up first`,
+    run: () => `written; backup at ${RULE_BACKUPS}`,
+  };
+  const shown = keepPlan(`Change ${request.setting}`, [step]);
+  const { diff, added, removed } = lineDiff("", after);
+  return {
+    ...shown,
+    extra: {
+      type: "rule_edit",
+      apply: "Save",
+      file: request.path.replace(/^\/Users\/[^/]+/, "~"),
+      project: null,
+      readers: codex ? "Loaded by Codex." : "Loaded by Claude Code.",
+      change: "permissions",
+      headline: step.detail,
       warning: null,
       backup: RULE_BACKUPS,
       added,
@@ -4324,6 +4363,9 @@ export const mockBackend = {
   },
   planStatusline(undo: boolean): Promise<WritePreview> {
     return later(statuslinePreview(undo), 300);
+  },
+  planPermissionEdit(request: PermissionEdit): Promise<WritePreview> {
+    return later(permissionPreview(request), 250);
   },
   limitsRelay(): Promise<RelayStatus> {
     const exe = MOCK_EXE;

@@ -1738,7 +1738,7 @@ export interface RuleEditView {
   project: string | null;
   /** `Loaded by Claude Code.` */
   readers: string;
-  change: "edit" | "drift_fix" | "restore" | "status_line";
+  change: "edit" | "drift_fix" | "restore" | "status_line" | "permissions";
   /** `CLAUDE.md becomes @AGENTS.md`, `3 added, 1 removed`, `No changes`. */
   headline: string;
   /** A drift fix that stops some lines loading. */
@@ -2381,4 +2381,13 @@ export interface AutoCleanStatus {
   last: string | null;
   next: string | null;
   targets: AutoTarget[];
+}
+
+/** Mirrors `yardmaster_agents::write::PermissionEdit`: one permission setting and its new
+ * value (one value) or whole list (Claude Code's allow / ask / deny). */
+export interface PermissionEdit {
+  agent: Agent;
+  path: string;
+  setting: string;
+  values: string[];
 }

@@ -80,6 +80,7 @@ import type {
   UsageRequest,
   VendorFetchStatus,
   WritePreview,
+  PermissionEdit,
   WriteResult,
   AutoCleanStatus,
   GrowthPayload,
@@ -180,6 +181,8 @@ interface Backend {
   setGeminiCookie(cookie: string | null): Promise<void>;
   /** Dry run of setting up (or with `undo`, removing) the relay in Claude Code's status line; nothing changes until `applyWrite`. */
   planStatusline(undo: boolean): Promise<WritePreview>;
+  /** Dry run of one permission change in a settings file the inventory found; nothing changes until `applyWrite`. */
+  planPermissionEdit(request: PermissionEdit): Promise<WritePreview>;
   /** What each agent loads from disk: MCP servers, skills, rules, hooks, permissions. */
   getAgentConfig(request: AgentConfigRequest): Promise<AgentConfigPayload>;
   /** MCP server and skill use counted from the last 30 days of transcripts; slow, so on request. */
@@ -347,6 +350,7 @@ const tauriBackend: Backend = {
   setCursorCookie: (cookie) => invoke<void>("set_cursor_cookie", { cookie }),
   setGeminiCookie: (cookie) => invoke<void>("set_gemini_cookie", { cookie }),
   planStatusline: (undo) => invoke<WritePreview>("plan_statusline", { undo }),
+  planPermissionEdit: (request) => invoke<WritePreview>("plan_permission_edit", { request }),
   getAgentConfig: (request) => invoke<AgentConfigPayload>("get_agent_config", { request }),
   getConfigUsage: () => invoke<ConfigUsage>("get_config_usage"),
   getSkillDetail: (request) => invoke<SkillDetail>("get_skill_detail", { request }),
@@ -450,6 +454,7 @@ export const {
   setCursorCookie,
   setGeminiCookie,
   planStatusline,
+  planPermissionEdit,
   getAgentConfig,
   getConfigUsage,
   getSkillDetail,
