@@ -13,7 +13,9 @@ product. This page lists them. Each one is a rule in the code, not a preference.
 
 - **No telemetry and no account.** Nothing phones home, and there is nothing to sign up for.
 - **No hard delete of anything you or a tool made.** Every removal is a move into the
-  system Trash that you can restore.
+  system Trash that you can restore. The one exception is two cleanup commands of other
+  tools that you run from Reclaim after a preview (see
+  [Trash and restore](#trash-and-restore)).
 - **No secret values in output.** The scanner reports a kind, a key name, a fingerprint,
   and a masked preview. Not the app, the CLI, the MCP server, a log, nor a report carries
   the value.
@@ -25,7 +27,8 @@ product. This page lists them. Each one is a rule in the code, not a preference.
   [Network calls you can turn on](#network-calls-you-can-turn-on) below, with how to turn
   the Claude Code source off.
 - **No stopping a process by skipping the safe-stop engine.** The MCP server also has no
-  write tools.
+  write tools: its 16 tools read, and the only one that acts is `kill_port`, which goes
+  through the safe-stop engine.
 
 ## Safe stop
 
@@ -97,12 +100,16 @@ way. Each re-checks every item right before it moves and verifies afterwards.
   refuses a live session (a live process, or a write in the last 10 minutes). It never
   touches memory, config, credentials, or OAuth files. A worktree moves only when git
   reports nothing uncommitted and a branch or tag holds its `HEAD`.
-- **Dev data** (package caches, Xcode, Android, toolchains, local models, project build
-  output, Downloads), through Reclaim's clean plan. It refuses an item when its owner app
-  is running, a process works inside it, or it was written in the last 10 minutes. Project
-  build output moves only when a marker file names it and, inside a git repository, git
-  ignores it. Items whose owner tracks them (simulator devices, Docker disks, the pnpm
-  store) are shown and handed off, never moved.
+- **Dev data** (package caches, Xcode, Android, toolchains, test browsers, editor caches,
+  local models, project build output, Downloads), through Reclaim's clean plan. It refuses
+  an item when its owner app is running, a process works inside it, or it was written in
+  the last 10 minutes. Project build output moves only when a marker file names it
+  (`Cargo.toml` for `target`, `package.json` for `node_modules`, and so on) and, inside a
+  git repository, git ignores it. Reclaim looks for it only in the folders agents were
+  started in and folders you add, never by crawling your home folder. Old installers in
+  Downloads are off until you turn them on, and are always reviewed one by one.
+  Items whose owner tracks them (simulator devices and runtimes, Android system images,
+  Docker disks, the pnpm store) are shown and handed off, never moved.
 
 Every move is recorded in a journal in Yardmaster's data folder (`reclaim/trash.jsonl`),
 which is how a restore knows where an item came from.
@@ -120,9 +127,33 @@ which is how a restore knows where an item came from.
     ```
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP. The server has no write tools.
+    Not available over MCP. The server has no write tools. `disk_footprint` is read-only: it
+    measures dev data and never cleans, and the agent is told to ask you to clean in the
+    app or with `yardmaster reclaim --clean`.
   </TabItem>
 </Tabs>
+
+### The owner-command exception
+
+Two "clean up elsewhere" targets have a cleanup command from the tool that owns the data:
+`xcrun simctl delete unavailable` (simulators whose runtime is gone) and `pnpm store prune`
+(packages no project links to). These are the only removals that do not go to the Trash,
+because the owner's program does them, not Yardmaster. The rules:
+
+- **App only.** Run… on the target page in <UiPath path={["Reclaim"]} />. Never from the
+  CLI, never from the MCP server, never in the background.
+- **Preview first.** The app shows the exact command line and what it removes with sizes
+  (for pnpm, the store and its size, because pnpm does not list packages in advance), and
+  says that nothing goes to the Trash. Only a second click runs it.
+- **Re-checked before it runs.** A preview more than 10 minutes old, a different program,
+  a simulator the preview did not show, or a running pnpm refuses the run.
+- **Contained.** The program runs as Yardmaster's own child with no shell, `xcrun` only
+  from `/usr/bin`, and is ended by handle after 5 minutes. Afterwards Yardmaster lists
+  again to see what went.
+- **Not undoable.** There is no **Put back** for it. Every other cleanup command
+  (runtimes, models, Docker) is only shown, for you to copy and run.
+
+### The old archive
 
 Before the Trash existed, Yardmaster kept pruned items in its own archive. That archive is
 still listed and restorable. `archive empty` (and its app equivalent) is the only hard

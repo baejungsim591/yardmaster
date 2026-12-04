@@ -10,10 +10,12 @@ import SafetyNote from '../../../../components/docs/SafetyNote.astro';
 
 Reclaim answers "why is my disk full?" for developers. It measures what development
 left behind (agent transcripts, package caches, Xcode data, Android tooling, toolchains,
-test browsers, editor caches, local models), tells you how safe each item is to remove,
-and moves what you choose to the system Trash. It never hard-deletes anything you or a
-tool made, and every move is a dry run first and can be undone from the Trash. The one
-hard delete is emptying the old archive (see [the old archive](#the-old-archive)). The
+test browsers, editor caches, local models, project build output), tells you how safe
+each item is to remove, and moves what you choose to the system Trash. It never
+hard-deletes anything you or a tool made, and every move is a dry run first and can be
+undone from the Trash. Two exceptions, both described below: emptying the old archive
+(see [the old archive](#the-old-archive)), and two commands that a tool's own program runs
+for you after a preview (see [Clean up elsewhere](#clean-up-elsewhere)). The
 [safety page](/docs/safety/) has the full list of rules.
 
 Sizes are allocated bytes: what the files take on disk, not what they would add up to.
@@ -76,8 +78,50 @@ three classes:
     [CLI reference](/docs/reference/cli/).
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet. The MCP server has no Reclaim tool on this branch. It
-    will never offer a way to clean: the server has no write tools.
+    The `disk_footprint` tool measures the disk now (a fresh, read-only scan that can take
+    several seconds) and returns free space, totals by class, groups, and the largest
+    targets. It records nothing, so the app's growth history is untouched.
+
+    | Argument | Meaning |
+    |---|---|
+    | `group` | Only this group: `xcode`, `android`, `package_caches`, `toolchains`, `test_browsers`, `editors`, `local_ai`, `containers`, `projects`, `downloads`, or `app_caches`. All when absent. An unknown name returns an error that lists the valid ones. |
+    | `top` | How many of the largest targets to list (default 10, at most 50). |
+
+    ```json title="Call"
+    { "name": "disk_footprint", "arguments": { "top": 5 } }
+    ```
+
+    ```json title="Result (abridged, example)"
+    {
+      "disk": { "name": "Macintosh HD", "total_bytes": 494384795648, "free_bytes": 112400000000, "free_percent": 22 },
+      "measured_bytes": 37000000000,
+      "safe_bytes": 12300000000,
+      "review_bytes": 4000000000,
+      "elsewhere_bytes": 21500000000,
+      "groups": [
+        { "group": "xcode", "label": "Xcode and simulators", "bytes": 21000000000, "safe_bytes": 9200000000 }
+      ],
+      "targets": [
+        {
+          "id": "npm-cache", "name": "npm cache", "group": "package_caches", "class": "safe",
+          "bytes": 3100000000, "items": 1, "changed_days_ago": 0,
+          "after": "npm downloads packages again the next time a project installs them.",
+          "clean_up": null
+        }
+      ],
+      "more_targets": 11,
+      "took_ms": 3200,
+      "hint": "Read-only: this server never moves or deletes anything. To free space, ask the user to open Yardmaster -> Reclaim ..."
+    }
+    ```
+
+    `class` is `safe`, `review`, or `elsewhere`. For `elsewhere` targets, `clean_up` holds
+    the owner's command or app. AI agent sessions are not in this result; use
+    [`get_usage`](/docs/features/usage/) and Reclaim's AI agent data page for those.
+
+    Sample prompt: "What's filling my disk?" Cleaning is not available over MCP: the server
+    has no write tools. The tool's hint tells the agent to ask you to clean in the app or
+    with `yardmaster reclaim --clean`.
   </TabItem>
 </Tabs>
 
@@ -114,7 +158,8 @@ with their age.
     For a "Clean up elsewhere" target it also prints how to clean it, as below.
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet. The MCP server has no Reclaim tool on this branch.
+    Use `disk_footprint` with `group` to look at one group (for example `"projects"`). It
+    lists targets, not items. Not available over MCP: item lists, and any cleaning.
   </TabItem>
 </Tabs>
 
@@ -156,8 +201,8 @@ moves, how big, what stays and why), then moves to the Trash only when you confi
     command. Without `--yes` nothing moves.
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet, and cleaning never will be: the MCP server has no write
-    tools. Ask the agent to tell you to run `yardmaster reclaim` instead.
+    Not available over MCP: the server has no write tools. `disk_footprint` shows what is
+    there. An agent should ask you to clean in the app or with `yardmaster reclaim --clean`.
   </TabItem>
 </Tabs>
 
@@ -184,7 +229,7 @@ Review items are never taken by Quick clean. You pick them one by one on the tar
     items stops with an error that says how to list them (`--items`).
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet, and cleaning never will be.
+    Not available over MCP: the server has no write tools.
   </TabItem>
 </Tabs>
 
@@ -198,6 +243,8 @@ It stays where it is when:
 - it was written in the last 10 minutes;
 - it is a link, sits on another volume, or is something Yardmaster keeps on purpose
   (such as the default toolchain);
+- it is project build output that no marker file names, or that git does not ignore
+  (see [Clean project build output](#clean-project-build-output));
 - its owner cleans it up (Clean up elsewhere), or it is already gone.
 
 The dry run lists these under "N stay where they are" (app) or "Left in place" (CLI),
@@ -210,12 +257,37 @@ system images, the pnpm store, Ollama, LM Studio, Hugging Face and Docker, OrbSt
 Colima and Podman disks. Deleting the files would leave the owner confused or damage
 a registered disk. Yardmaster shows the size and what owns it, and never moves it.
 
+Two of these targets have a command that is safe to run, and the app can run it for you
+after a preview:
+
+| Target | Command | What it removes |
+|---|---|---|
+| Simulator devices (macOS) | `xcrun simctl delete unavailable` | Only the simulators listed in the preview: those whose runtime is no longer installed, with their apps and data. |
+| pnpm content store | `pnpm store prune` | Packages no project links to. pnpm does not list them in advance, so the preview shows the store and its size. |
+
+:::caution[These two do not go to the Trash]
+The owner's own program deletes what it removes. Nothing is moved, nothing is recorded in
+the Trash journal, and **Put back** cannot undo it. A project that needs a pruned pnpm
+package downloads it again; a deleted simulator is gone, with its apps and data.
+:::
+
 <Tabs syncKey="interface">
   <TabItem label="App" icon="laptop">
     The target page shows how to clean it, the owner's command in a box with **Copy**, and
-    "Managed by" the owning app. Run the command yourself.
+    "Managed by" the owning app. For the two targets above there is also a **Run…** button.
+    It opens a preview with the exact command line (the resolved program), what it removes
+    with sizes, and a note that none of it goes to the Trash. **Cancel** closes the preview
+    and runs nothing. Only a second click on **Run** (or **Delete** with the total, when the
+    preview lists simulators) runs the command. For every other target, run the command
+    yourself.
+
+    Run is refused when the preview is more than 10 minutes old, when the program is not the
+    one the preview used, when a simulator appeared that the preview did not show, or when
+    pnpm is running. Yardmaster runs the program itself, with no shell, and ends it after 5
+    minutes. It never runs one in the background.
 
     <Shot alt="Reclaim, a Clean up elsewhere target (Ollama models) with the owner's command and Copy button, no checkboxes" caption="A Clean up elsewhere target." />
+    <Shot alt="Reclaim, Simulator devices target page: the command box with Copy and Run… buttons, and the preview open with the exact command line, the list of unavailable simulators with sizes, the no-Trash note, and Cancel and Delete buttons" caption="Run…, the preview before the second click." />
   </TabItem>
   <TabItem label="CLI" icon="terminal">
     ```sh
@@ -227,9 +299,84 @@ a registered disk. Yardmaster shows the size and what owns it, and never moves i
       in Ollama
       run:  ollama rm <model>
     ```
+
+    The CLI prints the command and never runs it, for the two targets above as well.
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet.
+    `disk_footprint` returns the owner's command in `clean_up` for these targets. The
+    server never runs it.
+  </TabItem>
+</Tabs>
+
+## Clean project build output
+
+Reclaim finds `node_modules`, `target`, `.venv`, `Pods`, `build`, `.next`, and similar
+folders. It does not crawl your home folder. It looks only in:
+
+- the folders your agents were started in (Claude Code, Codex, and the others), unless you
+  turn that off, and
+- folders you add yourself.
+
+A folder is offered only when a marker file next to it names it (`Cargo.toml` for `target`,
+`package.json` for `node_modules` and `.next`, `Podfile` for `Pods`, and so on) and, inside
+a git repository, git ignores it. A folder git tracks, or one in a repository git cannot
+read, is never offered. Projects are looked for up to four folders below a root.
+
+Projects split by their last activity. **Idle projects** (untouched for 30 days) are Safe to
+remove. **Recent projects** are Review first. What moves is what the next `npm install` or `cargo build` brings back.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Open <UiPath path={["Reclaim"]} /> and find **Project build output** in the left list.
+    It has two targets, **Idle projects** and **Recent projects**. Each item is named by
+    its path from the root, such as `code/storefront/node_modules`. Tick items and move them
+    to the Trash as in [Clean a chosen set](#clean-a-chosen-set). Choose the folders in
+    [Choose where Reclaim looks](#choose-where-reclaim-looks).
+
+    <Shot alt="Reclaim, Idle projects target page (Project build output group): About and When it goes text, and the Items list with paths like code/storefront/node_modules and their sizes and ages" caption="Reclaim, Idle projects." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster reclaim --group projects --items
+    yardmaster reclaim --clean --group projects          # dry run
+    yardmaster reclaim --clean --target project-output-recent --item code/storefront/node_modules
+    ```
+
+    The target ids are `project-output-idle` and `project-output-recent`. The CLI reads the
+    same settings as the app, so it looks in the same folders.
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    `disk_footprint` with `"group": "projects"`. Not available over MCP: cleaning.
+  </TabItem>
+</Tabs>
+
+## Old installers in Downloads
+
+Off by default. When on, Reclaim lists disk images, installers, and archives in your
+Downloads folder that have not changed for 30 days. The endings it counts are `.dmg`,
+`.pkg`, `.zip`, `.iso`, `.exe`, `.msi`, `.appimage`, `.deb`, `.rpm`, `.tar.gz`, `.tgz`,
+`.7z`, `.rar`, and `.xip`. Only regular files directly in Downloads count: no folders, no
+links, no hidden files. The target is Review first, so Quick clean and auto clean never
+take it, and an archive may be the only copy of something. On macOS the first scan asks
+for access to Downloads.
+
+<Tabs syncKey="interface">
+  <TabItem label="App" icon="laptop">
+    Turn it on in <UiPath path={["Settings", "General", "Reclaim"]} /> with **Old installers
+    in Downloads**. A **Downloads** group then appears in <UiPath path={["Reclaim"]} /> with
+    **Old installers and archives**. Tick the files you want and move them to the Trash.
+
+    <Shot alt="Reclaim, Old installers and archives target page (Downloads group): the Items list of disk images and archives with sizes and ages, one ticked, and the Move 1 item to the Trash bar" caption="Reclaim, Downloads." />
+  </TabItem>
+  <TabItem label="CLI" icon="terminal">
+    ```sh
+    yardmaster settings set reclaim_downloads true
+    yardmaster reclaim --group downloads --items
+    yardmaster reclaim --clean --target downloads-installers --item Old.dmg
+    ```
+  </TabItem>
+  <TabItem label="MCP" icon="seti:json">
+    `disk_footprint` with `"group": "downloads"`. Not available over MCP: cleaning.
   </TabItem>
 </Tabs>
 
@@ -283,8 +430,9 @@ What it will not touch:
     ```
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet, and cleaning never will be. To find old sessions without
-    cleaning, use `search_history` (see [History](/docs/features/history/)).
+    Not available over MCP: the server has no write tools, and `disk_footprint` leaves
+    agent sessions out. To find old sessions without cleaning, use `search_history` (see
+    [History](/docs/features/history/)).
   </TabItem>
 </Tabs>
 
@@ -320,7 +468,7 @@ it shows as emptied.
     ```
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet.
+    Not available over MCP: the server has no write tools.
   </TabItem>
 </Tabs>
 
@@ -351,7 +499,7 @@ or deletes them.
     unless you pass `--yes`.
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet.
+    Not available over MCP: the server has no write tools.
   </TabItem>
 </Tabs>
 
@@ -375,7 +523,7 @@ your dev data grows and what grew fastest.
     measurement of every target.
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet.
+    Not available over MCP. `disk_footprint` returns the current measurement, not the history.
   </TabItem>
 </Tabs>
 
@@ -415,7 +563,7 @@ give back. It fires again only after free space goes back above the threshold.
     app does, while it runs.
   </TabItem>
   <TabItem label="MCP" icon="seti:json">
-    Not available over MCP yet.
+    Not available over MCP: the server has no write tools and no settings.
   </TabItem>
 </Tabs>
 
@@ -429,31 +577,52 @@ target is shown only when it exists on your machine.
 | AI agent data | Sessions, leftovers, worktrees of each agent (see [Clean agent data](#clean-agent-data)) | Safe or Review, per item |
 | Xcode and simulators | DerivedData, device support, Xcode caches, SwiftUI previews, test devices, simulator caches | Safe |
 | | Xcode archives | Review first |
-| | Simulator devices, simulator runtimes | Clean up elsewhere |
+| | Simulator devices (can run `xcrun simctl delete unavailable`), simulator runtimes | Clean up elsewhere |
 | Android and Gradle | Android Studio caches, Gradle caches, Gradle distributions | Safe |
 | | Android virtual devices | Review first |
 | | Android system images | Clean up elsewhere |
 | Package caches | npm, pnpm metadata, Yarn (v1 and v2+), Bun, Deno, pip, uv, Poetry, Conda, Cargo registry and git, Go module and build caches, CocoaPods, Carthage, Swift PM, pub, Homebrew downloads, Composer, Bundler, node-gyp, Electron | Safe |
 | | Maven repository, Poetry virtual environments | Review first |
-| | pnpm content store | Clean up elsewhere |
+| | pnpm content store (can run `pnpm store prune`) | Clean up elsewhere |
 | Toolchains | Rust toolchains, Node versions (nvm, fnm, Volta), Python versions (pyenv); the default one is always kept | Review first |
 | Test browsers | Playwright, Puppeteer, Cypress binaries | Safe |
 | Editors and IDEs | VS Code and Cursor caches, editor update downloads, JetBrains logs and caches | Safe |
 | Local AI models | LM Studio models, Hugging Face hub | Review first |
 | | Ollama models | Clean up elsewhere |
 | Containers and VMs | Docker Desktop disk, OrbStack, Colima and Lima, Podman machine | Clean up elsewhere |
+| Project build output | Idle projects (30 days untouched) | Safe |
+| | Recent projects | Review first |
+| Downloads | Old installers and archives (opt-in) | Review first |
 
-The exact list for your version is in `yardmaster reclaim --json`.
+The exact list for your version is in `yardmaster reclaim --json`. The groups Project build
+output and Downloads appear only when they have folders to look in, as set in
+[Choose where Reclaim looks](#choose-where-reclaim-looks).
 
-## Coming
+## Choose where Reclaim looks
 
-The groups Project build output and Downloads exist in the model with no targets yet.
-Coming: build output in folders agents worked in and folders you add (moved only when a
-marker file names it and, inside a git repository, git ignores it), Downloads as an
-opt-in, live lists and hand-offs for simulators, Docker, and Android images, and a
-read-only `disk_footprint` MCP tool.
+Three settings decide which folders Reclaim measures beyond the fixed catalog. The app and
+the CLI read the same ones, and changing them rescans.
 
-<SafetyNote>Every move is a dry run first, then a move to the system Trash that you can put back. Yardmaster never deletes your files, and it refuses anything in use or written in the last 10 minutes.</SafetyNote>
+| Setting | App | CLI key | Default |
+|---|---|---|---|
+| Folders agents worked in | <UiPath path={["Settings", "General", "Reclaim", "Project build output", "Folders agents worked in"]} /> | `reclaim_agent_folders` | On |
+| Also look in | <UiPath path={["Settings", "General", "Reclaim", "Project build output", "Also look in"]} /> | none (the app edits the list, stored as `reclaim_roots`) | Empty |
+| Old installers in Downloads | <UiPath path={["Settings", "General", "Reclaim", "Project build output", "Old installers in Downloads"]} /> | `reclaim_downloads` | Off |
+
+**Also look in** takes a full path or one that starts with `~/`, such as `~/code`. The
+folder must exist and lie below your home folder: the home folder itself and folders above
+it are refused. Click **Add** (or press Return) to add it and **Remove** to drop it.
+
+The auto clean settings, in the same Reclaim section, are covered in
+[Auto clean and the low-space notice](#auto-clean-and-the-low-space-notice):
+
+| Setting | App | CLI key | Default |
+|---|---|---|---|
+| Auto clean | <UiPath path={["Settings", "General", "Reclaim", "Auto clean"]} /> | `auto_clean` (`off`, `weekly`, `low_space`) | Off |
+| Low space below | <UiPath path={["Settings", "General", "Reclaim", "Low space below"]} /> | `low_space_gb` (1 to 1000) | 15 GB |
+| Notify when space is low | <UiPath path={["Settings", "General", "Reclaim", "Notify when space is low"]} /> | `notify_low_space` | On |
+
+<SafetyNote>Every move is a dry run first, then a move to the system Trash that you can put back. Yardmaster never deletes your files, and it refuses anything in use or written in the last 10 minutes. The one exception is the owner commands for simulators and the pnpm store: you click Run after a preview, and what they remove does not go to the Trash.</SafetyNote>
 
 ## Next
 
