@@ -3,7 +3,7 @@
 // first, then `pnpm shots` (everything), `pnpm shots landing`, `pnpm shots docs`, or
 // `pnpm shots docs now-ports reclaim-trash` (some shots by name). Node 22+.
 //
-// Landing figures go to public/shots/<name>-<scheme>.png; docs figures to
+// Landing figures go to public/shots/<name>-<scheme>.webp (og-dark.png for link previews); docs figures to
 // public/shots/docs/<name>-<scheme>.webp. A shot's `steps` run in the page in order
 // after it settles; each is an expression over the helpers in shot-steps.js, e.g.
 // `click("Risks")`, `scrollTo("Agents")`, `type("input", "rate limiter")`.
@@ -20,6 +20,8 @@ const PORT = 9333;
 
 const WIN = { width: 1120, height: 720 };
 const POP = { url: "/", width: 400, height: 600 };
+// The landing shows the popover tall enough that no tab scrolls (Limits is the longest).
+const POP_TALL = { ...POP, height: 780 };
 const tab = (name) => ({ url: `/?window=dashboard&tab=${name}`, ...WIN });
 const SCAN = ["click('Scan now')", "sleep(1800)"];
 // Scrolls every scroll area back to the top (a sheet that opened mid-page).
@@ -27,13 +29,21 @@ const TOP = "document.querySelectorAll('*').forEach((el) => { el.scrollTop = 0; 
 const SKILL_FIELD = "input[placeholder^='owner/repo']";
 
 const LANDING = [
-  { name: "popover", ...POP },
+  // The tray popover, one capture per tab (the landing's menu-bar demo switches them).
+  { name: "pop-now", ...POP_TALL },
+  { name: "pop-limits", ...POP_TALL, steps: ["click('Limits')"] },
+  { name: "pop-sessions", ...POP_TALL, steps: ["click('Sessions')"] },
+  { name: "pop-ports", ...POP_TALL, steps: ["click('Ports')"] },
+  { name: "pop-tokens", ...POP_TALL, steps: ["click('Tokens')"] },
+  { name: "pop-disk", ...POP_TALL, steps: ["click('Disk')"] },
   { name: "now", ...tab("now") },
   { name: "reclaim", ...tab("reclaim") },
   { name: "history", ...tab("history") },
   { name: "usage", ...tab("usage") },
-  { name: "hygiene", ...tab("hygiene"), steps: ["click('Risks')"] },
+  { name: "hygiene", ...tab("hygiene"), steps: [...SCAN, "click('GitHub token')", "blur()"] },
   { name: "config", ...tab("config"), steps: ["click('Skills')"] },
+  // Link previews (og:image): PNG, the size social sites crop to.
+  { name: "og", url: tab("now").url, width: 1200, height: 630, format: "png", schemes: ["dark"] },
 ];
 
 const DOCS = [
@@ -111,7 +121,7 @@ const DOCS = [
 
 const [set = "all", ...only] = process.argv.slice(2);
 const jobs = [
-  ...(set === "all" || set === "landing" ? LANDING.map((s) => ({ ...s, dir: "", format: "png" })) : []),
+  ...(set === "all" || set === "landing" ? LANDING.map((s) => ({ format: "webp", ...s, dir: "" })) : []),
   ...(set === "all" || set === "docs" ? DOCS.map((s) => ({ ...s, dir: "docs/", format: "webp" })) : []),
 ].filter((s) => only.length === 0 || only.includes(s.name));
 if (jobs.length === 0) throw new Error(`no shots match: ${process.argv.slice(2).join(" ")}`);
@@ -224,7 +234,7 @@ try {
   await mkdir(new URL("docs/", OUT), { recursive: true });
   await waitForChrome();
   for (const shot of jobs) {
-    for (const scheme of ["dark", "light"]) {
+    for (const scheme of shot.schemes ?? ["dark", "light"]) {
       try {
         await capture(shot, scheme);
       } catch (err) {

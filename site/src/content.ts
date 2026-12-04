@@ -30,10 +30,11 @@ export const HERO = {
   lede: "Yardmaster shows which AI coding agents are running, which one is waiting for you, and the ports, tokens, and disk each of them uses.",
   facts: ["MIT", "No telemetry", "No account", "Cleans into the Trash"],
   composite: {
-    label: "The Yardmaster app: the Now window, the Reclaim window behind it, and the tray popover.",
+    label: "The Yardmaster app: the Reclaim window in front of the Now window, and the tray popover.",
+    names: { now: "Now", reclaim: "Reclaim" },
     now: "The main window on Now: three agents running, one waiting for you, tokens today, free disk space, and the plan limits for Claude Code, Gemini, and Codex.",
     reclaim: "The Reclaim window: dev data by group with sizes, the disk split by what is safe to remove, and 30 days of growth.",
-    popover: "The tray popover on Limits: Claude Code and Gemini windows with how much is used and when each resets.",
+    popover: "The tray popover on Now: three agents running and one waiting for you, the Claude Code, Gemini, and Codex limits, and tokens today.",
   },
 };
 
@@ -204,7 +205,7 @@ export interface AskLine {
   note?: string;
 }
 
-/** A capture from public/shots (`<shot>-dark.png`, `<shot>-light.png`). */
+/** A capture from public/shots (`<shot>-dark.webp`, `<shot>-light.webp`). */
 export interface Figure {
   shot: string;
   alt: string;
@@ -221,8 +222,6 @@ export interface Feature {
   ask: AskLine;
   docs: { href: string; label: string };
   figure: Figure;
-  /** Copy on the right, figure on the left. */
-  flip?: boolean;
 }
 
 export const FEATURES: Feature[] = [
@@ -250,32 +249,6 @@ export const FEATURES: Feature[] = [
       alt: "The Now window: three agents running, one waiting for you, tokens today by agent, free disk space with the biggest targets, and the Claude Code, Gemini, and Codex plan limits.",
       caption: "Now, in the main window. The tray popover shows the same list.",
     },
-  },
-  {
-    id: "usage",
-    name: "Tokens and limits",
-    kbd: "⌘4",
-    question: "How much is left before I hit the limit?",
-    lead: "Tokens per day, agent, project, model, and session, counted from the files each agent writes. Plan limits sit above them, with the time each window resets. Yardmaster counts tokens and never shows prices.",
-    facts: [
-      { term: "Tokens", text: "By day, agent, project, model, provider, or session, for today, 7 days, 30 days, or all." },
-      {
-        term: "Limits",
-        text: "Claude Code, Codex, Cursor, and Gemini. Claude Code's are read with its own sign-in unless you choose Status line only; Cursor and Gemini stay off until you turn them on.",
-      },
-      { term: "Alerts", text: "A notification at 80 and 95 percent of a limit, with the percentage and nothing else." },
-    ],
-    ask: {
-      prompt: "Which model used most of this repo's tokens this week?",
-      tools: ["get_usage"],
-    },
-    docs: { href: "/docs/features/usage/", label: "Docs: Usage and limits" },
-    figure: {
-      shot: "usage",
-      alt: "The Usage view: plan limits as rings for Claude Code, Gemini, and Codex, with the Claude Code weekly limit near its end and the time each window resets.",
-      caption: "Plan limits for every agent, above the token counts.",
-    },
-    flip: true,
   },
   {
     id: "reclaim",
@@ -307,6 +280,31 @@ export const FEATURES: Feature[] = [
     },
   },
   {
+    id: "usage",
+    name: "Tokens and limits",
+    kbd: "⌘4",
+    question: "How much is left before I hit the limit?",
+    lead: "Tokens per day, agent, project, model, and session, counted from the files each agent writes. Plan limits sit above them, with the time each window resets. Yardmaster counts tokens and never shows prices.",
+    facts: [
+      { term: "Tokens", text: "By day, agent, project, model, provider, or session, for today, 7 days, 30 days, or all." },
+      {
+        term: "Limits",
+        text: "Claude Code, Codex, Cursor, and Gemini. Claude Code's are read with its own sign-in unless you choose Status line only; Cursor and Gemini stay off until you turn them on.",
+      },
+      { term: "Alerts", text: "A notification at 80 and 95 percent of a limit, with the percentage and nothing else." },
+    ],
+    ask: {
+      prompt: "Which model used most of this repo's tokens this week?",
+      tools: ["get_usage"],
+    },
+    docs: { href: "/docs/features/usage/", label: "Docs: Usage and limits" },
+    figure: {
+      shot: "usage",
+      alt: "The Usage view: plan limits as rings for Claude Code, Gemini, and Codex, with the Claude Code weekly limit near its end and the time each window resets.",
+      caption: "Plan limits for every agent, above the token counts.",
+    },
+  },
+  {
     id: "hygiene",
     name: "Hygiene",
     kbd: "⌘6",
@@ -321,16 +319,16 @@ export const FEATURES: Feature[] = [
       },
     ],
     ask: {
-      prompt: "What did the last session run? Flag anything risky.",
-      tools: ["audit_session"],
+      prompt: "Did an agent leave a key in a transcript? Do not show me the value.",
+      tools: ["check_secrets"],
+      note: "The server returns the kind, the place, and a masked preview, never the value.",
     },
     docs: { href: "/docs/features/hygiene/", label: "Docs: Hygiene" },
     figure: {
       shot: "hygiene",
-      alt: "The Hygiene Risks tab: ten risky actions from the last seven days, each with its flag, the command, the project, the agent, and when it ran.",
-      caption: "Hygiene, Risks: what agents ran that deserves a second look.",
+      alt: "The Hygiene Secrets tab: four credentials in ten places, the GitHub token opened to the three transcripts that hold it, every preview masked.",
+      caption: "Hygiene, Secrets: where a key leaked, without the key.",
     },
-    flip: true,
   },
   {
     id: "config",
@@ -379,7 +377,6 @@ export const FEATURES: Feature[] = [
       alt: "The History view: sessions from Claude Code, Codex, Gemini CLI, Qwen Code, and Pi, newest first, with project, branch, model, turns, tokens, and size.",
       caption: "History, across agents.",
     },
-    flip: true,
   },
 ];
 
@@ -392,7 +389,21 @@ export const INTERFACES = {
     bin: "Yardmaster.app",
     title: "The tray app",
     body: "A count in the menu bar, a popover for a glance, and a main window with a tab per feature. Notifications when an agent needs you, a server is left behind, or a limit passes 80 percent.",
-    alt: "The tray popover: tabs for limits, sessions, ports, tokens, and disk, open on the plan limits.",
+    menubar: {
+      label: "The tray popover as it opens from the macOS menu bar",
+      icon: "Yardmaster in the menu bar: 3 agents running",
+      clock: "10:42",
+      hint: "Pick a tab here or in the popover.",
+    },
+    /** The popover's tabs, in its own order; each has a capture `pop-<id>`. */
+    tabs: [
+      { id: "now", name: "Now", note: "Agents, limits, tokens, and disk at a glance.", alt: "The tray popover on Now: three agents running and one waiting for you, the Claude Code, Gemini, and Codex limits, tokens today, and free disk." },
+      { id: "limits", name: "Limits", note: "Every plan window with its pace and reset.", alt: "The tray popover on Limits: the Claude Code and Gemini windows with how much is used, the pace, and when each resets, then Cursor and Codex." },
+      { id: "sessions", name: "Sessions", note: "Who is working, who is waiting for you.", alt: "The tray popover on Sessions: the session waiting for you at the top, then the working and idle ones with their folders." },
+      { id: "ports", name: "Ports", note: "Servers with their project and branch.", alt: "The tray popover on Ports: listening servers with their project, framework, and port." },
+      { id: "tokens", name: "Tokens", note: "Today, 7 or 30 days, by agent, project, or model.", alt: "The tray popover on Tokens: 29.0M tokens today, the input, output, and cache counts, and the split between Claude Code and Codex." },
+      { id: "disk", name: "Disk", note: "Free space and what is safe to clean.", alt: "The tray popover on Disk: free space on the disk, what is safe to clean, and the largest places." },
+    ] as const,
   },
   cli: {
     bin: "yardmaster",

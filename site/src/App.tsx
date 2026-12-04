@@ -19,9 +19,9 @@ export function App({ contributors }: { contributors: Contributor[] | null }) {
         <hr className="rule" />
         <WorksWith />
         <hr className="rule" />
-        <AskAgent />
-        <hr className="rule" />
         <Features />
+        <hr className="rule" />
+        <AskAgent />
         <hr className="rule" />
         <Interfaces />
         <hr className="rule" />

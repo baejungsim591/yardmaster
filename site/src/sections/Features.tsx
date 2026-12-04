@@ -28,10 +28,10 @@ function FigureBlock({ figure }: { figure: Figure }) {
   );
 }
 
-function Article({ f }: { f: Feature }) {
+function Article({ f, flip }: { f: Feature; flip: boolean }) {
   const titleId = `f-${f.id}`;
   return (
-    <section className={`feature sec${f.flip ? " flip" : ""}`} id={f.id} aria-labelledby={titleId}>
+    <section className={`feature sec${flip ? " flip" : ""}`} id={f.id} aria-labelledby={titleId}>
       <div className="wrap">
         <div className="copy-col">
           <Kicker>
@@ -65,8 +65,8 @@ function Article({ f }: { f: Feature }) {
 export function Features() {
   return (
     <div id="features">
-      {FEATURES.map((f) => (
-        <Article key={f.id} f={f} />
+      {FEATURES.map((f, i) => (
+        <Article key={f.id} f={f} flip={i % 2 === 1} />
       ))}
     </div>
   );

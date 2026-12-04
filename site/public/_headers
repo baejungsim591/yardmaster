@@ -1,4 +1,6 @@
 /_astro/*
   Cache-Control: public, max-age=31536000, immutable
+# Captures keep their file names across releases, so browsers must ask again (a 304
+# when nothing changed) instead of showing last release's picture for a week.
 /shots/*
-  Cache-Control: public, max-age=604800
+  Cache-Control: public, max-age=0, must-revalidate

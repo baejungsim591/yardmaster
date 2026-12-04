@@ -542,6 +542,14 @@ function storageFixture(): Storage {
 
 const HOUR = 3600_000;
 
+/** A day `days` from now as the app writes it ("Thu 10 Dec"), so captures never show a past reset. */
+function dayAhead(days: number): string {
+  const d = new Date(Date.now() + days * 24 * HOUR);
+  const wd = d.toLocaleDateString("en-GB", { weekday: "short" });
+  const dm = d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  return `${wd} ${dm}`;
+}
+
 function whenLabel(hoursAgo: number, timed = true): string {
   const d = new Date(Date.now() - hoursAgo * HOUR);
   const day = d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
@@ -1308,14 +1316,14 @@ function limitsFixtureRaw(): RawLimits[] {
       fetch: mockFetchStatus(),
       windows: [
         { label: "5-hour", used: "13% used", percent: 13, fill: 13, pace: null, reset: "Resets in 2h 13m", reset_since: false, level: "ok" as const, level_label: null },
-        { label: "Weekly", used: "82% used", percent: 82, fill: 82, pace: { label: "12% in deficit", detail: "Runs out in 1d 20h", deficit: true, marker: 70 }, reset: "Resets Thu 5 Nov", reset_since: false, level: "near" as const, level_label: "Near limit" },
-        { label: "Weekly · Fable", used: "41% used", percent: 41, fill: 41, pace: null, reset: "Resets Thu 5 Nov", reset_since: false, level: "ok" as const, level_label: null },
-        { label: "Weekly · Sonnet", used: "18% used", percent: 18, fill: 18, pace: { label: "6% in reserve", detail: "Lasts until reset", deficit: false, marker: 24 }, reset: "Resets Thu 5 Nov", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "Weekly", used: "82% used", percent: 82, fill: 82, pace: { label: "12% in deficit", detail: "Runs out in 1d 20h", deficit: true, marker: 70 }, reset: `Resets ${dayAhead(3)}`, reset_since: false, level: "near" as const, level_label: "Near limit" },
+        { label: "Weekly · Fable", used: "41% used", percent: 41, fill: 41, pace: null, reset: `Resets ${dayAhead(3)}`, reset_since: false, level: "ok" as const, level_label: null },
+        { label: "Weekly · Sonnet", used: "18% used", percent: 18, fill: 18, pace: { label: "6% in reserve", detail: "Lasts until reset", deficit: false, marker: 24 }, reset: `Resets ${dayAhead(3)}`, reset_since: false, level: "ok" as const, level_label: null },
       ],
       missing: null,
       last_used_ms: Date.now() - 2 * 60_000,
       collapsed: false,
-      resets: "2 free resets · 1 expires Thu 20 Nov",
+      resets: `2 free resets · 1 expires ${dayAhead(16)}`,
       side: null,
       gemini_setup: null,
     }
@@ -1345,9 +1353,9 @@ function limitsFixtureRaw(): RawLimits[] {
         at_ms: Date.now() - 60_000,
         stale: null,
         windows: [
-          { label: "Monthly", used: "37% used", percent: 37, fill: 37, pace: { label: "On pace", detail: "Lasts until reset", deficit: false, marker: 37 }, reset: "Resets Mon 1 Dec", reset_since: false, level: "ok" as const, level_label: null },
-          { label: "Monthly · Auto", used: "22% used", percent: 22, fill: 22, pace: null, reset: "Resets Mon 1 Dec", reset_since: false, level: "ok" as const, level_label: null },
-          { label: "Monthly · API", used: "64% used", percent: 64, fill: 64, pace: null, reset: "Resets Mon 1 Dec", reset_since: false, level: "ok" as const, level_label: null },
+          { label: "Monthly", used: "37% used", percent: 37, fill: 37, pace: { label: "On pace", detail: "Lasts until reset", deficit: false, marker: 37 }, reset: `Resets ${dayAhead(27)}`, reset_since: false, level: "ok" as const, level_label: null },
+          { label: "Monthly · Auto", used: "22% used", percent: 22, fill: 22, pace: null, reset: `Resets ${dayAhead(27)}`, reset_since: false, level: "ok" as const, level_label: null },
+          { label: "Monthly · API", used: "64% used", percent: 64, fill: 64, pace: null, reset: `Resets ${dayAhead(27)}`, reset_since: false, level: "ok" as const, level_label: null },
         ],
         missing: null,
         source: config.app.cursor_limits_source === "cookie" ? "cookie" : "Cursor app",
@@ -1386,9 +1394,9 @@ function limitsFixtureRaw(): RawLimits[] {
       stale: null,
       windows: [
         { label: "5-hour · Gemini models", used: "22% used", percent: 22, fill: 22, pace: null, reset: "Resets in 3h 10m", reset_since: false, level: "ok" as const, level_label: null },
-        { label: "Weekly · Gemini models", used: "41% used", percent: 41, fill: 41, pace: null, reset: "Resets Thu 3 Dec", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "Weekly · Gemini models", used: "41% used", percent: 41, fill: 41, pace: null, reset: `Resets ${dayAhead(5)}`, reset_since: false, level: "ok" as const, level_label: null },
         { label: "5-hour · Claude + GPT", used: "5% used", percent: 5, fill: 5, pace: null, reset: "Resets in 4h 2m", reset_since: false, level: "ok" as const, level_label: null },
-        { label: "Weekly · Claude + GPT", used: "12% used", percent: 12, fill: 12, pace: null, reset: "Resets Thu 3 Dec", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "Weekly · Claude + GPT", used: "12% used", percent: 12, fill: 12, pace: null, reset: `Resets ${dayAhead(5)}`, reset_since: false, level: "ok" as const, level_label: null },
       ],
       missing: null,
       source: "Gemini app",
@@ -1409,7 +1417,7 @@ function limitsFixtureRaw(): RawLimits[] {
       stale: "Codex records this only while you use it.",
       windows: [
         { label: "5-hour", used: "0% used", percent: 0, fill: 0, pace: null, reset: "Reset at 22:53", reset_since: true, level: "ok" as const, level_label: null },
-        { label: "Weekly", used: "43% used", percent: 43, fill: 43, pace: { label: "8% in reserve", detail: "Lasts until reset", deficit: false, marker: 51 }, reset: "Resets Thu 8 Oct", reset_since: false, level: "ok" as const, level_label: null },
+        { label: "Weekly", used: "43% used", percent: 43, fill: 43, pace: { label: "8% in reserve", detail: "Lasts until reset", deficit: false, marker: 51 }, reset: `Resets ${dayAhead(4)}`, reset_since: false, level: "ok" as const, level_label: null },
       ],
       missing: null,
       source: null,
@@ -1417,7 +1425,7 @@ function limitsFixtureRaw(): RawLimits[] {
       fetch: null,
       last_used_ms: Date.now() - 39 * 86_400_000,
       collapsed: true,
-      resets: config.app.codex_resets ? "1 free reset · expires Fri 28 Nov" : null,
+      resets: config.app.codex_resets ? `1 free reset · expires ${dayAhead(24)}` : null,
       side: config.app.codex_resets ? mockSide(true) : null,
       gemini_setup: null,
     },
