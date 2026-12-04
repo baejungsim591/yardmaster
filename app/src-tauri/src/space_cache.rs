@@ -49,6 +49,19 @@ impl SpaceCache {
     /// `targets` (blocking). `now_ms` is when the caller asked: a scan that started
     /// after that, finished while this call waited for the lock, is returned as is.
     pub fn get(&self, env: &Env, targets: &[Target], force: bool, now_ms: u64) -> Arc<SpaceReport> {
+        self.get_with(env, targets, force, now_ms, 0)
+    }
+
+    /// [`Self::get`] with at most `threads` walker threads for a new scan (0: the
+    /// default for this machine). The background worker scans with few.
+    pub fn get_with(
+        &self,
+        env: &Env,
+        targets: &[Target],
+        force: bool,
+        now_ms: u64,
+        threads: usize,
+    ) -> Arc<SpaceReport> {
         if !force {
             if let Some(report) = self.fresh(now_ms) {
                 return report;
@@ -63,7 +76,11 @@ impl SpaceCache {
         }
         self.0.scanning.store(true, Ordering::SeqCst);
         self.0.stale.store(false, Ordering::SeqCst);
-        let report = Arc::new(scan(targets, env, &ScanOptions::default()));
+        let options = ScanOptions {
+            only: None,
+            threads,
+        };
+        let report = Arc::new(scan(targets, env, &options));
         *lock(&self.0.report) = Some(Arc::clone(&report));
         self.0.scanning.store(false, Ordering::SeqCst);
         report

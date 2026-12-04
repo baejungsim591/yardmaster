@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod clean;
 pub mod disk;
 pub mod env;
+pub mod history;
 pub mod model;
 pub mod scan;
 pub mod size;

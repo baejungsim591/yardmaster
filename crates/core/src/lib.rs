@@ -30,9 +30,10 @@ pub mod verdict;
 pub use agent::{Agent, AgentOwner, Confidence, Evidence, OrphanReason};
 pub use classify::{Category, Classification};
 pub use config::{
-    port_key, Accent, AppSettings, Assistant, ClaudeLimitsSource, Config, CursorLimitsSource,
-    HygieneScan, KeychainAccess, LimitsRefresh, LimitsShow, McpSettings, MenuModule, MenuSlot,
-    ResetStyle, SearchEngine, SlotStyle, TextSize, TextWeight, Theme, TrayCount, TrayIcon,
+    port_key, Accent, AppSettings, Assistant, AutoClean, ClaudeLimitsSource, Config,
+    CursorLimitsSource, HygieneScan, KeychainAccess, LimitsRefresh, LimitsShow, McpSettings,
+    MenuModule, MenuSlot, ResetStyle, SearchEngine, SlotStyle, TextSize, TextWeight, Theme,
+    TrayCount, TrayIcon,
 };
 pub use discovery::{snapshot, Discovery};
 pub use error::{Error, Result};

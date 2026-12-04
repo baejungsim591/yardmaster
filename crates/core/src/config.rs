@@ -270,6 +270,26 @@ impl HygieneScan {
     }
 }
 
+/// When Reclaim moves safe dev data to the Trash by itself. Only targets the user
+/// ticked (`AppSettings::auto_clean_targets`) and only the safe class are ever moved,
+/// and only while the app runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoClean {
+    /// Never; Quick clean is a click.
+    #[default]
+    Off,
+    /// Once a week.
+    Weekly,
+    /// When free space falls under `AppSettings::low_space_gb`, at most once a day.
+    LowSpace,
+}
+
+/// Allowed range for [`AppSettings::low_space_gb`].
+pub const LOW_SPACE_GB_RANGE: std::ops::RangeInclusive<u16> = 1..=1000;
+/// Default for [`AppSettings::low_space_gb`].
+pub const DEFAULT_LOW_SPACE_GB: u16 = 15;
+
 /// Whether a limit meter shows what is used or what is left.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -395,6 +415,16 @@ pub struct AppSettings {
     /// Notify when a scheduled Hygiene scan finds high-confidence credentials it had not
     /// seen before (never on the first scan, never with the credential in the text).
     pub notify_hygiene: bool,
+    /// When Reclaim cleans safe dev data by itself; off by default.
+    pub auto_clean: AutoClean,
+    /// Catalog target ids auto clean may move (`npm`, `xcode-derived-data`). Empty by
+    /// default; a target that is not in the safe class is never moved.
+    pub auto_clean_targets: Vec<String>,
+    /// Free space, in GB, under which the home volume counts as low: auto clean's
+    /// `LowSpace` trigger and the low-space notice. See [`LOW_SPACE_GB_RANGE`].
+    pub low_space_gb: u16,
+    /// Notify once when free space on the home volume falls under `low_space_gb`.
+    pub notify_low_space: bool,
     /// Show system and editor helper ports without toggling.
     pub show_hidden: bool,
     /// Light, dark, or follow the OS.
@@ -493,6 +523,10 @@ impl Default for AppSettings {
             notify_quota: true,
             hygiene_scan: HygieneScan::Off,
             notify_hygiene: true,
+            auto_clean: AutoClean::Off,
+            auto_clean_targets: Vec::new(),
+            low_space_gb: DEFAULT_LOW_SPACE_GB,
+            notify_low_space: true,
             show_hidden: false,
             theme: Theme::System,
             accent: Accent::Amber,
@@ -575,6 +609,9 @@ impl AppSettings {
         self.panel_opacity = self
             .panel_opacity
             .clamp(*PANEL_OPACITY_RANGE.start(), *PANEL_OPACITY_RANGE.end());
+        self.low_space_gb = self
+            .low_space_gb
+            .clamp(*LOW_SPACE_GB_RANGE.start(), *LOW_SPACE_GB_RANGE.end());
         self
     }
 }
@@ -938,6 +975,22 @@ mod tests {
         let text = serde_json::to_string(&AppSettings::default()).expect("serialise");
         assert!(text.contains(r#""theme":"system""#));
         assert!(text.contains(r#""search_engine":"duckduckgo""#));
+    }
+
+    #[test]
+    fn auto_clean_is_off_by_default_and_low_space_is_clamped() {
+        let app = AppSettings::default();
+        assert_eq!(app.auto_clean, AutoClean::Off);
+        assert!(app.auto_clean_targets.is_empty());
+        let cfg: Config = serde_json::from_str(
+            r#"{"app":{"auto_clean":"low_space","auto_clean_targets":["npm"],"low_space_gb":0}}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.app.auto_clean, AutoClean::LowSpace);
+        assert_eq!(cfg.app.auto_clean_targets, ["npm"]);
+        assert_eq!(cfg.app.clamped().low_space_gb, 1);
+        let text = serde_json::to_string(&Config::default()).unwrap();
+        assert!(text.contains(r#""auto_clean":"off""#));
     }
 
     #[test]

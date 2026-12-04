@@ -1133,11 +1133,78 @@ pub async fn space_overview(
         let env = space_env()?;
         let targets = yardmaster_space::catalog(&env);
         let report = cache.get(&env, &targets, rescan, now_ms());
+        crate::reclaim_schedule::record_history(&report);
         let trash = yardmaster_space::Trash::default_location();
         Ok(space_view::overview(
             &report,
             trash_bytes(trash.as_ref()),
             cache.is_scanning(),
+            now_ms(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Reclaim's growth chart: one bar per day, week, or month of the recorded history,
+/// split by class, and the targets that grew fastest. Never scans.
+///
+/// # Errors
+///
+/// Returns a message when no home folder is known or the task fails.
+#[tauri::command]
+pub async fn space_growth(
+    cache: State<'_, SpaceCache>,
+    span: yardmaster_space::history::Span,
+) -> Result<space_view::GrowthPayload, String> {
+    let cache = cache.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = space_env()?;
+        let targets = yardmaster_space::catalog(&env);
+        let points = yardmaster_space::history::History::default_location()
+            .map(|h| h.load())
+            .unwrap_or_default();
+        let today_text = yardmaster_agents::usage::local_format(now_ms(), "%Y-%m-%d");
+        let today = yardmaster_space::history::day_number(&today_text)
+            .ok_or_else(|| format!("unreadable local date {today_text}"))?;
+        let report = cache.cached();
+        Ok(space_view::growth(
+            &points,
+            span,
+            today,
+            &targets,
+            report.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Auto clean's state for Settings: the last run, the next one, and the safe targets
+/// to tick. Never scans.
+///
+/// # Errors
+///
+/// Returns a message when no home folder is known or the task fails.
+#[tauri::command]
+pub async fn auto_clean_status(
+    shared: State<'_, Arc<Shared>>,
+    cache: State<'_, SpaceCache>,
+) -> Result<space_view::AutoCleanStatus, String> {
+    let settings = shared.config().app;
+    let cache = cache.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = space_env()?;
+        let targets = yardmaster_space::catalog(&env);
+        let free = yardmaster_space::disk::disk_for(&env.home).map(|d| d.available);
+        let last = crate::reclaim_schedule::last_run();
+        let report = cache.cached();
+        Ok(space_view::auto_status(
+            &settings,
+            last.as_ref(),
+            &targets,
+            report.as_deref(),
+            free,
             now_ms(),
         ))
     })

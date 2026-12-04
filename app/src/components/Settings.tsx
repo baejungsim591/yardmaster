@@ -4,6 +4,7 @@ import { StatusLineSetup } from "./StatusLineSetup";
 import {
   appVersion,
   autostartEnabled,
+  autoCleanStatus,
   claudeLimitsStatus,
   copyText,
   limitsRelay,
@@ -22,6 +23,7 @@ import {
   type Accent,
   type AppSettings,
   type AppVersion,
+  type AutoCleanStatus,
   type ClaudeFetchStatus,
   type CursorLimitsSource,
   type LimitsSource,
@@ -207,6 +209,8 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
           onChange={(v) => void save({ notify_hygiene: v })}
         />
       </Section>
+
+      <ReclaimSettings settings={settings} save={save} />
 
       <LimitsSettings settings={settings} save={save} />
 
@@ -1178,6 +1182,110 @@ function Keys({ payload }: { payload: ConfigPayload }) {
         {payload.error && <Problem>{payload.error}</Problem>}
       </Section>
     </div>
+  );
+}
+
+/** Settings → Reclaim: auto clean mode, low-space threshold, and the safe targets it may move. */
+function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save }) {
+  const [status, setStatus] = useState<AutoCleanStatus | null>(null);
+  const off = settings.auto_clean === "off";
+
+  const refresh = () => {
+    autoCleanStatus()
+      .then(setStatus)
+      .catch(() => setStatus(null));
+  };
+  useEffect(refresh, []);
+
+  const saveThen = (patch: Partial<AppSettings>) => save(patch).then(refresh);
+
+  const setMode = (mode: AppSettings["auto_clean"]) => {
+    if (settings.auto_clean === "off" && mode !== "off" && settings.auto_clean_targets.length === 0 && status) {
+      const ids = status.targets.filter((t) => t.size !== null).map((t) => t.id);
+      return saveThen({ auto_clean: mode, auto_clean_targets: ids });
+    }
+    return saveThen({ auto_clean: mode });
+  };
+
+  const toggleTarget = (id: string, on: boolean) => {
+    const rest = settings.auto_clean_targets.filter((t) => t !== id);
+    return saveThen({ auto_clean_targets: on ? [...rest, id] : rest });
+  };
+
+  const groups = (status?.targets ?? []).reduce<{ group: string; targets: AutoCleanStatus["targets"] }[]>((acc, t) => {
+    const last = acc[acc.length - 1];
+    const hit = acc.find((g) => g.group === t.group) ?? last;
+    if (hit && hit.group === t.group) hit.targets.push(t);
+    else acc.push({ group: t.group, targets: [t] });
+    return acc;
+  }, []);
+
+  return (
+    <Section title="Reclaim">
+      <Field label="Auto clean" stack>
+        <Segmented
+          label="Auto clean"
+          value={settings.auto_clean}
+          onChange={(v) => void setMode(v)}
+          options={[
+            { value: "off", label: "Off" },
+            { value: "weekly", label: "Weekly" },
+            { value: "low_space", label: "When space is low" },
+          ]}
+        />
+        <p className="pt-1 text-fine leading-snug text-ink-3">
+          Moves the safe caches you tick below to the Trash while Yardmaster runs. Nothing is deleted; put anything back from
+          Reclaim → Moved to the Trash.
+        </p>
+      </Field>
+      <Field label="Low space below" hint="Used by the auto clean trigger and the notice.">
+        <Stepper
+          label="Low space threshold"
+          value={settings.low_space_gb}
+          min={1}
+          max={1000}
+          step={5}
+          unit="GB"
+          onChange={(v) => void saveThen({ low_space_gb: v })}
+        />
+      </Field>
+      <Switch
+        label="Notify when space is low"
+        hint="Once, when free space falls under the number above."
+        checked={settings.notify_low_space}
+        onChange={(v) => void save({ notify_low_space: v })}
+      />
+      {status?.last && <p className="px-0.5 text-fine text-ink-3">{status.last}</p>}
+      {status?.next && <p className="px-0.5 text-fine text-ink-3">{status.next}</p>}
+      {groups.length > 0 && (
+        <div className={`flex flex-col gap-2 pt-1 transition-opacity duration-150 ${off ? "opacity-45" : ""}`}>
+          {groups.map((g) => (
+            <div key={g.group}>
+              <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">{g.group}</h4>
+              <ul className="flex flex-col">
+                {g.targets.map((t) => (
+                  <li key={t.id}>
+                    <label className="flex items-center gap-2 rounded-control px-0.5 py-1 text-meta text-ink">
+                      <input
+                        type="checkbox"
+                        className="size-3.5 shrink-0 accent-[var(--accent)]"
+                        checked={settings.auto_clean_targets.includes(t.id)}
+                        disabled={off}
+                        onChange={(e) => void toggleTarget(t.id, e.target.checked)}
+                      />
+                      <span className="min-w-0 flex-1 truncate" title={t.name}>
+                        {t.name}
+                      </span>
+                      <span className="tnum shrink-0 font-mono text-fine text-ink-3">{t.size ?? "not found"}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </Section>
   );
 }
 

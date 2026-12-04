@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
-import { spaceOverview } from "../lib/ipc";
+import { onReclaimChanged, spaceOverview } from "../lib/ipc";
 import type { SpacePayload } from "../types";
 import { ReclaimAgents } from "./ReclaimAgents";
 import { ReclaimList } from "./ReclaimList";
@@ -41,6 +41,20 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
 
   useEffect(() => {
     reload(false);
+  }, [reload]);
+
+  // An auto clean moved things in the background; Rust already dropped its cache.
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    void onReclaimChanged(() => reload(false)).then((un) => {
+      if (gone) un();
+      else off = un;
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
   }, [reload]);
 
   if (!space) {

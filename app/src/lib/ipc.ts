@@ -79,6 +79,9 @@ import type {
   VendorFetchStatus,
   WritePreview,
   WriteResult,
+  AutoCleanStatus,
+  GrowthPayload,
+  GrowthSpan,
 } from "../types";
 
 export const EVENTS = {
@@ -92,6 +95,7 @@ export const EVENTS = {
   navigate: "window://navigate",
   dashboardTab: "dashboard://tab",
   hygieneScan: "hygiene://scan",
+  reclaimChanged: "reclaim://changed",
 } as const;
 
 /** Label of the main window (`dashboard::WINDOW_LABEL`); the popover is "main". */
@@ -223,6 +227,12 @@ interface Backend {
   previewClean(selection: CleanSelection): Promise<CleanPreview>;
   /** Move the previewed items to the system Trash. */
   runClean(planId: number): Promise<ReclaimResult>;
+  /** Dev-data size history for the Growth chart. */
+  spaceGrowth(span: GrowthSpan): Promise<GrowthPayload>;
+  /** Auto clean: last and next run, and the safe targets with their ticks. */
+  autoCleanStatus(): Promise<AutoCleanStatus>;
+  /** Something moved dev data without the UI asking (an auto clean); reload. */
+  onReclaimChanged(handler: () => void): Promise<UnlistenFn>;
   /** What Yardmaster moved to the Trash, newest first. */
   trashList(): Promise<TrashPayload>;
   /** Put a batch back, or one item of it (`item` is its index). */
@@ -348,6 +358,9 @@ const tauriBackend: Backend = {
   spaceTarget: (id) => invoke<TargetDetail>("space_target", { id }),
   previewClean: (selection) => invoke<CleanPreview>("preview_clean", { selection }),
   runClean: (planId) => invoke<ReclaimResult>("run_clean", { planId }),
+  spaceGrowth: (span) => invoke<GrowthPayload>("space_growth", { span }),
+  autoCleanStatus: () => invoke<AutoCleanStatus>("auto_clean_status"),
+  onReclaimChanged: (handler) => listen<null>(EVENTS.reclaimChanged, () => handler()),
   trashList: () => invoke<TrashPayload>("trash_list"),
   restoreTrash: (batch, item) => invoke<ReclaimResult>("restore_trash", { batch, item }),
   getMcpOverview: () => invoke<McpOverview>("get_mcp_overview"),
@@ -444,6 +457,9 @@ export const {
   spaceTarget,
   previewClean,
   runClean,
+  spaceGrowth,
+  autoCleanStatus,
+  onReclaimChanged,
   trashList,
   restoreTrash,
   getMcpOverview,

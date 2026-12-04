@@ -28,6 +28,7 @@ pub mod menubar;
 pub mod openers;
 pub mod poller;
 pub mod reclaim;
+pub mod reclaim_schedule;
 pub mod relay;
 pub mod sessions;
 pub mod shortcut;
@@ -45,6 +46,7 @@ pub mod write_view;
 fn setup(
     app: &mut tauri::App,
     shared: &Arc<poller::Shared>,
+    space: space_cache::SpaceCache,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -59,6 +61,7 @@ fn setup(
     claude_fetch::spawn(Arc::clone(shared));
     vendor_fetch::spawn(Arc::clone(shared));
     hygiene_schedule::spawn(app.handle().clone(), Arc::clone(shared));
+    reclaim_schedule::spawn(app.handle().clone(), Arc::clone(shared), space);
     Ok(())
 }
 
@@ -69,6 +72,7 @@ pub fn run() {
     claude_fetch::apply_config_dir_setting();
     lifecycle::on_start();
     let shared = Arc::new(poller::Shared::new());
+    let space = space_cache::SpaceCache::default();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -81,14 +85,14 @@ pub fn run() {
         .manage(Arc::clone(&shared))
         .manage(dashboard::PendingTab::default())
         .manage(reclaim::PendingPlan::default())
-        .manage(space_cache::SpaceCache::default())
+        .manage(space.clone())
         .manage(space_cache::PendingClean::default())
         .manage(write_view::PendingWrite::default())
         .manage(history::SessionCache::default())
         .manage(history::ActivityCache::default())
         .manage(hygiene_view::RiskCache::default())
         .invoke_handler(handlers())
-        .setup(move |app| setup(app, &shared))
+        .setup(move |app| setup(app, &shared, space))
         .on_window_event(|window, event| {
             if dashboard::on_window_event(window, event) {
                 return;
@@ -165,6 +169,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::run_prune,
         commands::space_overview,
         commands::space_target,
+        commands::space_growth,
+        commands::auto_clean_status,
         commands::preview_clean,
         commands::run_clean,
         commands::trash_list,

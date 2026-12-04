@@ -4,6 +4,7 @@ import { Button, IconButton, SectionLabel, Segmented, StatCard } from "../compon
 import type { CleanSelection, ReclaimResult, SpacePayload, TargetRow } from "../types";
 import { classFill, ClassTag, CleanSheet, ResultNote } from "./ReclaimClean";
 import type { ReclaimPage } from "./ReclaimView";
+import { ReclaimGrowth, ReclaimMap } from "./ReclaimGrowth";
 import { ViewHeader } from "./ViewHeader";
 
 type Order = "group" | "size";
@@ -112,6 +113,9 @@ export function ReclaimOverview({
             </div>
           </section>
         )}
+
+        <ReclaimGrowth version={space.measured_at_ms} onOpen={open} />
+        <ReclaimMap targets={all} onOpen={open} />
 
         <SectionLabel
           trailing={

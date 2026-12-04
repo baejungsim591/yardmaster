@@ -646,8 +646,11 @@ export function BarChart({
   const [hover, setHover] = useState<string | null>(null);
   const totals = bars.map((b) => b.values.reduce((a, v) => a + Math.max(0, v), 0));
   const max = Math.max(0, ...totals);
-  const tallest = max > 0 ? totals.indexOf(max) : -1;
   const dense = bars.length > LABEL_ALL;
+  const current = bars.findIndex((b) => b.current);
+  // Dense bars are too narrow for two value labels side by side: the current bar's wins.
+  const peak = max > 0 ? totals.indexOf(max) : -1;
+  const tallest = dense && current >= 0 && Math.abs(peak - current) < 4 ? -1 : peak;
   const shown = bars.find((b) => b.key === hover);
   return (
     <div className="px-2.5 pt-1">

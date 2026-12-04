@@ -7,12 +7,15 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde::Serialize;
+use yardmaster_core::config::{AppSettings, AutoClean};
+use yardmaster_space::history::{self, Point, Span};
 use yardmaster_space::{
-    Class, CleanPlan, CleanReport, Group, Item, ItemState, RestoreReport, SpaceReport,
+    Class, CleanPlan, CleanReport, Group, Item, ItemState, RestoreReport, SpaceReport, Target,
     TargetReport, TrashBatch,
 };
 
 use crate::reclaim::ReclaimResult;
+use crate::reclaim_schedule::AutoRun;
 use crate::sessions::{size_label, tilde};
 use crate::view::human_age;
 
@@ -791,6 +794,384 @@ pub fn restore_result(report: &RestoreReport) -> ReclaimResult {
         "partial"
     };
     ReclaimResult { result, message }
+}
+
+/// One bar of the growth chart: bytes per class on the newest measured day of its
+/// days.
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthBar {
+    /// First day of the bar, `2026-12-04`.
+    pub key: String,
+    /// Under the bar: `Fri`, `Dec`.
+    pub label: String,
+    /// Under the bar when the chart is dense: `4 Dec`.
+    pub sub: String,
+    /// The hover readout: `Fri 4 Dec · 61.2 GB`, `Fri 4 Dec · not measured`.
+    pub title: String,
+    /// Bytes of safe targets.
+    pub safe: u64,
+    /// Bytes of review targets.
+    pub review: u64,
+    /// Bytes of targets cleaned up elsewhere.
+    pub elsewhere: u64,
+    /// The three sizes as text, in the same order.
+    pub value_labels: Vec<String>,
+    /// The total as text, empty when not measured.
+    pub value: String,
+    /// The newest bar.
+    pub current: bool,
+}
+
+/// A target whose size moved over the span.
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthRow {
+    /// Target id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// `safe`, `review`, or `elsewhere`.
+    pub class: String,
+    /// `Safe to remove`, …
+    pub class_label: String,
+    /// `+3.1 GB` or `−1.2 GB`.
+    pub delta: String,
+    /// It grew.
+    pub grew: bool,
+    /// Its size at the newest point.
+    pub size: String,
+    /// Its page exists in the current scan.
+    pub on_disk: bool,
+}
+
+/// One bar per bucket of `span`, split by class; unmeasured buckets are empty.
+fn growth_bars(
+    points: &[Point],
+    span: Span,
+    today: i64,
+    class_of: &dyn Fn(&str) -> Option<Class>,
+) -> Vec<GrowthBar> {
+    let buckets = history::buckets(points, span, today);
+    let last = buckets.len().saturating_sub(1);
+    buckets
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let (mut safe, mut review, mut elsewhere) = (0, 0, 0);
+            if let Some(p) = b.point.and_then(|i| points.get(i)) {
+                for (id, bytes) in &p.targets {
+                    match class_of(id) {
+                        Some(Class::Safe) => safe += bytes,
+                        Some(Class::Review) => review += bytes,
+                        Some(Class::Elsewhere) => elsewhere += bytes,
+                        None => {}
+                    }
+                }
+            }
+            let measured = b.point.is_some();
+            let total = safe + review + elsewhere;
+            let (y, m, _) = history::civil(b.first);
+            let (label, sub, when) = match span {
+                Span::Month => (
+                    WEEKDAYS[history::weekday(b.first) as usize].to_owned(),
+                    day_label(b.first),
+                    format!(
+                        "{} {}",
+                        WEEKDAYS[history::weekday(b.first) as usize],
+                        day_label(b.first)
+                    ),
+                ),
+                Span::Quarter => (
+                    day_label(b.last),
+                    day_label(b.last),
+                    format!("{} \u{2013} {}", day_label(b.first), day_label(b.last)),
+                ),
+                Span::Year => (
+                    MONTHS[month_index(m)].to_owned(),
+                    MONTHS[month_index(m)].to_owned(),
+                    format!("{} {y}", MONTH_NAMES[month_index(m)]),
+                ),
+            };
+            GrowthBar {
+                key: history::day_string(b.first),
+                label,
+                sub,
+                title: if measured {
+                    format!("{when} · {}", size_label(total))
+                } else {
+                    format!("{when} · not measured")
+                },
+                safe,
+                review,
+                elsewhere,
+                value_labels: [safe, review, elsewhere].map(size_label).to_vec(),
+                value: if measured {
+                    size_label(total)
+                } else {
+                    String::new()
+                },
+                current: i == last,
+            }
+        })
+        .collect()
+}
+
+/// The growth chart and what moved, for one span.
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthPayload {
+    /// The span shown.
+    pub span: Span,
+    /// Bars, oldest first.
+    pub bars: Vec<GrowthBar>,
+    /// `Dev data grew 4.2 GB since 4 Nov.`; `None` with fewer than two measured days.
+    pub summary: Option<String>,
+    /// Shown while the history is short.
+    pub note: Option<String>,
+    /// Largest growth first (then the largest shrinking), at most five.
+    pub fastest: Vec<GrowthRow>,
+}
+
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+/// Changes smaller than this are not listed.
+const GROWTH_FLOOR: u64 = 1 << 20;
+const GROWTH_ROWS: usize = 5;
+
+fn month_index(m: u32) -> usize {
+    (m.clamp(1, 12) - 1) as usize
+}
+
+/// `4 Dec`.
+fn day_label(n: i64) -> String {
+    let (_, m, d) = history::civil(n);
+    format!("{d} {}", MONTHS[month_index(m)])
+}
+
+/// `+3.1 GB`, `−1.2 GB`.
+fn delta_label(delta: i128) -> String {
+    let bytes = u64::try_from(delta.unsigned_abs()).unwrap_or(u64::MAX);
+    format!(
+        "{}{}",
+        if delta < 0 { '\u{2212}' } else { '+' },
+        size_label(bytes)
+    )
+}
+
+/// The growth chart of `span` ending on day number `today`, from `points` (oldest
+/// first). Classes and names come from the catalog (`targets`); ids it no longer has
+/// are left out. `report` is the current scan, for which rows link to a page.
+#[must_use]
+pub fn growth(
+    points: &[Point],
+    span: Span,
+    today: i64,
+    targets: &[Target],
+    report: Option<&SpaceReport>,
+) -> GrowthPayload {
+    let class_of = |id: &str| targets.iter().find(|t| t.id == id).map(|t| t.class);
+    let bars = growth_bars(points, span, today, &class_of);
+
+    let first_day = span.first_day(today);
+    let in_span = points
+        .iter()
+        .filter(|p| history::day_number(&p.day).is_some_and(|d| d >= first_day && d <= today))
+        .count();
+    let note = (in_span < 2).then(|| match points.first() {
+        Some(p) => format!(
+            "Yardmaster records one point a day while it runs. First point: {}.",
+            history::day_number(&p.day).map_or_else(|| p.day.clone(), day_label)
+        ),
+        None => {
+            "Yardmaster records one point a day while it runs; the first comes with the next scan."
+                .to_owned()
+        }
+    });
+
+    let mut summary = None;
+    let mut fastest = Vec::new();
+    if let Some((from, changes)) = history::changes(points, first_day) {
+        let (a, b) = (&points[from], &points[points.len() - 1]);
+        let known = |p: &Point| -> u64 {
+            p.targets
+                .iter()
+                .filter(|(id, _)| class_of(id).is_some())
+                .map(|(_, v)| v)
+                .sum()
+        };
+        let delta = i128::from(known(b)) - i128::from(known(a));
+        let since = history::day_number(&a.day).map_or_else(|| a.day.clone(), day_label);
+        summary = Some(match delta {
+            d if d.unsigned_abs() < u128::from(GROWTH_FLOOR) => {
+                format!("Dev data has not changed since {since}.")
+            }
+            d if d > 0 => format!(
+                "Dev data grew {} since {since}.",
+                size_label(u64::try_from(d).unwrap_or(u64::MAX))
+            ),
+            d => format!(
+                "Dev data shrank {} since {since}.",
+                size_label(u64::try_from(d.unsigned_abs()).unwrap_or(u64::MAX))
+            ),
+        });
+        let listed = |grew: bool| {
+            changes.iter().filter(move |c| {
+                c.delta().unsigned_abs() >= u128::from(GROWTH_FLOOR) && (c.delta() > 0) == grew
+            })
+        };
+        let mut shrank: Vec<_> = listed(false).collect();
+        shrank.sort_by_key(|c| c.delta());
+        for c in listed(true).chain(shrank).take(GROWTH_ROWS) {
+            let Some(t) = targets.iter().find(|t| t.id == c.id) else {
+                continue;
+            };
+            fastest.push(GrowthRow {
+                id: c.id.clone(),
+                name: t.name.to_owned(),
+                class: class_slug(t.class).to_owned(),
+                class_label: t.class.label().to_owned(),
+                delta: delta_label(c.delta()),
+                grew: c.delta() > 0,
+                size: size_label(c.after),
+                on_disk: report
+                    .is_some_and(|r| r.targets.iter().any(|x| x.id == c.id && x.total.bytes > 0)),
+            });
+        }
+    }
+
+    GrowthPayload {
+        span,
+        bars,
+        summary,
+        note,
+        fastest,
+    }
+}
+
+/// A safe target auto clean may move.
+#[derive(Debug, Clone, Serialize)]
+pub struct AutoTarget {
+    /// Target id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its group's label.
+    pub group: String,
+    /// Its size in the last scan; `None` when it is not on this machine.
+    pub size: Option<String>,
+    /// The user ticked it.
+    pub ticked: bool,
+}
+
+/// Auto clean for Settings: the last run, the next, and the targets to tick.
+#[derive(Debug, Clone, Serialize)]
+pub struct AutoCleanStatus {
+    /// `Last ran 3 days ago: moved 12 items (2.1 GB) to the Trash.`
+    pub last: Option<String>,
+    /// `Next run in about 4 days.`; `None` while off.
+    pub next: Option<String>,
+    /// Every safe target in the catalog, in list order.
+    pub targets: Vec<AutoTarget>,
+}
+
+/// Auto clean's status from the settings, the last run on record, the catalog, the
+/// last scan, and the free bytes now.
+#[must_use]
+pub fn auto_status(
+    settings: &AppSettings,
+    last: Option<&AutoRun>,
+    targets: &[Target],
+    report: Option<&SpaceReport>,
+    free: Option<u64>,
+    now_ms: u64,
+) -> AutoCleanStatus {
+    let last_text = last.map(|run| {
+        let when = human_age(now_ms / 1000, run.at_ms / 1000);
+        let mut text = if run.moved == 0 {
+            format!("Last ran {when}: nothing to move.")
+        } else {
+            format!(
+                "Last ran {when}: moved {} ({}) to the Trash.",
+                plural(run.moved, "item", "items"),
+                size_label(run.bytes)
+            )
+        };
+        if run.refused > 0 {
+            let _ = write!(text, " {} stayed in place.", run.refused);
+        }
+        text
+    });
+    let ticked = |id: &str| settings.auto_clean_targets.iter().any(|t| t == id);
+    let any_ticked = targets
+        .iter()
+        .any(|t| t.class == Class::Safe && ticked(t.id));
+    let next = match settings.auto_clean {
+        AutoClean::Off => None,
+        _ if !any_ticked => Some("Tick at least one cache below.".to_owned()),
+        AutoClean::Weekly => Some(match last {
+            None => "First run in a few minutes.".to_owned(),
+            Some(run) => {
+                let due = run.at_ms.saturating_add(crate::reclaim_schedule::WEEK_MS);
+                let left = due.saturating_sub(now_ms);
+                match left / 3_600_000 {
+                    0 => "Next run in a few minutes.".to_owned(),
+                    h @ 1..=47 => format!(
+                        "Next run in about {}.",
+                        plural(usize::try_from(h).unwrap_or(usize::MAX), "hour", "hours")
+                    ),
+                    h => format!(
+                        "Next run in about {}.",
+                        plural(usize::try_from(h / 24).unwrap_or(usize::MAX), "day", "days")
+                    ),
+                }
+            }
+        }),
+        AutoClean::LowSpace => {
+            let limit = format!("{} GB", settings.low_space_gb);
+            Some(match free {
+                Some(f) => format!(
+                    "Runs when free space falls under {limit} ({} free now), at most once a day.",
+                    size_label(f)
+                ),
+                None => format!("Runs when free space falls under {limit}, at most once a day."),
+            })
+        }
+    };
+    let size_of = |id: &str| {
+        report
+            .and_then(|r| r.targets.iter().find(|t| t.id == id))
+            .filter(|t| t.total.bytes > 0)
+            .map(|t| size_label(t.total.bytes))
+    };
+    AutoCleanStatus {
+        last: last_text,
+        next,
+        targets: targets
+            .iter()
+            .filter(|t| t.class == Class::Safe)
+            .map(|t| AutoTarget {
+                id: t.id.to_owned(),
+                name: t.name.to_owned(),
+                group: t.group.label().to_owned(),
+                size: size_of(t.id),
+                ticked: ticked(t.id),
+            })
+            .collect(),
+    }
 }
 
 #[cfg(test)]

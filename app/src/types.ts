@@ -242,6 +242,14 @@ export interface AppSettings {
   hygiene_scan: HygieneScan;
   /** Notice when a scheduled scan finds new high-confidence credentials. */
   notify_hygiene: boolean;
+  /** When Reclaim moves safe dev data to the Trash by itself. */
+  auto_clean: "off" | "weekly" | "low_space";
+  /** Catalog target ids auto clean may move. */
+  auto_clean_targets: string[];
+  /** Free space in GB under which the disk counts as low (1–1000). */
+  low_space_gb: number;
+  /** Notify once when free space falls under `low_space_gb`. */
+  notify_low_space: boolean;
   /** Agent icons in vendor colours; `false` draws them in ink. */
   colored_agent_icons: boolean;
   show_hidden: boolean;
@@ -2155,3 +2163,72 @@ export type CleanSelection =
   | { kind: "safe"; targets: string[] | null }
   | { kind: "target"; id: string }
   | { kind: "items"; items: { target: string; path: string }[] };
+
+/** Mirrors `yardmaster_space::history::Span`. */
+export type GrowthSpan = "30d" | "90d" | "1y";
+
+/** Mirrors `space_view::GrowthBar`: one bar of the growth chart (bytes on its last measured day). */
+export interface GrowthBar {
+  /** First day of the bucket, `2026-12-04`. */
+  key: string;
+  /** `Fri` / `Dec`. */
+  label: string;
+  /** Dense label, `4 Dec`. */
+  sub: string;
+  /** Hover readout: `Fri 4 Dec · 61.2 GB` or `Fri 4 Dec · not measured`. */
+  title: string;
+  /** Bytes. */
+  safe: number;
+  review: number;
+  elsewhere: number;
+  /** Three sizes, same order: safe, review, elsewhere. */
+  value_labels: string[];
+  /** Total, `61.2 GB`; empty when not measured. */
+  value: string;
+  current: boolean;
+}
+
+/** Mirrors `space_view::GrowthRow`: a target that grew (or shrank) over the span. */
+export interface GrowthRow {
+  id: string;
+  name: string;
+  class: SpaceClass;
+  class_label: string;
+  /** `+3.1 GB` / `−1.2 GB`. */
+  delta: string;
+  grew: boolean;
+  /** Size now, `9.0 GB`. */
+  size: string;
+  /** True when the target page exists now (clickable). */
+  on_disk: boolean;
+}
+
+/** Mirrors `space_view::GrowthPayload`. */
+export interface GrowthPayload {
+  span: GrowthSpan;
+  bars: GrowthBar[];
+  /** `Dev data grew 4.2 GB since 4 Nov.`; null with fewer than two measured days in the span. */
+  summary: string | null;
+  /** Shown when history is short. */
+  note: string | null;
+  /** Largest growth first, at most 5. */
+  fastest: GrowthRow[];
+}
+
+/** Mirrors `space_view::AutoTarget`: a safe target auto clean may move. */
+export interface AutoTarget {
+  id: string;
+  name: string;
+  /** Group label, `Package caches`. */
+  group: string;
+  /** From the last scan; null when not found on this machine. */
+  size: string | null;
+  ticked: boolean;
+}
+
+/** Mirrors `space_view::AutoCleanStatus`. */
+export interface AutoCleanStatus {
+  last: string | null;
+  next: string | null;
+  targets: AutoTarget[];
+}

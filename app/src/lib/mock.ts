@@ -55,6 +55,12 @@ import type {
   CleanPreview,
   CleanSelection,
   GroupView,
+  AutoCleanStatus,
+  AutoTarget,
+  GrowthBar,
+  GrowthPayload,
+  GrowthRow,
+  GrowthSpan,
   HandoffView,
   ItemRow,
   SpaceClass,
@@ -279,6 +285,10 @@ const config: Config = {
     notify_quota: true,
     hygiene_scan: "off",
     notify_hygiene: true,
+    auto_clean: "off",
+    auto_clean_targets: [],
+    low_space_gb: 15,
+    notify_low_space: true,
     show_hidden: false,
     theme: "system",
     accent: "amber",
@@ -3182,6 +3192,88 @@ function spaceTargetRow(t: MockSpaceTarget, largest: number): TargetRow {
   };
 }
 
+const GB = 1024 ** 3;
+const MOCK_DAY_MS = 86_400_000;
+const GROWTH_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const GROWTH_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** One growth bar: three class sizes in GB, or null for a day Yardmaster did not run. */
+function growthBar(date: Date, gb: [number, number, number] | null, current: boolean, month: boolean): GrowthBar {
+  const day = GROWTH_DAYS[date.getDay()] ?? "";
+  const mon = GROWTH_MONTHS[date.getMonth()] ?? "";
+  const full = `${day} ${date.getDate()} ${mon}`;
+  const [safe, review, elsewhere] = (gb ?? [0, 0, 0]).map((g) => Math.round(g * GB)) as [number, number, number];
+  const total = gb ? gb[0] + gb[1] + gb[2] : 0;
+  return {
+    key: date.toISOString().slice(0, 10),
+    label: month ? mon : day,
+    sub: month ? mon : `${date.getDate()} ${mon}`,
+    title: gb ? `${full} · ${total.toFixed(1)} GB` : `${full} · not measured`,
+    safe,
+    review,
+    elsewhere,
+    value_labels: gb ? gb.map((g) => `${g.toFixed(1)} GB`) : ["", "", ""],
+    value: gb ? `${total.toFixed(1)} GB` : "",
+    current,
+  };
+}
+
+function growthPayload(span: GrowthSpan): GrowthPayload {
+  const count = span === "30d" ? 30 : span === "90d" ? 13 : 12;
+  const step = span === "30d" ? 1 : span === "90d" ? 7 : 30;
+  const now = Date.now();
+  const bars = Array.from({ length: count }, (_, i) => {
+    const back = count - 1 - i;
+    const date = new Date(now - back * step * MOCK_DAY_MS);
+    const t = i / (count - 1);
+    const missing = span === "30d" && (i === 3 || i === 4 || i === 11 || i === 19);
+    const wobble = Math.sin(i * 1.7) * 0.8;
+    const gb: [number, number, number] | null = missing
+      ? null
+      : [14 + t * 9 + wobble, 21 + t * 6 + wobble / 2, 17 + t * 1.5];
+    return growthBar(date, gb, back === 0, span === "1y");
+  });
+  const fastest: GrowthRow[] = [
+    { id: "xcode-derived-data", name: "Xcode build data (DerivedData)", class: "safe", class_label: "Safe to remove", delta: "+3.1 GB", grew: true, size: "9.0 GB", on_disk: true },
+    { id: "npm-cache", name: "npm cache", class: "safe", class_label: "Safe to remove", delta: "+1.4 GB", grew: true, size: "4.2 GB", on_disk: true },
+    { id: "go-build-cache", name: "Go build cache", class: "safe", class_label: "Safe to remove", delta: "+0.6 GB", grew: true, size: "2.3 GB", on_disk: true },
+    { id: "xcode-simulators", name: "Simulator devices", class: "elsewhere", class_label: "Clean up elsewhere", delta: "−1.2 GB", grew: false, size: "11.8 GB", on_disk: true },
+  ];
+  return {
+    span,
+    bars,
+    summary: span === "30d" ? "Dev data grew 4.2 GB since 4 Nov." : span === "90d" ? "Dev data grew 9.8 GB since 4 Sep." : "Dev data grew 14.1 GB since 4 Oct.",
+    note: span === "1y" ? "Yardmaster records one point a day while it runs. First point: 4 Oct." : null,
+    fastest,
+  };
+}
+
+const MOCK_AUTO_GROUPS: { group: string; ids: string[] }[] = [
+  { group: "Package caches", ids: ["npm-cache", "go-build-cache", "cargo-registry"] },
+  { group: "Xcode and simulators", ids: ["xcode-derived-data", "xcode-device-support"] },
+  { group: "Android and Gradle", ids: ["gradle-caches"] },
+  { group: "Editors and IDEs", ids: ["cursor-caches"] },
+  { group: "Test browsers", ids: ["playwright-browsers"] },
+];
+
+function autoCleanStatusPayload(): AutoCleanStatus {
+  const a = config.app;
+  const targets: AutoTarget[] = MOCK_AUTO_GROUPS.flatMap(({ group, ids }) =>
+    ids.map((id) => {
+      const t = spaceTargets.find((x) => x.id === id);
+      const bytes = spaceItems.filter((i) => i.target === id).reduce((n, i) => n + i.bytes, 0);
+      return { id, name: t?.name ?? id, group, size: bytes > 0 ? spaceSize(bytes) : null, ticked: a.auto_clean_targets.includes(id) };
+    }),
+  );
+  const next =
+    a.auto_clean === "weekly"
+      ? "Next run in about 4 days."
+      : a.auto_clean === "low_space"
+        ? `Runs when free space falls under ${a.low_space_gb} GB (58.6 GB free now).`
+        : null;
+  return { last: null, next, targets };
+}
+
 function spaceOverviewPayload(rescanned: boolean): SpacePayload {
   const live = spaceTargets.filter((t) => spaceItems.some((i) => i.target === t.id));
   const largest = Math.max(0, ...live.map((t) => sumBytes(spaceItems.filter((i) => i.target === t.id))));
@@ -3678,6 +3770,15 @@ export const mockBackend = {
     archiveBatches = archiveBatches.filter((b) => !gone.includes(b));
     const bytes = gone.reduce((n, b) => n + batchBytes(b), 0);
     return later(gone.length ? { result: "done", message: `Deleted for good. Freed ${mb(bytes)}.` } : { result: "nothing", message: "Nothing was deleted." });
+  },
+  spaceGrowth(span: GrowthSpan): Promise<GrowthPayload> {
+    return later(growthPayload(span), 200);
+  },
+  autoCleanStatus(): Promise<AutoCleanStatus> {
+    return later(autoCleanStatusPayload(), 80);
+  },
+  onReclaimChanged(): Promise<() => void> {
+    return Promise.resolve(() => undefined);
   },
   spaceOverview(rescan: boolean): Promise<SpacePayload> {
     return later(spaceOverviewPayload(rescan), rescan ? 1200 : 300);
