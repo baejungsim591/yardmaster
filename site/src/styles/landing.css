@@ -155,8 +155,7 @@ figcaption {
 .iface h3,
 .rules h3,
 .oss-items h3,
-.wall h3,
-.ph-draw p {
+.wall h3 {
   word-spacing: 0.1em;
 }
 .sr-only {
@@ -439,19 +438,6 @@ figcaption {
   max-width: none;
   object-fit: cover;
   object-position: left top;
-}
-.ph-tag {
-  position: absolute;
-  z-index: 2;
-  right: 8px;
-  bottom: 8px;
-  font: 500 10.5px/1 var(--mono);
-  letter-spacing: 0.04em;
-  color: var(--ink-3);
-  background: var(--sheet);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 4px 6px;
 }
 .shot {
   aspect-ratio: 2240 / 1440;
@@ -1052,34 +1038,6 @@ section {
   line-height: 1.5;
   color: var(--ink-3);
 }
-.ph-draw {
-  display: grid;
-  place-items: center;
-  text-align: center;
-  padding: 24px;
-  background:
-    repeating-linear-gradient(135deg, transparent 0 11px, var(--line-2) 11px 12px),
-    var(--sheet);
-}
-.ph-draw p {
-  font: 600 26px/1.2 var(--display);
-  font-stretch: 106%;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-}
-.ph-draw small {
-  display: block;
-  margin: 12px auto 0;
-  font: 450 13px/1.6 var(--mono);
-  color: var(--ink-3);
-  max-width: 30em;
-}
-.ph-draw .mask {
-  color: var(--ink-2);
-  background: var(--surface);
-  border-radius: 4px;
-  padding: 1px 5px;
-}
 
 /* ---------- interfaces ---------- */
 
@@ -1624,18 +1582,6 @@ section {
   .comp-now {
     top: 34%;
     width: 84%;
-  }
-  .ph-tag {
-    right: 6px;
-    bottom: 6px;
-    font-size: 9.5px;
-    padding: 3px 4px;
-  }
-  .ph-draw p {
-    font-size: 22px;
-  }
-  .ph-draw small {
-    font-size: 12px;
   }
   .feature dl div {
     grid-template-columns: minmax(0, 1fr);

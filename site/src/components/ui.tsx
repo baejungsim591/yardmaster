@@ -114,27 +114,24 @@ export function ThemedShot({
 }
 
 /**
- * A framed capture with its "placeholder" tag. The frame owns the aspect ratio and
- * the image fills it with `object-fit: cover` from the top left, so a new capture
- * with the same file name drops in without touching this code.
+ * A framed capture. The frame owns the aspect ratio and the image fills it with
+ * `object-fit: cover` from the top left, so a new capture with the same file name
+ * (`pnpm shots`) drops in without touching this code.
  */
 export function Frame({
   shot,
   alt,
   className = "",
-  tag = "placeholder",
   eager = false,
 }: {
   shot: string;
   alt: string;
   className?: string;
-  tag?: string | null;
   /** Above-the-fold captures (the hero) load at once instead of lazily. */
   eager?: boolean;
 }) {
   return (
     <div className={`frame ${className}`}>
-      {tag && <span className="ph-tag">{tag}</span>}
       <ThemedShot name={shot} alt={alt} eager={eager} />
     </div>
   );

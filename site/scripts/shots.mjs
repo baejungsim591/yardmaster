@@ -17,7 +17,26 @@ const SHOTS = [
   { name: "reclaim", url: "/?window=dashboard&tab=reclaim", width: 1120, height: 720 },
   { name: "history", url: "/?window=dashboard&tab=history", width: 1120, height: 720 },
   { name: "usage", url: "/?window=dashboard&tab=usage", width: 1120, height: 720 },
+  // `clicks`: button labels clicked in order after the page settles (a subtab, a scan).
+  { name: "hygiene", url: "/?window=dashboard&tab=hygiene", width: 1120, height: 720, clicks: ["Risks"] },
+  { name: "config", url: "/?window=dashboard&tab=config", width: 1120, height: 720, clicks: ["Skills"] },
 ];
+
+/** Clicks the first button whose visible label starts with `label`. */
+async function click(cdp, label) {
+  const { result } = await cdp.send("Runtime.evaluate", {
+    expression: `(() => {
+      const b = [...document.querySelectorAll("button, [role=tab]")]
+        .find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}));
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`,
+    returnByValue: true,
+  });
+  if (!result.value) throw new Error(`no button labelled "${label}"`);
+  await sleep(1200);
+}
 
 const chrome = spawn(
   CHROME,
@@ -91,6 +110,7 @@ async function capture(shot, scheme) {
   });
   await cdp.send("Page.navigate", { url: APP + shot.url });
   await sleep(2500); // first scan + skeleton settle in the mock backend
+  for (const label of shot.clicks ?? []) await click(cdp, label);
   const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
   const file = new URL(`${shot.name}-${scheme}.png`, OUT);
   await writeFile(file, Buffer.from(data, "base64"));

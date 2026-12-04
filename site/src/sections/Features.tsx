@@ -22,25 +22,7 @@ function Ask({ ask }: { ask: AskLine }) {
 function FigureBlock({ figure }: { figure: Figure }) {
   return (
     <figure>
-      {figure.kind === "shot" ? (
-        <Frame className="shot" shot={figure.shot} alt={figure.alt} />
-      ) : (
-        <div className="frame shot ph-draw" role="img" aria-label={`${figure.title}. ${figure.detail}`}>
-          <span className="ph-tag">placeholder</span>
-          <div>
-            <p>{figure.title}</p>
-            <small>
-              {figure.detail}
-              {figure.sample && (
-                <>
-                  {" "}
-                  <span className="mask">{figure.sample}</span>
-                </>
-              )}
-            </small>
-          </div>
-        </div>
-      )}
+      <Frame className="shot" shot={figure.shot} alt={figure.alt} />
       <figcaption>{figure.caption}</figcaption>
     </figure>
   );

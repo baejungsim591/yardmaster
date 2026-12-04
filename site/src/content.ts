@@ -31,9 +31,9 @@ export const HERO = {
   facts: ["MIT", "No telemetry", "No account", "Cleans into the Trash"],
   composite: {
     label: "The Yardmaster app: the Now window, the Reclaim window behind it, and the tray popover.",
-    now: "The main window on Now: three agent sessions, one waiting for you, two processes left behind, and the ports they listen on.",
-    reclaim: "The Reclaim window: disk used by agent data, per agent and per project.",
-    popover: "The tray popover: the same agent sessions, processes left behind, and listening ports in a small panel.",
+    now: "The main window on Now: three agents running, one waiting for you, tokens today, free disk space, and the plan limits for Claude Code, Gemini, and Codex.",
+    reclaim: "The Reclaim window: dev data by group with sizes, the disk split by what is safe to remove, and 30 days of growth.",
+    popover: "The tray popover on Limits: Claude Code and Gemini windows with how much is used and when each resets.",
   },
 };
 
@@ -204,9 +204,12 @@ export interface AskLine {
   note?: string;
 }
 
-export type Figure =
-  | { kind: "shot"; shot: string; alt: string; caption: string }
-  | { kind: "pending"; title: string; detail: string; sample?: string; caption: string };
+/** A capture from public/shots (`<shot>-dark.png`, `<shot>-light.png`). */
+export interface Figure {
+  shot: string;
+  alt: string;
+  caption: string;
+}
 
 export interface Feature {
   id: string;
@@ -243,9 +246,8 @@ export const FEATURES: Feature[] = [
     ask: { prompt: "Something already listens on 5173. Is it our dev server or a leftover?", tools: ["whois"] },
     docs: { href: "/docs/features/now/", label: "Docs: Now and ports" },
     figure: {
-      kind: "shot",
       shot: "now",
-      alt: "The Now window: three agent sessions, one marked Waiting for you, two processes left behind, and the listening ports with their projects.",
+      alt: "The Now window: three agents running, one waiting for you, tokens today by agent, free disk space with the biggest targets, and the Claude Code, Gemini, and Codex plan limits.",
       caption: "Now, in the main window. The tray popover shows the same list.",
     },
   },
@@ -269,10 +271,9 @@ export const FEATURES: Feature[] = [
     },
     docs: { href: "/docs/features/usage/", label: "Docs: Usage and limits" },
     figure: {
-      kind: "shot",
       shot: "usage",
-      alt: "The Usage view: a Codex plan limit card, tokens per day as bars, and lists by agent and project.",
-      caption: "Usage for seven days, with a plan limit above the chart.",
+      alt: "The Usage view: plan limits as rings for Claude Code, Gemini, and Codex, with the Claude Code weekly limit near its end and the time each window resets.",
+      caption: "Plan limits for every agent, above the token counts.",
     },
     flip: true,
   },
@@ -300,10 +301,9 @@ export const FEATURES: Feature[] = [
     },
     docs: { href: "/docs/features/reclaim/", label: "Docs: Reclaim" },
     figure: {
-      kind: "shot",
       shot: "reclaim",
-      alt: "The Reclaim view: agent data by agent and by project, with sizes.",
-      caption: "Reclaim. This capture is from an older build and will be replaced.",
+      alt: "The Reclaim view: dev data by group with sizes, the disk split into safe to remove, review first, and clean up elsewhere, and 30 days of growth.",
+      caption: "Reclaim: what is safe to clear, and how fast it grows.",
     },
   },
   {
@@ -326,11 +326,9 @@ export const FEATURES: Feature[] = [
     },
     docs: { href: "/docs/features/hygiene/", label: "Docs: Hygiene" },
     figure: {
-      kind: "pending",
-      title: "Screenshot coming: Hygiene",
-      detail: "Secrets · Risks · Audit. A finding's preview reads like",
-      sample: "export GH_TOKEN=***",
-      caption: "Hygiene. Capture pending; the preview above is a sample.",
+      shot: "hygiene",
+      alt: "The Hygiene Risks tab: ten risky actions from the last seven days, each with its flag, the command, the project, the agent, and when it ran.",
+      caption: "Hygiene, Risks: what agents ran that deserves a second look.",
     },
     flip: true,
   },
@@ -355,10 +353,9 @@ export const FEATURES: Feature[] = [
     },
     docs: { href: "/docs/features/config/", label: "Docs: Config" },
     figure: {
-      kind: "pending",
-      title: "Screenshot coming: Config",
-      detail: "Overview · Budget · MCP · Skills · Rules · Hooks · Permissions",
-      caption: "Config. Capture pending.",
+      shot: "config",
+      alt: "The Config Skills tab: six skills, each marked linked, shared, copy, differs, or missing for Claude Code, Codex, Cursor, and OpenCode.",
+      caption: "Config, Skills: which agent loads which skill, and where copies drifted.",
     },
   },
   {
@@ -378,9 +375,8 @@ export const FEATURES: Feature[] = [
     },
     docs: { href: "/docs/features/history/", label: "Docs: History" },
     figure: {
-      kind: "shot",
       shot: "history",
-      alt: "The History view: sessions from Claude Code and Codex, newest first, with turns, tokens, and size.",
+      alt: "The History view: sessions from Claude Code, Codex, Gemini CLI, Qwen Code, and Pi, newest first, with project, branch, model, turns, tokens, and size.",
       caption: "History, across agents.",
     },
     flip: true,
@@ -396,7 +392,7 @@ export const INTERFACES = {
     bin: "Yardmaster.app",
     title: "The tray app",
     body: "A count in the menu bar, a popover for a glance, and a main window with a tab per feature. Notifications when an agent needs you, a server is left behind, or a limit passes 80 percent.",
-    alt: "The tray popover with agent sessions, processes left behind, and listening ports.",
+    alt: "The tray popover: tabs for limits, sessions, ports, tokens, and disk, open on the plan limits.",
   },
   cli: {
     bin: "yardmaster",
