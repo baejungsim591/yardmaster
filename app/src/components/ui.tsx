@@ -54,6 +54,7 @@ export function IconButton({
   label,
   active = false,
   busy = false,
+  disabled = false,
   onClick,
   children,
 }: {
@@ -61,9 +62,12 @@ export function IconButton({
   active?: boolean;
   /** Work it started is running: the button rests (no clicks, no press) and says so. */
   busy?: boolean;
+  /** Nothing to do (the end of a scrolling row): rests like `busy`, without saying it works. */
+  disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
+  const rest = busy || disabled;
   return (
     <button
       type="button"
@@ -71,11 +75,11 @@ export function IconButton({
       aria-label={label}
       aria-pressed={active}
       aria-busy={busy || undefined}
-      disabled={busy}
+      disabled={rest}
       onClick={onClick}
       className={`grid h-7 w-7 place-items-center rounded-control transition-[background-color,color,transform] duration-150 ease-out-quick ${
-        busy ? "cursor-default text-ink-3" : "hover:bg-wash active:scale-95"
-      } ${busy ? "" : active ? "bg-accent/15 text-accent-ink" : "text-ink-2 hover:text-ink"}`}
+        rest ? "cursor-default text-ink-3" : "hover:bg-wash active:scale-95"
+      } ${rest ? (disabled ? "opacity-50" : "") : active ? "bg-accent/15 text-accent-ink" : "text-ink-2 hover:text-ink"}`}
     >
       {children}
     </button>

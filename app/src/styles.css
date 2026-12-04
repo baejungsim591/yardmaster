@@ -81,6 +81,19 @@
   --vendor-pi: oklch(62% 0.12 95);
   --vendor-qwen: oklch(60% 0.14 125);
   --vendor-kimi: oklch(56% 0.17 5);
+  /* Reclaim groups: the dataviz reference categorical palette, slots 1–8 in this
+     order (adjacent CVD ΔE 11.8, normal 20.5 on this surface); groups past eight
+     share the neutral "other". Only for treemap tiles, the group icon, and swatches,
+     always beside the group's name (four light slots sit under 3:1, so never alone). */
+  --group-xcode: #257de0;
+  --group-package-caches: #f47230;
+  --group-android: #00b894;
+  --group-projects: #f2a600;
+  --group-editors: #ee7fac;
+  --group-toolchains: #008a17;
+  --group-local-ai: #6a4ce2;
+  --group-containers: #ec4647;
+  --group-other: oklch(58% 0.01 80);
 }
 
 :root[data-theme="dark"] {
@@ -123,6 +136,16 @@
   --vendor-pi: oklch(70% 0.12 95);
   --vendor-qwen: oklch(68% 0.14 125);
   --vendor-kimi: oklch(64% 0.17 5);
+  /* Same eight hues stepped for the dark surface (adjacent CVD ΔE 10.1, all ≥ 3:1). */
+  --group-xcode: #338ced;
+  --group-package-caches: #e76624;
+  --group-android: #00a888;
+  --group-projects: #d28e05;
+  --group-editors: #e24d8b;
+  --group-toolchains: #0aac23;
+  --group-local-ai: #9887ef;
+  --group-containers: #eb6263;
+  --group-other: oklch(62% 0.01 260);
 }
 
 /* Accent presets: hue and chroma only; lightness stays per scheme. */
@@ -450,6 +473,17 @@ input.stepper {
     transform: rotate(360deg);
   }
 }
+/* Treemap block: a tint of its group colour (`--tile`) with a solid top edge. */
+.treemap-tile {
+  background: color-mix(in oklab, var(--tile) 26%, var(--surface));
+  box-shadow: inset 0 2px 0 var(--tile);
+  transition: background-color 150ms var(--ease-out-quick, ease-out);
+}
+.group:hover > .treemap-tile,
+.group:focus-visible > .treemap-tile {
+  background: color-mix(in oklab, var(--tile) 44%, var(--surface));
+}
+
 .spin {
   display: inline-flex;
   animation: spin 900ms linear infinite;

@@ -1,15 +1,20 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { GroupIcon } from "../components/groups";
 import { Icon } from "../components/icons";
 import { Button, IconButton, SectionLabel, Segmented, StatCard } from "../components/ui";
-import type { CleanSelection, ReclaimResult, SpacePayload, TargetRow } from "../types";
-import { classFill, ClassTag, CleanSheet, ResultNote } from "./ReclaimClean";
+import type { DrillRow, GroupView, ReclaimResult, SpacePayload, Suggestion } from "../types";
+import { classFill, CleanSheet, ResultNote } from "./ReclaimClean";
+import { TargetLine } from "./ReclaimRows";
 import type { ReclaimPage } from "./ReclaimView";
 import { ReclaimGrowth, ReclaimMap } from "./ReclaimGrowth";
 import { ViewHeader } from "./ViewHeader";
 
 type Order = "group" | "size";
+type DrillKind = "free" | "safe" | "review";
+/** Where a clean preview is open: Quick clean, or one target's safe items from a suggestion or a drill row. */
+type Sheet = { kind: "quick" } | { kind: "one"; id: string; from: "suggest" | "drill" } | null;
 
-/** Reclaim's first page: the disk, what can go, where to start, and every target. */
+/** Reclaim's first page: the disk, what can go, suggestions, growth, the map, and every target. */
 export function ReclaimOverview({
   space,
   busy,
@@ -22,7 +27,8 @@ export function ReclaimOverview({
   onPage: (page: ReclaimPage) => void;
 }) {
   const [order, setOrder] = useState<Order>("group");
-  const [sheet, setSheet] = useState<"quick" | "start" | null>(null);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [drill, setDrill] = useState<DrillKind | null>(null);
   const [result, setResult] = useState<ReclaimResult | null>(null);
 
   const done = (r: ReclaimResult) => {
@@ -31,9 +37,14 @@ export function ReclaimOverview({
     reload(false);
   };
   const open = (id: string) => onPage({ kind: "target", id });
-  const startId = space.start_here?.target.id;
-  const selection: CleanSelection =
-    sheet === "start" && startId ? { kind: "safe", targets: [startId] } : { kind: "safe", targets: null };
+  const openGroup = (id: string) => onPage({ kind: "group", id });
+  const cleanOne = (id: string, from: "suggest" | "drill") =>
+    setSheet(sheet?.kind === "one" && sheet.id === id && sheet.from === from ? null : { kind: "one", id, from });
+  const sheetFor = (from: "suggest" | "drill") =>
+    sheet?.kind === "one" && sheet.from === from ? (
+      <CleanSheet selection={{ kind: "safe", targets: [sheet.id] }} onClose={() => setSheet(null)} onDone={done} />
+    ) : null;
+  const toggleDrill = (k: DrillKind) => setDrill(drill === k ? null : k);
 
   const all = space.groups.flatMap((g) => g.targets);
   const bySize = [...all].sort((a, b) => b.bytes - a.bytes);
@@ -47,15 +58,15 @@ export function ReclaimOverview({
           </span>
         </IconButton>
         {space.quick_clean && (
-          <Button variant="accent" onClick={() => setSheet("quick")}>
+          <Button variant="accent" onClick={() => setSheet(sheet?.kind === "quick" ? null : { kind: "quick" })}>
             {space.quick_clean}
           </Button>
         )}
       </ViewHeader>
       <main className="scroll flex-1 overflow-y-auto px-5 pb-5">
-        {sheet === "quick" && (
+        {sheet?.kind === "quick" && (
           <div className="pb-3">
-            <CleanSheet selection={selection} onClose={() => setSheet(null)} onDone={done} />
+            <CleanSheet selection={{ kind: "safe", targets: null }} onClose={() => setSheet(null)} onDone={done} />
           </div>
         )}
         {result && (
@@ -68,9 +79,27 @@ export function ReclaimOverview({
         <p className="pt-2 pb-3 text-body text-ink-2 [text-wrap:pretty]">{space.summary}</p>
 
         <div className="grid grid-cols-4 gap-2">
-          <StatCard label="Free now" value={space.disk?.free ?? "–"} />
-          <StatCard label="Safe to clean" value={space.safe_label} />
-          <StatCard label="Worth reviewing" value={space.review_label} />
+          <StatCard
+            label="Free now"
+            value={space.disk?.free ?? "–"}
+            detail={drill === "free" ? "Hide what fills the disk" : "What fills the disk"}
+            onOpen={() => toggleDrill("free")}
+            className={drill === "free" ? "ring-1 ring-accent/50" : ""}
+          />
+          <StatCard
+            label="Safe to clean"
+            value={space.safe_label}
+            detail={plural(space.drill.safe.length, "place", "places")}
+            onOpen={() => toggleDrill("safe")}
+            className={drill === "safe" ? "ring-1 ring-accent/50" : ""}
+          />
+          <StatCard
+            label="Worth reviewing"
+            value={space.review_label}
+            detail={plural(space.drill.review.length, "place", "places")}
+            onOpen={() => toggleDrill("review")}
+            className={drill === "review" ? "ring-1 ring-accent/50" : ""}
+          />
           <StatCard
             label="In the Trash"
             value={space.trash_label}
@@ -86,36 +115,26 @@ export function ReclaimOverview({
           />
         </div>
 
-        {space.start_here && (
-          <section className="pt-1">
-            <SectionLabel>Start here</SectionLabel>
-            <div className="flex flex-col gap-1.5 rounded-row bg-wash px-3 py-2.5">
-              <div className="flex items-baseline gap-2">
-                <span className="min-w-0 flex-1 truncate text-title font-medium text-ink" title={space.start_here.target.name}>
-                  {space.start_here.target.name}
-                </span>
-                <span className="tnum shrink-0 font-mono text-meta text-ink-2">{space.start_here.target.size}</span>
-              </div>
-              <p className="text-meta text-ink-2 [text-wrap:pretty]">{space.start_here.why}</p>
-              <div className="flex items-center gap-1.5 pt-0.5">
-                <Button size="sm" onClick={() => open(space.start_here?.target.id ?? "")}>
-                  Show
-                </Button>
-                <Button size="sm" variant="tint" onClick={() => setSheet(sheet === "start" ? null : "start")}>
-                  Move to the Trash
-                </Button>
-              </div>
-              {sheet === "start" && (
-                <div className="pt-1">
-                  <CleanSheet selection={selection} onClose={() => setSheet(null)} onDone={done} />
-                </div>
-              )}
-            </div>
-          </section>
+        {drill && (
+          <DrillPanel
+            kind={drill}
+            space={space}
+            sheet={sheetFor("drill")}
+            sheetId={sheet?.kind === "one" && sheet.from === "drill" ? sheet.id : null}
+            onOpen={open}
+            onTrash={() => onPage({ kind: "trash" })}
+            onClean={(id) => cleanOne(id, "drill")}
+            onCleanAll={() => setSheet({ kind: "quick" })}
+            onClose={() => setDrill(null)}
+          />
         )}
 
+        <Suggestions space={space} onOpen={open} onClean={(id) => cleanOne(id, "suggest")} active={sheet?.kind === "one" && sheet.from === "suggest" ? sheet.id : null}>
+          {sheetFor("suggest")}
+        </Suggestions>
+
         <ReclaimGrowth version={space.measured_at_ms} onOpen={open} />
-        <ReclaimMap targets={all} onOpen={open} />
+        <ReclaimMap groups={space.groups} onOpen={open} onGroup={openGroup} />
 
         <SectionLabel
           trailing={
@@ -133,23 +152,11 @@ export function ReclaimOverview({
           Everything
         </SectionLabel>
         {order === "group" ? (
-          space.groups.map((g) => (
-            <section key={g.id} className="pb-2">
-              <div className="flex items-baseline justify-between px-2.5 pt-2 pb-0.5">
-                <h4 className="text-fine font-medium text-ink-3">{g.label}</h4>
-                <span className="tnum font-mono text-fine text-ink-3">{g.size}</span>
-              </div>
-              <ul className="flex flex-col">
-                {g.targets.map((t) => (
-                  <TargetLine key={t.id} t={t} onOpen={open} />
-                ))}
-              </ul>
-            </section>
-          ))
+          space.groups.map((g) => <GroupBlock key={g.id} g={g} version={space.measured_at_ms} onOpen={open} onGroup={openGroup} />)
         ) : (
           <ul className="flex flex-col">
             {bySize.map((t) => (
-              <TargetLine key={t.id} t={t} onOpen={open} />
+              <TargetLine key={t.id} t={t} version={space.measured_at_ms} onOpen={open} />
             ))}
           </ul>
         )}
@@ -158,31 +165,302 @@ export function ReclaimOverview({
   );
 }
 
-function TargetLine({ t, onOpen }: { t: TargetRow; onOpen: (id: string) => void }) {
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** One group in Everything: a header that folds its targets, and the targets as rows that open. */
+function GroupBlock({
+  g,
+  version,
+  onOpen,
+  onGroup,
+}: {
+  g: GroupView;
+  version: number;
+  onOpen: (id: string) => void;
+  onGroup: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(true);
   return (
-    <li>
-      <button
-        type="button"
-        onClick={() => onOpen(t.id)}
-        className="flex w-full items-center gap-3 rounded-control px-2.5 py-1.5 text-left transition-colors duration-150 ease-out-quick hover:bg-wash"
-      >
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2">
-            <span className="truncate text-meta font-medium text-ink" title={t.name}>
-              {t.name}
+    <section className="pb-1">
+      <div className="flex items-center gap-1.5 pt-2 pb-0.5">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={`${open ? "Fold" : "Unfold"} ${g.label}`}
+          onClick={() => setOpen(!open)}
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-control text-ink-3 hover:bg-wash hover:text-ink"
+        >
+          <span className={`inline-flex transition-transform duration-150 ease-out-quick ${open ? "" : "-rotate-90"}`}>
+            <Icon.Chevron open />
+          </span>
+        </button>
+        <GroupIcon id={g.id} />
+        <button type="button" onClick={() => onGroup(g.id)} className="min-w-0 truncate rounded-control text-meta font-medium text-ink-2 hover:text-ink hover:underline">
+          {g.label}
+        </button>
+        <span className="flex-1" />
+        {!open && <span className="text-fine text-ink-3">{plural(g.targets.length, "place", "places")}</span>}
+        <span className="tnum pr-2.5 font-mono text-fine text-ink-3">{g.size}</span>
+      </div>
+      {open && (
+        <ul className="flex flex-col">
+          {g.targets.map((t) => (
+            <TargetLine key={t.id} t={t} version={version} onOpen={onOpen} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+const SUGGEST_CARD_W = 272;
+
+/**
+ * Suggestions, ranked in Rust: a row of cards that scrolls sideways (arrows, trackpad,
+ * or keyboard focus). A safe one opens the clean preview of that target's safe items; a
+ * review or owner one opens the target's page, where the user picks or previews.
+ */
+function Suggestions({
+  space,
+  active,
+  onOpen,
+  onClean,
+  children,
+}: {
+  space: SpacePayload;
+  active: string | null;
+  onOpen: (id: string) => void;
+  onClean: (id: string) => void;
+  children: ReactNode;
+}) {
+  const row = useRef<HTMLUListElement>(null);
+  const [edge, setEdge] = useState({ start: true, end: true });
+  const list = space.suggestions;
+
+  const measure = useCallback(() => {
+    const el = row.current;
+    if (!el) return;
+    setEdge({ start: el.scrollLeft <= 1, end: el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 });
+  }, []);
+  useEffect(() => {
+    measure();
+    const el = row.current;
+    if (!el) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure, list.length]);
+
+  if (list.length === 0) return null;
+  const step = (dir: 1 | -1) => row.current?.scrollBy({ left: dir * (SUGGEST_CARD_W + 8), behavior: "smooth" });
+  return (
+    <section className="pt-1">
+      <SectionLabel
+        trailing={
+          list.length > 1 ? (
+            <span className="flex items-center gap-0.5">
+              <IconButton label="Previous suggestions" disabled={edge.start} onClick={() => step(-1)}>
+                <Icon.ChevronLeft />
+              </IconButton>
+              <IconButton label="Next suggestions" disabled={edge.end} onClick={() => step(1)}>
+                <Icon.ChevronRight />
+              </IconButton>
             </span>
-            <ClassTag cls={t.class} label={t.class_label} />
-          </span>
-          <span className="block truncate text-fine text-ink-3" title={t.meta}>
-            {t.meta}
-          </span>
+          ) : undefined
+        }
+      >
+        Suggestions
+      </SectionLabel>
+      <ul
+        ref={row}
+        onScroll={measure}
+        aria-label="Suggestions"
+        className="scroll -mx-0.5 flex snap-x snap-mandatory gap-2 overflow-x-auto px-0.5 pb-1"
+      >
+        {list.map((s) => (
+          <li key={s.target.id} className="snap-start" style={{ flex: `0 0 ${SUGGEST_CARD_W}px` }}>
+            <SuggestionCard s={s} active={active === s.target.id} onOpen={onOpen} onClean={onClean} />
+          </li>
+        ))}
+      </ul>
+      {children && <div className="pt-1">{children}</div>}
+    </section>
+  );
+}
+
+function SuggestionCard({
+  s,
+  active,
+  onOpen,
+  onClean,
+}: {
+  s: Suggestion;
+  active: boolean;
+  onOpen: (id: string) => void;
+  onClean: (id: string) => void;
+}) {
+  const t = s.target;
+  return (
+    <div className={`flex h-full flex-col gap-1 rounded-row bg-wash px-3 py-2.5 ${active ? "ring-1 ring-accent/50" : ""}`}>
+      <div className="flex items-center gap-1.5">
+        <GroupIcon id={t.group} />
+        <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink" title={t.name}>
+          {t.name}
         </span>
-        <span className="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-wash" aria-hidden>
-          <span className={`block h-full rounded-full ${classFill(t.class)}`} style={{ width: `${Math.max(t.share, 0.01) * 100}%` }} />
+      </div>
+      <span className="tnum truncate font-mono text-meta text-ink" title={s.headline}>
+        {s.headline}
+      </span>
+      <p className="line-clamp-2 flex-1 text-fine text-ink-3 [text-wrap:pretty]" title={s.why}>
+        {s.why}
+      </p>
+      <div className="flex items-center gap-1.5 pt-0.5">
+        {s.action === "clean" ? (
+          <>
+            <Button size="sm" variant="tint" onClick={() => onClean(t.id)}>
+              Move to the Trash
+            </Button>
+            <Button size="sm" onClick={() => onOpen(t.id)}>
+              Show
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" onClick={() => onOpen(t.id)}>
+            {s.action === "review" ? "Review items" : "Show the command"}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const DRILL_TITLE: Record<DrillKind, string> = {
+  free: "What fills the disk",
+  safe: "Safe to clean",
+  review: "Worth reviewing",
+};
+
+/**
+ * What stands behind one overview number, from `space.drill`. Safe rows clean through
+ * the usual preview (that target's safe items); review rows open the target's page,
+ * where the user picks items; the Trash row opens the Trash.
+ */
+function DrillPanel({
+  kind,
+  space,
+  sheet,
+  sheetId,
+  onOpen,
+  onTrash,
+  onClean,
+  onCleanAll,
+  onClose,
+}: {
+  kind: DrillKind;
+  space: SpacePayload;
+  sheet: ReactNode;
+  sheetId: string | null;
+  onOpen: (id: string) => void;
+  onTrash: () => void;
+  onClean: (id: string) => void;
+  onCleanAll: () => void;
+  onClose: () => void;
+}) {
+  const rows = space.drill[kind];
+  const note: Record<DrillKind, string> = {
+    free: "The disk as Yardmaster sees it. Only the measured dev data can be cleaned here.",
+    safe: "Caches and build data that come back on their own. Each row previews before anything moves.",
+    review: "Items that may hold work or downloads you want. Open one to pick what goes.",
+  };
+  return (
+    <section className="rise mt-2 rounded-row border border-line px-3 py-2.5" aria-label={DRILL_TITLE[kind]}>
+      <div className="flex items-center gap-2 pb-1">
+        <h3 className="text-meta font-medium text-ink">{DRILL_TITLE[kind]}</h3>
+        <span className="flex-1" />
+        {kind === "safe" && space.quick_clean && (
+          <Button size="sm" variant="tint" onClick={onCleanAll}>
+            {space.quick_clean}
+          </Button>
+        )}
+        <IconButton label="Close" onClick={onClose}>
+          <Icon.Close />
+        </IconButton>
+      </div>
+      <p className="pb-1.5 text-fine text-ink-3 [text-wrap:pretty]">{note[kind]}</p>
+      {rows.length === 0 ? (
+        <p className="py-1 text-meta text-ink-3">Nothing here right now.</p>
+      ) : (
+        <ul className="-mx-1 flex flex-col">
+          {rows.map((r) => (
+            <li key={r.target ?? r.label}>
+              <DrillLine r={r} kind={kind} onOpen={onOpen} onTrash={onTrash} onClean={onClean} />
+              {r.target !== null && sheetId === r.target && <div className="px-1 pb-1.5">{sheet}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function DrillLine({
+  r,
+  kind,
+  onOpen,
+  onTrash,
+  onClean,
+}: {
+  r: DrillRow;
+  kind: DrillKind;
+  onOpen: (id: string) => void;
+  onTrash: () => void;
+  onClean: (id: string) => void;
+}) {
+  const target = r.target;
+  const go = target !== null ? () => onOpen(target) : r.trash ? onTrash : null;
+  const fill = kind === "free" ? "bg-ink-3/50" : classFill(kind);
+  const body = (
+    <>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-meta font-medium text-ink" title={r.label}>
+          {r.label}
         </span>
-        <span className="tnum w-16 shrink-0 text-right font-mono text-meta text-ink">{t.size}</span>
-      </button>
-    </li>
+        <span className="block truncate text-fine text-ink-3" title={r.meta}>
+          {r.meta}
+        </span>
+      </span>
+      <span className="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-wash" aria-hidden>
+        <span className={`block h-full rounded-full ${fill}`} style={{ width: `${Math.max(r.share, 0.01) * 100}%` }} />
+      </span>
+      <span className="tnum w-16 shrink-0 text-right font-mono text-meta text-ink">{r.size}</span>
+    </>
+  );
+  return (
+    <div className="flex items-center gap-1.5">
+      {go ? (
+        <button
+          type="button"
+          onClick={go}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-control px-1.5 py-1.5 text-left transition-colors duration-150 ease-out-quick hover:bg-wash"
+        >
+          {body}
+        </button>
+      ) : (
+        <div className="flex min-w-0 flex-1 items-center gap-3 px-1.5 py-1.5">{body}</div>
+      )}
+      {r.cleanable && target !== null && (
+        <Button size="sm" onClick={() => onClean(target)}>
+          Clean
+        </Button>
+      )}
+      {kind === "review" && target !== null && (
+        <Button size="sm" onClick={() => onOpen(target)}>
+          Review
+        </Button>
+      )}
+    </div>
   );
 }
 

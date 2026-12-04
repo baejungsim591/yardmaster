@@ -57,6 +57,9 @@ import type {
   OwnerResult,
   CleanSelection,
   GroupView,
+  Drill,
+  DrillRow,
+  Suggestion,
   AutoCleanStatus,
   AutoTarget,
   GrowthBar,
@@ -3352,7 +3355,20 @@ function spaceOverviewPayload(rescanned: boolean): SpacePayload {
     const targets = rows.filter((r) => r.group === g.id).sort((a, b) => b.bytes - a.bytes);
     if (targets.length === 0) return [];
     const bytes = targets.reduce((n, r) => n + r.bytes, 0);
-    return [{ id: g.id, label: g.label, bytes, size: spaceSize(bytes), targets }];
+    const safeRows = targets.filter((r) => r.class === "safe" && r.safe_bytes > 0);
+    const groupSafe = safeRows.reduce((n, r) => n + r.safe_bytes, 0);
+    return [
+      {
+        id: g.id,
+        label: g.label,
+        bytes,
+        size: spaceSize(bytes),
+        safe: groupSafe,
+        safe_label: spaceSize(groupSafe),
+        safe_targets: safeRows.map((r) => r.id),
+        targets,
+      },
+    ];
   });
   return {
     measured_at_ms: rescanned ? Date.now() : MOCK_MEASURED_AT,
@@ -3386,8 +3402,95 @@ function spaceOverviewPayload(rescanned: boolean): SpacePayload {
           : "Nothing is safe to clean right now.",
     quick_clean: safe > 0 ? `Quick clean · ${safeLabel}` : null,
     start_here: best ? { target: best, why: spaceTargets.find((t) => t.id === best.id)?.after ?? "" } : null,
+    suggestions: mockSuggestions(rows),
+    drill: mockDrill(rows, total, trash),
     groups,
   };
+}
+
+/** Offered (not kept) items of `cls` in one target. */
+const offered = (id: string, cls: SpaceClass) => spaceItems.filter((i) => i.target === id && i.class === cls && i.keep === null);
+const groupLabel = (id: string) => SPACE_GROUPS.find((g) => g.id === id)?.label ?? id;
+
+/** Mirrors `space_view::suggestions`: 5 safe wins, old review targets of 1 GB+, owner commands, the rest safe; at most 8. */
+function mockSuggestions(rows: TargetRow[]): Suggestion[] {
+  const byId = (id: string) => spaceTargets.find((t) => t.id === id);
+  const safe = rows.filter((r) => r.class === "safe" && r.safe_bytes > 0).sort((a, b) => b.safe_bytes - a.safe_bytes);
+  const review = rows
+    .filter((r) => r.class === "review")
+    .map((r) => {
+      const items = offered(r.id, "review");
+      return { r, bytes: sumBytes(items), days: items.length ? Math.min(...items.map((i) => i.days)) : 0 };
+    })
+    .filter((x) => x.days >= 30 && x.bytes >= 1e9)
+    .sort((a, b) => b.bytes - a.bytes);
+  const owner = rows.filter((r) => OWNER_TARGETS.includes(r.id) && r.bytes > 0).sort((a, b) => b.bytes - a.bytes);
+  const clean = (r: TargetRow): Suggestion => ({
+    target: r,
+    action: "clean",
+    headline: `${spaceSize(r.safe_bytes)} safe to remove`,
+    why: byId(r.id)?.after ?? "",
+  });
+  return [
+    ...safe.slice(0, 5).map(clean),
+    ...review.map(({ r, bytes, days }): Suggestion => ({
+      target: r,
+      action: "review",
+      headline: `${spaceSize(bytes)} · ${changedText(days)}`,
+      why: byId(r.id)?.about ?? "",
+    })),
+    ...owner.map((r): Suggestion => ({
+      target: r,
+      action: "elsewhere",
+      headline: `${r.size} · its owner's command cleans it`,
+      why: byId(r.id)?.handoff?.how ?? "",
+    })),
+    ...safe.slice(5).map(clean),
+  ].slice(0, 8);
+}
+
+/** Mirrors `space_view::drill`. */
+function mockDrill(rows: TargetRow[], total: number, trash: number): Drill {
+  const forClass = (cls: SpaceClass): DrillRow[] => {
+    const list = rows
+      .filter((r) => r.class === cls)
+      .map((r) => ({ r, items: offered(r.id, cls) }))
+      .filter((x) => x.items.length > 0)
+      .map((x) => ({ ...x, bytes: sumBytes(x.items) }))
+      .sort((a, b) => b.bytes - a.bytes);
+    const largest = list[0]?.bytes ?? 0;
+    return list.map(({ r, items, bytes }) => ({
+      target: r.id,
+      trash: false,
+      cleanable: cls === "safe",
+      label: r.name,
+      meta: [groupLabel(r.group), plural(items.length, "item", "items"), changedText(Math.min(...items.map((i) => i.days)))]
+        .filter(Boolean)
+        .join(" · "),
+      bytes,
+      size: spaceSize(bytes),
+      share: largest === 0 ? 0 : bytes / largest,
+    }));
+  };
+  const d = MOCK_DISK;
+  const row = (label: string, meta: string, bytes: number, isTrash = false): DrillRow => ({
+    target: null,
+    trash: isTrash,
+    cleanable: false,
+    label,
+    meta,
+    bytes,
+    size: spaceSize(bytes),
+    share: Math.min(1, bytes / d.total),
+  });
+  const of = (cls: SpaceClass) => spaceSize(sumBytes(spaceItems.filter((i) => i.class === cls && i.keep === null)));
+  const free = [
+    row("Free", `of ${spaceSize(d.total)} on ${d.name}`, d.available),
+    ...(trash > 0 ? [row("In the Trash", "Moved by Yardmaster; frees when you empty the Trash", trash, true)] : []),
+    row("Dev data Yardmaster measured", `${of("safe")} safe · ${of("review")} to review · ${of("elsewhere")} cleaned elsewhere`, total),
+    row("Everything else", "Apps, documents, the system, and data Yardmaster does not know", Math.max(0, d.total - d.available - total - trash)),
+  ];
+  return { safe: forClass("safe"), review: forClass("review"), free };
 }
 
 function spaceItemRow(i: MockSpaceItem): ItemRow {
@@ -3404,6 +3507,10 @@ function spaceItemRow(i: MockSpaceItem): ItemRow {
     size: spaceSize(i.bytes),
     frees: i.frees < i.bytes ? `frees ${spaceSize(i.frees)}` : null,
     age: changedText(i.days),
+    paths: Array.from({ length: i.paths }, (_, k) => {
+      const main = i.path.replace("/Users/me", "~");
+      return k === 0 ? main : main.replace(/\.avd$/, "") + (k === 1 ? ".ini" : `.${k}`);
+    }),
   };
 }
 

@@ -5,6 +5,7 @@ import { useReclaimEvents } from "../hooks/useSpace";
 import { spaceOverview } from "../lib/ipc";
 import type { SpacePayload } from "../types";
 import { ReclaimAgents } from "./ReclaimAgents";
+import { ReclaimGroup } from "./ReclaimGroup";
 import { ReclaimList } from "./ReclaimList";
 import { ReclaimOverview } from "./ReclaimOverview";
 import { ReclaimTarget } from "./ReclaimTarget";
@@ -16,6 +17,7 @@ export type ReclaimPage =
   | { kind: "overview" }
   | { kind: "agents" }
   | { kind: "trash" }
+  | { kind: "group"; id: string; clean?: boolean }
   | { kind: "target"; id: string };
 
 /**
@@ -64,7 +66,7 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
   if (!space) {
     return (
       <div className="flex h-full min-h-0">
-        <div className="w-[220px] shrink-0 border-r border-line px-2 pt-3">
+        <div className="w-[248px] shrink-0 border-r border-line px-2 pt-3">
           <SkeletonRows count={8} />
         </div>
         <div className="min-w-0 flex-1 px-5 pt-4">
@@ -100,6 +102,19 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
         )}
         {page.kind === "agents" && <ReclaimAgents sessions={sessions} />}
         {page.kind === "trash" && <ReclaimTrash space={space} reload={reload} />}
+        {page.kind === "group" && (
+          <main className="scroll min-h-0 flex-1 overflow-y-auto">
+            <ReclaimGroup
+              key={`${page.id}:${page.clean ? "clean" : ""}`}
+              space={space}
+              id={page.id}
+              clean={page.clean ?? false}
+              onBack={back}
+              onOpen={(id) => setPage({ kind: "target", id })}
+              onChanged={() => reload(false)}
+            />
+          </main>
+        )}
         {page.kind === "target" && (
           <main className="scroll min-h-0 flex-1 overflow-y-auto">
             <ReclaimTarget key={page.id} id={page.id} onBack={back} onChanged={() => reload(false)} />
