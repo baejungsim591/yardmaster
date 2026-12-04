@@ -102,8 +102,8 @@ export function CleanSheet({
             {preview.refused.length + preview.refused_more} stay where they are
           </summary>
           <ul className="mt-1 flex flex-col gap-0.5">
-            {preview.refused.map((r) => (
-              <li key={`${r.target_name}\u0000${r.label}\u0000${r.reason}`} className="flex gap-2">
+            {preview.refused.map((r, i) => (
+              <li key={`${i}\u0000${r.target_name}\u0000${r.label}\u0000${r.reason}`} className="flex gap-2">
                 <span className="min-w-0 truncate">
                   {r.label} · {r.target_name}
                 </span>

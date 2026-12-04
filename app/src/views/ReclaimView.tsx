@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
 import { onReclaimChanged, spaceOverview } from "../lib/ipc";
@@ -28,15 +28,24 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
   const [busy, setBusy] = useState(false);
   const [page, setPage] = useState<ReclaimPage>({ kind: "overview" });
 
+  // Only the newest request may set state.
+  const seq = useRef(0);
+
   const reload = useCallback((rescan: boolean) => {
+    const mine = ++seq.current;
     setBusy(true);
     spaceOverview(rescan)
       .then((p) => {
+        if (seq.current !== mine) return;
         setSpace(p);
         setError(null);
       })
-      .catch((err: unknown) => setError(String(err)))
-      .finally(() => setBusy(false));
+      .catch((err: unknown) => {
+        if (seq.current === mine) setError(String(err));
+      })
+      .finally(() => {
+        if (seq.current === mine) setBusy(false);
+      });
   }, []);
 
   useEffect(() => {

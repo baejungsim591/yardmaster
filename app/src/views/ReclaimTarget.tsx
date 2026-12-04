@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/icons";
 import { Button, SectionLabel, SkeletonRows } from "../components/ui";
 import { previewOwnerCommand, runOwnerCommand, spaceTarget } from "../lib/ipc";
@@ -29,11 +29,19 @@ export function ReclaimTarget({
   const [running, setRunning] = useState(false);
   const [ownerResult, setOwnerResult] = useState<OwnerResult | null>(null);
 
+  // Only the newest request may set state, so a slow older answer never overwrites a newer one.
+  const seq = useRef(0);
+
   const load = useCallback(() => {
+    const mine = ++seq.current;
     setError(null);
     return spaceTarget(id)
-      .then((d) => setDetail(d))
-      .catch((e: unknown) => setError(String(e)));
+      .then((d) => {
+        if (seq.current === mine) setDetail(d);
+      })
+      .catch((e: unknown) => {
+        if (seq.current === mine) setError(String(e));
+      });
   }, [id]);
 
   useEffect(() => {
@@ -43,21 +51,12 @@ export function ReclaimTarget({
     setResult(null);
     setRunning(false);
     setOwnerResult(null);
-    let alive = true;
-    spaceTarget(id)
-      .then((d) => {
-        if (alive) {
-          setDetail(d);
-          setError(null);
-        }
-      })
-      .catch((e: unknown) => {
-        if (alive) setError(String(e));
-      });
+    setError(null);
+    void load();
     return () => {
-      alive = false;
+      seq.current += 1;
     };
-  }, [id]);
+  }, [id, load]);
 
   useEffect(() => {
     if (!copied) return;
@@ -130,6 +129,8 @@ export function ReclaimTarget({
           {detail.after}
         </p>
       </div>
+
+      {error && <p className="text-meta text-danger [text-wrap:pretty]">{error}</p>}
 
       {detail.busy && (
         <p className="flex items-start gap-1.5 text-meta text-accent-ink [text-wrap:pretty]">
@@ -213,15 +214,15 @@ export function ReclaimTarget({
             <div className="flex items-center gap-1 pb-1">
               {/* A review target has no safe items: the user picks each, or all of them on purpose. */}
               {safeMovable.length > 0 ? (
-                <Button size="sm" onClick={() => setPicked(new Set(safeMovable.map((i) => i.path)))}>
+                <Button size="sm" disabled={cleaning} onClick={() => setPicked(new Set(safeMovable.map((i) => i.path)))}>
                   Select all safe
                 </Button>
               ) : (
-                <Button size="sm" onClick={() => setPicked(new Set(movable.map((i) => i.path)))}>
+                <Button size="sm" disabled={cleaning} onClick={() => setPicked(new Set(movable.map((i) => i.path)))}>
                   Select all
                 </Button>
               )}
-              <Button size="sm" disabled={picked.size === 0} onClick={() => setPicked(new Set())}>
+              <Button size="sm" disabled={cleaning || picked.size === 0} onClick={() => setPicked(new Set())}>
                 Select none
               </Button>
             </div>
@@ -241,6 +242,7 @@ export function ReclaimTarget({
                           type="checkbox"
                           className="size-3.5 accent-[var(--accent)]"
                           checked={picked.has(item.path)}
+                          disabled={cleaning}
                           onChange={() => toggle(item.path)}
                         />
                       )}

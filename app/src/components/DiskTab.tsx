@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ClassTag, CleanSheet, ResultNote } from "../views/ReclaimClean";
-import { openDashboard, spaceOverview } from "../lib/ipc";
+import { onReclaimChanged, openDashboard, spaceOverview } from "../lib/ipc";
 import type { ReclaimResult, SpacePayload, TargetRow } from "../types";
 import { EmptyState } from "./EmptyState";
 import { Button, Meter, SectionLabel, SkeletonRows } from "./ui";
@@ -18,17 +18,36 @@ export function DiskTab() {
   const [cleaning, setCleaning] = useState(false);
   const [result, setResult] = useState<ReclaimResult | null>(null);
 
+  const seq = useRef(0);
+
   const load = useCallback((rescan: boolean) => {
+    const mine = ++seq.current;
     return spaceOverview(rescan)
       .then((d) => {
+        if (seq.current !== mine) return;
         setData(d);
         setError(null);
       })
-      .catch((e: unknown) => setError(String(e)));
+      .catch((e: unknown) => {
+        if (seq.current === mine) setError(String(e));
+      });
   }, []);
 
   useEffect(() => {
     void load(false);
+  }, [load]);
+
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    void onReclaimChanged(() => void load(false)).then((un) => {
+      if (gone) un();
+      else off = un;
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
   }, [load]);
 
   if (error && !data) return <EmptyState title="Disk unavailable" hint={error} />;
