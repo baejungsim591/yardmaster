@@ -572,7 +572,7 @@ the workspace (CI does this).
 | `agents_view` | `AgentsPayload` for live sessions: `AgentRow { key: pid:session, display, live }` with title (session title, else project, else agent), status label, `for 4 minutes`, host (`in a terminal`, `in Claude Desktop`, …), `5 processes · 520 MB · 7% CPU` (CPU from 1 %), ports; summary `2 agents · 1 waiting`. `signature` rounds memory to 16 MB and CPU to tens of percent. `notifications`: "<agent> finished" on working → idle and "<agent> needs you" on → waiting, only between two scans, only while the popover is hidden, gated by `notify_agents`, never for `claude-desktop` sessions (the desktop app notifies itself), at most 3 per scan. |
 | `sessions` | `SessionsPayload` for History and Reclaim, built from one `yardmaster_agents::scan_all()`: `SessionRow { key, display, session }` with every label computed here (title or `Untitled`, project, `~`-shortened folder, age at scan time, size, tokens, models, tags, `title` falling back to the first prompt with `from_prompt`, `prompt`, resume command from `yardmaster_agents::resume_command`), and `Storage` grouped by agent and by folder (largest first, tail beyond 12 folded into "N other projects", percent of total). Read-only. |
 | `space_cache` | Reclaim v2 state: `SpaceCache` (the last `SpaceReport`, reused for an hour, one scan at a time, marked stale by a clean or restore), `PendingClean` (the last clean dry run, taken once by its id), and `PendingOwner` (the last dry run of each owner command, taken by its id, put back when a run is refused). |
-| `space_view` | Reclaim v2 payloads with every label made in Rust: the overview (`SpacePayload`: disk, class totals, one sentence, Quick clean label, start here, groups and target rows), a target page (`TargetDetail`: about, after, hand-off, busy notice, items), the clean preview and result, the Trash list and restore result., the growth chart (`GrowthPayload`: bars split by class, a summary, the targets that grew or shrank most), and auto clean's status for Settings (`AutoCleanStatus`). Pure functions over `yardmaster-space` types. |
+| `space_view` | Reclaim v2 payloads with every label made in Rust: the overview (`SpacePayload`: disk, class totals, one sentence, Quick clean label, start here, suggestions, the drill rows behind the totals, groups with their safe targets, and target rows), a target page (`TargetDetail`: about, after, hand-off, busy notice, items), the clean preview and result, the Trash list and restore result., the growth chart (`GrowthPayload`: bars split by class, a summary, the targets that grew or shrank most), and auto clean's status for Settings (`AutoCleanStatus`). Pure functions over `yardmaster-space` types. |
 | `reclaim_schedule` | Reclaim in the background (thread `yardmaster-reclaim`): the daily growth point, the low-space notice, and auto clean; see below. `record_history` is also called by every overview scan. |
 | `lib` | Builder: opener, clipboard, notification, global-shortcut, autostart (`MacosLauncher::LaunchAgent`) plugins; `ActivationPolicy::Accessory` on macOS. Window events go to `dashboard::on_window_event` first; the popover keeps hide-on-blur unless pinned and close → hide. The run loop refuses Tauri's "last window closed" exit request (`code: None`); only Quit (`app.exit`) ends the app. |
 | `lifecycle` | `keep_running(code)` (pure, unit-tested) decides the exit request above. One line per launch (version, build), main-window open and close, exit request, exit (Quit, or ended by the system: app-menu ⌘Q, Dock, logout, a quit Apple Event), and panic (thread and source location only, never the message) is appended to `data_dir()/logs/app.log`, rotated at 128 KiB to `app.log.1`; a log that stops without an `exit` line means the process was killed. Local only; never a project path, a setting, or scan output. |
@@ -664,13 +664,30 @@ plan back so Run works once the reason is gone, and otherwise marks the report s
 emits `reclaim://changed`. An error the command printed beside a result the listing
 confirms is shown with the result.
 Every label (sizes, ages, the overview sentence, class words, refusal reasons) is made
-in `space_view`.
+in `space_view`. `SpacePayload` also carries, per group, its safe bytes and
+`safe_targets` (the ids of its targets with something safe), so a group's Clean is
+`{kind: "safe", targets: safe_targets}`, the same Quick clean dry run limited to one
+group; `suggestions` (eight at most: up to five safe targets by safe bytes, then review
+targets of at least 1 GB untouched for 30 days, then targets whose owner command
+Yardmaster can run, then the remaining safe ones), each with the action the card offers
+(`clean`, `review`, `elsewhere`) and its headline and why; and `drill`, the rows behind
+Free now (free, the Trash, measured dev data, everything else), Safe to clean, and Worth
+reviewing (targets with group, item count, and age, `cleanable` only for safe ones). An
+`ItemRow` lists every path that moves with it, `~`-shortened. A scan that ends emits
+`reclaim://measured` (from the cache's guard, so also when it fails); the window then
+reloads the overview, and "Measure again" spins until it arrives.
 
 The Reclaim pillar (`views/ReclaimView.tsx`) is two columns: a list of every target
 with a size, by group (`ReclaimList.tsx`, with "AI agent data" and "Moved to the
-Trash" at the end), and a page. The overview (`ReclaimOverview.tsx`) has the disk bar
-split into safe / review / elsewhere / other, the class totals, Quick clean, "Start
-here", and everything by group or by size. A target page (`ReclaimTarget.tsx`) says
+Trash" at the end), and a page; each group folds, opens its own page (`ReclaimGroup.tsx`: size, safe share,
+"Clean this group", targets as rows), and offers Clean on hover, which opens that page
+with the dry run showing. The overview (`ReclaimOverview.tsx`) has the disk bar
+split into safe / review / elsewhere / other, the class totals (Free now, Safe to
+clean, and Worth reviewing open the drill list behind them, safe rows cleaning through
+a `CleanSheet` under the row), Quick clean, the suggestions as a carousel, the growth
+chart, a treemap coloured by group (`components/groups.tsx`), and everything by group
+or by size, as target rows that open in place on their largest items
+(`ReclaimRows.tsx`, read through `space_target`). A target page (`ReclaimTarget.tsx`) says
 what it is, what happens after it goes, the owner command and app for "clean up
 elsewhere" targets (Copy; for the two runnable ones also Run…, which opens the dry
 run: the exact command line with the resolved binary, the simulators it deletes with
