@@ -19,10 +19,11 @@ product. This page lists them. Each one is a rule in the code, not a preference.
   the value.
 - **No edits to vendor configuration outside the vendor's own CLI.** The one exception is a
   single value in Claude Code's settings that you set up by clicking.
-- **No network unless you turn it on or ask for it.** Every network feature is listed in
-  [Network calls you can turn on](#network-calls-you-can-turn-on) below. The Claude Code
-  limits source is the exception to "off by default": it starts on `Auto`, and you can set
-  it to `Off`.
+- **No network unless a feature below is on.** One source is on by default in the app:
+  the Claude Code limits source, set to `Auto`. Every other network feature is off until
+  you turn it on or ask for it. All of them are listed in
+  [Network calls you can turn on](#network-calls-you-can-turn-on) below, with how to turn
+  the Claude Code source off.
 - **No stopping a process by skipping the safe-stop engine.** The MCP server also has no
   write tools.
 
@@ -167,16 +168,16 @@ A relay you added by hand is never removed.
 
 ## Network calls you can turn on
 
-Yardmaster makes no network call on its own except the ones below. Each runs only when you
-click, run a command, or choose the source in Settings. They go through the system `curl`
+Yardmaster makes no network call except the ones below. All but the first row are off
+until you choose them in Settings or ask for them with a click or a command. They go through the system `curl`
 with the URL and headers on stdin (never on the command line), `https` only, no redirects.
 After a 429, the source waits before asking again.
 
 | Feature | Host | When it runs | What is sent | Default |
 |---|---|---|---|---|
-| Claude Code limits, OAuth | `api.anthropic.com` | A click, or when you open the popover or window while a read waits; background reads follow your refresh setting | Claude Code's own sign-in token, held in memory only, never written or logged | Source is `Auto`; pick `Off` to stop |
-| Claude Code limits, CLI | none from Yardmaster (it runs `claude`) | At most every 15 minutes in the background; a click always runs it | Nothing from Yardmaster | Part of `Auto` |
-| Claude Code limits, Web | `claude.ai` | Background reads follow your refresh setting | The `sessionKey` you pasted | Off until you paste one |
+| Claude Code limits, OAuth | `api.anthropic.com` | In the app only. A read waits on a click or when you open the popover or window (Keychain access defaults to On open); background reads follow your refresh setting | Claude Code's own sign-in token, held in memory only, never written or logged | On (`Auto`) |
+| Claude Code limits, CLI | none from Yardmaster (it runs `claude`) | At most every 15 minutes in the background; a click always runs it | Nothing from Yardmaster | On (`Auto`) |
+| Claude Code limits, Web | `claude.ai` | Background reads follow your refresh setting | The `sessionKey` you pasted | Last step of `Auto`; needs a pasted key |
 | Cursor limits | `cursor.com` | Background reads at most every 5 minutes, never under Manual | A session cookie built from Cursor's own sign-in or one you pasted | Off |
 | Codex reset credits | `chatgpt.com` | Background reads at most every 30 minutes, never under Manual | The access token and account id from Codex's `auth.json` | Off |
 | Gemini, Gemini app | `127.0.0.1` only | While the Gemini app runs, at most every 5 minutes | The CSRF token and ports from the app's own hub file | Off |
@@ -185,6 +186,11 @@ After a 429, the source waits before asking again.
 | Skill search | `api.github.com` | After you type at least 2 characters in Add a skill and pause | The text you typed, no token | Only when you type |
 | Skill install and update | GitHub (`git clone`) | When you install or update a skill | Nothing beyond the clone | Only when you ask |
 | Remote MCP health check | The server's own host | Only on a click or command; stops within 10 s | No credentials | Only when you ask |
+
+To turn the Claude Code source off, open <UiPath path={["Settings", "General", "Limits"]} />
+and choose **Status line only** under **Claude Code source** (CLI: `yardmaster settings set
+claude_limits_source off`). The status line relay keeps working. The CLI and the MCP server
+never fetch limits; they only read stored readings.
 
 Stored readings keep percentages, counts, and dates, never a dollar amount or a token.
 Turning a source off removes its reading. On macOS, reading the Keychain is its own
