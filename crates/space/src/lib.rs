@@ -23,8 +23,8 @@ pub mod trash;
 
 pub use catalog::catalog;
 pub use clean::{
-    clean_safely, plan_clean, CleanFailure, CleanItem, CleanPlan, CleanRefusal, CleanRefused,
-    CleanReport, Cleaned, Pick, Selection,
+    clean_safely, plan_clean, plan_clean_with_threads, CleanFailure, CleanItem, CleanPlan,
+    CleanRefusal, CleanRefused, CleanReport, Cleaned, Pick, Selection,
 };
 pub use env::{Env, Os};
 pub use model::{

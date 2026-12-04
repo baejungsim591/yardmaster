@@ -8,10 +8,13 @@
 //! ignores it (`git check-ignore`, read-only). A folder git tracks, or one in a
 //! repository git cannot read, is never offered.
 //!
-//! Projects split in two by their last activity (the newest change among the project
-//! folder's own entries, other than build output, and its repository's `index` and
-//! `HEAD`): untouched for [`IDLE_DAYS`] days is [`crate::Class::Safe`], anything newer
-//! waits for review.
+//! Projects split in two by their last activity (the newest change anywhere in the
+//! project's own files, other than build output and dependency trees, and its
+//! repository's `index`, `HEAD`, and `logs/HEAD`): untouched for [`IDLE_DAYS`] days is
+//! [`crate::Class::Safe`], anything newer waits for review. So does a project whose
+//! activity is not known: more than [`MAX_ACTIVITY_ENTRIES`] entries, a folder in it
+//! that cannot be read, or no git repository around it (nothing then shows that git
+//! ignores the folder).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -29,6 +32,11 @@ pub const IDLE_DAYS: u64 = 30;
 pub const MAX_DEPTH: usize = 4;
 /// At most this many folders are listed per root, so a wide root stays quick.
 pub const MAX_DIRS: usize = 5_000;
+/// At most this many entries of a project are looked at for its last activity; a
+/// bigger project counts as recent.
+pub const MAX_ACTIVITY_ENTRIES: usize = 10_000;
+/// How deep below a project its files are looked at for its last activity.
+const ACTIVITY_DEPTH: usize = 8;
 /// git gets this long per repository.
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -110,7 +118,17 @@ pub fn items(root: &Path, age: Age, now_ms: u64) -> Vec<ItemSpec> {
     keep_ignored(&mut found, &|repo, rel| check_ignore(repo, rel));
     found
         .into_iter()
-        .filter(|o| age_of(o.active_ms, now_ms) == age)
+        .filter(|o| {
+            // Outside a repository nothing shows the folder is build output git
+            // ignores: always review.
+            let known = repository(&o.project).is_some();
+            let age_now = if known {
+                age_of(o.active_ms, now_ms)
+            } else {
+                Age::Recent
+            };
+            age_now == age
+        })
         .map(|o| {
             let label = label(root, &o.path);
             ItemSpec::one(o.path, label)
@@ -221,32 +239,60 @@ fn outputs_named(files: &[String], dirs: &[String]) -> Vec<String> {
     out
 }
 
-/// The newest change among `project`'s own entries other than `outputs`, and its
-/// repository's `index` and `HEAD`.
+/// The newest change in `project`: every entry below it (links not followed, at most
+/// [`ACTIVITY_DEPTH`] deep) other than `outputs` at its top, `.git`, and the insides
+/// of hidden folders and dependency trees; and its repository's `index`, `HEAD`, and
+/// `logs/HEAD`. `None` when that is not known: more than [`MAX_ACTIVITY_ENTRIES`]
+/// entries, or a folder that cannot be read.
 fn activity(project: &Path, outputs: &[String]) -> Option<u64> {
-    let mut newest: Option<u64> = None;
-    let mut see = |path: &Path| {
-        if let Some(t) = fs::symlink_metadata(path)
-            .and_then(|m| m.modified())
+    fn ms(meta: &fs::Metadata) -> Option<u64> {
+        meta.modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .and_then(|d| u64::try_from(d.as_millis()).ok())
-        {
+    }
+    let mut newest: Option<u64> = None;
+    let mut see = |t: Option<u64>| {
+        if let Some(t) = t {
             newest = Some(newest.map_or(t, |n| n.max(t)));
         }
     };
-    if let Ok(read) = fs::read_dir(project) {
-        for entry in read.flatten() {
+    let mut seen = 0usize;
+    let mut stack = vec![(project.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let read = fs::read_dir(&dir).ok()?;
+        for entry in read {
+            let entry = entry.ok()?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name != ".git" && !outputs.contains(&name) {
-                see(&entry.path());
+            if depth == 0 && (name == ".git" || outputs.contains(&name)) {
+                continue;
+            }
+            seen += 1;
+            if seen > MAX_ACTIVITY_ENTRIES {
+                return None;
+            }
+            // `DirEntry::metadata` does not follow links.
+            let Ok(meta) = entry.metadata() else {
+                return None;
+            };
+            see(ms(&meta));
+            if meta.is_dir()
+                && depth < ACTIVITY_DEPTH
+                && !name.starts_with('.')
+                && !NEVER_ENTER.contains(&name.as_str())
+            {
+                stack.push((entry.path(), depth + 1));
             }
         }
     }
     if let Some(repo) = repository(project) {
         let git = repo.join(".git");
-        see(&git.join("index"));
-        see(&git.join("HEAD"));
+        for rel in ["index", "HEAD", "logs/HEAD"] {
+            see(fs::symlink_metadata(git.join(rel))
+                .ok()
+                .as_ref()
+                .and_then(ms));
+        }
     }
     newest
 }
@@ -314,6 +360,11 @@ fn check_ignore(repo: &Path, rels: &[String]) -> Option<Vec<String>> {
         .args(rels)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Asked about `repo` only, whatever the app was started with.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_CEILING_DIRECTORIES")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -510,6 +561,93 @@ mod tests {
         touch(&repo.join(".next/x"));
         let got = check_ignore(&repo, &["node_modules".into(), ".next".into()]);
         assert_eq!(got, Some(vec!["node_modules".to_owned()]));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn set_age(path: &Path, days: u64) {
+        let when = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        fs::File::open(path).unwrap().set_modified(when).unwrap();
+    }
+
+    /// Dates `path` and everything below it `days` back.
+    fn age_tree(path: &Path, days: u64) {
+        if path.is_dir() {
+            for e in fs::read_dir(path).unwrap().flatten() {
+                age_tree(&e.path(), days);
+            }
+        }
+        set_age(path, days);
+    }
+
+    #[test]
+    fn a_file_edited_deep_in_the_project_keeps_it_recent() {
+        let root = tmp("deep-edit");
+        let p = root.join("app");
+        touch(&p.join(".git/HEAD"));
+        touch(&p.join("package.json"));
+        touch(&p.join("src/lib/util.ts"));
+        touch(&p.join("node_modules/x/index.js"));
+        age_tree(&root, 60);
+        let now = now_ms();
+        let quiet = activity(&p, &["node_modules".into()]).unwrap();
+        assert!(now - quiet > 59 * DAY_MS);
+        // Edited in place: no folder's own time changes.
+        fs::write(p.join("src/lib/util.ts"), b"edited").unwrap();
+        set_age(&p.join("src/lib"), 60);
+        set_age(&p.join("src"), 60);
+        let active = activity(&p, &["node_modules".into()]).unwrap();
+        assert!(now.abs_diff(active) < DAY_MS);
+        // Writes inside the output itself do not count as activity.
+        age_tree(&p.join("src"), 60);
+        fs::write(p.join("node_modules/x/index.js"), b"rebuilt").unwrap();
+        set_age(&p.join("node_modules/x"), 60);
+        set_age(&p.join("node_modules"), 60);
+        let still = activity(&p, &["node_modules".into()]).unwrap();
+        assert!(now - still > 59 * DAY_MS);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_commit_counts_as_activity() {
+        let root = tmp("commit");
+        let p = root.join("app");
+        touch(&p.join("Cargo.toml"));
+        touch(&p.join(".git/HEAD"));
+        touch(&p.join(".git/logs/HEAD"));
+        age_tree(&root, 60);
+        fs::write(p.join(".git/logs/HEAD"), b"commit").unwrap();
+        let t = activity(&p, &["target".into()]).unwrap();
+        assert!(now_ms().abs_diff(t) < DAY_MS);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn too_big_a_project_has_no_known_activity() {
+        let root = tmp("big");
+        let p = root.join("app");
+        touch(&p.join("Cargo.toml"));
+        for i in 0..=MAX_ACTIVITY_ENTRIES {
+            fs::write(p.join(format!("f{i}")), b"").unwrap();
+        }
+        assert_eq!(activity(&p, &["target".into()]), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn outside_a_repository_output_is_never_idle() {
+        let root = tmp("norepo");
+        touch(&root.join("loose/Cargo.toml"));
+        touch(&root.join("loose/target/x"));
+        touch(&root.join("repo/.git/HEAD"));
+        touch(&root.join("repo/Cargo.toml"));
+        touch(&root.join("repo/target/x"));
+        age_tree(&root, 60);
+        let now = now_ms();
+        // No git here, so only the loose one is judged (the repo's needs git to answer).
+        let idle = items(&root, Age::Idle, now);
+        assert!(idle.iter().all(|i| !i.label.contains("loose")), "{idle:?}");
+        let recent = items(&root, Age::Recent, now);
+        assert!(recent.iter().any(|i| i.label.ends_with("loose/target")));
         fs::remove_dir_all(&root).unwrap();
     }
 

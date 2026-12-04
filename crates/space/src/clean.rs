@@ -14,8 +14,11 @@
 //!   (the default Rust toolchain);
 //! - the catalog does not list it now, or one of its paths is gone or is a link;
 //! - a path lies on another volume than the home folder (the Trash is a rename);
-//! - its owner is running, a process works inside it, or anything in it was written in
-//!   the last [`RECENT_WRITE_MS`](crate::busy::RECENT_WRITE_MS).
+//! - the process list could not be read;
+//! - its owner is running, a process works inside it or runs a program from it (for
+//!   project build output: a process works anywhere in that project), or anything in
+//!   it was written in the last [`RECENT_WRITE_MS`](crate::busy::RECENT_WRITE_MS);
+//! - part of it could not be read, so its newest write is not known.
 
 use std::path::PathBuf;
 
@@ -23,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::busy::Busy;
 use crate::env::Env;
-use crate::model::{Class, ItemSpec, Measure, Target};
+use crate::model::{Class, Group, ItemSpec, Measure, Target};
 use crate::scan::resolve;
 use crate::size::measure_all;
 use crate::trash::Trash;
@@ -103,6 +106,13 @@ pub enum CleanRefusal {
         /// The newest modification, Unix ms.
         modified_ms: u64,
     },
+    /// Folders inside it could not be read, so a recent write there would be missed.
+    Unreadable {
+        /// How many.
+        folders: u64,
+    },
+    /// The process list could not be read, so nothing can be called unused.
+    ProcessesUnknown,
 }
 
 impl CleanRefusal {
@@ -119,6 +129,8 @@ impl CleanRefusal {
             Self::OwnerRunning { .. } => "its app is running",
             Self::InUse { .. } => "in use by a running process",
             Self::RecentlyWritten { .. } => "written in the last 10 minutes",
+            Self::Unreadable { .. } => "partly unreadable",
+            Self::ProcessesUnknown => "running programs could not be checked",
         }
     }
 }
@@ -165,6 +177,9 @@ pub struct CleanPlan {
     bytes: u64,
     frees: u64,
     planned_at_ms: u64,
+    /// Walker threads for the measuring walks (0: as many as the machine has, up to 8).
+    #[serde(skip)]
+    threads: usize,
     #[serde(skip)]
     targets: Vec<Target>,
     #[serde(skip)]
@@ -251,8 +266,22 @@ pub struct CleanReport {
 /// system and the process list; changes nothing.
 #[must_use]
 pub fn plan_clean(targets: &[Target], env: &Env, selection: &Selection) -> CleanPlan {
+    plan_clean_with_threads(targets, env, selection, 0)
+}
+
+/// [`plan_clean`] measuring with at most `threads` walker threads (0: the default), for
+/// background runs that should stay light. [`clean_safely`] walks with the same number.
+#[must_use]
+pub fn plan_clean_with_threads(
+    targets: &[Target],
+    env: &Env,
+    selection: &Selection,
+    threads: usize,
+) -> CleanPlan {
     let busy = Busy::scan();
-    plan_with(targets, env, selection, &busy)
+    let mut plan = plan_with(targets, env, selection, &busy, threads);
+    plan.threads = threads;
+    plan
 }
 
 /// Moves every item of `plan` to `trash`, after resolving and checking each one again
@@ -269,7 +298,13 @@ struct Candidate<'a> {
     spec: ItemSpec,
 }
 
-fn plan_with(targets: &[Target], env: &Env, selection: &Selection, busy: &Busy) -> CleanPlan {
+fn plan_with(
+    targets: &[Target],
+    env: &Env,
+    selection: &Selection,
+    busy: &Busy,
+    threads: usize,
+) -> CleanPlan {
     let mut candidates: Vec<Candidate<'_>> = Vec::new();
     for target in targets {
         let wanted_target = match selection {
@@ -302,7 +337,7 @@ fn plan_with(targets: &[Target], env: &Env, selection: &Selection, busy: &Busy) 
     }
 
     let paths: Vec<Vec<PathBuf>> = candidates.iter().map(|c| c.spec.paths.clone()).collect();
-    let measures = measure_all(&paths, 0);
+    let measures = measure_all(&paths, threads);
     let home_dev = device(&env.home);
 
     let mut plan = CleanPlan {
@@ -311,6 +346,7 @@ fn plan_with(targets: &[Target], env: &Env, selection: &Selection, busy: &Busy) 
         bytes: 0,
         frees: 0,
         planned_at_ms: busy.now_ms(),
+        threads,
         targets: targets.to_vec(),
         env: Some(env.clone()),
     };
@@ -376,7 +412,7 @@ fn execute(plan: &CleanPlan, trash: &Trash, busy: &Busy) -> CleanReport {
         .iter()
         .flat_map(|(_, _, spec)| spec.paths.iter().map(|p| vec![p.clone()]))
         .collect();
-    let mut sizes = measure_all(&per_path, 0).into_iter();
+    let mut sizes = measure_all(&per_path, plan.threads).into_iter();
 
     let mut batch = trash.batch();
     for (item, target, spec) in ready {
@@ -453,16 +489,34 @@ fn vet(
             return Err(CleanRefusal::OtherVolume { path: path.clone() });
         }
     }
+    if !busy.known() {
+        return Err(CleanRefusal::ProcessesUnknown);
+    }
     if let Some(p) = busy.owner(target.owners) {
         return Err(CleanRefusal::OwnerRunning {
             pid: p.pid,
             name: p.name.clone(),
         });
     }
-    if let Some(p) = busy.working_inside(&spec.paths) {
+    // Build output is in use while anything works in its project (a dev server runs
+    // from the project folder, not from node_modules).
+    let mut watched = spec.paths.clone();
+    if target.group == Group::Projects {
+        watched.extend(
+            spec.paths
+                .iter()
+                .filter_map(|p| p.parent().map(PathBuf::from)),
+        );
+    }
+    if let Some(p) = busy.working_inside(&watched) {
         return Err(CleanRefusal::InUse {
             pid: p.pid,
             name: p.name.clone(),
+        });
+    }
+    if measure.unreadable > 0 {
+        return Err(CleanRefusal::Unreadable {
+            folders: measure.unreadable,
         });
     }
     if busy.recent(measure.newest_ms) {
@@ -545,6 +599,10 @@ mod tests {
             .unwrap();
     }
 
+    fn plan_test(targets: &[Target], env: &Env, selection: &Selection, busy: &Busy) -> CleanPlan {
+        plan_with(targets, env, selection, busy, 0)
+    }
+
     fn quiet() -> Busy {
         Busy::from_processes(Vec::new(), crate::scan::now_ms())
     }
@@ -582,7 +640,7 @@ mod tests {
     #[test]
     fn quick_clean_takes_safe_items_only() {
         let w = world();
-        let plan = plan_with(
+        let plan = plan_test(
             &w.targets,
             &w.env,
             &Selection::Safe { targets: None },
@@ -628,7 +686,7 @@ mod tests {
                 },
             ],
         };
-        let plan = plan_with(&w.targets, &w.env, &selection, &quiet());
+        let plan = plan_test(&w.targets, &w.env, &selection, &quiet());
         assert_eq!(plan.items().len(), 1);
         assert_eq!(plan.items()[0].label, "1.0");
         assert_eq!(plan.refused().len(), 1);
@@ -658,7 +716,7 @@ mod tests {
             }],
             crate::scan::now_ms(),
         );
-        let plan = plan_with(&w.targets, &w.env, &all, &owner);
+        let plan = plan_test(&w.targets, &w.env, &all, &owner);
         assert!(plan.items().is_empty());
         assert!(matches!(
             plan.refused()[0].reason,
@@ -674,7 +732,7 @@ mod tests {
             }],
             crate::scan::now_ms(),
         );
-        let plan = plan_with(&w.targets, &w.env, &all, &inside);
+        let plan = plan_test(&w.targets, &w.env, &all, &inside);
         assert_eq!(plan.items().len(), 1);
         assert!(matches!(
             plan.refused()[0].reason,
@@ -682,7 +740,7 @@ mod tests {
         ));
 
         fs::write(home.join("versions/1.0/new"), "x").unwrap();
-        let plan = plan_with(&w.targets, &w.env, &all, &quiet());
+        let plan = plan_test(&w.targets, &w.env, &all, &quiet());
         assert!(plan
             .refused()
             .iter()
@@ -693,7 +751,7 @@ mod tests {
     fn execute_checks_again() {
         let w = world();
         let home = w.env.home.clone();
-        let plan = plan_with(
+        let plan = plan_test(
             &w.targets,
             &w.env,
             &Selection::Target {
@@ -717,6 +775,117 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_process_list_refuses_everything() {
+        let w = world();
+        let plan = plan_test(
+            &w.targets,
+            &w.env,
+            &Selection::Safe { targets: None },
+            &Busy::unknown(crate::scan::now_ms()),
+        );
+        assert!(plan.items().is_empty());
+        assert_eq!(plan.refused()[0].reason, CleanRefusal::ProcessesUnknown);
+        let report = execute(&plan, &w.trash, &Busy::unknown(crate::scan::now_ms()));
+        assert!(report.moved.is_empty());
+        assert!(w.env.home.join(".npm/_cacache/a").is_file());
+    }
+
+    #[test]
+    fn build_output_stays_while_anything_works_in_its_project() {
+        let mut w = world();
+        let home = w.env.home.clone();
+        file(&home.join("code/site/node_modules/x/index.js"), "x");
+        age(&home.join("code"));
+        let mut t = target(
+            "project-output-idle",
+            Class::Safe,
+            children(),
+            home.join("code/site"),
+        );
+        t.group = Group::Projects;
+        t.owners = &[];
+        w.targets = vec![t];
+        let pick = Selection::Items {
+            items: vec![Pick {
+                target: "project-output-idle".into(),
+                path: home.join("code/site/node_modules"),
+            }],
+        };
+        // A dev server runs from the project folder, not from node_modules.
+        let server = Busy::from_processes(
+            vec![Proc {
+                pid: 42,
+                name: "node".into(),
+                exe: Some(PathBuf::from("/usr/local/bin/node")),
+                cwd: Some(home.join("code/site")),
+            }],
+            crate::scan::now_ms(),
+        );
+        let plan = plan_test(&w.targets, &w.env, &pick, &server);
+        assert!(plan.items().is_empty());
+        assert!(matches!(
+            plan.refused()[0].reason,
+            CleanRefusal::InUse { pid: 42, .. }
+        ));
+        // A cache target is not held by a process in its parent folder.
+        w.targets[0].group = Group::PackageCaches;
+        let plan = plan_test(&w.targets, &w.env, &pick, &server);
+        assert_eq!(plan.items().len(), 1);
+    }
+
+    #[test]
+    fn a_program_running_from_an_item_holds_it() {
+        let w = world();
+        let home = w.env.home.clone();
+        let busy = Busy::from_processes(
+            vec![Proc {
+                pid: 8,
+                name: "tool".into(),
+                exe: Some(home.join("versions/1.0/bin")),
+                cwd: Some(PathBuf::from("/")),
+            }],
+            crate::scan::now_ms(),
+        );
+        let plan = plan_test(
+            &w.targets,
+            &w.env,
+            &Selection::Target {
+                id: "versions".into(),
+            },
+            &busy,
+        );
+        assert_eq!(plan.items().len(), 1);
+        assert_eq!(plan.items()[0].label, "2.0");
+    }
+
+    #[test]
+    fn a_partly_unreadable_item_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = world();
+        let locked = w.env.home.join(".npm/_cacache/locked");
+        fs::create_dir_all(&locked).unwrap();
+        file(&locked.join("f"), "x");
+        age(&w.env.home.join(".npm"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&locked).is_ok(); // root can read anyway
+        let plan = plan_test(
+            &w.targets,
+            &w.env,
+            &Selection::Safe { targets: None },
+            &quiet(),
+        );
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if readable {
+            return;
+        }
+        assert!(plan.items().is_empty());
+        assert!(matches!(
+            plan.refused()[0].reason,
+            CleanRefusal::Unreadable { folders: 1 }
+        ));
+    }
+
+    #[test]
     fn kept_items_never_move() {
         fn keep_first(root: &Path, _env: &Env) -> Vec<ItemSpec> {
             let mut a = ItemSpec::one(root.join("1.0"), "1.0");
@@ -725,7 +894,7 @@ mod tests {
         }
         let mut w = world();
         w.targets[1].unit = Unit::Custom(keep_first);
-        let quick = plan_with(
+        let quick = plan_test(
             &w.targets,
             &w.env,
             &Selection::Target {
