@@ -137,26 +137,31 @@ safe for fork pull requests. Ignored hosts (localhost, example domains) are list
 
 ### How the site deploys
 
-Which kind of Pages project this is has not been checked yet. In the Cloudflare
-dashboard, open Workers & Pages, the project, then Settings > Build.
+Cloudflare Pages with Git integration: Cloudflare watches `bartan34/yardmaster`, builds
+`site/` on every push to `main` that touches it, and publishes to getyardmaster.app.
+Nothing about the deploy lives in GitHub: no workflow, no Cloudflare token in the
+repository, so a pull request (from a fork or not) can never reach a deploy credential.
+Pull requests get the secret-free `site-check.yml` above.
 
-- If it shows a Git repository, build command, and branch control, it uses Git
-  integration. Each deployment in the Deployments tab shows a commit.
-- If there is no Git repository and deployments show "Upload", it is a direct upload
-  project. A direct upload project cannot be converted to Git integration; a new
-  project is needed, and the custom domain is then moved over.
+The old project was a Direct Upload project (no Git repository under Settings > Build),
+which cannot be converted, so the site moves to a new project once:
 
-Also confirm that getyardmaster.app is listed under Custom domains.
+1. Workers & Pages > Create > Pages > Connect to Git. Install the Cloudflare GitHub app
+   for `bartan34/yardmaster` only (not "All repositories") and pick the repository.
+2. Build settings: framework preset None, root directory `site`, build command
+   `pnpm build`, output directory `dist`, production branch `main`.
+3. Environment variables (Production and Preview): `PNPM_VERSION` = the version in
+   `site/package.json` `packageManager` (11.10.0 today), `NODE_VERSION` = `site/.node-version`
+   (22), and `ASTRO_TELEMETRY_DISABLED` = `1`.
+4. Save and deploy, then open the `*.pages.dev` URL and check the landing and `/docs/`.
+5. Settings > Build > Build watch paths: include `site/*`, so README or Rust changes do
+   not trigger a build. Branch control: production `main`; preview branches "All
+   non-production branches" (Pages builds branches of this repository only, never
+   forks; choose "None" to turn previews off).
+6. Move the domain: in the old project, Custom domains > remove getyardmaster.app; in the
+   new one, Custom domains > add getyardmaster.app (when the domain's DNS is on Cloudflare the
+   record is updated for you; otherwise point the CNAME at the new `*.pages.dev` name).
+   Expect a few minutes while the certificate is issued.
+7. Once the domain serves from the new project, delete the old Direct Upload project.
 
-### Recommended setup
-
-Git integration: production branch `main`, build watch paths `site/*`, root directory
-`site`, build command `pnpm build`, output `dist`, and environment variable
-`PNPM_VERSION` set to the version in `site/package.json` `packageManager`, plus
-`ASTRO_TELEMETRY_DISABLED=1`. Enable
-previews for same-repo branches only; fork pull requests get no preview.
-
-Direct upload: add a deploy workflow that runs `pnpm build` and then
-`cloudflare/wrangler-action` (`pages deploy dist`). Use an API token limited to
-Cloudflare Pages Edit, stored as a secret in a `production` GitHub environment that only
-allows `main`. Add this workflow only once this option is chosen.
+When `PNPM_VERSION` or `.node-version` changes, update the two variables in step 3.
