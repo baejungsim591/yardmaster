@@ -709,6 +709,7 @@ mod tests {
 
         let owner = Busy::from_processes(
             vec![Proc {
+                script: None,
                 pid: 9,
                 name: "toolapp".into(),
                 exe: None,
@@ -725,6 +726,7 @@ mod tests {
 
         let inside = Busy::from_processes(
             vec![Proc {
+                script: None,
                 pid: 7,
                 name: "zsh".into(),
                 exe: None,
@@ -814,6 +816,7 @@ mod tests {
         // A dev server runs from the project folder, not from node_modules.
         let server = Busy::from_processes(
             vec![Proc {
+                script: None,
                 pid: 42,
                 name: "node".into(),
                 exe: Some(PathBuf::from("/usr/local/bin/node")),
@@ -839,6 +842,7 @@ mod tests {
         let home = w.env.home.clone();
         let busy = Busy::from_processes(
             vec![Proc {
+                script: None,
                 pid: 8,
                 name: "tool".into(),
                 exe: Some(home.join("versions/1.0/bin")),

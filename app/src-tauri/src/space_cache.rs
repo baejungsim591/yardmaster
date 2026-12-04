@@ -5,10 +5,11 @@
 //! another. Every move happens in `yardmaster_space::clean_safely`; this module only
 //! keeps the plan so "Move to the Trash" runs exactly what was shown.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use yardmaster_agents::owner::OwnerPlan;
+use yardmaster_agents::owner::{OwnerCommand, OwnerPlan};
 use yardmaster_space::{scan, CleanPlan, Env, ScanOptions, SpaceReport, Target};
 
 /// A report older than this is measured again when the view asks for it.
@@ -120,27 +121,33 @@ impl PendingClean {
     }
 }
 
-/// The last owner-command dry run, kept until it is run or replaced, so Run runs the
-/// command and list the user saw. Managed Tauri state.
+/// The last dry run of each owner command, kept until it is run or replaced, so Run
+/// runs the command and list the user saw. One slot per command: previewing pnpm does
+/// not drop the simulator preview. Managed Tauri state.
 #[derive(Default)]
-pub struct PendingOwner(Mutex<Option<OwnerPlan>>);
+pub struct PendingOwner(Mutex<HashMap<OwnerCommand, OwnerPlan>>);
 
 impl PendingOwner {
-    /// Keeps `plan` as the one `take(plan.planned_at_ms())` returns.
+    /// Keeps `plan` as its command's preview, replacing an older one.
     pub fn put(&self, plan: OwnerPlan) {
-        *lock(&self.0) = Some(plan);
+        lock(&self.0).insert(plan.command(), plan);
     }
 
-    /// The kept plan when its id is `id`; it is then gone. Any other id leaves it.
+    /// The kept plan whose id is `id`; it is then gone (a second click finds nothing
+    /// while it runs). Any other id leaves every plan.
     pub fn take(&self, id: u64) -> Option<OwnerPlan> {
-        let mut slot = lock(&self.0);
-        match slot.take() {
-            Some(plan) if plan.planned_at_ms() == id => Some(plan),
-            other => {
-                *slot = other;
-                None
-            }
-        }
+        let mut slots = lock(&self.0);
+        let command = slots
+            .iter()
+            .find(|(_, p)| p.planned_at_ms() == id)
+            .map(|(c, _)| *c)?;
+        slots.remove(&command)
+    }
+
+    /// Keeps a plan that was refused without running, so Run works again once the
+    /// reason is gone; a newer preview of the same command wins.
+    pub fn put_back(&self, plan: OwnerPlan) {
+        lock(&self.0).entry(plan.command()).or_insert(plan);
     }
 }
 

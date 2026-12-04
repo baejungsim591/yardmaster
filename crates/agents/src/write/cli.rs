@@ -138,12 +138,44 @@ impl Invocation {
                 Err(e) => return Err(format!("{name}: {e}")),
             }
         };
+        // A program the child started may still hold the pipes after the child is
+        // gone (a daemon it spawned): wait a moment, then go on without that output.
+        let until = deadline.min(Instant::now() + DRAIN_GRACE);
+        let stdout = join_by(stdout, until);
+        let mut stderr = join_by(stderr, until);
+        let cut = stdout.is_none() || stderr.is_none();
+        let stdout = stdout.unwrap_or_default();
+        if cut {
+            let text = stderr.get_or_insert_with(String::new);
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(OUTPUT_CUT);
+        }
         Ok(Captured {
             status,
-            stdout: stdout.join().unwrap_or_default(),
-            stderr: stderr.join().unwrap_or_default(),
+            stdout,
+            stderr: stderr.unwrap_or_default(),
         })
     }
+}
+
+/// How long a finished child's output may take to close.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// Appended to stderr when the output was not closed in time.
+pub(crate) const OUTPUT_CUT: &str = "(output cut short: a program it started still holds it open)";
+
+/// A drain thread's text, or `None` when it is still reading at `until` (the thread
+/// is left to end when the pipe closes).
+fn join_by(handle: std::thread::JoinHandle<String>, until: Instant) -> Option<String> {
+    while !handle.is_finished() {
+        if Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    handle.join().ok()
 }
 
 /// What a finished child printed.
@@ -432,5 +464,32 @@ mod tests {
         assert_eq!(find("not-exec", &home), None);
         assert_eq!(find("yardmaster-definitely-absent", &home), None);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_left_holding_the_output_does_not_hang_capture() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ym-cli-daemon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("tool");
+        std::fs::write(&program, "#!/bin/sh\necho started\n(sleep 20) &\nexit 0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let inv = Invocation {
+            program,
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: dir.clone(),
+        };
+        let started = Instant::now();
+        let out = inv.capture(Duration::from_secs(15)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(out.status.success());
+        assert!(out.stderr.contains(OUTPUT_CUT), "{}", out.stderr);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

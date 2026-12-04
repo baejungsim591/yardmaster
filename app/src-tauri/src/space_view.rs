@@ -772,6 +772,14 @@ pub fn owner_result(command: OwnerCommand, out: &OwnerOutcome) -> OwnerResult {
             },
         ),
     };
+    // The listing decides done or partial; an error the command still printed (it
+    // timed out after its work, say) is shown, never dropped.
+    let message =
+        if matches!(out.status, OwnerStatus::Done | OwnerStatus::Partial) && !reason.is_empty() {
+            format!("{message} The command also reported: {reason}")
+        } else {
+            message
+        };
     OwnerResult {
         result,
         message,
@@ -1715,6 +1723,21 @@ mod tests {
         assert_eq!(
             pruned.message,
             "pnpm pruned its store; every package left is in use."
+        );
+        let late = owner_result(
+            sim,
+            &outcome(
+                OwnerStatus::Done,
+                1,
+                &[],
+                GB,
+                Some("xcrun did not finish within 300 s and was stopped"),
+            ),
+        );
+        assert_eq!(
+            late.message,
+            "Xcode deleted 1 simulator, freeing 1.0 GB. The command also reported: xcrun did \
+             not finish within 300 s and was stopped"
         );
     }
 
