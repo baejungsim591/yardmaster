@@ -1,12 +1,11 @@
 import { LINKS, SAFETY } from "../content";
-import { Kicker, Rich } from "../components/ui";
+import { Rich } from "../components/ui";
 
 export function Safety() {
   return (
     <section className="safety sec" id="safety" aria-labelledby="safe-title">
       <div className="wrap">
         <div>
-          <Kicker>{SAFETY.kicker}</Kicker>
           <h2 className="h2" id="safe-title">
             {SAFETY.title}
           </h2>

@@ -1,4 +1,12 @@
-import { Fragment, useId, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import {
+  Fragment,
+  useId,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
 const MARK_FRAME = "translate(18 18) scale(0.97) translate(-18.2 -17.9)";
 const MARK_BODY =
@@ -133,16 +141,39 @@ export function Frame({
 }
 
 /** Tool names as small chips; `kill_port`, the one tool that acts, is marked. */
+/** MCP tool names, each linking to its entry in the MCP reference. `kill_port`, the one
+ * tool that acts, is marked. */
 export function Tools({ names, label }: { names: string[]; label: string }) {
   return (
     <ul className="tools" aria-label={label}>
       {names.map((n) => (
-        <li key={n} className={n === "kill_port" ? "guard" : undefined}>
-          {n}
+        <li key={n}>
+          <a className={n === "kill_port" ? "acts" : undefined} href={`/docs/reference/mcp/#${n}`}>
+            {n}
+          </a>
         </li>
       ))}
     </ul>
   );
+}
+
+/** Arrow-key movement across a set of tabs (roving tabindex). */
+export function useTabKeys(count: number, onMove: (i: number) => void, vertical = false) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const onKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+    const fwd = e.key === "ArrowRight" || (vertical && e.key === "ArrowDown");
+    const back = e.key === "ArrowLeft" || (vertical && e.key === "ArrowUp");
+    let j: number | null = null;
+    if (fwd) j = (i + 1) % count;
+    if (back) j = (i - 1 + count) % count;
+    if (e.key === "Home") j = 0;
+    if (e.key === "End") j = count - 1;
+    if (j === null) return;
+    e.preventDefault();
+    onMove(j);
+    refs.current[j]?.focus();
+  };
+  return { refs, onKey };
 }
 
 async function writeClipboard(text: string): Promise<boolean> {
@@ -203,11 +234,7 @@ export function CopyButton({ text, label = "Copy command" }: { text: string; lab
   );
 }
 
-export function Kicker({ children, led = false }: { children: ReactNode; led?: boolean }) {
-  return (
-    <p className="kicker">
-      {led && <span className="led" aria-hidden="true" />}
-      {children}
-    </p>
-  );
+/** A small label above a heading: the feature's name and its shortcut. */
+export function Kicker({ children }: { children: ReactNode }) {
+  return <p className="kicker">{children}</p>;
 }

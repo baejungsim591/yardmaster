@@ -9,7 +9,6 @@ export const LINKS = {
   github: GITHUB,
   changelog: `${GITHUB}/blob/main/CHANGELOG.md`,
   releases: `${GITHUB}/releases`,
-  download: `${GITHUB}/releases/latest`,
   install: "/docs/getting-started/install/",
   mcpDocs: "/docs/reference/mcp/",
   safety: "/docs/safety/",
@@ -26,13 +25,12 @@ export const LINKS = {
 /* ---------- hero ---------- */
 
 export const HERO = {
-  kicker: "Open source · Pre-release",
-  titleStart: "Mission control for the AI coding agents",
-  titleEnd: "on your machine.",
+  status: "Open source · Pre-release",
+  title: "Mission control for the AI coding agents on your machine.",
   lede: "Yardmaster shows which AI coding agents are running, which one is waiting for you, and the ports, tokens, and disk each of them uses.",
   facts: ["MIT", "No telemetry", "No account", "Cleans into the Trash"],
   composite: {
-    label: "The Yardmaster app: the Now window, the Reclaim window behind it, and the tray popover under the menu-bar icon.",
+    label: "The Yardmaster app: the Now window, the Reclaim window behind it, and the tray popover.",
     now: "The main window on Now: three agent sessions, one waiting for you, two processes left behind, and the ports they listen on.",
     reclaim: "The Reclaim window: disk used by agent data, per agent and per project.",
     popover: "The tray popover: the same agent sessions, processes left behind, and listening ports in a small panel.",
@@ -46,22 +44,44 @@ export type InstallId = "brew" | "app" | "cargo" | "releases";
 export interface InstallOption {
   id: InstallId;
   label: string;
-  /** What Copy puts on the clipboard. Absent for Releases, which is a link. */
+  /** What Copy puts on the clipboard. Absent for Releases, which lists downloads. */
   command?: string;
+  /** One line under the command: what it installs and where it runs. */
+  note: string;
 }
 
 export const INSTALL: InstallOption[] = [
-  { id: "brew", label: "Homebrew", command: "brew install bartan34/tap/yardmaster" },
-  { id: "app", label: "App", command: "brew install --cask bartan34/tap/yardmaster-app" },
+  {
+    id: "brew",
+    label: "Homebrew",
+    command: "brew install bartan34/tap/yardmaster",
+    note: "The CLI and the MCP server, on macOS and Linux.",
+  },
+  {
+    id: "app",
+    label: "App",
+    command: "brew install --cask bartan34/tap/yardmaster-app",
+    note: "The tray app for macOS. Windows and Linux builds are under Releases.",
+  },
   {
     id: "cargo",
     label: "Cargo",
     command: "cargo install --git https://github.com/bartan34/yardmaster yardmaster-cli yardmaster-mcp",
+    note: "The CLI and the MCP server built from source, on any platform with Rust.",
   },
-  { id: "releases", label: "Releases" },
+  {
+    id: "releases",
+    label: "Releases",
+    note: "Builds are not signed yet. macOS asks you to right-click the app and choose Open once.",
+  },
 ];
 
-export const RELEASES_NOTE = "Unsigned for now";
+/** What each release carries, per platform (README "Downloads from Releases"). */
+export const RELEASE_ASSETS = [
+  { os: "macOS", files: "DMG · Apple Silicon and Intel" },
+  { os: "Windows", files: "Installer" },
+  { os: "Linux", files: "deb · AppImage" },
+] as const;
 
 /* ---------- works with ---------- */
 
@@ -72,59 +92,103 @@ export const WORKS_WITH = {
 
 /* ---------- do it yourself, or ask your agent ---------- */
 
-export interface AgentPair {
-  /** What you do yourself, in the app. */
-  you: string;
-  /** The same thing in a terminal. */
-  cli: string;
-  /** What you might type to your agent. */
+/** One tool call in a sample conversation: the tool, its arguments, and what came back. */
+export interface ToolCall {
+  tool: string;
+  args?: string;
+  result: string;
+}
+
+/** A sample conversation with an agent connected to `yardmaster-mcp`. Projects, ports,
+ * and numbers are made up; tool names, arguments, and result fields are real. */
+export interface Chat {
+  id: string;
+  /** Short name for the picker. */
+  topic: string;
   prompt: string;
-  /** The MCP tools it calls. */
-  tools: string[];
-  note?: string;
+  calls: ToolCall[];
+  reply: string;
+  /** The same job without an agent: where it is in the app, and the CLI command. */
+  app: string;
+  cli: string;
 }
 
 export const ASK = {
-  kicker: "Through the MCP server",
   title: "Do it yourself, or ask your agent.",
-  lead: "Yardmaster ships an MCP server. The agent that left a server running or a key in a config file can look it up and help fix it, with the same facts and the same rules you get in the app.",
-  youLabel: "You",
-  youSub: "The app, or `yardmaster` in a terminal",
-  agentLabel: "Your agent",
-  agentSub: "Through `yardmaster-mcp`",
-  pairs: [
+  lead: "Yardmaster ships an MCP server. The agent that left a server running or a key in a config file can look it up and fix it with you, using the same facts and the same rules as the app.",
+  sample: "A sample conversation. Projects and numbers are made up; the tools and their fields are real.",
+  chats: [
     {
-      you: "Now shows who holds each port: project, framework, branch, and the session that started it. Stop is graceful; force is a second click.",
+      id: "port",
+      topic: "A port is taken",
+      prompt: "Port 3000 is taken. Who has it? Stop it if it's a leftover.",
+      calls: [
+        {
+          tool: "whois",
+          args: "port: 3000",
+          result: "next dev · shop-web · branch main · Claude Code session ended 52 min ago · action: stop_then_retry",
+        },
+        { tool: "kill_port", args: "port: 3000", result: "terminated · SIGTERM · port free" },
+      ],
+      reply: "It was the Next.js dev server for shop-web, left running by a Claude Code session that ended an hour ago. I stopped it gracefully, and 3000 is free now.",
+      app: "Now, Ports",
       cli: "yardmaster whois 3000",
-      prompt: "Port 3000 is taken. Who has it, and can you stop it if it's ours?",
-      tools: ["whois", "kill_port"],
-      note: "Graceful first. It refuses databases, editors, and servers another live agent session started.",
     },
     {
-      you: "Now lists what ended sessions left running, with the ports and memory they hold.",
-      cli: "yardmaster sweep",
+      id: "leftovers",
+      topic: "Clean up before finishing",
       prompt: "Before you finish, stop anything you left running.",
-      tools: ["my_footprint", "kill_port"],
+      calls: [
+        { tool: "my_footprint", result: "1 server: vite on 5173 · 184 MB · started by this session" },
+        { tool: "kill_port", args: "port: 5173", result: "terminated · SIGTERM · port free" },
+      ],
+      reply: "I had one server running, Vite on 5173. It's stopped, and nothing from this session is left.",
+      app: "Now, Left behind",
+      cli: "yardmaster sweep",
     },
     {
-      you: "Hygiene scans transcripts and config files for credentials agents left behind.",
-      cli: "yardmaster hygiene",
+      id: "secrets",
+      topic: "A key in a config file",
       prompt: "Check the agent config files for leaked keys before I commit.",
-      tools: ["check_secrets"],
-      note: "A kind, a fingerprint, and a masked preview. Never the value.",
+      calls: [
+        {
+          tool: "check_secrets",
+          args: "scope: config",
+          result: "1 high · GitHub token · key GITHUB_TOKEN · .mcp.json:7 · preview ghp_*** · fingerprint 3f9a1c",
+        },
+      ],
+      reply: "One GitHub token, in .mcp.json on line 7 under GITHUB_TOKEN. I only saw a masked preview. Move it to an environment variable before you commit.",
+      app: "Hygiene, Secrets",
+      cli: "yardmaster hygiene",
     },
     {
-      you: "Usage shows each plan limit and when its window resets.",
-      cli: "yardmaster limits",
+      id: "limits",
+      topic: "Plan limits",
       prompt: "How much of my Claude Code limit is left?",
-      tools: ["get_limits"],
+      calls: [
+        { tool: "get_limits", result: "Claude Code · 5-hour 62% used, resets 16:40 · weekly 38% used" },
+      ],
+      reply: "You've used 62% of the 5-hour window, which resets at 16:40, and 38% of the weekly limit.",
+      app: "Usage, Limits",
+      cli: "yardmaster limits",
     },
-  ] satisfies AgentPair[],
-  connectLabel: "Connect it",
-  connect: "claude mcp add yardmaster -- yardmaster-mcp",
-  othersStart: "Codex, Gemini CLI, OpenCode, and others: see the",
-  othersLink: "MCP docs",
-  noWrites: "The server has no write tools. It cannot change config, install skills, or edit rules.",
+  ] satisfies Chat[],
+  /** Labels under the conversation. */
+  yourselfLabel: "Or do it yourself",
+  connectTitle: "Connect it",
+  connect: [
+    { id: "claude", label: "Claude Code", command: "claude mcp add yardmaster -- yardmaster-mcp" },
+    { id: "codex", label: "Codex", command: "codex mcp add yardmaster -- yardmaster-mcp" },
+    { id: "all", label: "Every agent", command: "yardmaster mcp connect" },
+    { id: "json", label: "Other clients", command: '{ "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }' },
+  ],
+  connectNotes: {
+    claude: "Runs Claude Code's own `mcp add`.",
+    codex: "Runs Codex's own `mcp add`.",
+    all: "A dry run for every installed agent, through each agent's own `mcp add`. Add `--yes` to apply it.",
+    json: "Add this to the client's MCP configuration.",
+  } as Record<string, string>,
+  noWrites: "The server has no write tools. It cannot change config, install skills, edit rules, or move files.",
 };
 
 /* ---------- features ---------- */
@@ -176,7 +240,7 @@ export const FEATURES: Feature[] = [
       },
       { term: "Stop", text: "A session, a port, or every leftover. Graceful first; force only when you ask." },
     ],
-    ask: { prompt: "Is the server on 5173 ours? Reuse it if it is.", tools: ["whois"] },
+    ask: { prompt: "Something already listens on 5173. Is it our dev server or a leftover?", tools: ["whois"] },
     docs: { href: "/docs/features/now/", label: "Docs: Now and ports" },
     figure: {
       kind: "shot",
@@ -200,7 +264,7 @@ export const FEATURES: Feature[] = [
       { term: "Alerts", text: "A notification at 80 and 95 percent of a limit, with the percentage and nothing else." },
     ],
     ask: {
-      prompt: "How many tokens did this project use this week?",
+      prompt: "Which model used most of this repo's tokens this week?",
       tools: ["get_usage"],
     },
     docs: { href: "/docs/features/usage/", label: "Docs: Usage and limits" },
@@ -230,7 +294,7 @@ export const FEATURES: Feature[] = [
       { term: "Growth", text: "Size history per target, a map of the disk, and auto clean, which is off until you choose targets." },
     ],
     ask: {
-      prompt: "What's filling my disk?",
+      prompt: "What is filling my disk, and what is safe to clear?",
       tools: ["disk_footprint"],
       note: "Read-only. Cleaning stays with you and is never available over MCP.",
     },
@@ -257,7 +321,7 @@ export const FEATURES: Feature[] = [
       },
     ],
     ask: {
-      prompt: "What did that last session run, and was any of it risky?",
+      prompt: "What did the last session run? Flag anything risky.",
       tools: ["audit_session"],
     },
     docs: { href: "/docs/features/hygiene/", label: "Docs: Hygiene" },
@@ -285,7 +349,7 @@ export const FEATURES: Feature[] = [
       { term: "Rules", text: "Drift between CLAUDE.md, AGENTS.md, and GEMINI.md, fixed after a diff and a backup." },
     ],
     ask: {
-      prompt: "Why does Codex ignore our AGENTS.md?",
+      prompt: "Codex is not following our AGENTS.md. Why?",
       tools: ["check_rules", "doctor"],
       note: "Agents can diagnose with `doctor`, `check_rules`, and `check_skills`. They report the fix; the change happens in the app or the CLI.",
     },
@@ -309,7 +373,7 @@ export const FEATURES: Feature[] = [
       { term: "Resume", text: "The exact command to continue a session. Yardmaster shows it and does not run it." },
     ],
     ask: {
-      prompt: "How did we fix the flaky checkout test last month?",
+      prompt: "Find the session where we fixed the flaky checkout test.",
       tools: ["search_history"],
     },
     docs: { href: "/docs/features/history/", label: "Docs: History" },
@@ -326,7 +390,6 @@ export const FEATURES: Feature[] = [
 /* ---------- interfaces ---------- */
 
 export const INTERFACES = {
-  kicker: "Interfaces",
   title: "One core, three ways in.",
   lead: "The tray app, the CLI, and the MCP server sit on the same Rust core. They show the same facts and keep the same rules.",
   app: {
@@ -350,35 +413,43 @@ export const INTERFACES = {
   mcp: {
     bin: "yardmaster-mcp",
     title: "The MCP server",
-    body: "Sixteen tools that give your agents the same view. None of them changes a file.",
-    note: "`kill_port` is the one tool that acts. It is graceful unless the agent passes `force`, and it refuses protected processes and servers another live agent session started.",
+    body: "Sixteen tools that give your agents the same view. Pick one to see what it returns. None of them changes a file; `kill_port` is the one that stops a process.",
   },
 };
 
-/** The server's tools, as `crates/mcp/src/` registers them. `kill_port` is the one that acts. */
-export const MCP_TOOLS = [
-  "list_ports",
-  "whois",
-  "get_free_port",
-  "wait_for_port",
-  "kill_port",
-  "my_footprint",
-  "disk_footprint",
-  "get_usage",
-  "get_limits",
-  "get_config",
-  "audit_session",
-  "doctor",
-  "check_secrets",
-  "check_rules",
-  "check_skills",
-  "search_history",
+export interface McpTool {
+  name: string;
+  /** One plain sentence: what an agent gets from it. */
+  summary: string;
+  /** Arguments, `name?` when optional. */
+  args: string[];
+  /** `kill_port` is the one tool that acts; every other one only reads. */
+  acts?: boolean;
+}
+
+/** The server's tools, as `crates/mcp/src/` registers them (see docs/reference/mcp.mdx). */
+export const MCP_TOOLS: McpTool[] = [
+  { name: "list_ports", summary: "Every listening port with its process, project, framework, branch, and the agent session that started it.", args: ["include_hidden?", "include_udp?", "only_orphans?"] },
+  { name: "whois", summary: "Everything known about one port, and a verdict for an agent that wants it: bind, reuse, stop a leftover, or use another port.", args: ["port"] },
+  { name: "get_free_port", summary: "A free port, checked by binding it. With a folder, the same port for that folder every run.", args: ["from?", "to?", "stable_for?"] },
+  { name: "wait_for_port", summary: "Waits until a port is listening, or free, after starting or stopping a server.", args: ["port", "timeout_ms?", "until_free?"] },
+  { name: "kill_port", summary: "Stops what listens on a port: SIGTERM, a wait, a check. Refuses databases, editors, OS services, and servers another live agent session started.", args: ["port", "force?", "grace_ms?"], acts: true },
+  { name: "my_footprint", summary: "What the calling session holds: processes, memory, ports, and what earlier sessions left in the same project.", args: [] },
+  { name: "disk_footprint", summary: "What fills the disk, by group and target, each marked safe, review, or cleaned elsewhere. It never cleans.", args: ["group?", "top?"] },
+  { name: "get_usage", summary: "Tokens per day, agent, project, and model, read from the files agents keep. No prices.", args: ["days?", "agent?", "project?"] },
+  { name: "get_limits", summary: "The last plan-limit readings: percent used per window and when each resets. Local files only.", args: [] },
+  { name: "get_config", summary: "What each agent loads: MCP servers, skills, rule files, hooks, permissions, and findings.", args: ["what?", "project?"] },
+  { name: "audit_session", summary: "What a session did: each tool call with risk flags, the commands it ran, the files it wrote.", args: ["session_id?", "risky_only?"] },
+  { name: "doctor", summary: "One health summary of the agent setup, with a fix hint for each finding.", args: ["project?"] },
+  { name: "check_secrets", summary: "Credentials in agent config files or one transcript: kind, key, fingerprint, masked preview. Never the value.", args: ["scope?", "session_id?", "since_last?"] },
+  { name: "check_rules", summary: "Which agents read each rule file, and where CLAUDE.md and AGENTS.md have drifted, with a preview of the fix.", args: ["project?"] },
+  { name: "check_skills", summary: "Broken links, stale copies, and invalid SKILL.md files, with the command that fixes each.", args: [] },
+  { name: "search_history", summary: "Full-text search over earlier sessions' prompts and replies, with secrets masked in the snippets.", args: ["query", "agent?", "project?", "limit?"] },
 ];
 
 /* ---------- safe by design ---------- */
 
 export const SAFETY = {
-  kicker: "Safe by design",
   title: "Rules the code keeps, each in one place you can read.",
   lead: "A tool that can stop processes and move files should be easy to audit. These are the rules.",
   rules: [
@@ -410,7 +481,6 @@ export const SAFETY = {
 /* ---------- open source ---------- */
 
 export const OSS = {
-  kicker: "Open source",
   title: "MIT licensed. Built in the open.",
   lead: "The code, the docs, and this website live in one repository. Read how a feature works before you trust it, fix a sentence in the docs, or pick up an issue.",
   items: [
@@ -431,8 +501,17 @@ export const OSS = {
     },
   ],
   wallTitle: "Contributors",
-  wallNote: "placeholder: filled from the repository's contributor list.",
+  /** Shown when the build could not read the contributor list from GitHub. */
+  wallEmpty: "Everyone who lands a pull request shows up here.",
+  wallMore: "All contributors on GitHub",
 };
+
+/** A contributor as the site build read it from GitHub (bots left out). */
+export interface Contributor {
+  login: string;
+  avatar: string;
+  href: string;
+}
 
 /* ---------- closing ---------- */
 

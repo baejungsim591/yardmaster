@@ -1,15 +1,15 @@
-import { LINKS, OSS } from "../content";
-import { Button, GitHubIcon, Kicker, Rich } from "../components/ui";
+import { LINKS, OSS, type Contributor } from "../content";
+import { Button, GitHubIcon, Rich } from "../components/ui";
 
-const WALL_SLOTS = 24;
-
-export function OpenSource() {
+/** License, how to help, and the people who did. `contributors` is read from GitHub
+ * when the site builds; `null` means the build could not read it. */
+export function OpenSource({ contributors }: { contributors: Contributor[] | null }) {
+  const people = contributors ?? [];
   return (
     <section className="oss" aria-labelledby="oss-title">
       <div className="wrap">
         <div className="oss-grid">
           <div>
-            <Kicker led>{OSS.kicker}</Kicker>
             <h2 className="h2" id="oss-title">
               {OSS.title}
             </h2>
@@ -39,13 +39,22 @@ export function OpenSource() {
         <div className="wall">
           <div>
             <h3>{OSS.wallTitle}</h3>
-            <p>{OSS.wallNote}</p>
+            {people.length === 0 && <p>{OSS.wallEmpty}</p>}
+            <a className="link" href={`${LINKS.github}/graphs/contributors`}>
+              {OSS.wallMore}
+            </a>
           </div>
-          <ul className="avatars" aria-label="Contributor wall, placeholder">
-            {Array.from({ length: WALL_SLOTS }, (_, i) => (
-              <li key={i} />
-            ))}
-          </ul>
+          {people.length > 0 && (
+            <ul className="avatars" aria-label="Contributors">
+              {people.map((p) => (
+                <li key={p.login}>
+                  <a href={p.href} title={p.login}>
+                    <img src={p.avatar} alt={p.login} width={40} height={40} loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
     </section>

@@ -12,7 +12,7 @@ export function Closing() {
         <div>
           <InstallLine />
           <div className="actions">
-            <Button tone="ink" href={LINKS.download}>
+            <Button tone="ink" href={LINKS.releases}>
               Download app
             </Button>
             <Button href={LINKS.github}>

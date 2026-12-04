@@ -8,8 +8,9 @@ import { Nav } from "./sections/Nav";
 import { OpenSource } from "./sections/OpenSource";
 import { Safety } from "./sections/Safety";
 import { WorksWith } from "./sections/WorksWith";
+import type { Contributor } from "./content";
 
-export function App() {
+export function App({ contributors }: { contributors: Contributor[] | null }) {
   return (
     <>
       <Nav />
@@ -25,7 +26,7 @@ export function App() {
         <Interfaces />
         <hr className="rule" />
         <Safety />
-        <OpenSource />
+        <OpenSource contributors={contributors} />
         <Closing />
       </main>
       <Footer />

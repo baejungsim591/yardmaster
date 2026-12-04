@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
-import { INSTALL, LINKS, RELEASES_NOTE, type InstallId } from "../../content";
+import { useId, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
+import { siApple, siGithub, siHomebrew, siLinux, siRust } from "simple-icons";
+import { INSTALL, LINKS, RELEASE_ASSETS, type InstallId } from "../../content";
 import { CopyButton } from "../ui";
 
 /* The chosen install method, shared by every install line on the page and kept in
@@ -54,41 +55,42 @@ function choose(id: InstallId) {
   listeners.forEach((l) => l());
 }
 
-/** One command on one line. Too long for the line: it fades at the right edge and
- * scrolls; Copy always copies the whole text. */
+const ICONS: Record<InstallId, string> = {
+  brew: siHomebrew.path,
+  app: siApple.path,
+  cargo: siRust.path,
+  releases: siGithub.path,
+};
+
+/** Plain four-pane window glyph; simple-icons carries no Windows mark. */
+const WINDOWS_PATH = "M2.5 2.5h9v9h-9zM12.5 2.5h9v9h-9zM2.5 12.5h9v9h-9zM12.5 12.5h9v9h-9z";
+const OS_ICONS: Record<string, string> = {
+  macOS: siApple.path,
+  Windows: WINDOWS_PATH,
+  Linux: siLinux.path,
+};
+
+function Glyph({ path }: { path: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d={path} />
+    </svg>
+  );
+}
+
+/** A command in a box with Copy. Long commands wrap at spaces instead of being cut. */
 export function CommandLine({ command }: { command: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const check = () => {
-      const over = el.scrollWidth > el.clientWidth + 1;
-      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 2;
-      el.toggleAttribute("data-fade", over && !atEnd);
-    };
-    check();
-    const ro = new ResizeObserver(check);
-    ro.observe(el);
-    el.addEventListener("scroll", check, { passive: true });
-    return () => {
-      ro.disconnect();
-      el.removeEventListener("scroll", check);
-    };
-  }, [command]);
-
   return (
     <div className="cmdline">
-      <div className="cmd" ref={ref} tabIndex={0} role="group" aria-label="Command">
-        <code>{command}</code>
-      </div>
+      <code className="cmd">{command}</code>
       <CopyButton text={command} />
     </div>
   );
 }
 
-/** A segmented switch (Homebrew, App, Cargo, Releases) and one command with Copy,
- * about the height of a button. Keyboard: arrows, Home, End move between methods. */
+/** Method tabs with their marks (Homebrew, App, Cargo, Releases), then the command
+ * with Copy and one line on what it installs. Releases lists the downloads per
+ * platform instead. Keyboard: arrows, Home, End move between methods. */
 export function InstallLine({ className = "" }: { className?: string }) {
   const id = useId();
   const selected = useSyncExternalStore(subscribe, getSnapshot, () => DEFAULT);
@@ -127,6 +129,7 @@ export function InstallLine({ className = "" }: { className?: string }) {
               onClick={() => choose(o.id)}
               onKeyDown={(e) => onKey(e, i)}
             >
+              <Glyph path={ICONS[o.id]} />
               {o.label}
             </button>
           );
@@ -141,13 +144,21 @@ export function InstallLine({ className = "" }: { className?: string }) {
         {option.command ? (
           <CommandLine command={option.command} />
         ) : (
-          <p className="install-note">
-            <a className="link" href={LINKS.releases}>
-              Download from GitHub Releases
-            </a>
-            <span className="install-aside"> · {RELEASES_NOTE}</span>
-          </p>
+          <ul className="assets">
+            {RELEASE_ASSETS.map((a) => (
+              <li key={a.os}>
+                <a href={LINKS.releases}>
+                  <Glyph path={OS_ICONS[a.os]} />
+                  <span>
+                    <b>{a.os}</b>
+                    <small>{a.files}</small>
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
         )}
+        <p className="install-note">{option.note}</p>
       </div>
     </div>
   );
