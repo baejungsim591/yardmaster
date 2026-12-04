@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::Metadata;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
@@ -78,14 +79,25 @@ pub fn measure_all(items: &[Vec<PathBuf>], threads: usize) -> Vec<Measure> {
                 s.spawn(|| {
                     let mut acc = Acc::new(items.len());
                     while let Some(task) = queue.next() {
-                        let found = walk_one(&task, &mut acc);
+                        // A panic while reading one folder must still finish its task,
+                        // or the pending count never reaches zero and every thread waits
+                        // forever. That folder counts as unreadable (so a clean refuses
+                        // its item); the rest is kept.
+                        let found = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                            walk_one(&task, &mut acc)
+                        }))
+                        .unwrap_or_else(|_| {
+                            acc.per[task.item].unreadable += 1;
+                            Vec::new()
+                        });
                         queue.finish(found);
                     }
                     acc
                 })
             })
             .collect();
-        // A walker that panicked loses its counts; the others still report.
+        // `join` fails only if a panic escaped the guarded loop (not expected); that
+        // walker's counts are then lost and the others still report.
         handles.into_iter().filter_map(|h| h.join().ok()).collect()
     });
     let mut all = seed;
@@ -143,8 +155,17 @@ impl Queue {
     }
 }
 
+/// Test hook: reading a folder with this name panics.
+#[cfg(test)]
+const PANIC_DIR: &str = "panic-here-yardmaster-test";
+
 /// Reads one folder: counts its entries into `acc` and returns its subfolders.
 fn walk_one(task: &Task, acc: &mut Acc) -> Vec<Task> {
+    #[cfg(test)]
+    assert!(
+        task.dir.file_name().is_none_or(|n| n != PANIC_DIR),
+        "injected walker panic"
+    );
     let mut found = Vec::new();
     let Ok(entries) = std::fs::read_dir(&task.dir) else {
         acc.per[task.item].unreadable += 1;
@@ -298,6 +319,28 @@ mod tests {
         assert_eq!(m.bytes, m.frees);
         assert!(m.newest_ms.is_some());
         assert_eq!(m.unreadable, 0);
+    }
+
+    #[test]
+    fn a_panicking_folder_does_not_hang_the_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("ok/a.bin"), 10_000);
+        write(&dir.path().join(format!("x/{PANIC_DIR}/b.bin")), 10_000);
+        write(&dir.path().join("x/c.bin"), 10_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = dir.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(measure_all(&[vec![root]], 3));
+        });
+        let ms = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the scan finished");
+        assert!(
+            ms[0].files >= 2,
+            "the other folders still count: {:?}",
+            ms[0]
+        );
+        assert!(ms[0].unreadable >= 1, "the lost folder is not hidden");
     }
 
     #[test]

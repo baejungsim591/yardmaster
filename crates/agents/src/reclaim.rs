@@ -99,6 +99,29 @@ pub fn check_root(home: &Path, typed: &str) -> Result<String, String> {
     }
 }
 
+/// The project roots a settings change asks for, each new one vetted by
+/// [`check_root`] and stored in its checked form; roots already saved stay as they are
+/// (a folder that was there may be gone for now, and `projects::roots` skips it).
+/// Duplicates are dropped.
+///
+/// # Errors
+///
+/// The first new root that is not a usable folder, with why.
+pub fn check_roots(home: &Path, saved: &[String], asked: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for root in asked {
+        let root = if saved.contains(root) {
+            root.clone()
+        } else {
+            check_root(home, root).map_err(|e| format!("{}: {e}", root.trim()))?
+        };
+        if !out.contains(&root) {
+            out.push(root);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +192,29 @@ mod tests {
             .unwrap_err()
             .contains(".."));
         assert!(check_root(&home, "  ").is_err());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+    #[test]
+    fn only_new_roots_are_checked_when_settings_change() {
+        let home = std::env::temp_dir().join(format!("ym-reclaim-roots-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("code")).unwrap();
+        let saved = vec!["~/gone".to_owned()];
+        let full = home.join("code").display().to_string();
+        assert_eq!(
+            check_roots(
+                &home,
+                &saved,
+                &["~/gone".into(), full.clone(), "~/code".into()]
+            ),
+            Ok(vec!["~/gone".to_owned(), "~/code".to_owned()])
+        );
+        assert_eq!(
+            check_roots(&home, &saved, &["~".into()]).unwrap_err(),
+            "~: That is your whole home folder; pick the folder that holds your projects."
+        );
+        assert!(check_roots(&home, &saved, &["/".into()]).is_err());
+        assert!(check_roots(&home, &saved, &["rel".into()]).is_err());
+        assert_eq!(check_roots(&home, &saved, &[]), Ok(Vec::new()));
         std::fs::remove_dir_all(&home).unwrap();
     }
 }

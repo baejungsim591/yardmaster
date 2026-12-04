@@ -3,6 +3,13 @@
 //! before it suggests anything. This server never cleans: the hint sends the user to
 //! Reclaim in the app or to `yardmaster reclaim --clean`, which preview first and move
 //! to the system Trash. No scan is recorded, so the app's growth history is untouched.
+//!
+//! Scans are expensive, so [`ScanGate`] lets one run at a time per process (a second
+//! call gets a clear "already running" error instead of queueing another walk) and
+//! reuses a result under [`REUSE_MS`] old for the same group.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,6 +20,95 @@ const DEFAULT_TOP: usize = 10;
 /// The most targets one call lists.
 const MAX_TOP: usize = 50;
 const DAY_MS: u64 = 86_400_000;
+/// A scan result this young is reused for the same group.
+pub const REUSE_MS: u64 = 60_000;
+
+/// Why no scan ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanBusy;
+
+impl std::fmt::Display for ScanBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "a disk scan is already running; wait a few seconds and call disk_footprint again",
+        )
+    }
+}
+
+/// A stored result: its group (`None`: all), the report, and when it was made.
+type Stored = (Option<Group>, Arc<SpaceReport>, u64);
+
+/// Process-wide guard around the disk scan: one at a time, results reused for
+/// [`REUSE_MS`].
+#[derive(Debug, Default)]
+pub struct ScanGate {
+    running: AtomicBool,
+    /// The last result per group (`None`: all groups).
+    last: Mutex<Vec<Stored>>,
+}
+
+/// Clears the running flag when dropped, also when the scan panics.
+struct Running<'a>(&'a AtomicBool);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl ScanGate {
+    /// An empty gate.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            running: AtomicBool::new(false),
+            last: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The report for `group`: a stored one under [`REUSE_MS`] old at `now_ms`, else the
+    /// result of `scan` (which returns `None` when nothing can be scanned, e.g. no home
+    /// folder), stored for the next call.
+    ///
+    /// # Errors
+    ///
+    /// [`ScanBusy`] when another scan is running.
+    pub fn get(
+        &self,
+        group: Option<Group>,
+        now_ms: u64,
+        scan: impl FnOnce() -> Option<SpaceReport>,
+    ) -> Result<Option<Arc<SpaceReport>>, ScanBusy> {
+        if let Some(report) = self.reusable(group, now_ms) {
+            return Ok(Some(report));
+        }
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(ScanBusy);
+        }
+        let _running = Running(&self.running);
+        let Some(report) = scan() else {
+            return Ok(None);
+        };
+        let report = Arc::new(report);
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.retain(|(g, _, _)| *g != group);
+        last.push((group, Arc::clone(&report), now_ms));
+        Ok(Some(report))
+    }
+
+    fn reusable(&self, group: Option<Group>, now_ms: u64) -> Option<Arc<SpaceReport>> {
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.iter()
+            .find(|(g, _, at)| {
+                *g == group && now_ms.saturating_sub(*at) < REUSE_MS && now_ms >= *at
+            })
+            .map(|(_, r, _)| Arc::clone(r))
+    }
+}
 
 /// Arguments of `disk_footprint`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -46,7 +142,8 @@ pub struct GroupOutput {
     pub label: String,
     /// Bytes on disk.
     pub bytes: u64,
-    /// Of those, bytes in items that are safe to move (re-created on demand).
+    /// Of those, bytes that moving the safe items (re-created on demand) frees once the
+    /// Trash is emptied (a file hard-linked from outside them is not counted).
     pub safe_bytes: u64,
 }
 
@@ -81,9 +178,11 @@ pub struct DiskOutput {
     pub disk: Option<VolumeOutput>,
     /// Bytes of dev data measured (the listed groups).
     pub measured_bytes: u64,
-    /// Bytes safe to move (caches and build data, re-created on demand).
+    /// Bytes that moving the safe items (caches and build data, re-created on demand)
+    /// frees once the Trash is emptied; files hard-linked from elsewhere are not counted.
     pub safe_bytes: u64,
-    /// Bytes the user should look at first (downloads, devices, models, …).
+    /// Bytes that moving the items the user should look at first (downloads, devices,
+    /// models, …) frees once the Trash is emptied.
     pub review_bytes: u64,
     /// Bytes whose owner tracks them; cleaned with the owner's command or app.
     pub elsewhere_bytes: u64,
@@ -114,8 +213,10 @@ fn name_of<T: Serialize>(value: T) -> String {
 /// A message naming the valid groups when `text` is none of them.
 pub fn parse_group(text: &str) -> Result<Group, String> {
     let wanted = text.trim().to_ascii_lowercase().replace('-', "_");
+    // Agent data has its own tools; it is not a disk_footprint group.
     Group::ALL
         .into_iter()
+        .filter(|g| *g != Group::AgentData)
         .find(|g| name_of(*g) == wanted)
         .ok_or_else(|| {
             let names: Vec<String> = Group::ALL
@@ -144,7 +245,7 @@ pub fn disk_output(report: &SpaceReport, top: Option<usize>, now_ms: u64) -> Dis
                     .iter()
                     .flat_map(|t| &t.items)
                     .filter(|i| i.class == Class::Safe && i.keep.is_none())
-                    .map(|i| i.measure.bytes)
+                    .map(|i| i.measure.frees)
                     .sum(),
             })
         })
@@ -194,8 +295,8 @@ pub fn disk_output(report: &SpaceReport, top: Option<usize>, now_ms: u64) -> Dis
                 .unwrap_or(0),
         }),
         measured_bytes: report.targets.iter().map(|t| t.total.bytes).sum(),
-        safe_bytes: report.bytes_of(Class::Safe),
-        review_bytes: report.bytes_of(Class::Review),
+        safe_bytes: report.frees_of(Class::Safe),
+        review_bytes: report.frees_of(Class::Review),
         elsewhere_bytes: report.bytes_of(Class::Elsewhere),
         groups,
         targets,
@@ -345,10 +446,62 @@ mod tests {
         assert_eq!(disk_output(&report(), Some(500), NOW).targets.len(), 3);
         assert_eq!(parse_group("package-caches"), Ok(Group::PackageCaches));
         assert_eq!(parse_group(" Xcode "), Ok(Group::Xcode));
+        let agent = parse_group("agent_data").unwrap_err();
+        assert!(agent.starts_with("unknown group `agent_data`"), "{agent}");
+        assert!(
+            agent.contains("xcode") && !agent.contains("agent_data;"),
+            "{agent}"
+        );
+        assert!(parse_group("agent-data").is_err());
         let err = parse_group("nope").unwrap_err();
         assert!(
             err.contains("local_ai") && !err.contains("agent_data"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_second_scan_is_refused_while_one_runs() {
+        let gate = ScanGate::new();
+        let inner = gate.get(None, NOW, || {
+            // Called from inside the first scan.
+            assert_eq!(gate.get(Some(Group::Xcode), NOW, || None), Err(ScanBusy));
+            Some(report())
+        });
+        assert!(inner.unwrap().is_some());
+        // The flag is clear again.
+        assert!(gate.get(Some(Group::Xcode), NOW, || Some(report())).is_ok());
+        assert!(ScanBusy.to_string().contains("already running"));
+    }
+
+    #[test]
+    fn a_young_result_is_reused_for_the_same_group_only() {
+        let gate = ScanGate::new();
+        let runs = std::cell::Cell::new(0);
+        let scan = |group, at| {
+            gate.get(group, at, || {
+                runs.set(runs.get() + 1);
+                Some(report())
+            })
+            .unwrap()
+            .unwrap()
+        };
+        scan(None, NOW);
+        scan(None, NOW + REUSE_MS - 1);
+        scan(Some(Group::Xcode), NOW + 1);
+        scan(Some(Group::Xcode), NOW + 2);
+        assert_eq!(runs.get(), 2, "all groups once, xcode once");
+        scan(None, NOW + REUSE_MS);
+        assert_eq!(runs.get(), 3, "expired after a minute");
+    }
+
+    #[test]
+    fn a_panicking_scan_does_not_leave_the_gate_closed() {
+        let gate = ScanGate::new();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = gate.get(None, NOW, || panic!("boom"));
+        }));
+        assert!(r.is_err());
+        assert!(gate.get(None, NOW, || Some(report())).is_ok());
     }
 }

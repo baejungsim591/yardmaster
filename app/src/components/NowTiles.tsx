@@ -1,0 +1,158 @@
+import { Fragment, type ReactNode } from "react";
+import { useSpace } from "../hooks/useSpace";
+import type { AgentsPayload, AppSettings, DashboardTab, UsageLimits, UsagePayload } from "../types";
+import { LimitsTile } from "./NowLimits";
+import { AgentsTile, DiskTile, TokensTile } from "./NowStats";
+
+/**
+ * `stat`: consecutive ones share a row of equal cards; `wide`: a full-width row;
+ * `list`: consecutive ones share a row of columns that scroll on their own.
+ */
+export type TileKind = "stat" | "wide" | "list";
+
+export interface NowTileDef {
+  id: string;
+  title: string;
+  kind: TileKind;
+}
+
+/** Every Now tile in default order. A new tile is one more line here and one more case in `NowBoard`. */
+export const NOW_TILES: readonly NowTileDef[] = [
+  { id: "agents", title: "Agents running", kind: "stat" },
+  { id: "tokens", title: "Tokens today", kind: "stat" },
+  { id: "disk", title: "Disk", kind: "stat" },
+  { id: "limits", title: "Limits", kind: "wide" },
+  { id: "sessions", title: "Agent sessions", kind: "list" },
+  { id: "ports", title: "Listening ports", kind: "list" },
+];
+
+export interface ArrangedTile {
+  def: NowTileDef;
+  hidden: boolean;
+}
+
+/**
+ * Every tile in the user's order: the saved ids that exist (once each), then the rest in
+ * default order. Unknown ids are ignored.
+ */
+export function arrangeTiles(settings: Pick<AppSettings, "now_tiles" | "now_tiles_hidden">): ArrangedTile[] {
+  const known = new Map(NOW_TILES.map((t) => [t.id, t]));
+  const ids: string[] = [];
+  for (const id of settings.now_tiles) if (known.has(id) && !ids.includes(id)) ids.push(id);
+  for (const t of NOW_TILES) if (!ids.includes(t.id)) ids.push(t.id);
+  return ids.flatMap((id) => {
+    const def = known.get(id);
+    return def ? [{ def, hidden: settings.now_tiles_hidden.includes(id) }] : [];
+  });
+}
+
+/** Consecutive tiles of one kind, in order. */
+export function groupRows(tiles: NowTileDef[]): { kind: TileKind; tiles: NowTileDef[] }[] {
+  const rows: { kind: TileKind; tiles: NowTileDef[] }[] = [];
+  for (const t of tiles) {
+    const last = rows[rows.length - 1];
+    if (last && last.kind === t.kind) last.tiles.push(t);
+    else rows.push({ kind: t.kind, tiles: [t] });
+  }
+  return rows;
+}
+
+/** The Disk tile with its own Reclaim overview, so a hidden tile never asks for a measure. */
+function LiveDiskTile({ onOpen }: { onOpen: () => void }) {
+  const { data } = useSpace();
+  return <DiskTile space={data} onOpen={onOpen} />;
+}
+
+const LIST_LABEL: Record<string, string> = { sessions: "Agent sessions", ports: "Listening ports" };
+
+/**
+ * The main window's Now dashboard: the shown tiles in the user's order, grouped into rows
+ * by kind. The two lists arrive already built by `PortsView` (filter, selection, and
+ * actions live there). Below `lg` everything stacks in one scroll.
+ */
+export function NowBoard({
+  settings,
+  agents,
+  limits,
+  usage,
+  onOpen,
+  lists,
+}: {
+  settings: AppSettings;
+  agents: AgentsPayload | null;
+  limits: UsageLimits[] | null;
+  /** `getUsage({ days: 7 })` over the window's scan; null until it arrives. */
+  usage: UsagePayload | null;
+  onOpen: (tab: DashboardTab) => void;
+  lists: { sessions: ReactNode; ports: ReactNode };
+}) {
+  const shown = arrangeTiles(settings)
+    .filter((t) => !t.hidden)
+    .map((t) => t.def);
+  if (shown.length === 0) {
+    return (
+      <p className="px-2.5 pt-3 text-meta text-ink-3">
+        Every tile is hidden. Customize (the sliders in the header) brings them back.
+      </p>
+    );
+  }
+  const tile = (id: string): ReactNode => {
+    switch (id) {
+      case "agents":
+        return <AgentsTile agents={agents} />;
+      case "tokens":
+        return <TokensTile usage={usage} onOpen={() => onOpen("usage")} />;
+      case "disk":
+        return <LiveDiskTile onOpen={() => onOpen("reclaim")} />;
+      case "limits":
+        return <LimitsTile limits={limits} settings={settings} onOpenUsage={() => onOpen("usage")} />;
+      default:
+        return null;
+    }
+  };
+  return (
+    <>
+      {groupRows(shown).map((row, i) => {
+        if (row.kind === "list") {
+          return (
+            <div
+              key={`${i}:${row.tiles.map((t) => t.id).join()}`}
+              className={`lg:grid lg:h-0 lg:min-h-[22rem] lg:flex-1 lg:gap-4 ${row.tiles.length > 1 ? "lg:grid-cols-2" : "lg:grid-cols-1"}`}
+            >
+              {row.tiles.map((t) => (
+                <div
+                  key={t.id}
+                  className="scroll lg:min-h-0 lg:overflow-y-auto"
+                  aria-label={LIST_LABEL[t.id] ?? t.title}
+                  role="region"
+                >
+                  {t.id === "sessions" ? lists.sessions : lists.ports}
+                </div>
+              ))}
+            </div>
+          );
+        }
+        if (row.kind === "stat") {
+          return (
+            <div
+              key={`${i}:${row.tiles.map((t) => t.id).join()}`}
+              className="grid gap-2 pt-0.5 pb-2 lg:shrink-0"
+              style={{ gridTemplateColumns: `repeat(${row.tiles.length}, minmax(0, 1fr))` }}
+            >
+              {row.tiles.map((t) => (
+                <Fragment key={t.id}>{tile(t.id)}</Fragment>
+              ))}
+            </div>
+          );
+        }
+        return (
+          <div key={`${i}:${row.tiles.map((t) => t.id).join()}`} className="flex flex-col gap-2 pt-0.5 pb-2 lg:shrink-0">
+            {row.tiles.map((t) => (
+              <div key={t.id}>{tile(t.id)}</div>
+            ))}
+          </div>
+        );
+      })}
+    </>
+  );
+}

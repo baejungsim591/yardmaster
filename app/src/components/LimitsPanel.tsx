@@ -226,7 +226,7 @@ function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: n
               <div className="flex flex-col gap-1">
                 <Meter
                   label={`${w.label} limit`}
-                  value={`${w.fill}%`}
+                  value={w.used}
                   percent={w.fill}
                   note={w.reset}
                   level={w.level}

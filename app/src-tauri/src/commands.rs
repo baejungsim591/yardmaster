@@ -208,8 +208,18 @@ pub fn update_settings(
     shared: SharedState<'_>,
     settings: AppSettings,
 ) -> Result<(), String> {
-    let settings = settings.clamped();
+    let mut settings = settings.clamped();
     let previous = shared.config().app;
+    if settings.reclaim_roots != previous.reclaim_roots {
+        // The WebView checks a root as it is typed; a root reaches the catalog only
+        // through this check too, so the home folder or `/` is never a project root.
+        let home = yardmaster_agents::paths::home().ok_or("no home folder known")?;
+        settings.reclaim_roots = yardmaster_agents::reclaim::check_roots(
+            &home,
+            &previous.reclaim_roots,
+            &settings.reclaim_roots,
+        )?;
+    }
     if settings.shortcut != previous.shortcut {
         if let Err(e) = shortcut::apply(&app, settings.shortcut.as_deref()) {
             // Restore the old binding so the user is never left without one.
@@ -1366,7 +1376,7 @@ pub async fn preview_owner_command(
 ///
 /// # Errors
 ///
-/// Returns a message when `plan_id` is not the latest preview or the task fails.
+/// Returns a message when `plan_id` is not a kept preview or the task fails.
 #[tauri::command]
 pub async fn run_owner_command(
     app: AppHandle,
@@ -1379,12 +1389,17 @@ pub async fn run_owner_command(
         .ok_or_else(|| "that preview is out of date; review again".to_owned())?;
     let home = yardmaster_agents::paths::home().ok_or("no home folder known")?;
     let command = plan.command();
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        yardmaster_agents::owner::run_owner(&plan, &home)
+    let (plan, outcome) = tauri::async_runtime::spawn_blocking(move || {
+        let outcome = yardmaster_agents::owner::run_owner(&plan, &home);
+        (plan, outcome)
     })
     .await
     .map_err(|e| e.to_string())?;
-    if outcome.status != OwnerStatus::Refused {
+    if outcome.status == OwnerStatus::Refused {
+        // Nothing ran: the same preview may run once the reason is gone (pnpm ends,
+        // say); `run_owner` checks it in full again, its age included.
+        pending.put_back(plan);
+    } else {
         cache.invalidate();
         let _ = app.emit(crate::reclaim_schedule::EVENT_CHANGED, ());
     }

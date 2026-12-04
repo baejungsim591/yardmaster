@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import type { Level } from "../types";
+import type { Level, Pace } from "../types";
 import { useSlidingIndicator } from "./Segmented";
 
 export { MENU_AFTER, Segmented, type SegmentOption } from "./Segmented";
@@ -459,7 +459,7 @@ export function VendorDot({ agent }: { agent: string }) {
 }
 
 /** Small warning mark that goes with a level's words, so a level never rests on colour. */
-function LevelNote({ level, children }: { level: Level; children: ReactNode }) {
+export function LevelNote({ level, children }: { level: Level; children: ReactNode }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-fine font-medium text-ink">
       <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden fill="none" stroke={LEVEL_COLOR[level]} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -471,6 +471,21 @@ function LevelNote({ level, children }: { level: Level; children: ReactNode }) {
 }
 
 /**
+ * The pace line under a limit: `8% in reserve · Lasts until reset`. A deficit takes the
+ * warning ink (the words carry it, never the colour alone); otherwise a quiet ink-3.
+ */
+export function PaceLine({ pace, className = "" }: { pace: Pace; className?: string }) {
+  return (
+    <p className={`text-fine ${pace.deficit ? "text-level-warn" : "text-ink-3"} ${className}`}>
+      {/* Each half stays whole, so a narrow gauge breaks between them, never inside one. */}
+      <span className="whitespace-nowrap">{pace.label}</span>
+      {" · "}
+      <span className="whitespace-nowrap">{pace.detail}</span>
+    </p>
+  );
+}
+
+/**
  * Ring gauge: 52 px, 6 px stroke from 12 o'clock, the value in mono inside, a caption
  * and a detail line under it. The arc takes the level's colour; `levelLabel` adds the
  * words. `dim` draws the arc in the track colour (a window that reset since).
@@ -478,16 +493,21 @@ function LevelNote({ level, children }: { level: Level; children: ReactNode }) {
 export function Ring({
   percent,
   value,
+  valueText,
   caption,
   detail,
   level = "ok",
   levelLabel = null,
   dim = false,
   label,
+  marker,
+  pace,
 }: {
   percent: number;
   /** `13%`; drawn inside the ring. */
   value: string;
+  /** Spoken instead of `value` when set: `87% left`. */
+  valueText?: string | undefined;
   caption: string;
   detail?: string | undefined;
   level?: Level;
@@ -495,6 +515,10 @@ export function Ring({
   dim?: boolean;
   /** Spoken name: `Claude Code 5-hour limit`. */
   label: string;
+  /** 0–100: a short radial tick where an even spread would be now (the pace marker). */
+  marker?: number | undefined;
+  /** The pace line under the caption. */
+  pace?: Pace | null | undefined;
 }) {
   const size = 52;
   const stroke = 6;
@@ -511,7 +535,7 @@ export function Ring({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(p)}
-        aria-valuetext={[value, levelLabel].filter(Boolean).join(", ")}
+        aria-valuetext={[valueText ?? value, levelLabel, pace?.label].filter(Boolean).join(", ")}
         className="relative grid place-items-center"
         style={{ width: size, height: size }}
       >
@@ -531,14 +555,34 @@ export function Ring({
               className="transition-[stroke-dasharray] duration-300 ease-out-quick"
             />
           )}
+          {marker !== undefined && <RingTick percent={marker} size={size} stroke={stroke} r={r} />}
         </svg>
         <span className={`tnum relative font-mono text-meta font-semibold ${dim ? "text-ink-3" : "text-ink"}`}>{value}</span>
       </span>
       <figcaption className="flex flex-col items-center gap-0.5">
         <span className="text-meta text-ink-2">{caption}</span>
         {levelLabel ? <LevelNote level={level}>{levelLabel}</LevelNote> : detail && <span className="text-fine text-ink-3">{detail}</span>}
+        {pace && <PaceLine pace={pace} className="max-w-[9.5rem] text-balance" />}
       </figcaption>
     </figure>
+  );
+}
+
+/** The ring's pace tick: a short radial line across the stroke, drawn in the rotated (12 o'clock) frame. */
+function RingTick({ percent, size, stroke, r }: { percent: number; size: number; stroke: number; r: number }) {
+  const a = (Math.min(100, Math.max(0, percent)) / 100) * 2 * Math.PI;
+  const c = size / 2;
+  const [inner, outer] = [r - stroke / 2 - 1.5, r + stroke / 2 + 1.5];
+  return (
+    <line
+      x1={c + inner * Math.cos(a)}
+      y1={c + inner * Math.sin(a)}
+      x2={c + outer * Math.cos(a)}
+      y2={c + outer * Math.sin(a)}
+      stroke="var(--ink-2)"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+    />
   );
 }
 
@@ -556,6 +600,8 @@ export function Meter({
   levelLabel = null,
   dim = false,
   actions,
+  marker,
+  pace,
 }: {
   label: string;
   /** `13% used`. */
@@ -568,6 +614,10 @@ export function Meter({
   dim?: boolean;
   /** Controls at the right end of the label row (they are visible only on hover or focus). */
   actions?: ReactNode;
+  /** 0–100: a thin vertical tick where an even spread would be now (the pace marker). */
+  marker?: number | undefined;
+  /** The pace line under the bar. */
+  pace?: Pace | null | undefined;
 }) {
   const color = dim ? "var(--ink-3)" : LEVEL_COLOR[level];
   const p = Math.min(100, Math.max(0, percent));
@@ -585,13 +635,21 @@ export function Meter({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(p)}
-        aria-valuetext={[value, levelLabel, note].filter(Boolean).join(", ")}
-        className="h-1 overflow-hidden rounded-[2px]"
+        aria-valuetext={[value, levelLabel, pace?.label, note].filter(Boolean).join(", ")}
+        className="relative h-1 rounded-[2px]"
         style={{ background: dim ? "var(--track)" : `color-mix(in oklch, ${color} 22%, transparent)` }}
       >
         {p > 0 && <div className="h-full rounded-[2px]" style={{ width: `${Math.max(p, 1.5)}%`, background: color }} />}
+        {marker !== undefined && (
+          <span
+            aria-hidden
+            className="absolute -top-0.5 -bottom-0.5 w-[1.5px] -translate-x-1/2 rounded-full bg-ink-2"
+            style={{ left: `${Math.min(100, Math.max(0, marker))}%` }}
+          />
+        )}
       </div>
       {levelLabel && <LevelNote level={level}>{levelLabel}</LevelNote>}
+      {pace && <PaceLine pace={pace} />}
     </div>
   );
 }
@@ -636,12 +694,15 @@ export function BarChart({
   series,
   label,
   height = 112,
+  legend = true,
 }: {
   bars: ChartBar[];
   series: ChartSeries[];
   /** Spoken name of the chart. */
   label: string;
   height?: number;
+  /** Off where a split under the chart already names the series (a narrow card); the hover readout stays. */
+  legend?: boolean;
 }) {
   const [hover, setHover] = useState<string | null>(null);
   const totals = bars.map((b) => b.values.reduce((a, v) => a + Math.max(0, v), 0));
@@ -655,7 +716,8 @@ export function BarChart({
   return (
     <div className="px-2.5 pt-1">
       <div className="flex h-5 items-center gap-3">
-        {series.length > 1 &&
+        {legend &&
+          series.length > 1 &&
           series.map((s, si) => (
             <span key={s.key} className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-fine text-ink-2">
               <span aria-hidden className="h-2 w-2 rounded-[2px]" style={{ background: s.color }} />

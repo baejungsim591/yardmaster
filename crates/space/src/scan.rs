@@ -5,7 +5,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::disk::disk_for;
 use crate::env::Env;
-use crate::model::{Item, ItemSpec, Measure, SpaceReport, Target, TargetReport, Unit};
+use crate::model::{Class, Item, ItemSpec, Measure, SpaceReport, Target, TargetReport, Unit};
 use crate::size::measure_all;
 
 /// What to scan.
@@ -15,6 +15,22 @@ pub struct ScanOptions {
     pub only: Option<Vec<String>>,
     /// Walker threads; 0 picks a default from the CPU count (at most 8).
     pub threads: usize,
+}
+
+impl SpaceReport {
+    /// Bytes that moving every item of `class` (not kept) would free once the Trash is
+    /// emptied: the items' [`Measure::frees`], never `bytes`. Hard links shared between
+    /// items or targets (Bun and uv caches linked into projects) are not counted, so
+    /// this sum never claims more than the disk gets back.
+    #[must_use]
+    pub fn frees_of(&self, class: Class) -> u64 {
+        self.targets
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter(|i| i.class == class && i.keep.is_none())
+            .map(|i| i.measure.frees)
+            .sum()
+    }
 }
 
 /// Splits each target's existing folders into items, measures them in one parallel
@@ -301,5 +317,27 @@ mod tests {
             .collect();
         labels.sort_unstable();
         assert_eq!(labels, ["~/x/pkgs", "~/y/pkgs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn freed_sums_do_not_count_a_link_shared_between_targets() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::new(home.path(), Os::Linux, &[]);
+        write(&home.path().join("a/blob"), 64_000);
+        fs::create_dir_all(home.path().join("b")).unwrap();
+        fs::hard_link(home.path().join("a/blob"), home.path().join("b/blob")).unwrap();
+        let targets = vec![
+            target("a", Unit::Whole, vec![home.path().join("a")]),
+            target("b", Unit::Whole, vec![home.path().join("b")]),
+        ];
+        let report = scan(&targets, &env, &ScanOptions::default());
+        let claimed: u64 = report.bytes_of(Class::Safe);
+        let freed = report.frees_of(Class::Safe);
+        assert!(claimed >= 128_000, "each target counts the blob: {claimed}");
+        assert!(
+            freed < claimed - 100_000,
+            "never promised twice: {freed} vs {claimed}"
+        );
     }
 }

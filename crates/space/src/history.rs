@@ -114,8 +114,9 @@ impl History {
     }
 
     /// Keep `point` as its day's measurement and drop days more than [`KEEP_DAYS`]
-    /// before it. Returns `false` without writing when that day already holds this
-    /// very measurement (same `at_ms`).
+    /// before the newest day on file (later days are kept, never dropped). Returns
+    /// `false` without writing when that day already holds this very measurement (same
+    /// `at_ms`).
     ///
     /// # Errors
     ///
@@ -135,9 +136,14 @@ impl History {
         {
             return Ok(false);
         }
+        // Points dated after this one stay (the time zone may have moved west); the
+        // window counts back from the newest day on file.
+        let newest = points
+            .iter()
+            .filter_map(|p| day_number(&p.day))
+            .fold(today, i64::max);
         points.retain(|p| {
-            p.day != point.day
-                && day_number(&p.day).is_some_and(|n| n <= today && today - n < KEEP_DAYS)
+            p.day != point.day && day_number(&p.day).is_some_and(|n| newest - n < KEEP_DAYS)
         });
         points.push(point);
         points.sort_by(|a, b| a.day.cmp(&b.day));
@@ -439,6 +445,26 @@ mod tests {
         fs::write(history.path(), text).unwrap();
         assert_eq!(history.load().len(), 2);
         assert!(history.record(point("yesterday", 5, &[])).is_err());
+    }
+
+    #[test]
+    fn a_point_dated_after_a_later_one_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = History::new(&dir.path().join("reclaim"));
+        history
+            .record(point("2026-12-05", 2, &[("npm", 2)]))
+            .unwrap();
+        // The time zone moved west: the next point is dated a day earlier.
+        history
+            .record(point("2026-12-04", 3, &[("npm", 3)]))
+            .unwrap();
+        let days: Vec<String> = history.load().into_iter().map(|p| p.day).collect();
+        assert_eq!(days, ["2026-12-04", "2026-12-05"]);
+        // Re-recording the earlier day still keeps one point per day.
+        history
+            .record(point("2026-12-04", 4, &[("npm", 4)]))
+            .unwrap();
+        assert_eq!(history.load().len(), 2);
     }
 
     #[test]

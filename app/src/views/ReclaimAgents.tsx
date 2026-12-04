@@ -35,17 +35,26 @@ export function ReclaimAgents({ sessions }: { sessions: SessionsState }) {
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const [vendor, setVendor] = useState<VendorArchiveGroup[]>([]);
 
+  const archiveSeq = useRef(0);
   const loadArchive = useCallback(() => {
+    const mine = ++archiveSeq.current;
     getArchive()
       .then((a) => {
+        if (archiveSeq.current !== mine) return;
         setArchive(a);
         setArchiveError(null);
       })
-      .catch((err: unknown) => setArchiveError(String(err)));
+      .catch((err: unknown) => {
+        if (archiveSeq.current === mine) setArchiveError(String(err));
+      });
     // The backend may not offer this yet; an error is the same as "no groups".
     vendorArchives()
-      .then((v) => setVendor(v.groups))
-      .catch(() => setVendor([]));
+      .then((v) => {
+        if (archiveSeq.current === mine) setVendor(v.groups);
+      })
+      .catch(() => {
+        if (archiveSeq.current === mine) setVendor([]);
+      });
   }, []);
   useEffect(loadArchive, [loadArchive]);
 

@@ -302,6 +302,20 @@ export interface AppSettings {
   limits_windows_order: string[];
   /** Window ids whose bar the user hid. */
   limits_windows_hidden: string[];
+  /** How the Usage view draws each limit window. */
+  usage_limit_style: LimitStyle;
+  /** How the Now tab's Limits tile draws each limit window. */
+  now_limit_style: LimitStyle;
+  /** Now tile ids (`NowTileId`) in the order the user arranged them; unknown ids are ignored, the rest follow. */
+  now_tiles: string[];
+  /** Now tile ids the user hid. */
+  now_tiles_hidden: string[];
+  /** Agent ids hidden from the Now Limits tile only (the popover and Usage follow `limits_hidden`). */
+  now_limits_hidden: string[];
+  /** Window ids (`<agent id>/<window key>`) hidden from the Now Limits tile only. */
+  now_windows_hidden: string[];
+  /** Show the Now summary as the first tab of the tray popover. */
+  popover_now: boolean;
   /** Agents whose column the Config → Skills matrix hides. */
   skills_hidden_agents: Agent[];
   /** Claude Code's folder when the app cannot see the shell's `CLAUDE_CONFIG_DIR`; null follows it, else `~/.claude`. */
@@ -327,6 +341,8 @@ export type LimitsRefresh =
   | "thirty_minutes";
 export type LimitsShow = "used" | "left";
 export type ResetStyle = "countdown" | "clock";
+/** Mirrors `yardmaster_core::LimitStyle`: how a limit window is drawn in the main window. */
+export type LimitStyle = "ring" | "bar" | "number";
 
 export const WINDOW_WIDTH = { min: 340, max: 560, default: 400 } as const;
 export const WINDOW_HEIGHT = { min: 360, max: 900, default: 520 } as const;
@@ -1060,6 +1076,8 @@ export interface Pace {
   /** `Runs out in 1h 20m`. */
   detail: string;
   deficit: boolean;
+  /** Where an even spread would be now, 0–100, in the bar's own terms (used, or left): the pace tick. */
+  marker: number;
 }
 
 /** Mirrors `relay::RelayStatus` (command `limits_relay`). */

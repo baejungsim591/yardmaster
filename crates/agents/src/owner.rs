@@ -29,7 +29,7 @@ pub const RUN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One owner command Yardmaster can run after a preview.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OwnerCommand {
     /// `xcrun simctl delete unavailable`, for the `simulator-devices` target (macOS).
@@ -253,8 +253,8 @@ fn plan_with(
     busy: &Busy,
     now: u64,
 ) -> Result<OwnerPlan, String> {
-    if let Some(p) = busy.owner(command.owners()) {
-        return Err(running(&p.name, p.pid));
+    if let Some(why) = owner_busy(command, busy) {
+        return Err(why);
     }
     let invocation = invocation(command, program, home, command.args());
     let (items, store, bytes) = match command {
@@ -296,8 +296,8 @@ fn run_with(
             plan.invocation.program.display()
         ));
     }
-    if let Some(p) = busy.owner(plan.command.owners()) {
-        return OwnerOutcome::refused(running(&p.name, p.pid));
+    if let Some(why) = owner_busy(plan.command, busy) {
+        return OwnerOutcome::refused(why);
     }
     if !plan.ready() {
         return OwnerOutcome::refused("There is nothing for it to do.");
@@ -607,6 +607,22 @@ fn last_line(text: &str) -> String {
     }
 }
 
+/// Why the owner's command may not run now: the owner runs, or the process list could
+/// not be read (then it is not known whether the owner runs).
+fn owner_busy(command: OwnerCommand, busy: &Busy) -> Option<String> {
+    if command.owners().is_empty() {
+        return None;
+    }
+    if !busy.known() {
+        return Some(
+            "Yardmaster could not read which programs are running. Try again in a moment."
+                .to_owned(),
+        );
+    }
+    busy.owner(command.owners())
+        .map(|p| running(&p.name, p.pid))
+}
+
 fn running(name: &str, pid: u32) -> String {
     format!("{name} is running (pid {pid}). Try again when it has finished.")
 }
@@ -677,6 +693,11 @@ mod tests {
     /// A fake `xcrun` that lists from `list.json` and, on `delete unavailable`, removes
     /// the device folders listed there and empties the list.
     fn fake_xcrun(home: &Path, udids: &[&str]) -> PathBuf {
+        fake_xcrun_then(home, udids, ":")
+    }
+
+    /// As [`fake_xcrun`], running `after` once `delete unavailable` has done its work.
+    fn fake_xcrun_then(home: &Path, udids: &[&str], after: &str) -> PathBuf {
         let devices = home.join("Library/Developer/CoreSimulator/Devices");
         for u in udids {
             std::fs::create_dir_all(devices.join(u).join("data")).unwrap();
@@ -690,7 +711,7 @@ mod tests {
             &format!(
                 r#"case "$*" in
   "simctl list devices unavailable --json") cat "{list}" ;;
-  "simctl delete unavailable") for u in {udids}; do rm -rf "{devices}/$u"; done; printf '{{"devices":{{}}}}' > "{list}" ;;
+  "simctl delete unavailable") for u in {udids}; do rm -rf "{devices}/$u"; done; printf '{{"devices":{{}}}}' > "{list}"; {after} ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac"#,
                 list = list.display(),
@@ -878,6 +899,7 @@ esac"#,
         let (pnpm, store) = fake_pnpm(home.path());
         let busy = Busy::from_processes(
             vec![Proc {
+                script: None,
                 pid: 42,
                 name: "pnpm".into(),
                 exe: None,
@@ -936,5 +958,87 @@ esac"#,
         .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].path, None);
+    }
+
+    #[test]
+    fn an_unread_process_list_holds_pnpm_but_not_simctl() {
+        let home = Temp::new("t8");
+        let (pnpm, store) = fake_pnpm(home.path());
+        let unknown = Busy::unknown(1_000);
+        let err = plan_with(
+            OwnerCommand::PnpmStorePrune,
+            pnpm.clone(),
+            home.path(),
+            &unknown,
+            1_000,
+        )
+        .unwrap_err();
+        assert!(err.contains("could not read"), "{err}");
+        let plan = plan_with(
+            OwnerCommand::PnpmStorePrune,
+            pnpm.clone(),
+            home.path(),
+            &idle(),
+            1_000,
+        )
+        .unwrap();
+        let out = run_with(&plan, Some(pnpm.as_path()), home.path(), &unknown, 2_000);
+        assert_eq!(out.status, OwnerStatus::Refused);
+        assert!(store.join("orphan").exists());
+        // simctl has no owner process to wait for.
+        let xcrun = fake_xcrun(home.path(), &[A]);
+        assert!(plan_with(
+            OwnerCommand::SimctlDeleteUnavailable,
+            xcrun,
+            home.path(),
+            &unknown,
+            1_000
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn pnpm_run_by_node_holds_the_prune() {
+        let home = Temp::new("t9");
+        let (pnpm, _store) = fake_pnpm(home.path());
+        let busy = Busy::from_processes(
+            vec![Proc {
+                script: Some("pnpm.cjs".into()),
+                pid: 77,
+                name: "node".into(),
+                exe: Some(PathBuf::from("/usr/local/bin/node")),
+                cwd: None,
+            }],
+            1_000,
+        );
+        let err = plan_with(
+            OwnerCommand::PnpmStorePrune,
+            pnpm,
+            home.path(),
+            &busy,
+            1_000,
+        )
+        .unwrap_err();
+        assert!(err.contains("pid 77"), "{err}");
+    }
+
+    #[test]
+    fn an_error_after_simctl_did_its_work_is_reported() {
+        let home = Temp::new("t10");
+        let xcrun = fake_xcrun_then(home.path(), &[A], "echo 'lost the service' >&2; exit 3");
+        let plan = plan_with(
+            OwnerCommand::SimctlDeleteUnavailable,
+            xcrun.clone(),
+            home.path(),
+            &idle(),
+            1_000,
+        )
+        .unwrap();
+        let out = run_with(&plan, Some(xcrun.as_path()), home.path(), &idle(), 2_000);
+        // The listing confirms the work, so it is done, and the error stays with it.
+        assert_eq!(out.status, OwnerStatus::Done, "{out:?}");
+        assert_eq!(out.removed, 1);
+        let reason = out.reason.unwrap_or_default();
+        assert!(reason.contains("lost the service"), "{reason}");
     }
 }

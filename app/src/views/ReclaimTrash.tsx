@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState } from "../components/EmptyState";
 import { Button, Hairline, SkeletonRows } from "../components/ui";
-import { restoreTrash, trashList } from "../lib/ipc";
+import { onReclaimChanged, restoreTrash, trashList } from "../lib/ipc";
 import type { ReclaimResult, SpacePayload, TrashPayload } from "../types";
 import { ResultNote } from "./ReclaimClean";
 import { ViewHeader } from "./ViewHeader";
@@ -13,16 +13,36 @@ export function ReclaimTrash({ reload }: { space: SpacePayload; reload: (rescan:
   const [result, setResult] = useState<ReclaimResult | null>(null);
   const [working, setWorking] = useState(false);
 
+  const seq = useRef(0);
+
   const load = useCallback(() => {
+    const mine = ++seq.current;
     trashList()
       .then((p) => {
+        if (seq.current !== mine) return;
         setData(p);
         setError(null);
       })
-      .catch((err: unknown) => setError(String(err)));
+      .catch((err: unknown) => {
+        if (seq.current === mine) setError(String(err));
+      });
   }, []);
 
   useEffect(load, [load]);
+
+  // A clean, restore, auto clean, or settings change elsewhere moves the Trash.
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    void onReclaimChanged(load).then((un) => {
+      if (gone) un();
+      else off = un;
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, [load]);
 
   const restore = (batch: string, item: number | null) => {
     setWorking(true);
@@ -67,7 +87,13 @@ export function ReclaimTrash({ reload }: { space: SpacePayload; reload: (rescan:
                     <p className="text-fine text-ink-3">{b.when}</p>
                   </div>
                   {b.restorable && (
-                    <Button size="sm" variant="tint" disabled={working} onClick={() => restore(b.id, null)}>
+                    <Button
+                      size="sm"
+                      variant="tint"
+                      disabled={working}
+                      aria-label={`Put back ${b.title}, ${b.when}`}
+                      onClick={() => restore(b.id, null)}
+                    >
                       Put back
                     </Button>
                   )}
@@ -89,7 +115,12 @@ export function ReclaimTrash({ reload }: { space: SpacePayload; reload: (rescan:
                       </span>
                       <span className="flex w-16 shrink-0 justify-end">
                         {it.restorable && (
-                          <Button size="sm" disabled={working} onClick={() => restore(b.id, it.index)}>
+                          <Button
+                            size="sm"
+                            disabled={working}
+                            aria-label={`Put back ${it.label}`}
+                            onClick={() => restore(b.id, it.index)}
+                          >
                             Put back
                           </Button>
                         )}

@@ -131,7 +131,8 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
   10 px travel.
 - **Popover tabs**: under the brand row, `TabBar` (text tabs, the active one in `ink`
   with a 2 px accent rule that slides, counts in muted mono; no pills; ←/→, Home, End): Limits · Sessions *n* ·
-  Ports *n*, ⌘1–⌘3. The filter field shows on Sessions and Ports only; the eye only on
+  Ports *n* · Tokens · Disk, ⌘1–⌘5; with "Pin a summary to the menu bar popover" on (`popover_now`)
+  a Now tab comes first and the shortcuts run ⌘1–⌘6. The filter field shows on Sessions and Ports only; the eye only on
   Ports; the header drops its count badge. *Limits*: per tool a section label with
   the `VendorDot` and "Updated 2m ago" (or "No local data") right, then a `Meter` per
   window: `5-hour limit` left, `13% · Resets 16:00` right, a 4 px bar, the level's words
@@ -219,13 +220,20 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
 - **Popover Disk tab**: "Free on Macintosh HD" as a `StatCard`, "Safe to clean" with an
   `accent` Quick clean (the compact clean sheet), "Biggest" (the four largest targets,
   each with its `ClassTag` and mono size), and "Open Reclaim". It reads the last scan and never polls.
-- **Usage**: a controls line under the header (period `Segmented` Today · 7 d · 30 d ·
-  All, default 7 d · agent `Segmented`). Limits come first, since they do not depend
-  on the period: one wash card per tool (two columns from `md`, three from `xl`):
-  vendor dot, title, "As of …" on the right; a `Ring` per window (5-hour, weekly) with
-  the reset time or the level's words under it; a window that reset since the
-  snapshot draws its arc in `ink-3`; a tool without a reading says why in one `ink-3`
-  line, never 0 %. Then the total in mono `text-port` with the Rust summary in
+- **Usage** is *Limits* and *Tokens*, two sections in that order, the same two words the
+  popover tabs use. *Limits* does not depend on the period: its section label carries
+  only the style `Segmented` (ring · bar · figure icons, "Rings" / "Bars" / "Numbers",
+  `usage_limit_style`). One wash card per tool (two columns from `md`, three from `xl`;
+  cards in a row share a height): vendor dot, title, "As of …" on the right (it wraps
+  under a long title rather than truncating it); a `LimitGauge` per window. A window
+  that reset since the snapshot draws in `ink-3`; a tool without a reading says why in
+  one `ink-3` line, never 0 %. Cards reorder by dragging the card itself (after a
+  4 px move, so clicks and buttons keep working) or its grip, or with Move earlier /
+  later (‹ ›); the drop target shows a 2 px accent bar on the side it will land; × hides
+  a tool and "Hidden: …" brings it back. Bars reorder up/down inside their card; a
+  window hides with its own ×. *Tokens* carries the period `Segmented` (Today · 7 d ·
+  30 d · All, default 7 d) and the agent `Segmented` on its section label, since they
+  change only the tokens. Then the total in mono `text-port` with the Rust summary in
   `ink-3`, beside the split (input, output, cache reads, cache writes) as fine `ink-3`
   terms over mono `ink-2` values. The per-day (or per-month) `BarChart` is stacked
   by agent in vendor colours, or by kind (input + output in `series-1` under cache in
@@ -235,6 +243,36 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
   (a vendor dot first when the row belongs to one agent) · a bar on the `track`
   split by agent in vendor colours · mono value · note; two columns of lists from
   `lg`. The previous numbers dim to 60 % while another period loads.
+- **Popover Tokens** (`TokensPanel`, ⌘4): the Usage *Tokens* section at popover size.
+  Period (default Today) and agent `Segmented` on one line, the total in mono
+  `text-title` with its summary and split, the per-day `BarChart` at 88 px with the
+  split switch on its own right-aligned line (hidden when there is one bar), then
+  text tabs Agents · Projects · Models · (Providers) · Sessions, each the top five as
+  compact rows (dot · label · 44 px share bar · mono value · percent) with "Show all
+  N", and an "Open Usage" link. It rescans on focus after 60 s and every 60 s while
+  open, dimming the old numbers while it loads.
+- **Now** (window): a dashboard of tiles in the user's order (`now_tiles`, hidden ones in
+  `now_tiles_hidden`), grouped by kind into rows. *Stat* tiles share a row of equal
+  `NowCard`s (wash, label in `ink-3`, one mono `text-figure`, `ink-3` detail lines, and a
+  graphic pinned to the bottom so cards of a row end on one line; a card that leads
+  somewhere is one button): Agents running (state bar working / waiting / idle and the
+  count per tool), Tokens today (week bars stacked by agent without a legend, today's
+  split under them naming the agents), Disk from Reclaim ("Free on Macintosh HD", the
+  free bytes, "Safe to clean", a used-share bar in `ink-3` that turns accent when space
+  runs low, then the three biggest targets as 4 px bars in their class colour). *Wide*: Limits,
+  one column per tool in the Now style (`now_limit_style`, bars by default, the most
+  compact) with a gear in its corner: style `Segmented`, a checklist of tools and
+  windows, and a note that order and hiding are shared with Usage. *List*: sessions
+  and ports, two columns that scroll on their own from `lg` with at least 22 rem,
+  stacked below. The page itself scrolls, so tall tiles never squeeze the lists. The
+  header's sliders open Customize: each tile with a grip, up / down, and a `Switch`,
+  the popover pin, and Reset layout. Menus anchored to a button never run past the
+  window's bottom (they scroll) and close when the page under them scrolls.
+- **Popover Now** (`NowPopover`): one block per subject, each a button to the tab
+  behind it: running · waiting · finished in one line, Limits as one `Meter` per tool
+  for the window closest to its limit (with its pace tick), tokens today with the split
+  and a 48 px week chart, and a "Free space · N safe to clean" line from Reclaim that
+  opens the Disk tab. It scans sessions on mount and again on focus after 60 s.
 - **States**: skeleton rows while the first scan runs; composed empty state; notices
   for errors and unsaved config.
 
@@ -273,8 +311,18 @@ Primitives (`components/ui.tsx`):
 - **`Ring`**: 52 px, 6 px stroke starting at 12 o'clock, round cap, a sliver for any
   value above zero; mono value inside; caption (`5-hour`) and a detail line (reset
   time) or the level's words under it. `role="meter"` with the value and level as text.
+  With a pace (`Pace.marker` from Rust) a short radial tick in `ink-2` across the
+  stroke marks where an even spread would be now, and the `PaceLine` sits under it.
 - **`Meter`**: label and mono value on one line, a 4 px bar whose track is the fill's
-  colour at 22 %, then the level's words and the note (reset time) in fine type.
+  colour at 22 %, then the level's words and the note (reset time) in fine type. The
+  pace tick is a 1.5 px `ink-2` line overhanging the bar by 2 px.
+- **`PaceLine`**: "6% in reserve · Lasts until reset" in fine `ink-3`, or "12% in
+  deficit · Runs out in 1d 20h" in `level-warn` (the words carry it). Each half stays
+  whole, so a narrow gauge breaks at the dot.
+- **`LimitGauge`**: one limit window in the user's `LimitStyle`: `ring` (a `Ring`),
+  `bar` (a `Meter`), or `number` (the percentage in mono `text-port`, caption, level
+  words or reset, pace line; no graphic). Shared by the Usage cards and the Now Limits
+  tile; hover controls sit in the bar's label row or float at the gauge's corner.
 - **`BarChart`**: stacked columns, 8 px wide in a slot that keeps the rest as air, 2 px
   surface gap between series, 1.5 px rounded cap, square at the baseline; the current
   bucket in full colour, older ones at 55 %, a hovered one at full. No gridlines, a
