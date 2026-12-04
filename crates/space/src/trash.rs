@@ -22,6 +22,11 @@
 //! moved and in one write; when that write fails the paths are moved back, so the
 //! journal never lists an item that is not in the Trash because of Yardmaster. A
 //! restore appends a `restored` line and leaves the old lines as they are.
+//!
+//! Each line also records what identifies the path in the Trash ([`Ident`]: device,
+//! inode, and creation time where the file system has them). Once the Trash is emptied,
+//! another item may get the same name there; it reads as gone and is never put back in
+//! the first one's place.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -72,8 +77,93 @@ pub struct Moved {
     /// Linux: the `.trashinfo` file written for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<PathBuf>,
+    /// What identifies it in the Trash; `None` in journals from before this was
+    /// recorded, on Windows, or when the Trash could not be looked into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ident: Option<Ident>,
     /// Bytes it held on disk when it moved.
     pub bytes: u64,
+}
+
+/// What tells the path Yardmaster moved apart from another item that later got the
+/// same name in the Trash. Each part is `None` where the platform or file system does
+/// not report it; only parts known on both sides are compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ident {
+    /// Device (Unix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<u64>,
+    /// Inode (Unix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ino: Option<u64>,
+    /// Creation time, ns since the Unix epoch, where the file system keeps one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub born_ns: Option<u64>,
+}
+
+impl Ident {
+    /// The identity of what `meta` describes; `None` when nothing identifying is known.
+    #[must_use]
+    pub fn of(meta: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            (Some(meta.dev()), Some(meta.ino()))
+        };
+        #[cfg(not(unix))]
+        let (dev, ino) = (None, None);
+        let born_ns = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| u64::try_from(d.as_nanos()).ok());
+        let ident = Self { dev, ino, born_ns };
+        (ident.dev.is_some() || ident.born_ns.is_some()).then_some(ident)
+    }
+
+    /// Whether `now` can be the same path: every part known on both sides matches, and
+    /// at least one part was compared.
+    #[must_use]
+    pub fn matches(&self, now: &Self) -> bool {
+        let mut compared = false;
+        for (a, b) in [
+            (self.dev, now.dev),
+            (self.ino, now.ino),
+            (self.born_ns, now.born_ns),
+        ] {
+            if let (Some(a), Some(b)) = (a, b) {
+                if a != b {
+                    return false;
+                }
+                compared = true;
+            }
+        }
+        compared
+    }
+}
+
+/// What is at `trashed` now, compared with what was recorded there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    /// The recorded path (or nothing was recorded to compare with).
+    Same,
+    /// Nothing there.
+    Gone,
+    /// Something else with the same name.
+    Other,
+    /// The Trash could not be looked into.
+    Unknown,
+}
+
+fn found_at(trashed: &Path, ident: Option<&Ident>) -> Found {
+    match fs::symlink_metadata(trashed) {
+        Ok(meta) => match (ident, Ident::of(&meta)) {
+            (Some(was), Some(now)) if !was.matches(&now) => Found::Other,
+            _ => Found::Same,
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Found::Gone,
+        Err(_) => Found::Unknown,
+    }
 }
 
 /// One journal line.
@@ -360,9 +450,9 @@ impl Trash {
         None
     }
 
-    /// Moves one path into the Trash and checks that it left. Returns where it went
-    /// (and the `.trashinfo` on Linux).
-    fn move_one(&self, path: &Path) -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
+    /// Moves one path into the Trash and checks that it left. Returns where it went,
+    /// the `.trashinfo` on Linux, and what identifies it there.
+    fn move_one(&self, path: &Path) -> Result<Landed, String> {
         if let Some(why) = self.forbidden(path) {
             return Err(format!("{}: refused ({why})", path.display()));
         }
@@ -383,11 +473,12 @@ impl Trash {
                 path.display()
             ));
         }
+        let mut ident = None;
         if let (Some(to), _) = &moved {
             // macOS may refuse to look into the Trash (privacy settings); the source is
             // gone and the rename succeeded, which is what matters.
             match fs::symlink_metadata(to) {
-                Ok(_) => {}
+                Ok(meta) => ident = Ident::of(&meta),
                 Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {}
                 Err(err) => {
                     return Err(format!(
@@ -397,7 +488,11 @@ impl Trash {
                 }
             }
         }
-        Ok(moved)
+        Ok(Landed {
+            trashed: moved.0,
+            info: moved.1,
+            ident,
+        })
     }
 
     fn move_mac(&self, path: &Path, name: &std::ffi::OsStr) -> io::Result<PathBuf> {
@@ -500,6 +595,19 @@ impl Trash {
                 if !t.starts_with(&self.bin) {
                     return Err(format!("{} is not in the Trash", t.display()));
                 }
+                match found_at(t, m.ident.as_ref()) {
+                    Found::Same | Found::Unknown => {}
+                    Found::Gone => {
+                        return Err(format!("{} is no longer in the Trash", t.display()));
+                    }
+                    Found::Other => {
+                        return Err(format!(
+                            "{} in the Trash is not what Yardmaster moved there (the Trash \
+                             was emptied and something else has that name now)",
+                            t.display()
+                        ));
+                    }
+                }
             }
         }
         let mut back: Vec<&Moved> = Vec::new();
@@ -510,7 +618,13 @@ impl Trash {
                     let mut message = err;
                     for done in back.iter().rev() {
                         if let (Some(t), Os::Mac | Os::Linux) = (&done.trashed, self.os) {
-                            if let Err(again) = fs::rename(&done.original, t) {
+                            // Never over something that took its name meanwhile.
+                            let again = if is_gone(t) {
+                                fs::rename(&done.original, t)
+                            } else {
+                                Err(io::Error::from(io::ErrorKind::AlreadyExists))
+                            };
+                            if let Err(again) = again {
                                 let _ = write!(
                                     message,
                                     "; {} stays back at its place ({again})",
@@ -534,7 +648,15 @@ impl Trash {
         Ok(())
     }
 
+    /// Puts one path back. Never over something that is at its place now (a rename
+    /// would replace a file or an empty folder there).
     fn put_back_one(&self, m: &Moved) -> Result<(), String> {
+        if !is_gone(&m.original) {
+            return Err(format!(
+                "something is at {} now; move it away first",
+                m.original.display()
+            ));
+        }
         if let Some(parent) = m.original.parent() {
             fs::create_dir_all(parent).map_err(|err| describe(parent, &err))?;
         }
@@ -595,10 +717,15 @@ impl Trash {
         (lines, problems)
     }
 
-    /// Appends `lines` in one write and syncs. Owner-only on Unix.
+    /// Appends `lines` in one write and syncs. Owner-only on Unix. When an earlier
+    /// write stopped halfway (the file does not end in a newline), the new lines start
+    /// on a line of their own, so only that broken line is lost.
     fn append(&self, lines: &[Line]) -> io::Result<()> {
         create_private_dir(&self.state)?;
         let mut text = String::new();
+        if !ends_with_newline(&self.journal())? {
+            text.push('\n');
+        }
         for line in lines {
             text.push_str(&serde_json::to_string(line).map_err(io::Error::other)?);
             text.push('\n');
@@ -630,10 +757,11 @@ impl Trash {
             let Some(t) = &p.trashed else {
                 return ItemState::Unknown;
             };
-            match fs::symlink_metadata(t) {
-                Ok(_) => {}
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return ItemState::Gone,
-                Err(_) => unknown = true,
+            match found_at(t, p.ident.as_ref()) {
+                Found::Same => {}
+                // Emptied, or another item took its name: either way it is not there.
+                Found::Gone | Found::Other => return ItemState::Gone,
+                Found::Unknown => unknown = true,
             }
         }
         if unknown {
@@ -654,6 +782,13 @@ impl Trash {
         }
         list_recycle_bin()
     }
+}
+
+/// Where one moved path landed.
+struct Landed {
+    trashed: Option<PathBuf>,
+    info: Option<PathBuf>,
+    ident: Option<Ident>,
 }
 
 /// Moves the items of one batch. Made by [`Trash::batch`]; used only by the planners'
@@ -700,7 +835,11 @@ impl BatchWriter<'_> {
         let mut done: Vec<Moved> = Vec::new();
         for (path, bytes) in paths {
             match self.trash.move_one(path) {
-                Ok((trashed, info)) => done.push(Moved {
+                Ok(Landed {
+                    trashed,
+                    info,
+                    ident,
+                }) => done.push(Moved {
                     batch: self.id.clone(),
                     item,
                     at_ms: self.at_ms,
@@ -709,6 +848,7 @@ impl BatchWriter<'_> {
                     original: path.clone(),
                     trashed,
                     info,
+                    ident,
                     bytes: *bytes,
                 }),
                 Err(err) => return Err(self.undo(&done, err)),
@@ -765,6 +905,23 @@ fn unique_name(name: &std::ffi::OsStr) -> std::ffi::OsString {
     let mut out = name.to_os_string();
     out.push(format!(" {}-{}-{n}", now_ms(), std::process::id()));
     out
+}
+
+/// Whether the file at `path` is missing, empty, or ends in a newline.
+fn ends_with_newline(path: &Path) -> io::Result<bool> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(err) => return Err(err),
+    };
+    if file.metadata()?.len() == 0 {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    Ok(last[0] == b'\n')
 }
 
 fn is_gone(path: &Path) -> bool {
@@ -896,7 +1053,6 @@ fn list_recycle_bin() -> Option<Vec<PathBuf>> {
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
     use super::*;
 
@@ -1047,6 +1203,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn links_move_as_links() {
         let (_tmp, env, trash) = setup(Os::Mac);
         let target = env.home.join("keep");
@@ -1060,6 +1217,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn linux_uses_freedesktop_files_and_info() {
         let (_tmp, env, trash) = setup(Os::Linux);
         let dir = env.home.join(".cache/pip");
@@ -1092,6 +1250,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn journal_is_private_and_tolerates_bad_lines() {
         use std::os::unix::fs::PermissionsExt;
         let (_tmp, env, trash) = setup(Os::Mac);
@@ -1108,6 +1267,178 @@ mod tests {
         let (batches, problems) = trash.batches();
         assert_eq!(batches.len(), 1);
         assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn another_item_with_the_same_trash_name_is_never_put_back() {
+        let (_tmp, env, trash) = setup(Os::Mac);
+        let dir = env.home.join("Library/Caches/pip");
+        file(&dir.join("wheel"), "mine");
+        let mut batch = trash.batch();
+        batch
+            .move_item("pip-cache", "pip", &[(dir.clone(), 4)])
+            .unwrap();
+        let id = batch.id().to_owned();
+        // The user empties the Trash; later something else lands there as `pip`.
+        fs::remove_dir_all(env.home.join(".Trash/pip")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        file(&env.home.join(".Trash/pip/other"), "not mine");
+
+        let (batches, _) = trash.batches();
+        assert_eq!(batches[0].items[0].state, ItemState::Gone);
+        assert_eq!(batches[0].bytes_in_trash, 0);
+        let report = trash.restore(&id, None).unwrap();
+        assert!(report.restored.is_empty());
+        assert_eq!(report.skipped.len(), 1);
+        assert!(!dir.exists());
+        assert!(env.home.join(".Trash/pip/other").is_file());
+    }
+
+    #[test]
+    fn put_back_refuses_a_replaced_path_even_when_asked_directly() {
+        let (_tmp, env, trash) = setup(Os::Mac);
+        let dir = env.home.join("x");
+        file(&dir.join("f"), "1");
+        let mut batch = trash.batch();
+        batch.move_item("t", "x", &[(dir.clone(), 1)]).unwrap();
+        let (lines, _) = trash.read_journal();
+        let Some(Line::Moved(m)) = lines.into_iter().next() else {
+            panic!("no moved line");
+        };
+        assert!(m.ident.is_some());
+        fs::remove_dir_all(env.home.join(".Trash/x")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        file(&env.home.join(".Trash/x/g"), "2");
+        let err = trash.put_back_item(&[&m]).unwrap_err();
+        assert!(err.contains("not what Yardmaster moved"), "{err}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn old_journal_lines_without_ident_still_restore() {
+        let (_tmp, env, trash) = setup(Os::Mac);
+        let dir = env.home.join("x");
+        file(&dir.join("f"), "1");
+        trash
+            .batch()
+            .move_item("t", "x", &[(dir.clone(), 1)])
+            .unwrap();
+        // Rewrite the journal the way it looked before `ident` existed.
+        let text = fs::read_to_string(trash.journal()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+        value.as_object_mut().unwrap().remove("ident");
+        fs::write(trash.journal(), format!("{value}\n")).unwrap();
+        let (batches, problems) = trash.batches();
+        assert!(problems.is_empty());
+        assert_eq!(batches[0].items[0].state, ItemState::InTrash);
+        let report = trash.restore(&batches[0].id, None).unwrap();
+        assert_eq!(report.restored.len(), 1);
+        assert!(dir.join("f").is_file());
+    }
+
+    #[test]
+    fn a_half_written_journal_line_does_not_swallow_the_next_item() {
+        let (_tmp, env, trash) = setup(Os::Mac);
+        let a = env.home.join("a");
+        let b = env.home.join("b");
+        file(&a.join("f"), "1");
+        file(&b.join("f"), "2");
+        trash.batch().move_item("t", "a", &[(a, 1)]).unwrap();
+        // A write that stopped halfway: no newline at the end.
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(trash.journal())
+            .unwrap();
+        f.write_all(br#"{"op":"moved","batch":"1-2"#).unwrap();
+        drop(f);
+        trash
+            .batch()
+            .move_item("t", "b", &[(b.clone(), 1)])
+            .unwrap();
+        let (batches, problems) = trash.batches();
+        assert_eq!(problems.len(), 1, "only the broken line is lost");
+        let labels: Vec<&str> = batches
+            .iter()
+            .flat_map(|x| x.items.iter().map(|i| i.label.as_str()))
+            .collect();
+        assert!(labels.contains(&"a") && labels.contains(&"b"), "{labels:?}");
+        let id = batches
+            .iter()
+            .find(|x| x.items[0].label == "b")
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(trash.restore(&id, None).unwrap().restored.len(), 1);
+        assert!(b.join("f").is_file());
+    }
+
+    #[test]
+    fn a_failed_journal_write_puts_the_item_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let env = Env::new(&home, Os::Mac, &[]);
+        // The state folder is a file: the journal cannot be written.
+        let state = tmp.path().join("state");
+        fs::write(&state, "").unwrap();
+        let trash = Trash::new(&env, &state);
+        let dir = home.join("x");
+        file(&dir.join("f"), "1");
+        let err = trash
+            .batch()
+            .move_item("t", "x", &[(dir.clone(), 1)])
+            .unwrap_err();
+        assert!(err.contains("journal"), "{err}");
+        assert!(dir.join("f").is_file());
+        assert!(!home.join(".Trash/x").exists());
+    }
+
+    #[test]
+    fn putting_back_never_replaces_what_is_there_now() {
+        let (_tmp, env, trash) = setup(Os::Mac);
+        let original = env.home.join("cache.db");
+        file(&original, "old");
+        let mut batch = trash.batch();
+        batch
+            .move_item("t", "db", &[(original.clone(), 3)])
+            .unwrap();
+        let (lines, _) = trash.read_journal();
+        let Some(Line::Moved(m)) = lines.into_iter().next() else {
+            panic!("no moved line");
+        };
+        // Something new appears at the old place, as it could during an undo.
+        file(&original, "new");
+        let err = trash.put_back_one(&m).unwrap_err();
+        assert!(err.contains("something is at"), "{err}");
+        assert_eq!(fs::read_to_string(&original).unwrap(), "new");
+        assert_eq!(
+            fs::read_to_string(env.home.join(".Trash/cache.db")).unwrap(),
+            "old"
+        );
+    }
+
+    #[test]
+    fn ident_compares_only_known_parts() {
+        let full = Ident {
+            dev: Some(1),
+            ino: Some(2),
+            born_ns: Some(3),
+        };
+        assert!(full.matches(&full));
+        assert!(!full.matches(&Ident {
+            ino: Some(9),
+            ..full
+        }));
+        assert!(full.matches(&Ident {
+            born_ns: None,
+            ..full
+        }));
+        let nothing = Ident {
+            dev: None,
+            ino: None,
+            born_ns: None,
+        };
+        assert!(!full.matches(&nothing));
     }
 
     #[test]

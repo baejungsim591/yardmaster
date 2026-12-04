@@ -116,7 +116,7 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   servers owned by another live agent session (`crates/mcp/src/policy.rs`).
 - **Deletion invariant:** Yardmaster never hard-deletes anything a user or a tool made.
   Every removal is a move into the system Trash through `yardmaster-space::trash` (the
-  only mover: std renames into `~/.Trash` / `<volume>/.Trashes/<uid>` on macOS, the
+  only mover: std renames into `~/.Trash` on macOS (home volume only), the
   freedesktop Trash on Linux, the `trash` crate on Windows), recorded in
   `data_dir()/reclaim/trash.jsonl` so the app can restore it. Two planners reach it, each
   dry run first (the plans cannot be built any other way), each re-checking every item
