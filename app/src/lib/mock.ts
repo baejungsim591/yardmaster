@@ -3271,32 +3271,41 @@ function growthBar(date: Date, gb: [number, number, number] | null, current: boo
   };
 }
 
+/** The mock history began 12 days ago: the chart starts there (mirrors `space_view::growth`). */
+const MOCK_HISTORY_DAYS = 12;
+
 function growthPayload(span: GrowthSpan): GrowthPayload {
   const count = span === "30d" ? 30 : span === "90d" ? 13 : 12;
   const step = span === "30d" ? 1 : span === "90d" ? 7 : 30;
   const now = Date.now();
-  const bars = Array.from({ length: count }, (_, i) => {
+  const from = count - 1 - Math.floor((MOCK_HISTORY_DAYS - 1) / step);
+  const start = new Date(now - (MOCK_HISTORY_DAYS - 1) * MOCK_DAY_MS);
+  const all = Array.from({ length: count }, (_, i) => {
     const back = count - 1 - i;
     const date = new Date(now - back * step * MOCK_DAY_MS);
     const t = i / (count - 1);
-    const missing = span === "30d" && (i === 3 || i === 4 || i === 11 || i === 19);
+    const missing = span === "30d" && (i === 22 || i === 26);
     const wobble = Math.sin(i * 1.7) * 0.8;
     const gb: [number, number, number] | null = missing
       ? null
       : [14 + t * 9 + wobble, 21 + t * 6 + wobble / 2, 17 + t * 1.5];
     return growthBar(date, gb, back === 0, span === "1y");
   });
+  const bars = all.slice(Math.max(0, from));
   const fastest: GrowthRow[] = [
     { id: "xcode-derived-data", name: "Xcode build data (DerivedData)", class: "safe", class_label: "Safe to remove", delta: "+3.1 GB", grew: true, size: "9.0 GB", on_disk: true },
     { id: "npm-cache", name: "npm cache", class: "safe", class_label: "Safe to remove", delta: "+1.4 GB", grew: true, size: "4.2 GB", on_disk: true },
     { id: "go-build-cache", name: "Go build cache", class: "safe", class_label: "Safe to remove", delta: "+0.6 GB", grew: true, size: "2.3 GB", on_disk: true },
     { id: "simulator-devices", name: "Simulator devices", class: "elsewhere", class_label: "Clean up elsewhere", delta: "−1.2 GB", grew: false, size: "11.8 GB", on_disk: true },
   ];
+  const startLabel = `${start.getDate()} ${GROWTH_MONTHS[start.getMonth()] ?? ""}`;
   return {
     span,
     bars,
-    summary: span === "30d" ? "Dev data grew 4.2 GB since 4 Nov." : span === "90d" ? "Dev data grew 9.8 GB since 4 Sep." : "Dev data grew 14.1 GB since 4 Oct.",
-    note: span === "1y" ? "Yardmaster records one point a day while it runs. First point: 4 Oct." : null,
+    slots: count,
+    starts: bars.length < count ? `History starts on ${startLabel}` : null,
+    summary: `Dev data grew 4.2 GB since ${startLabel}.`,
+    note: null,
     fastest,
   };
 }

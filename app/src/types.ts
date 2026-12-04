@@ -2260,7 +2260,12 @@ export interface GrowthRow {
 /** Mirrors `space_view::GrowthPayload`. */
 export interface GrowthPayload {
   span: GrowthSpan;
+  /** From the first recorded day on; none before the history began. */
   bars: GrowthBar[];
+  /** Bars the whole span has (30, 13, 12): the chart keeps that spacing, blank before the first bar. */
+  slots: number;
+  /** `History starts on 4 Dec` when the history began inside the span; `History starts with the next scan` with none. */
+  starts: string | null;
   /** `Dev data grew 4.2 GB since 4 Nov.`; null with fewer than two measured days in the span. */
   summary: string | null;
   /** Shown when history is short. */

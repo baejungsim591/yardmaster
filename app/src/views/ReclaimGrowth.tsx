@@ -72,7 +72,7 @@ export function ReclaimGrowth({ version, onOpen }: { version: number; onOpen: (i
         <div className="mx-2.5 h-[132px] rounded-row bg-wash" aria-hidden />
       ) : (
         <>
-          <BarChart bars={bars} series={SERIES} label="Dev data over time" />
+          <BarChart bars={bars} series={SERIES} label="Dev data over time" slots={growth.slots} lead={growth.starts} />
           {growth.summary ? (
             <p className="px-2.5 pt-2 text-meta text-ink-2 [text-wrap:pretty]">{growth.summary}</p>
           ) : null}

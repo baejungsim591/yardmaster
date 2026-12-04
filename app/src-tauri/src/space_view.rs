@@ -980,13 +980,26 @@ pub struct GrowthRow {
 }
 
 /// One bar per bucket of `span`, split by class; unmeasured buckets are empty.
+/// The bars of `span` from the bucket holding the first recorded day on: days before
+/// the history began are left out rather than drawn as empty bars (nothing was
+/// measured then because nothing was recording), so with no point there are none.
 fn growth_bars(
     points: &[Point],
     span: Span,
     today: i64,
     class_of: &dyn Fn(&str) -> Option<Class>,
 ) -> Vec<GrowthBar> {
-    let buckets = history::buckets(points, span, today);
+    let Some(first) = points
+        .iter()
+        .filter_map(|p| history::day_number(&p.day))
+        .min()
+    else {
+        return Vec::new();
+    };
+    let buckets: Vec<_> = history::buckets(points, span, today)
+        .into_iter()
+        .filter(|b| b.last >= first)
+        .collect();
     let last = buckets.len().saturating_sub(1);
     buckets
         .iter()
@@ -1056,8 +1069,14 @@ fn growth_bars(
 pub struct GrowthPayload {
     /// The span shown.
     pub span: Span,
-    /// Bars, oldest first.
+    /// Bars, oldest first, from the first recorded day on (none before it).
     pub bars: Vec<GrowthBar>,
+    /// Bars the whole span has (30, 13, or 12): the chart keeps that spacing and
+    /// leaves the days before the history began blank.
+    pub slots: usize,
+    /// `History starts on 4 Dec`, when the history began inside the span; `History
+    /// starts with the next scan` when there is none.
+    pub starts: Option<String>,
     /// `Dev data grew 4.2 GB since 4 Nov.`; `None` with fewer than two measured days.
     pub summary: Option<String>,
     /// Shown while the history is short.
@@ -1127,15 +1146,19 @@ pub fn growth(
         .iter()
         .filter(|p| history::day_number(&p.day).is_some_and(|d| d >= first_day && d <= today))
         .count();
-    let note = (in_span < 2).then(|| match points.first() {
-        Some(p) => format!(
-            "Yardmaster records one point a day while it runs. First point: {}.",
-            history::day_number(&p.day).map_or_else(|| p.day.clone(), day_label)
-        ),
-        None => {
-            "Yardmaster records one point a day while it runs; the first comes with the next scan."
-                .to_owned()
-        }
+    let slots = history::buckets(&[], span, today).len();
+    let first_point = points
+        .iter()
+        .filter_map(|p| history::day_number(&p.day))
+        .min();
+    let starts = match first_point {
+        None => Some("History starts with the next scan".to_owned()),
+        Some(d) if bars.len() < slots => Some(format!("History starts on {}", day_label(d))),
+        Some(_) => None,
+    };
+    let note = (in_span < 2).then(|| {
+        "Yardmaster records one point a day while it runs; growth shows from the second day."
+            .to_owned()
     });
 
     let mut summary = None;
@@ -1192,6 +1215,8 @@ pub fn growth(
     GrowthPayload {
         span,
         bars,
+        slots,
+        starts,
         summary,
         note,
         fastest,
@@ -1877,5 +1902,47 @@ mod tests {
         let empty = clean_preview(&plan, 8, Path::new(""), None);
         assert_eq!(empty.trash_dir, "");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn growth_starts_at_the_first_recorded_day() {
+        let today = history::day_number("2026-12-06").unwrap();
+        let point = |day: &str| Point {
+            day: day.to_owned(),
+            at_ms: 0,
+            disk_total: None,
+            disk_free: None,
+            targets: std::collections::BTreeMap::new(),
+        };
+
+        let none = growth(&[], Span::Month, today, &[], None);
+        assert!(none.bars.is_empty());
+        assert_eq!(none.slots, 30);
+        assert_eq!(
+            none.starts.as_deref(),
+            Some("History starts with the next scan")
+        );
+
+        // Recording began on 4 Dec: 4, 5 (not measured), and 6 Dec, nothing before.
+        let points = [point("2026-12-04"), point("2026-12-06")];
+        let month = growth(&points, Span::Month, today, &[], None);
+        assert_eq!(month.bars.len(), 3);
+        assert_eq!(month.bars[0].key, "2026-12-04");
+        assert!(month.bars[1].value.is_empty(), "a day the app did not run");
+        assert!(month.bars[2].current);
+        assert_eq!(month.starts.as_deref(), Some("History starts on 4 Dec"));
+        assert!(month.note.is_none(), "two points in the span");
+
+        // Weeks: the week holding 4 Dec is the first bar.
+        let quarter = growth(&points[..1], Span::Quarter, today, &[], None);
+        assert_eq!(quarter.slots, 13);
+        assert_eq!(quarter.bars.len(), 1);
+        assert!(quarter.note.is_some(), "one point says growth comes later");
+
+        // A history longer than the span fills it and needs no start line.
+        let old = [point("2026-01-02"), point("2026-12-06")];
+        let full = growth(&old, Span::Month, today, &[], None);
+        assert_eq!(full.bars.len(), 30);
+        assert!(full.starts.is_none());
     }
 }
