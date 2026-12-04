@@ -172,23 +172,53 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
   text, the match as a `mark` on `accent/25` in `ink`). Export is a `tint` "Save as
   Markdown" with "to Downloads, secrets masked." in `ink-3` and a ghost "Save
   unmasked"; the result is a flash in the header subtitle.
-- **Clean up** (top of Reclaim): one line of controls, a what `Segmented` (Sessions ·
-  Leftovers · Worktrees · All, default Sessions) · "not used for" · age
-  `Segmented` (1 w · 30 d · 90 d · 6 mo · 1 y, default 30 d) · agent `Segmented` ·
-  `tint` Review button right. Review shows a wash card: the summary sentence in `ink`,
-  what stays and why in `ink-3`, a scrolling list of the largest items (title or
-  `ink-3` untitled, a detail line from Rust such as "Codex · temporary clone" or
-  "Claude Code · worktree · app", active, mono size, "and N more"), then "Restore
-  any time from the archive below", Cancel, and an `accent` "Move 1.2 GB to the
-  archive" (accent, not danger: nothing is lost yet). Changing a control drops the
-  preview instead of running a stale one. The result is a `live` check line, or
-  `accent-ink` when part of it failed.
-- **Archive** (below the sizes): section label with the total and a small danger
-  "Empty archive"; one row per batch ("2 sessions and 1 worktree" · "archived 3 days ago · agents ·
-  projects" · mono size · Restore · Delete). Delete and Empty open a wash confirm strip
-  whose sentence says it cannot be undone, with Cancel focused and the danger action
-  second. Only these two controls delete for good. A fine `ink-3` line names the
-  archive folder.
+- **Reclaim** (main window, ⌘2): two columns. On the left `ReclaimList`: every target
+  with a mono size, by group, then "AI agent data" and "Moved to the Trash". On the
+  right a page. The overview starts with the disk: free space in mono `text-figure`
+  (`level-warn` under the low-space limit), a 10 px bar on `wash` split into clean up
+  elsewhere · review first · safe to remove · other (`ink-3/40`), and a legend of words
+  with mono sizes. Then one Rust sentence in `ink-2`, four `StatCard`s (Free now · Safe
+  to clean · Worth reviewing · In the Trash, with Show), "Start here" (a wash card for
+  the one target most worth a look: name, size, why, Show and a `tint` "Move to the
+  Trash"), the growth chart (`Segmented` 30 d ·
+  90 d · 1 y, stacked by class, days without a scan left empty, the fastest growers
+  under it), a treemap of every target, and everything as rows (`Segmented` By group ·
+  By size).
+- **Class colours** (Reclaim only): safe `live`, review first `accent`, clean up
+  elsewhere `level-ok`. They mark a 6 px square, a bar, a chart segment, or a map block,
+  always beside the class in words (`ClassTag`); text never takes them.
+- **Target page**: name in `text-title`, what it is and what happens after it goes in
+  `ink-2`, a busy notice in `accent-ink` while its owner app runs. A "clean up
+  elsewhere" target shows the owner's command in mono with Copy, and for the two Yardmaster
+  may run (`xcrun simctl delete unavailable`, `pnpm store prune`) a "Run…" beside it. Run…
+  opens a wash sheet: the exact command line with the resolved binary, what it removes
+  (each simulator with its runtime and size, or the pnpm store and its size), an `ink-3`
+  line saying it does not go to the Trash, Cancel, and an `accent` "Delete 5.6 GB" or
+  "Run". The result is a line in `live`, `accent-ink` (partial), or `danger`, with the
+  end of the output in a closed `details`. Items are rows with a checkbox for those that
+  may move ("Select all safe", or "Select all" on a review target); a kept item shows
+  its reason in `accent-ink` instead of a checkbox. The `accent` button reads "Move 3
+  items to the Trash".
+- **Clean sheet** (`CleanSheet`, the one way anything moves: Quick clean, a target, the
+  popover): a wash card with what moves (largest first), what stays and why, "Moved to
+  the Trash, not deleted", Cancel, and an `accent` "Move 2.4 GB to the Trash" (accent, not
+  danger: nothing is lost yet). A preview that went stale is refused and asks for a new
+  one. The result (`ResultNote`) stays until dismissed.
+- **Trash page**: one row per batch (what · when · mono size · `tint` Put back), items
+  under it with their own Put back and their state in `ink-3` (in the Trash, put back,
+  gone).
+- **AI agent data** (a page of Reclaim): the agent sizes by agent and project, and the
+  clean-up line: a what `Segmented` (Sessions · Leftovers · Worktrees · All) · "not used
+  for" · age `Segmented` (1 w · 30 d · 90 d · 6 mo · 1 y, default 30 d) · agent
+  `Segmented` · `tint` Review. Review shows the same wash card as the clean sheet with
+  "Move 1.2 GB to the Trash". Changing a control drops the preview instead of running a
+  stale one. Below it, the archive from before the Trash: one row per batch with
+  Restore and Delete, and a small danger "Empty archive"; Delete and Empty open a confirm
+  strip whose sentence says it cannot be undone, Cancel focused, the danger action
+  second. These two controls are the only hard delete in the app.
+- **Popover Disk tab**: "Free on Macintosh HD" as a `StatCard`, "Safe to clean" with an
+  `accent` Quick clean (the compact clean sheet), "Biggest" (the four largest targets,
+  each with its `ClassTag` and mono size), and "Open Reclaim". It reads the last scan and never polls.
 - **Usage**: a controls line under the header (period `Segmented` Today · 7 d · 30 d ·
   All, default 7 d · agent `Segmented`). Limits come first, since they do not depend
   on the period: one wash card per tool (two columns from `md`, three from `xl`):

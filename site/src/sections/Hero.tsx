@@ -40,8 +40,8 @@ export function Hero() {
             transition={{ duration: 0.8, delay: 0.5, ease }}
             className="mt-6 max-w-[52ch] text-[17px] leading-relaxed text-ink-2 sm:text-[19px]"
           >
-            Live sessions, the ports and processes they hold, the disk they fill, the tokens
-            they burn. Local and open source.
+            Live sessions, the ports and processes they hold, the tokens they burn, and what
+            fills your disk. Local and open source.
           </motion.p>
           <motion.div
             initial={reduce ? false : { opacity: 0, y: 12 }}

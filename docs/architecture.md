@@ -4,6 +4,9 @@ Status: week 6 complete (core, CLI, tray app, MCP server, release pipeline); piv
 phase 0 done (`yardmaster-agents`, main window), phase 1 Now done (live sessions,
 footprint, leftovers, end session, sweep), phase 2a Reclaim done (`prune_safely`,
 archive, restore, purge; since Reclaim v2 R2 prune moves to the system Trash), phase 2b Reclaim done (leftover caches, agent worktrees),
+Reclaim v2 done (R0–R8: `yardmaster-space` catalog, scan, Trash mover, clean plans,
+growth history and auto clean, project build output and Downloads, owner commands in
+the app, `disk_footprint` in the MCP server),
 phase 3 History done (first prompt, full-text search,
 Markdown export, resume with `cd`), phase 4a Usage done (tokens per local day, agent,
 project, model, and session; Codex's and Claude Code's last plan limits; no prices), phase 5a Config
@@ -484,7 +487,9 @@ silently drops those.
 stdio MCP server on the official Rust SDK (`rmcp`, Apache-2.0). One `Discovery` behind a
 mutex, every call runs the sync core in `spawn_blocking`. Binary `yardmaster-mcp`; stdout is
 the protocol, stderr is logs. It has no tool that changes what agents load (`write`); an
-agent cannot add MCP servers or skills to other agents through it, deliberately.
+agent cannot add MCP servers or skills to other agents through it, deliberately. Nor
+does it move or delete files: `disk_footprint` reads Reclaim's sizes, and cleaning
+stays with the user (the app, or `yardmaster reclaim --clean`).
 
 | Tool | Does | Annotations |
 |---|---|---|
@@ -502,6 +507,7 @@ agent cannot add MCP servers or skills to other agents through it, deliberately.
 | `doctor {project?}` | one health summary: credential counts by kind (config only), drifted rules, skill problems, live-session notes, stored limit windows at 80% or more; at most 15 findings with `high/warn/info` severity and a next step; `status` `ok` or `attention` | read-only, idempotent |
 | `get_limits {}` | the stored limit windows per agent (Claude Code, Codex, Cursor, Gemini) with `stale` flags and the tools that gave no reading; percentages and reset times only | read-only, idempotent |
 | `search_history {query, agent?, project?, limit?}` | full-text `search` over stored sessions: at least 2 characters, default 10 sessions, cap 30, at most 3 snippets per session; snippets pass through `redact_text` and `strip_control` | read-only, idempotent |
+| `disk_footprint {group?, top?}` | `disk.rs`: a fresh `yardmaster_space::scan` of the catalog (`reclaim::reclaim_env` from the config's settings, so the same project roots and Downloads choice as the app), never recorded in the growth history; `group` narrows it to one group (snake_case, `-` accepted; an unknown one is `invalid_params` listing the valid names), `top` lists the largest targets (default 10, 1–50). Returns the home volume (name, total, free, free %), bytes measured and per class (safe, review, elsewhere; kept items are not safe), groups largest first with their safe bytes, and each listed target's id, name, group, class, bytes, item count, days since it changed, what happens after it goes, and for `elsewhere` targets the owner's command or app; `more_targets`, `took_ms` (a full scan takes seconds), and a hint that it cleans nothing and the user cleans in Reclaim or with `yardmaster reclaim --clean --target <id>`. Agent data is not included | read-only, idempotent |
 | `my_footprint {}` | the calling session (the live session whose tree contains the server): processes, memory, ports, detached trees, and leftovers of ended sessions under its folder, with a hint | read-only, idempotent |
 
 Tools can be switched off in the one config file: `Config.mcp.disabled_tools` (names). At

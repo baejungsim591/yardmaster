@@ -17,7 +17,7 @@ const GROUPS: Group[] = [
     tone: "done",
     items: [
       { title: "Now", body: "Live sessions, their footprint, and what ended sessions left behind." },
-      { title: "Reclaim", body: "Disk by agent and project. Dry run, archive, restore, purge." },
+      { title: "Reclaim", body: "Package caches, Xcode, Android, models, build output, and agent data. Preview, Trash, Put back, growth chart, optional auto clean." },
       { title: "History", body: "Cross-agent session browser, full-text search, Markdown export, resume." },
       { title: "Usage", body: "Tokens per day, agent, project, model, session. Codex plan limits and alerts." },
       {
