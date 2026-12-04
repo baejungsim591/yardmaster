@@ -49,7 +49,7 @@ export function Rules({
           const fixable = fix(r.path);
           const showBackups = open.has(r.key);
           return (
-            <Row key={r.key}>
+            <Row key={r.key} focusKey={r.key}>
               <div className="flex min-w-0 items-baseline gap-2">
                 <span className="min-w-0 shrink truncate font-mono text-title text-ink" title={r.path}>
                   {r.file}

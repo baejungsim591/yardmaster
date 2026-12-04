@@ -20,8 +20,19 @@ export function Empty({ title, hint }: { title: string; hint: string }) {
   );
 }
 
-export function Row({ children }: { children: ReactNode }) {
-  return <li className="group/row flex flex-col gap-0.5 rounded-row px-2.5 py-1.5 hover:bg-wash">{children}</li>;
+/**
+ * `focusKey` is the id a finding's `target` names; `ConfigView` scrolls the row into view
+ * and flashes it (`data-flash`) when a finding leads here.
+ */
+export function Row({ children, focusKey }: { children: ReactNode; focusKey?: string }) {
+  return (
+    <li
+      data-focus-key={focusKey}
+      className="group/row flex flex-col gap-0.5 rounded-row px-2.5 py-1.5 transition-colors duration-300 hover:bg-wash data-[flash]:bg-accent/15"
+    >
+      {children}
+    </li>
+  );
 }
 
 /** `user`, or `local · ~/code/app`. */

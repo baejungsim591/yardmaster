@@ -1975,18 +1975,59 @@ function agentConfigPayload(request: AgentConfigRequest): AgentConfigPayload {
   ]
     .map((h) => ({ ...h, agent_id: agentId(h.agent), scope_label: h.project ? `project · ${h.project}` : "global", path: h.file.replace("~", "/Users/me") }))
     .filter((h) => keep(h.agent));
+  const permRow = (key: string, agent: string, setting: string, values: string[], scope: "user" | "project" | "local", project: string | null, file: string) => ({
+    key,
+    agent,
+    setting,
+    values,
+    scope,
+    project,
+    file,
+    path: file.replace("~", "/Users/me"),
+  });
+  const claudeUser = [permRow("p0", "Claude Code", "permissions.defaultMode", ["acceptEdits"], "user", null, "~/.claude/settings.json")];
+  const claudeLocal = [permRow("p1", "Claude Code", "permissions.allow", ["Bash(git status)", "Bash(*)", "Read(~/code/**)", "WebFetch(domain:docs.rs)"], "local", "~/code/yardmaster", "~/code/yardmaster/.claude/settings.local.json")];
+  const codexUser = [
+    permRow("p2", "Codex", "approval_policy", ["never"], "user", null, "~/.codex/config.toml"),
+    permRow("p3", "Codex", "sandbox_mode", ["workspace-write"], "user", null, "~/.codex/config.toml"),
+  ];
+  const permSection = (key: string, first: ReturnType<typeof permRow>, rows: ReturnType<typeof permRow>[]) => ({
+    key,
+    scope: first.scope,
+    label: first.project ? `${first.scope} · ${first.project}` : "global",
+    file: first.file,
+    path: first.path,
+    count: rows.length === 1 ? "1 setting" : `${rows.length} settings`,
+    rows,
+  });
   const permissions = [
-    { key: "p0", agent: "Claude Code", setting: "permissions.defaultMode", values: ["acceptEdits"], scope: "user" as const, project: null, file: "~/.claude/settings.json" },
-    { key: "p1", agent: "Claude Code", setting: "permissions.allow", values: ["Bash(git status)", "Bash(*)", "Read(~/code/**)", "WebFetch(domain:docs.rs)"], scope: "local" as const, project: "~/code/yardmaster", file: "~/code/yardmaster/.claude/settings.local.json" },
-    { key: "p2", agent: "Codex", setting: "approval_policy", values: ["never"], scope: "user" as const, project: null, file: "~/.codex/config.toml" },
-    { key: "p3", agent: "Codex", setting: "sandbox_mode", values: ["workspace-write"], scope: "user" as const, project: null, file: "~/.codex/config.toml" },
-  ]
-    .map((p) => ({ ...p, path: p.file.replace("~", "/Users/me") }))
-    .filter((p) => keep(p.agent));
+    {
+      key: "pg-codex",
+      agent: "Codex",
+      agent_id: agentId("Codex"),
+      summary: "approval_policy never · sandbox_mode workspace-write",
+      risky: true,
+      warnings: ["Codex never asks before running commands (approval_policy is never)"],
+      sections: [permSection("pg-codex-s0", codexUser[0]!, codexUser)],
+      trust: [],
+      trust_summary: "",
+    },
+    {
+      key: "pg-claude-code",
+      agent: "Claude Code",
+      agent_id: agentId("Claude Code"),
+      summary: "4 allow · defaultMode acceptEdits",
+      risky: true,
+      warnings: ["Claude Code may run any shell command without asking (allow rule Bash(*))"],
+      sections: [permSection("pg-claude-code-s0", claudeUser[0]!, claudeUser), permSection("pg-claude-code-s1", claudeLocal[0]!, claudeLocal)],
+      trust: [permRow("p4", "Claude Code", "hasTrustDialogAccepted", ["true"], "local", "~/code/yardmaster", "~/.claude.json")],
+      trust_summary: "1 trusted",
+    },
+  ].filter((g) => keep(g.agent));
   const findings = [
-    { key: "f0", severity: "warn" as const, code: "blanket_allow", agent: "Claude Code", message: "Claude Code may run any shell command without asking (allow rule Bash(*))", copy_line: '"Bash(*)"', file: "~/code/yardmaster/.claude/settings.local.json", scope: "local" as const, project: "~/code/yardmaster" },
-    { key: "f1", severity: "warn" as const, code: "never_ask", agent: "Codex", message: "Codex never asks before running commands (approval_policy is never)", copy_line: 'approval_policy = "never"', file: "~/.codex/config.toml", scope: "user" as const, project: null },
-    { key: "f2", severity: "info" as const, code: "mcp_only_in", agent: null, message: "figma is configured in Claude Code and Gemini CLI, not in Codex or Cursor", copy_line: null, file: "~/.claude.json", scope: "user" as const, project: null },
+    { key: "f0", severity: "warn" as const, code: "blanket_allow", agent: "Claude Code", message: "Claude Code may run any shell command without asking (allow rule Bash(*))", copy_line: '"Bash(*)"', file: "~/code/yardmaster/.claude/settings.local.json", scope: "local" as const, project: "~/code/yardmaster", section: "permissions" as const, target: "pg-claude-code" },
+    { key: "f1", severity: "warn" as const, code: "never_ask", agent: "Codex", message: "Codex never asks before running commands (approval_policy is never)", copy_line: 'approval_policy = "never"', file: "~/.codex/config.toml", scope: "user" as const, project: null, section: "permissions" as const, target: "pg-codex" },
+    { key: "f2", severity: "info" as const, code: "mcp_only_in", agent: null, message: "figma is configured in Claude Code and Gemini CLI, not in Codex or Cursor", copy_line: null, file: "~/.claude.json", scope: "user" as const, project: null, section: "mcp" as const, target: null },
   ]
     .map((f) => ({ ...f, path: f.file.replace("~", "/Users/me") }))
     .filter((f) => keep(f.agent));
