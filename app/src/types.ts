@@ -248,8 +248,16 @@ export interface AppSettings {
   auto_clean_targets: string[];
   /** Free space in GB under which the disk counts as low (1–1000). */
   low_space_gb: number;
-  /** Notify once when free space falls under `low_space_gb`. */
+  /** Notify once when free space falls under `low_space_gb`. Default false. */
   notify_low_space: boolean;
+  /** Notify once when what is safe to clean (in all, or one target alone) passes `reclaim_worth_gb`. Default false. */
+  notify_reclaim_worth: boolean;
+  /** The "worth cleaning" size in GB (1–1000). Default 10. */
+  reclaim_worth_gb: number;
+  /** Notify once a day when dev data grew by more than `reclaim_growth_gb` since the day before. Default false. */
+  notify_reclaim_growth: boolean;
+  /** The "fast growth" size in GB per day (1–1000). Default 5. */
+  reclaim_growth_gb: number;
   /** Look for project build output in the folders agents were started in. Default true. */
   reclaim_agent_folders: boolean;
   /** Extra folders to look for project build output in (absolute paths). Default []. */
@@ -635,8 +643,15 @@ export interface SessionsPayload {
 /** Main window tabs; mirrors `dashboard::TABS`. */
 export type DashboardTab = "now" | "reclaim" | "history" | "usage" | "config" | "hygiene" | "settings";
 
+/** The Reclaim page a request opens: a catalog target's page, or the overview (`target: null`). */
+export interface ReclaimFocus {
+  target: string | null;
+}
+
+/** Mirrors `dashboard::TabRequest`; `focus` only comes with `reclaim` (a notification's click). */
 export interface DashboardTabPayload {
   tab: DashboardTab;
+  focus?: ReclaimFocus;
 }
 
 /* --- live agent sessions (yardmaster-agents::live, app `agents_view.rs`) --------------- */

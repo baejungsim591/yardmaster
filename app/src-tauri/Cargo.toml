@@ -43,5 +43,12 @@ percent-encoding = "2"
 # (also behind glyph_brush); its parsers ttf-parser / owned_ttf_parser are MIT/Apache.
 ab_glyph = "0.2"
 
+# Reclaim notices that open the main window when clicked: tauri-plugin-notification
+# reports no clicks on desktop, so these go through the crate it already uses itself
+# (same version and features, nothing new is built). MIT OR Apache-2.0, maintained
+# (hoodie/notify-rust). Windows keeps the plugin's notice.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+notify-rust = "4.11"
+
 [lints]
 workspace = true

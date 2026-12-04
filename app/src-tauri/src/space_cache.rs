@@ -36,6 +36,18 @@ impl SpaceCache {
         lock(&self.0.report).clone()
     }
 
+    /// The last report while it still matches the disk (no clean or restore since it
+    /// was measured, no scan replacing it now), however old. Background notices read
+    /// this, never scan.
+    #[must_use]
+    pub fn current(&self) -> Option<Arc<SpaceReport>> {
+        if self.0.stale.load(Ordering::SeqCst) || self.is_scanning() {
+            None
+        } else {
+            self.cached()
+        }
+    }
+
     /// Whether a scan is running now.
     #[must_use]
     pub fn is_scanning(&self) -> bool {

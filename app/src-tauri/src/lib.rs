@@ -28,6 +28,7 @@ pub mod menubar;
 pub mod openers;
 pub mod poller;
 pub mod reclaim;
+pub mod reclaim_notify;
 pub mod reclaim_schedule;
 pub mod relay;
 pub mod sessions;

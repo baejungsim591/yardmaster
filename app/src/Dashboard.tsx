@@ -11,7 +11,7 @@ import { useSpace } from "./hooks/useSpace";
 import { NowCustomize } from "./components/NowCustomize";
 import { NowBoard } from "./components/NowTiles";
 import { getUsage, onDashboardTab, takeDashboardTab, updateSettings } from "./lib/ipc";
-import type { DashboardTab, UsagePayload } from "./types";
+import type { DashboardTab, DashboardTabPayload, ReclaimFocus, UsagePayload } from "./types";
 import { ConfigView } from "./views/ConfigView";
 import { HistoryView } from "./views/HistoryView";
 import { HygieneView } from "./views/HygieneView";
@@ -49,6 +49,8 @@ export function Dashboard() {
   const [tab, setTab] = useState<DashboardTab>("now");
   /** Session key (`agent:id`) History should select when it opens; cleared once done. */
   const [historyFocus, setHistoryFocus] = useState<string | null>(null);
+  /** The Reclaim page a notification's click asked for; a new object per request. */
+  const [reclaimFocus, setReclaimFocus] = useState<ReclaimFocus | null>(null);
   /**
    * Warnings among the agents' config findings, for the nav badge. Reported by
    * ConfigView once it has opened: reading every project's rule and settings files can
@@ -68,12 +70,16 @@ export function Dashboard() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
+    const route = (request: DashboardTabPayload) => {
+      setTab(request.tab);
+      if (request.focus) setReclaimFocus({ ...request.focus });
+    };
     // Not guarded by `cancelled`: the pending tab can be taken only once, and in
     // StrictMode the first (discarded) effect run is the one that receives it.
-    void takeDashboardTab().then((t) => {
-      if (t) setTab(t);
+    void takeDashboardTab().then((request) => {
+      if (request) route(request);
     });
-    void onDashboardTab(setTab).then((un) => {
+    void onDashboardTab(route).then((un) => {
       if (cancelled) un();
       else unlisten = un;
     });
@@ -265,7 +271,7 @@ export function Dashboard() {
         )}
         {mounted("reclaim") && (
           <Kept shown={tab === "reclaim"}>
-            <ReclaimView sessions={sessions} />
+            <ReclaimView sessions={sessions} focus={reclaimFocus} />
           </Kept>
         )}
         {mounted("history") && (

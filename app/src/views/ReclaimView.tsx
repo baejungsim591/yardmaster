@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
 import { onReclaimChanged, spaceOverview } from "../lib/ipc";
-import type { SpacePayload } from "../types";
+import type { ReclaimFocus, SpacePayload } from "../types";
 import { ReclaimAgents } from "./ReclaimAgents";
 import { ReclaimList } from "./ReclaimList";
 import { ReclaimOverview } from "./ReclaimOverview";
@@ -22,11 +22,16 @@ export type ReclaimPage =
  * The shell loads the space payload once, keeps it while pages change, and hands
  * `reload` to the pages; every size and sentence comes from Rust.
  */
-export function ReclaimView({ sessions }: { sessions: SessionsState }) {
+export function ReclaimView({ sessions, focus = null }: { sessions: SessionsState; focus?: ReclaimFocus | null }) {
   const [space, setSpace] = useState<SpacePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [page, setPage] = useState<ReclaimPage>({ kind: "overview" });
+
+  // A notification's click asks for a page: a target's (checked in Rust), or the overview.
+  useEffect(() => {
+    if (focus) setPage(focus.target ? { kind: "target", id: focus.target } : { kind: "overview" });
+  }, [focus]);
 
   // Only the newest request may set state.
   const seq = useRef(0);

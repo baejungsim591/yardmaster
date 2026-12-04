@@ -415,9 +415,11 @@ pub fn open_dashboard(app: AppHandle, tab: Option<String>) -> Result<(), String>
     dashboard::open(&app, tab.as_deref()).map_err(|e| e.to_string())
 }
 
-/// The tab the main window was opened on, once; `None` afterwards.
+/// The tab (and Reclaim page) the main window was opened on, once; `None` afterwards.
 #[tauri::command]
-pub fn take_dashboard_tab(pending: State<'_, dashboard::PendingTab>) -> Option<String> {
+pub fn take_dashboard_tab(
+    pending: State<'_, dashboard::PendingTab>,
+) -> Option<dashboard::TabRequest> {
     pending.take()
 }
 

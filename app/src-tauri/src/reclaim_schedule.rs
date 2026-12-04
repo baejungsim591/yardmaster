@@ -1,10 +1,10 @@
 //! Reclaim in the background, while the app runs: one growth point a day, the
-//! low-space notice, and auto clean.
+//! Reclaim notices, and auto clean.
 //!
 //! One worker thread wakes every few minutes. It:
 //! - checks free space on the home volume and, when it falls under
 //!   `AppSettings::low_space_gb`, sends one notice (again only after it rose 2 GB above
-//!   the limit), when the user allows it;
+//!   the limit), when the user allows it (off by default); a click opens Reclaim;
 //! - runs auto clean when it is on and due (`Weekly`: a week after the last run, or a
 //!   week after the mode was turned on when there is no run yet; `LowSpace`: free space
 //!   under the limit, no run in the last day, and the last run's Trash batch emptied,
@@ -19,7 +19,9 @@
 //!   turned on is kept in `auto-armed.json` beside it;
 //! - records today's growth point when there is none yet, from a scan measured today
 //!   (the cached one, or a background scan with two walker threads when the cache is
-//!   from an earlier day; at most one such forced scan a day).
+//!   from an earlier day; at most one such forced scan a day);
+//! - hands the cached report and the history to [`crate::reclaim_notify`] for the
+//!   worth-cleaning and fast-growth notices (both off by default; neither scans).
 //!
 //! Every scan the app makes also records its day's point ([`record_history`]).
 
@@ -39,6 +41,7 @@ use yardmaster_space::{
 };
 
 use crate::poller::{self, now_ms, Notice, Shared};
+use crate::reclaim_notify;
 use crate::sessions::size_label;
 use crate::space_cache::SpaceCache;
 
@@ -204,7 +207,8 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
             let safe = cache
                 .cached()
                 .map(|r| r.frees_of(yardmaster_space::Class::Safe));
-            poller::notify(app, &low_space_notice(free, safe));
+            let overview = crate::dashboard::reclaim_request(None, &[]);
+            reclaim_notify::send(app, &low_space_notice(free, safe), overview);
         }
     }
 
@@ -267,6 +271,18 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
         let report = cache.get_with(&env, &targets, force, now_ms(), BACKGROUND_THREADS);
         record_history(&report);
     }
+
+    // The settings may have changed during a scan; the toggles in force now decide.
+    let settings = shared.config().app;
+    let report = cache.current();
+    reclaim_notify::check(
+        app,
+        report.as_deref(),
+        &settings,
+        &env,
+        &state,
+        &local_day(now_ms()),
+    );
 }
 
 /// What the worker does for today's growth point.
