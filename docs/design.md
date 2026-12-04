@@ -131,7 +131,8 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
   10 px travel.
 - **Popover tabs**: under the brand row, `TabBar` (text tabs, the active one in `ink`
   with a 2 px accent rule that slides, counts in muted mono; no pills; ←/→, Home, End): Limits · Sessions *n* ·
-  Ports *n* · Tokens, ⌘1–⌘4. The filter field shows on Sessions and Ports only; the eye only on
+  Ports *n* · Tokens · Disk, ⌘1–⌘5; with "Pin a summary to the menu bar popover" on (`popover_now`)
+  a Now tab comes first and the shortcuts run ⌘1–⌘6. The filter field shows on Sessions and Ports only; the eye only on
   Ports; the header drops its count badge. *Limits*: per tool a section label with
   the `VendorDot` and "Updated 2m ago" (or "No local data") right, then a `Meter` per
   window: `5-hour limit` left, `13% · Resets 16:00` right, a 4 px bar, the level's words
@@ -220,6 +221,27 @@ Radius: panel 12, row 8, control 6, badge 4. Badges are square-ish; no pills. Mo
   compact rows (dot · label · 44 px share bar · mono value · percent) with "Show all
   N", and an "Open Usage" link. It rescans on focus after 60 s and every 60 s while
   open, dimming the old numbers while it loads.
+- **Now** (window): a dashboard of tiles in the user's order (`now_tiles`, hidden ones in
+  `now_tiles_hidden`), grouped by kind into rows. *Stat* tiles share a row of equal
+  `NowCard`s (wash, label in `ink-3`, one mono `text-figure`, `ink-3` detail lines, and a
+  graphic pinned to the bottom so cards of a row end on one line; a card that leads
+  somewhere is one button): Agents running (state bar working / waiting / idle and the
+  count per tool), Tokens today (week bars stacked by agent without a legend, today's
+  split under them naming the agents), Agent data on disk (the three largest projects
+  as 4 px `accent/70` bars, then the split by agent in vendor colours). *Wide*: Limits,
+  one column per tool in the Now style (`now_limit_style`, bars by default, the most
+  compact) with a gear in its corner: style `Segmented`, a checklist of tools and
+  windows, and a note that order and hiding are shared with Usage. *List*: sessions
+  and ports, two columns that scroll on their own from `lg` with at least 22 rem,
+  stacked below. The page itself scrolls, so tall tiles never squeeze the lists. The
+  header's sliders open Customize: each tile with a grip, up / down, and a `Switch`,
+  the popover pin, and Reset layout. Menus anchored to a button never run past the
+  window's bottom (they scroll) and close when the page under them scrolls.
+- **Popover Now** (`NowPopover`): one block per subject, each a button to the tab
+  behind it: running · waiting · finished in one line, Limits as one `Meter` per tool
+  for the window closest to its limit (with its pace tick), tokens today with the split
+  and a 48 px week chart, and an "Agent data on disk" line that opens the Disk tab. It scans
+  on mount and again on focus after 60 s.
 - **States**: skeleton rows while the first scan runs; composed empty state; notices
   for errors and unsaved config.
 
