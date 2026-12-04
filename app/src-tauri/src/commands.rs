@@ -1035,7 +1035,9 @@ pub async fn preview_prune(
 /// Returns a message when `plan_id` is not the latest preview or the task fails.
 #[tauri::command]
 pub async fn run_prune(
+    app: AppHandle,
     pending: State<'_, PendingPlan>,
+    cache: State<'_, SpaceCache>,
     plan_id: u64,
 ) -> Result<ReclaimResult, String> {
     let plan = {
@@ -1054,7 +1056,12 @@ pub async fn run_prune(
     })
     .await
     .map_err(|e| e.to_string())?;
-    Ok(reclaim::prune_result(&report))
+    let shown = reclaim::prune_result(&report);
+    if shown.result != "nothing" {
+        // Agent folders may be Reclaim targets, and the Trash total changed.
+        reclaim_changed(&app, &cache);
+    }
+    Ok(shown)
 }
 
 /// Archived batches, newest first.
@@ -1105,13 +1112,21 @@ pub async fn vendor_archives() -> Result<VendorArchivesPayload, String> {
 ///
 /// Returns a message when the batch is unknown or unreadable, or the task fails.
 #[tauri::command]
-pub async fn restore_archive(id: String) -> Result<ReclaimResult, String> {
+pub async fn restore_archive(
+    app: AppHandle,
+    cache: State<'_, SpaceCache>,
+    id: String,
+) -> Result<ReclaimResult, String> {
     let archive = archive()?;
     let report = tauri::async_runtime::spawn_blocking(move || archive.restore(&id))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    Ok(reclaim::restore_result(&report))
+    let shown = reclaim::restore_result(&report);
+    if shown.result != "nothing" {
+        reclaim_changed(&app, &cache);
+    }
+    Ok(shown)
 }
 
 /// Delete archived batches for good: the ones in `ids`, or all of them when null. The
@@ -1121,15 +1136,23 @@ pub async fn restore_archive(id: String) -> Result<ReclaimResult, String> {
 ///
 /// Returns a message when the task fails; per-batch errors are in the result.
 #[tauri::command]
-pub async fn empty_archive(ids: Option<Vec<String>>) -> Result<ReclaimResult, String> {
+pub async fn empty_archive(
+    app: AppHandle,
+    cache: State<'_, SpaceCache>,
+    ids: Option<Vec<String>>,
+) -> Result<ReclaimResult, String> {
     let archive = archive()?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let shown = tauri::async_runtime::spawn_blocking(move || {
         let ids = ids.unwrap_or_else(|| archive.batches().0.into_iter().map(|b| b.id).collect());
         let results: Vec<_> = ids.iter().map(|id| archive.purge(id)).collect();
         reclaim::purge_result(&results)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if shown.result != "nothing" {
+        reclaim_changed(&app, &cache);
+    }
+    Ok(shown)
 }
 
 /// This machine for the dev-data catalog, with the project folders and Downloads
@@ -1149,6 +1172,13 @@ fn space_env(app: &AppSettings) -> Result<yardmaster_space::Env, String> {
 pub fn check_reclaim_root(path: String) -> Result<String, String> {
     let env = yardmaster_space::Env::current().ok_or_else(|| "no home folder known".to_owned())?;
     yardmaster_agents::reclaim::check_root(&env.home, &path)
+}
+
+/// Something moved into or out of the Trash: the next overview scans again, and every
+/// window's Reclaim readouts (sidebar, Now Disk tile, popover, Trash list) reload.
+fn reclaim_changed(app: &AppHandle, cache: &SpaceCache) {
+    cache.invalidate();
+    let _ = app.emit(crate::reclaim_schedule::EVENT_CHANGED, ());
 }
 
 /// Bytes Yardmaster's moves still hold in the Trash.
@@ -1326,6 +1356,7 @@ pub async fn preview_clean(
 /// Returns a message when `plan_id` is not the latest preview or the task fails.
 #[tauri::command]
 pub async fn run_clean(
+    app: AppHandle,
     pending: State<'_, PendingClean>,
     cache: State<'_, SpaceCache>,
     plan_id: u64,
@@ -1339,7 +1370,7 @@ pub async fn run_clean(
             .await
             .map_err(|e| e.to_string())?;
     if report.batch.is_some() {
-        cache.invalidate();
+        reclaim_changed(&app, &cache);
     }
     Ok(space_view::clean_result(&report))
 }
@@ -1400,8 +1431,7 @@ pub async fn run_owner_command(
         // say); `run_owner` checks it in full again, its age included.
         pending.put_back(plan);
     } else {
-        cache.invalidate();
-        let _ = app.emit(crate::reclaim_schedule::EVENT_CHANGED, ());
+        reclaim_changed(&app, &cache);
     }
     Ok(space_view::owner_result(command, &outcome))
 }
@@ -1446,6 +1476,7 @@ pub async fn trash_list(shared: State<'_, Arc<Shared>>) -> Result<TrashPayload, 
 /// fails.
 #[tauri::command]
 pub async fn restore_trash(
+    app: AppHandle,
     cache: State<'_, SpaceCache>,
     batch: String,
     item: Option<u32>,
@@ -1456,7 +1487,7 @@ pub async fn restore_trash(
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     if !report.restored.is_empty() {
-        cache.invalidate();
+        reclaim_changed(&app, &cache);
     }
     Ok(space_view::restore_result(&report))
 }
