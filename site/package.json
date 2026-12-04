@@ -9,7 +9,8 @@
     "preview": "astro preview",
     "typecheck": "astro sync && tsc --noEmit",
     "shots": "node scripts/shots.mjs",
-    "demo-gif": "node scripts/demo-gif.mjs"
+    "demo-gif": "node scripts/demo-gif.mjs",
+    "gen:reference": "node scripts/gen-reference.mjs"
   },
   "dependencies": {
     "@astrojs/react": "^7.1.9",
