@@ -269,6 +269,9 @@ pub struct Pace {
     pub detail: String,
     /// True when use runs ahead of the even spread.
     pub deficit: bool,
+    /// Where an even spread would be now, 0–100, in the bar's own terms (used, or left
+    /// when the settings show what is left): the tick a bar or ring draws for pace.
+    pub marker: u8,
 }
 
 /// A limit window's level: under 75 %, 75–89 %, 90 % and up.
@@ -1096,7 +1099,12 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
                     fill,
                     reset,
                     pace: if display.pace && !reset_since {
-                        pace(used, w.window_minutes, w.resets_at_ms, now_ms)
+                        pace(used, w.window_minutes, w.resets_at_ms, now_ms).map(|mut p| {
+                            if display.left {
+                                p.marker = 100 - p.marker;
+                            }
+                            p
+                        })
                     } else {
                         None
                     },
@@ -1164,10 +1172,14 @@ fn pace(
             format!("Runs out in {}", countdown(ms))
         }
     };
+    // In 3..=100: `elapsed_ms` is at most `window_ms`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let marker = expected.round().min(100.0) as u8;
     Some(Pace {
         label,
         detail,
         deficit: delta >= 2.0,
+        marker,
     })
 }
 
@@ -1782,6 +1794,7 @@ mod tests {
         let p = pace(70.0, Some(300), Some(10 * H), 10 * H - 150 * 60_000).unwrap();
         assert_eq!(p.label, "20% in deficit");
         assert!(p.deficit);
+        assert_eq!(p.marker, 50, "an even spread is halfway through");
         assert!(p.detail.starts_with("Runs out in"), "{}", p.detail);
         let p = pace(30.0, Some(300), Some(10 * H), 10 * H - 150 * 60_000).unwrap();
         assert_eq!(

@@ -292,6 +292,19 @@ pub enum ResetStyle {
     Clock,
 }
 
+/// How a limit window is drawn in the main window (Usage cards, the Now tile).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitStyle {
+    /// A ring gauge with the percentage inside.
+    #[default]
+    Ring,
+    /// A horizontal bar with a tick where an even spread would be.
+    Bar,
+    /// The percentage as a figure, no graphic.
+    Number,
+}
+
 /// One slot of the menu-bar item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MenuSlot {
@@ -473,6 +486,24 @@ pub struct AppSettings {
     /// Limit bars the user hid, by the same ids; the card lists them on one "Hidden"
     /// line from which they can be shown again.
     pub limits_windows_hidden: Vec<String>,
+    /// How the Usage view draws each limit window.
+    pub usage_limit_style: LimitStyle,
+    /// How the Now tab's Limits tile draws each limit window.
+    pub now_limit_style: LimitStyle,
+    /// The Now tab's tiles in the order the user arranged them, by id (`agents`,
+    /// `limits`, `tokens`, `disk`, `sessions`, `ports`; later versions add more). Unknown
+    /// ids are ignored; tiles not listed follow in their default order.
+    pub now_tiles: Vec<String>,
+    /// Now tiles the user hid, by the same ids.
+    pub now_tiles_hidden: Vec<String>,
+    /// Tools hidden from the Now tab's Limits tile only, by agent id; the popover and
+    /// Usage keep them (those follow `limits_hidden`).
+    pub now_limits_hidden: Vec<String>,
+    /// Limit bars hidden from the Now tab's Limits tile only, as `<agent id>/<window
+    /// key>`; the popover and Usage keep them (those follow `limits_windows_hidden`).
+    pub now_windows_hidden: Vec<String>,
+    /// Show the Now summary as the first tab of the tray popover. Off by default.
+    pub popover_now: bool,
     /// Agents whose column the Config → Skills matrix hides. Empty (every installed
     /// agent that loads skills is shown) by default.
     pub skills_hidden_agents: Vec<Agent>,
@@ -524,6 +555,13 @@ impl Default for AppSettings {
             limits_hidden: Vec::new(),
             limits_windows_order: Vec::new(),
             limits_windows_hidden: Vec::new(),
+            usage_limit_style: LimitStyle::Ring,
+            now_limit_style: LimitStyle::Ring,
+            now_tiles: Vec::new(),
+            now_tiles_hidden: Vec::new(),
+            now_limits_hidden: Vec::new(),
+            now_windows_hidden: Vec::new(),
+            popover_now: false,
             skills_hidden_agents: Vec::new(),
             claude_config_dir: None,
         }
