@@ -591,7 +591,11 @@ pub fn live_limits(
                 }
                 Agent::GeminiCli => {
                     if let Some(v) = vendor {
-                        let side = gemini_side(v);
+                        let reading_ms = readings
+                            .iter()
+                            .find(|r| r.agent == Agent::GeminiCli)
+                            .map(|r| r.limits.at_ms);
+                        let side = gemini_side(v, reading_ms);
                         if l.windows.is_empty() {
                             l.missing = Some(gemini_missing(v, &side));
                         }
@@ -707,18 +711,15 @@ fn cursor_missing(side: &SideFetch) -> String {
 
 /// Gemini's sources as one fetch row: on when any is, refreshing while any runs, each
 /// error named by its source, the latest check. The app's server and agy share one
-/// switch, so both rows read the same `enabled`.
-fn gemini_side(v: &VendorFetchStatus) -> SideFetch {
+/// switch, so both rows read the same `enabled`. `reading_ms` is when the stored
+/// reading was taken; see [`gemini_errors`].
+fn gemini_side(v: &VendorFetchStatus, reading_ms: Option<u64>) -> SideFetch {
     let sources = [
         ("Gemini app", &v.gemini_local),
         ("agy CLI", &v.gemini_cli),
         ("gemini.google.com", &v.gemini_web),
     ];
-    let errors: Vec<String> = sources
-        .iter()
-        .filter(|(_, s)| s.enabled)
-        .filter_map(|(name, s)| s.error.as_ref().map(|e| format!("{name}: {e}")))
-        .collect();
+    let errors = gemini_errors(&sources, reading_ms);
     SideFetch {
         enabled: sources.iter().any(|(_, s)| s.enabled),
         refreshing: sources.iter().any(|(_, s)| s.refreshing),
@@ -726,6 +727,23 @@ fn gemini_side(v: &VendorFetchStatus) -> SideFetch {
         needs_click: false,
         checked_ms: sources.iter().filter_map(|(_, s)| s.checked_ms).max(),
     }
+}
+
+/// The errors worth showing, each named by its source. A source's error was set by
+/// its last check; when the stored reading was taken after that check (another source,
+/// such as agy while the Gemini app is closed, has succeeded since), the error is old
+/// news and is left out, so a fresh reading never sits beside red text. An error with
+/// no check time always shows.
+fn gemini_errors(sources: &[(&str, &SideFetch)], reading_ms: Option<u64>) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|(_, s)| s.enabled)
+        .filter(|(_, s)| match (reading_ms, s.checked_ms) {
+            (Some(reading), Some(checked)) => checked >= reading,
+            _ => true,
+        })
+        .filter_map(|(name, s)| s.error.as_ref().map(|e| format!("{name}: {e}")))
+        .collect()
 }
 
 /// The Connect CLI offer: only while the source is on, the Gemini app is closed (the
@@ -1504,6 +1522,29 @@ mod tests {
         );
         v.gemini_cli.refreshing = false;
         assert_eq!(find(&v).missing.as_deref(), Some("No reading yet."));
+    }
+
+    #[test]
+    fn an_old_gemini_error_is_not_shown_beside_a_newer_reading() {
+        let stale = SideFetch {
+            enabled: true,
+            error: Some("Could not reach the Gemini app.".to_owned()),
+            checked_ms: Some(100),
+            ..SideFetch::default()
+        };
+        let sources = [("Gemini app", &stale)];
+        // agy read the quota at 200, after the app's failed check at 100.
+        assert!(gemini_errors(&sources, Some(200)).is_empty());
+        // No reading, or a reading older than the check: the error stays.
+        assert_eq!(gemini_errors(&sources, None).len(), 1);
+        assert_eq!(gemini_errors(&sources, Some(100)).len(), 1);
+        assert_eq!(gemini_errors(&sources, Some(50)).len(), 1);
+        // A source that is off never shows one.
+        let off = SideFetch {
+            enabled: false,
+            ..stale
+        };
+        assert!(gemini_errors(&[("Gemini app", &off)], None).is_empty());
     }
 
     #[test]
