@@ -324,10 +324,11 @@ enum Command {
         #[arg(long)]
         resume: bool,
     },
-    /// What development left on this disk: caches, Xcode, SDKs, models (read-only)
+    /// What development left on this disk: caches, Xcode, SDKs, models
     ///
     /// Measures dev data by group and target and says how safe each is to remove.
-    /// Nothing is moved or deleted.
+    /// With --clean, plans moving items to the Trash (a dry run unless --yes); anything
+    /// in use or written in the last 10 minutes stays.
     Reclaim {
         /// Only this group (agent_data, xcode, android, package_caches, toolchains,
         /// test_browsers, editors, local_ai, containers, projects, downloads, app_caches)
@@ -342,8 +343,23 @@ enum Command {
         /// Measuring threads (0 picks a default)
         #[arg(long, default_value_t = 0)]
         threads: usize,
+        /// Plan moving to the Trash: the safe items (of --group), or every item of
+        /// --target that may move
+        #[arg(long)]
+        clean: bool,
+        /// With --clean and --target: only this item (its name or path); repeatable
+        #[arg(long = "item", requires = "clean")]
+        item: Vec<String>,
+        /// With --clean: actually move them; without it only a dry run is printed
+        #[arg(long, requires = "clean")]
+        yes: bool,
     },
-    /// Move old sessions, caches, and worktrees to the archive
+    /// List what Yardmaster moved to the Trash, or put it back
+    Trash {
+        #[command(subcommand)]
+        action: Option<space::TrashAction>,
+    },
+    /// Move old sessions, caches, and worktrees to the Trash
     ///
     /// A dry run unless --yes. Anything running or recently written is never touched; a
     /// worktree moves only when git has all of its work.
@@ -370,7 +386,8 @@ enum Command {
     },
     /// List, restore, or empty the archive
     ///
-    /// Items pruned by Yardmaster, and what the agents archived themselves.
+    /// Batches Yardmaster pruned before it moved to the Trash, and what the agents
+    /// archived themselves.
     Archive {
         #[command(subcommand)]
         action: Option<reclaim::ArchiveAction>,
@@ -536,7 +553,7 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Agents now", &["now", "sweep", "end", "focus"]),
-    ("Reclaim", &["reclaim", "prune", "archive"]),
+    ("Reclaim", &["reclaim", "prune", "trash", "archive"]),
     (
         "History",
         &["sessions", "search", "export", "prompts", "activity"],
@@ -665,11 +682,21 @@ fn run() -> anyhow::Result<()> {
         ),
         Command::Archive { action } => reclaim::archive(json, action),
         Command::Reclaim {
+            clean: true,
+            group,
+            target,
+            item,
+            yes,
+            ..
+        } => space::clean(json, group, target.as_deref(), &item, yes),
+        Command::Reclaim {
             group,
             target,
             items,
             threads,
+            ..
         } => space::reclaim(json, group, target.as_deref(), items, threads),
+        Command::Trash { action } => space::trash(json, action),
         Command::Search {
             query,
             agent,

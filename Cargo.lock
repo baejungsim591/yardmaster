@@ -4809,6 +4809,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "trash"
+version = "5.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7363f9516b65bd2e855f4e6c3338b1a98efc2773c25349c958908897e1170ded"
+dependencies = [
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "once_cell",
+ "percent-encoding",
+ "scopeguard",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "tray-icon"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5955,6 +5971,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.1.6+spec-1.1.0",
  "yardmaster-core",
+ "yardmaster-space",
 ]
 
 [[package]]
@@ -5977,6 +5994,7 @@ dependencies = [
  "yardmaster-agents",
  "yardmaster-core",
  "yardmaster-mcp",
+ "yardmaster-space",
 ]
 
 [[package]]
@@ -6027,6 +6045,7 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tempfile",
+ "trash",
  "yardmaster-core",
 ]
 

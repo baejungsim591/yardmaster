@@ -817,7 +817,8 @@ export interface PrunePreview {
   refused: string | null;
   items: PreviewItem[];
   more: number;
-  archive_dir: string;
+  /** The Trash folder they go to (`~/.Trash`); empty on Windows. */
+  trash_dir: string;
 }
 
 export interface ReclaimResult {

@@ -1,14 +1,19 @@
-//! `yardmaster reclaim`: what development left on this disk, read-only. Everything is
-//! measured by `yardmaster_space`; this module filters, orders, and prints. Nothing is
-//! moved or deleted here.
+//! `yardmaster reclaim` and `yardmaster trash`: what development left on this disk, and
+//! moving it to the system Trash. Everything is measured, checked, and moved by
+//! `yardmaster_space` (`plan_clean`, then `clean_safely`); this module picks, prints, and
+//! asks for `--yes`.
+
+use std::path::Path;
 
 use anyhow::{bail, Context};
+use clap::Subcommand;
 use comfy_table::{Cell, CellAlignment};
 use yardmaster_space::{
-    catalog, scan, Class, Env, Group, Item, ScanOptions, SpaceReport, Target, TargetReport,
+    catalog, clean_safely, plan_clean, scan, Class, CleanPlan, CleanRefused, CleanReport, Env,
+    Group, Item, ItemState, Pick, ScanOptions, Selection, SpaceReport, Target, TargetReport, Trash,
 };
 
-use super::{human_bytes, ui};
+use super::{human_bytes, plural, ui};
 
 /// Items printed per target with `--items` before folding the rest.
 const SHOWN: usize = 20;
@@ -214,7 +219,9 @@ fn print_text(report: &SpaceReport, items: bool, handoffs: bool) {
         }
     }
     println!();
-    println!("Nothing was moved. Cleaning comes from the app's Reclaim tab.");
+    println!(
+        "Nothing was moved. `yardmaster reclaim --clean` plans moving the safe items to the Trash."
+    );
 }
 
 /// Ids the scan should cover: `--target` (checked against the catalog) and/or `--group`.
@@ -262,6 +269,249 @@ pub(crate) fn reclaim(
         print_text(&report, items, target.is_some());
     }
     Ok(())
+}
+
+/// `reclaim --clean`: the dry run over the safe items of the selection (or, with
+/// `--target`, every item of that target that may move, or the `--item`s named), then
+/// with `yes` the move to the Trash.
+pub(crate) fn clean(
+    json: bool,
+    group: Option<Group>,
+    target: Option<&str>,
+    items: &[String],
+    yes: bool,
+) -> anyhow::Result<()> {
+    let env = Env::current().context("cannot find the home folder")?;
+    let targets = catalog(&env);
+    let only = selection(&targets, group, target)?;
+    let picked = match target {
+        Some(id) if !items.is_empty() => Selection::Items {
+            items: picks(&targets, &env, id, items)?,
+        },
+        Some(id) => Selection::Target { id: id.to_owned() },
+        None if !items.is_empty() => bail!("--item names items of one target; add --target"),
+        None => Selection::Safe { targets: only },
+    };
+    let plan = plan_clean(&targets, &env, &picked);
+    if !yes {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+        } else {
+            print_clean_plan(&plan);
+        }
+        return Ok(());
+    }
+    let trash = Trash::default_location().context("no home or data folder for the Trash")?;
+    let report = clean_safely(&plan, &trash);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "plan": plan, "report": report }))?
+        );
+    } else {
+        print_clean_report(&report, &plan);
+    }
+    if !report.failed.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// The items `names` mean in target `id`: each matches an item's name or its main path.
+fn picks(targets: &[Target], env: &Env, id: &str, names: &[String]) -> anyhow::Result<Vec<Pick>> {
+    let report = scan(
+        targets,
+        env,
+        &ScanOptions {
+            only: Some(vec![id.to_owned()]),
+            threads: 0,
+        },
+    );
+    let items: Vec<&Item> = report.targets.iter().flat_map(|t| &t.items).collect();
+    let mut out = Vec::new();
+    for name in names {
+        let found: Vec<&&Item> = items
+            .iter()
+            .filter(|i| i.label == *name || i.paths.first().is_some_and(|p| p == Path::new(name)))
+            .collect();
+        match found.as_slice() {
+            [one] => out.push(Pick {
+                target: id.to_owned(),
+                path: one.paths[0].clone(),
+            }),
+            [] => bail!(
+                "no item `{name}` in {id}; `yardmaster reclaim --target {id} --items` lists them"
+            ),
+            _ => bail!("several items of {id} are named `{name}`; give its path instead"),
+        }
+    }
+    Ok(out)
+}
+
+fn print_clean_plan(plan: &CleanPlan) {
+    if plan.is_empty() && plan.refused().is_empty() {
+        println!("Nothing to move.");
+        return;
+    }
+    if !plan.is_empty() {
+        println!(
+            "Would move {} ({}) to the Trash:",
+            plural(plan.items().len(), "item", "items"),
+            human_bytes(plan.bytes())
+        );
+        let mut items: Vec<_> = plan.items().iter().collect();
+        items.sort_by_key(|i| std::cmp::Reverse(i.measure.bytes));
+        let mut table = ui::table();
+        table.set_header(vec!["TARGET", "ITEM", "CLASS", "SIZE"]);
+        for i in items.iter().take(SHOWN) {
+            table.add_row(vec![
+                Cell::new(&i.target_name),
+                Cell::new(super::truncate(&i.label, 60)),
+                Cell::new(i.class.label()),
+                right(&human_bytes(i.measure.bytes)),
+            ]);
+        }
+        println!("{table}");
+        if items.len() > SHOWN {
+            println!("{}", ui::more(items.len() - SHOWN, "", ""));
+        }
+    }
+    print_clean_refused(plan.refused());
+    if !plan.is_empty() {
+        println!(
+            "Re-run with --yes to move them. Nothing is deleted: `yardmaster trash restore <batch>` puts them back."
+        );
+    }
+}
+
+fn print_clean_refused(refused: &[CleanRefused]) {
+    if refused.is_empty() {
+        return;
+    }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for r in refused {
+        let label = r.reason.label();
+        match counts.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((label, 1)),
+        }
+    }
+    let parts: Vec<String> = counts.iter().map(|(l, n)| format!("{n} {l}")).collect();
+    println!("Left in place: {}.", parts.join(" · "));
+}
+
+fn print_clean_report(report: &CleanReport, plan: &CleanPlan) {
+    match &report.batch {
+        Some(batch) => {
+            println!(
+                "Moved {} ({}) to the Trash, batch {batch}.",
+                plural(report.moved.len(), "item", "items"),
+                human_bytes(report.bytes)
+            );
+            println!(
+                "Undo: yardmaster trash restore {batch}   The space is freed when the Trash is emptied."
+            );
+        }
+        None if plan.is_empty() => println!("Nothing to move."),
+        None => println!("Nothing was moved."),
+    }
+    print_clean_refused(&report.refused);
+    for f in &report.failed {
+        eprintln!("failed: {} {}: {}", f.target, f.label, f.error);
+    }
+}
+
+/// `yardmaster trash`.
+#[derive(Subcommand)]
+pub(crate) enum TrashAction {
+    /// List what Yardmaster moved to the Trash, newest first (default)
+    List,
+    /// Put a batch, or one item of it, back where it came from (never overwrites)
+    Restore {
+        /// Batch id, as `yardmaster trash` shows it
+        batch: String,
+        /// Only this item of the batch (its number in the list)
+        #[arg(long)]
+        item: Option<u32>,
+    },
+}
+
+pub(crate) fn trash(json: bool, action: Option<TrashAction>) -> anyhow::Result<()> {
+    let trash = Trash::default_location().context("no home or data folder for the Trash")?;
+    match action.unwrap_or(TrashAction::List) {
+        TrashAction::List => {
+            let (batches, notes) = trash.batches();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({ "batches": batches, "notes": notes })
+                    )?
+                );
+                return Ok(());
+            }
+            if batches.is_empty() {
+                println!("Yardmaster has moved nothing to the Trash.");
+            }
+            let now = now_ms();
+            for b in &batches {
+                println!(
+                    "Batch {} · {} · {} still in the Trash",
+                    b.id,
+                    age_text(Some(b.at_ms), now),
+                    human_bytes(b.bytes_in_trash)
+                );
+                let mut table = ui::table();
+                table.set_header(vec!["#", "WHAT", "ITEM", "SIZE", "NOW"]);
+                for i in &b.items {
+                    table.add_row(vec![
+                        right(&i.item.to_string()),
+                        Cell::new(&i.what),
+                        Cell::new(super::truncate(&i.label, 60)),
+                        right(&human_bytes(i.bytes)),
+                        Cell::new(state_text(i.state, now)),
+                    ]);
+                }
+                println!("{table}");
+            }
+            for note in &notes {
+                eprintln!("note: {note}");
+            }
+            Ok(())
+        }
+        TrashAction::Restore { batch, item } => {
+            let report = trash.restore(&batch, item)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                let bytes: u64 = report.restored.iter().map(|(_, b)| b).sum();
+                println!(
+                    "Put back {} ({}).",
+                    plural(report.restored.len(), "item", "items"),
+                    human_bytes(bytes)
+                );
+                for (label, why) in &report.skipped {
+                    println!("Skipped {label}: {why}");
+                }
+                for (label, why) in &report.failed {
+                    eprintln!("Left in the Trash: {label}: {why}");
+                }
+            }
+            if !report.failed.is_empty() {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn state_text(state: ItemState, now_ms: u64) -> String {
+    match state {
+        ItemState::InTrash => "in the Trash".to_owned(),
+        ItemState::Restored { at_ms } => format!("put back {}", age_text(Some(at_ms), now_ms)),
+        ItemState::Gone => "emptied".to_owned(),
+        ItemState::Unknown => "unknown".to_owned(),
+    }
 }
 
 #[cfg(test)]

@@ -3,10 +3,14 @@
 //! Two steps, enforced by the types. [`plan_prune`] is the dry run: it picks items,
 //! refuses the ones that must not be touched, and returns a [`PrunePlan`] that can only
 //! be built here. [`prune_safely`] accepts nothing but such a plan, checks every item
-//! again against a fresh live scan, and *moves* the item's files into the app-owned
-//! [`Archive`], verifying that each source is gone and each copy has the same size.
-//! Nothing is hard-deleted from a vendor directory. The only hard delete in the crate
-//! is [`Archive::purge`], which works inside the archive and nowhere else.
+//! again against a fresh live scan just before it moves, and *moves* the item's files
+//! into the system Trash through [`yardmaster_space::trash`] (the only mover), which
+//! records them so the app can put them back. Nothing is hard-deleted from a vendor
+//! directory.
+//!
+//! Batches pruned before the Trash went into the app-owned [`Archive`]; it is still
+//! listed, restorable, and purgeable. [`Archive::purge`] is the only hard delete in the
+//! crate, and works inside the archive and nowhere else.
 //!
 //! Three groups of items go this one way ([`Scope`]): sessions (transcripts and their
 //! per-session files), caches (logs and temporary files agents leave behind, see
@@ -30,7 +34,6 @@
 //! pruned thread may stay listed there until Codex notices the rollout is gone.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -39,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use yardmaster_core::Agent;
 
 use yardmaster_core::ProcessScanner;
+use yardmaster_space::trash::Trash;
 
 use crate::claude::{is_plain_name, SESSION_DATA};
 use crate::fsutil::{tree_bytes, tree_modified_ms, tree_modified_ms_to};
@@ -558,7 +562,7 @@ impl PrunePlan {
     }
 }
 
-/// One item moved to the archive.
+/// One item moved to the Trash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Pruned {
     /// What it is.
@@ -591,18 +595,16 @@ pub struct PruneFailure {
 /// What [`prune_safely`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PruneReport {
-    /// The archive batch the sessions went to, when any did.
+    /// The Trash batch the items went to, when any did.
     pub batch: Option<String>,
-    /// Sessions now in the archive.
-    pub archived: Vec<Pruned>,
-    /// Sessions refused when checked again just before moving.
+    /// Items now in the Trash.
+    pub moved: Vec<Pruned>,
+    /// Items refused when checked again just before moving.
     pub refused: Vec<Refused>,
-    /// Sessions that could not be moved.
+    /// Items that could not be moved.
     pub failed: Vec<PruneFailure>,
     /// Bytes moved.
     pub bytes: u64,
-    /// Problems that concern the batch rather than one session.
-    pub notes: Vec<String>,
 }
 
 /// The dry run: pick items with `selection`, refuse what must stay, and return the
@@ -623,13 +625,13 @@ pub fn plan_prune(roots: &Roots, sessions: &[Session], selection: &Selection) ->
     build_plan(roots, sessions, extras, selection, &guard)
 }
 
-/// Move every item of `plan` into `archive`, after checking each one again against a
-/// fresh live scan. An item moves completely or not at all.
+/// Move every item of `plan` to `trash`, after checking each one again against a fresh
+/// live scan. An item moves completely or not at all.
 #[must_use]
-pub fn prune_safely(plan: &PrunePlan, archive: &Archive) -> PruneReport {
+pub fn prune_safely(plan: &PrunePlan, trash: &Trash) -> PruneReport {
     let worktrees = plan.count(Group::Worktrees) > 0;
     let guard = Guard::scan(&plan.roots, worktrees);
-    execute(plan, archive, &guard)
+    execute(plan, trash, &guard)
 }
 
 /// What is running now, as far as pruning is concerned.
@@ -1032,9 +1034,9 @@ fn is_gemini_session_shape(parts: &[&str], id: &str) -> bool {
     }
 }
 
-fn execute(plan: &PrunePlan, archive: &Archive, guard: &Guard) -> PruneReport {
+fn execute(plan: &PrunePlan, trash: &Trash, guard: &Guard) -> PruneReport {
     let mut report = PruneReport::default();
-    let mut ready = Vec::new();
+    let mut batch = trash.batch();
     for item in &plan.items {
         let target = Target {
             kind: item.kind,
@@ -1044,98 +1046,54 @@ fn execute(plan: &PrunePlan, archive: &Archive, guard: &Guard) -> PruneReport {
             root: Some(item.root.as_path()).filter(|r| !r.as_os_str().is_empty()),
             paths: &item.paths,
         };
-        match vet(&target, guard) {
-            Ok(paths) => ready.push((item, paths)),
-            Err(reason) => report.refused.push(Refused {
-                kind: item.kind,
-                agent: item.agent.clone(),
-                session_id: item.session_id.clone(),
-                title: item.title.clone(),
-                cwd: item.cwd.clone(),
-                bytes: item.bytes,
-                reason,
-            }),
-        }
-    }
-    if ready.is_empty() {
-        return report;
-    }
-
-    let fail_all = |report: &mut PruneReport, ready: &[(&PruneItem, Vec<PathBuf>)], err: &str| {
-        for (item, _) in ready {
-            report.failed.push(failure(item, err.to_owned()));
-        }
-    };
-    let (id, dir) = match archive.new_batch(guard.now_ms) {
-        Ok(batch) => batch,
-        Err(err) => {
-            fail_all(
-                &mut report,
-                &ready,
-                &format!("cannot create the archive: {err}"),
-            );
-            return report;
-        }
-    };
-    // The manifest is written before anything moves, so a crash mid-way still leaves
-    // enough to restore by hand or with `Archive::restore`.
-    let mut manifest = Batch {
-        id: id.clone(),
-        created_at_ms: guard.now_ms,
-        bytes: 0,
-        sessions: ready
-            .iter()
-            .enumerate()
-            .map(|(n, (item, paths))| ArchivedSession::planned(item, paths, store_dir(item, n)))
-            .collect(),
-    };
-    if let Err(err) = write_manifest(&dir, &manifest) {
-        let _ = fs::remove_dir_all(&dir);
-        fail_all(
-            &mut report,
-            &ready,
-            &format!("cannot write the manifest: {err}"),
-        );
-        return report;
-    }
-
-    let mut kept = Vec::new();
-    for ((item, paths), mut archived) in ready.iter().zip(manifest.sessions) {
-        let store = dir.join(archived.store.clone().unwrap_or_default());
-        match move_session(&item.root, paths, &store) {
-            Ok(sizes) => {
-                let bytes = sizes.iter().fold(0u64, |a, b| a.saturating_add(*b));
-                for (entry, size) in archived.entries.iter_mut().zip(sizes) {
-                    entry.bytes = size;
-                }
+        let paths = match vet(&target, guard) {
+            Ok(paths) => paths,
+            Err(reason) => {
+                report.refused.push(Refused {
+                    kind: item.kind,
+                    agent: item.agent.clone(),
+                    session_id: item.session_id.clone(),
+                    title: item.title.clone(),
+                    cwd: item.cwd.clone(),
+                    bytes: item.bytes,
+                    reason,
+                });
+                continue;
+            }
+        };
+        let sized: Vec<(PathBuf, u64)> = paths
+            .into_iter()
+            .map(|p| {
+                let bytes = tree_bytes(&p);
+                (p, bytes)
+            })
+            .collect();
+        let bytes = sized.iter().fold(0u64, |a, (_, b)| a.saturating_add(*b));
+        let label = item.title.as_deref().unwrap_or(&item.session_id);
+        match batch.move_item(&trash_what(item), label, &sized) {
+            Ok(()) => {
                 report.bytes = report.bytes.saturating_add(bytes);
-                report.archived.push(Pruned {
+                report.moved.push(Pruned {
                     kind: item.kind,
                     agent: item.agent.clone(),
                     session_id: item.session_id.clone(),
                     title: item.title.clone(),
                     bytes,
                 });
-                kept.push(archived);
             }
             Err(err) => report.failed.push(failure(item, err)),
         }
     }
-    manifest.sessions = kept;
-    manifest.bytes = report.bytes;
-    if manifest.sessions.is_empty() {
-        // Our own directory, holding nothing but the manifest.
-        let _ = fs::remove_dir_all(&dir);
-        return report;
+    if !batch.is_empty() {
+        report.batch = Some(batch.id().to_owned());
     }
-    if let Err(err) = write_manifest(&dir, &manifest) {
-        // The up-front manifest is still there and lists a superset; restore copes.
-        report.notes.push(format!(
-            "archived, but the manifest could not be updated ({err}); it lists sessions that did not move"
-        ));
-    }
-    report.batch = Some(id);
     report
+}
+
+/// What an item is in the Trash journal: `agent-<agent>-<kind>`, e.g.
+/// `agent-claude-code-sessions`.
+fn trash_what(item: &PruneItem) -> String {
+    format!("agent-{}-{}", agent_dir(&item.agent), item.kind.slug())
 }
 
 fn failure(item: &PruneItem, error: String) -> PruneFailure {
@@ -1146,43 +1104,6 @@ fn failure(item: &PruneItem, error: String) -> PruneFailure {
         title: item.title.clone(),
         error,
     }
-}
-
-/// Move each path under `store`, keeping its place relative to `root`. On any error,
-/// move back what already moved and report the error. Returns the size of each path.
-fn move_session(
-    root: &Path,
-    paths: &[PathBuf],
-    store: &Path,
-) -> std::result::Result<Vec<u64>, String> {
-    let mut moved: Vec<(&Path, PathBuf, u64)> = Vec::new();
-    for src in paths {
-        let result = src
-            .strip_prefix(root)
-            .map_err(|_| io::Error::other("outside the vendor directory"))
-            .and_then(|rel| {
-                let dst = store.join(rel);
-                move_path(src, &dst).map(|bytes| (dst, bytes))
-            });
-        match result {
-            Ok((dst, bytes)) => moved.push((src, dst, bytes)),
-            Err(err) => {
-                let mut message = format!("{}: {err}", src.display());
-                for (back_to, from, _) in moved.iter().rev() {
-                    if let Err(back) = move_path(from, back_to) {
-                        let _ = write!(
-                            message,
-                            "; {} stays in the archive at {}: {back}",
-                            back_to.display(),
-                            from.display()
-                        );
-                    }
-                }
-                return Err(message);
-            }
-        }
-    }
-    Ok(moved.into_iter().map(|(_, _, bytes)| bytes).collect())
 }
 
 /// Move a file or directory to `dst`, which must not exist. A rename when both sides
@@ -1297,18 +1218,6 @@ fn agent_dir(agent: &Agent) -> &'static str {
     }
 }
 
-/// Where an item goes inside its batch: sessions under the agent's folder (as batches
-/// always had them), caches under one folder per kind, and each worktree in a numbered
-/// folder of its own (worktrees of different repositories may share a name).
-fn store_dir(item: &PruneItem, n: usize) -> PathBuf {
-    let agent = Path::new(agent_dir(&item.agent));
-    match item.kind {
-        ItemKind::Session => agent.to_path_buf(),
-        ItemKind::Worktree => agent.join(item.kind.slug()).join(n.to_string()),
-        kind => agent.join(kind.slug()),
-    }
-}
-
 /// The app-owned place pruned sessions go to, one directory per prune ("batch") with
 /// a `manifest.json` that says where every file came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1356,27 +1265,6 @@ pub struct ArchivedSession {
 }
 
 impl ArchivedSession {
-    fn planned(item: &PruneItem, paths: &[PathBuf], store: PathBuf) -> Self {
-        Self {
-            kind: item.kind,
-            store: Some(store),
-            agent: item.agent.clone(),
-            session_id: item.session_id.clone(),
-            title: item.title.clone(),
-            cwd: item.cwd.clone(),
-            modified_ms: item.modified_ms,
-            root: item.root.clone(),
-            entries: paths
-                .iter()
-                .filter_map(|p| p.strip_prefix(&item.root).ok())
-                .map(|rel| ArchivedPath {
-                    rel: rel.to_path_buf(),
-                    bytes: 0,
-                })
-                .collect(),
-        }
-    }
-
     /// The store folder inside the batch, when it is a plain relative path.
     fn store_rel(&self) -> Option<PathBuf> {
         match &self.store {
@@ -1554,25 +1442,6 @@ impl Archive {
         }
         Ok(batch)
     }
-
-    /// Claim a fresh batch directory named after `now_ms`.
-    fn new_batch(&self, now_ms: u64) -> io::Result<(String, PathBuf)> {
-        fs::create_dir_all(&self.root)?;
-        for n in 0..100u32 {
-            let id = if n == 0 {
-                now_ms.to_string()
-            } else {
-                format!("{now_ms}-{n}")
-            };
-            let dir = self.root.join(&id);
-            match fs::create_dir(&dir) {
-                Ok(()) => return Ok((id, dir)),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(err) => return Err(err),
-            }
-        }
-        Err(io::Error::other("no free batch name"))
-    }
 }
 
 /// Batch ids are digits with an optional `-n` suffix; anything else (`..`, separators)
@@ -1648,6 +1517,7 @@ fn write_manifest(dir: &Path, batch: &Batch) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::{ClaudeCode, Codex, Vendor};
+    use yardmaster_space::{Env as SpaceEnv, Os};
 
     const ID: &str = "11111111-1111-4111-8111-111111111111";
     const HOUR: u64 = 60 * 60 * 1000;
@@ -1697,6 +1567,52 @@ mod tests {
             now_ms: now_ms() + HOUR,
             ..Guard::default()
         }
+    }
+
+    /// A Trash inside `dir` (the macOS layout, which only renames, so it runs on every
+    /// OS), with its journal beside it.
+    fn trash_in(dir: &Path) -> Trash {
+        Trash::new(
+            &SpaceEnv::new(dir.join("home"), Os::Mac, &[]),
+            dir.join("state"),
+        )
+    }
+
+    /// Writes an archive batch the way prune did before the Trash: every item of `plan`
+    /// moved under the batch with a manifest. Restore and purge of such batches stay.
+    fn legacy_archive(plan: &PrunePlan, archive: &Archive) -> String {
+        let id = now_ms().to_string();
+        let dir = archive.root().join(&id);
+        fs::create_dir_all(&dir).unwrap();
+        let mut batch = Batch {
+            id: id.clone(),
+            created_at_ms: now_ms(),
+            bytes: 0,
+            sessions: Vec::new(),
+        };
+        for item in plan.items() {
+            let store = PathBuf::from(agent_dir(&item.agent));
+            let mut entries = Vec::new();
+            for p in &item.paths {
+                let rel = p.strip_prefix(&item.root).unwrap().to_path_buf();
+                let bytes = move_path(p, &dir.join(&store).join(&rel)).unwrap();
+                batch.bytes += bytes;
+                entries.push(ArchivedPath { rel, bytes });
+            }
+            batch.sessions.push(ArchivedSession {
+                kind: item.kind,
+                store: Some(store),
+                agent: item.agent.clone(),
+                session_id: item.session_id.clone(),
+                title: item.title.clone(),
+                cwd: item.cwd.clone(),
+                modified_ms: item.modified_ms,
+                root: item.root.clone(),
+                entries,
+            });
+        }
+        write_manifest(&dir, &batch).unwrap();
+        id
     }
 
     fn all() -> Selection {
@@ -1786,7 +1702,7 @@ mod tests {
     }
 
     #[test]
-    fn gemini_sessions_archive_and_restore() {
+    fn gemini_sessions_move_and_restore() {
         let tmp = Temp::new("gemini");
         let root = tmp.0.join(".gemini");
         copy_dir(&fixture("gemini"), &root);
@@ -1802,10 +1718,10 @@ mod tests {
         assert_eq!(plan.items().len(), 3);
         assert_eq!(plan.bytes(), sessions.iter().map(|s| s.bytes).sum::<u64>());
 
-        let archive = Archive::at(tmp.0.join("archive"));
-        let report = execute(&plan, &archive, &later());
+        let trash = trash_in(&tmp.0);
+        let report = execute(&plan, &trash, &later());
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        assert_eq!(report.archived.len(), 3);
+        assert_eq!(report.moved.len(), 3);
 
         let demo = root.join("tmp/gemini-demo");
         let id = "22222222-aaaa-4bbb-8ccc-dddddddddddd";
@@ -1823,15 +1739,13 @@ mod tests {
         let seen = crate::GeminiCli::at(&root).sessions().unwrap().sessions;
         assert!(seen.is_empty(), "{seen:?}");
 
-        let batch = archive.batches().0.remove(0);
-        assert!(archive
-            .root()
-            .join(&batch.id)
-            .join("gemini-cli/tmp/gemini-demo")
-            .join(id)
-            .join("plan.md")
-            .is_file());
-        let restored = archive.restore(&batch.id).unwrap();
+        assert!(trash.bin().join(id).join("plan.md").is_file());
+        let batch = trash.batches().0.remove(0);
+        assert!(batch
+            .items
+            .iter()
+            .all(|i| i.what == "agent-gemini-cli-sessions"));
+        let restored = trash.restore(&batch.id, None).unwrap();
         assert_eq!(restored.restored.len(), 3);
         let back = crate::GeminiCli::at(&root).sessions().unwrap().sessions;
         assert_eq!(back.len(), 3);
@@ -1903,7 +1817,7 @@ mod tests {
         ));
     }
 
-    /// Plan, archive, and restore every session of one fixture vendor root.
+    /// Plan, move to the Trash, and restore every session of one fixture vendor root.
     fn round_trip(agent: &Agent, roots: &Roots, root: &Path, scan: impl Fn() -> Vec<Session>) {
         let sessions = scan();
         assert!(
@@ -1913,8 +1827,8 @@ mod tests {
         let plan = build_plan(roots, &sessions, Vec::new(), &all(), &later());
         assert!(plan.refused().is_empty(), "{agent:?}: {:?}", plan.refused());
         assert_eq!(plan.items().len(), sessions.len());
-        let archive = Archive::at(root.with_extension("archive"));
-        let report = execute(&plan, &archive, &later());
+        let trash = trash_in(&root.with_extension("trash"));
+        let report = execute(&plan, &trash, &later());
         assert!(report.failed.is_empty(), "{agent:?}: {:?}", report.failed);
         assert!(scan().is_empty(), "{agent:?}: nothing left to list");
         for s in &sessions {
@@ -1922,15 +1836,15 @@ mod tests {
                 assert!(!p.exists(), "{agent:?}: {} moved", p.display());
             }
         }
-        let batch = archive.batches().0.remove(0);
-        archive.restore(&batch.id).unwrap();
+        let batch = trash.batches().0.remove(0);
+        trash.restore(&batch.id, None).unwrap();
         let back = scan();
         assert_eq!(back.len(), sessions.len(), "{agent:?}: restored");
         assert_eq!(back[0].tokens, sessions[0].tokens);
     }
 
     #[test]
-    fn cursor_pi_and_qwen_sessions_archive_and_restore() {
+    fn cursor_pi_and_qwen_sessions_move_and_restore() {
         let tmp = Temp::new("more-agents");
 
         let cursor = tmp.0.join(".cursor");
@@ -2183,9 +2097,7 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn prune_archives_and_restore_puts_everything_back() {
-        let tmp = Temp::new("roundtrip");
+    fn claude_and_codex(tmp: &Temp) -> (PathBuf, PathBuf, Vec<Session>, Roots) {
         let claude = tmp.0.join("claude");
         let codex = tmp.0.join("codex");
         copy_dir(&fixture("claude"), &claude);
@@ -2197,16 +2109,23 @@ mod tests {
             codex: Some(codex.clone()),
             ..Roots::default()
         };
-        let archive = Archive::at(tmp.0.join("archive"));
+        (claude, codex, sessions, roots)
+    }
+
+    #[test]
+    fn prune_moves_to_the_trash_and_restore_puts_everything_back() {
+        let tmp = Temp::new("roundtrip");
+        let (claude, codex, sessions, roots) = claude_and_codex(&tmp);
+        let trash = trash_in(&tmp.0);
         let transcript = claude.join(format!("projects/-tmp-demo/{ID}.jsonl"));
         let original = fs::read(&transcript).unwrap();
 
         let plan = build_plan(&roots, &sessions, Vec::new(), &all(), &later());
         assert_eq!(plan.items().len(), sessions.len());
-        let report = execute(&plan, &archive, &later());
+        let report = execute(&plan, &trash, &later());
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         assert!(report.refused.is_empty(), "{:?}", report.refused);
-        assert_eq!(report.archived.len(), sessions.len());
+        assert_eq!(report.moved.len(), sessions.len());
         assert_eq!(report.bytes, plan.bytes());
 
         // Session data moved; memory, notes, and the index stayed.
@@ -2215,38 +2134,65 @@ mod tests {
         assert!(claude.join("projects/-tmp-demo/memory/MEMORY.md").is_file());
         assert!(codex.join("session_index.jsonl").is_file());
         assert!(codex.join("sessions/2026/09/30/notes.jsonl").is_file());
+        assert_eq!(
+            fs::read(trash.bin().join(format!("{ID}.jsonl"))).unwrap(),
+            original
+        );
 
-        let (batches, notes) = archive.batches();
+        let (batches, notes) = trash.batches();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(batches.len(), 1);
         let batch = &batches[0];
         assert_eq!(Some(&batch.id), report.batch.as_ref());
-        assert_eq!(batch.sessions.len(), sessions.len());
-        assert!(batch.bytes >= report.bytes, "manifest included");
-        let stored = archive
-            .root()
-            .join(&batch.id)
-            .join(format!("claude-code/projects/-tmp-demo/{ID}.jsonl"));
-        assert_eq!(fs::read(&stored).unwrap(), original);
+        assert_eq!(batch.items.len(), sessions.len());
+
+        // Restore never overwrites: a session that came back stays in the Trash.
+        fs::write(&transcript, b"new").unwrap();
+        let restored = trash.restore(&batch.id, None).unwrap();
+        assert_eq!(restored.failed.len(), 1);
+        assert_eq!(restored.restored.len(), sessions.len() - 1);
+        assert_eq!(fs::read(&transcript).unwrap(), b"new");
+
+        fs::remove_file(&transcript).unwrap();
+        let restored = trash.restore(&batch.id, None).unwrap();
+        assert_eq!(restored.restored.len(), 1);
+        assert_eq!(fs::read(&transcript).unwrap(), original);
+        assert!(claude.join(format!("file-history/{ID}")).is_dir());
+        assert_eq!(
+            ClaudeCode::at(&claude).sessions().unwrap().sessions.len(),
+            2
+        );
+    }
+
+    #[test]
+    fn batches_archived_before_the_trash_still_restore() {
+        let tmp = Temp::new("legacy");
+        let (claude, _codex, sessions, roots) = claude_and_codex(&tmp);
+        let archive = Archive::at(tmp.0.join("archive"));
+        let transcript = claude.join(format!("projects/-tmp-demo/{ID}.jsonl"));
+        let original = fs::read(&transcript).unwrap();
+        let plan = build_plan(&roots, &sessions, Vec::new(), &all(), &later());
+        let id = legacy_archive(&plan, &archive);
+        assert!(!transcript.exists());
+
+        let (batches, notes) = archive.batches();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(batches[0].sessions.len(), sessions.len());
 
         // Restore never overwrites: a session that came back stays archived.
         fs::write(&transcript, b"new").unwrap();
-        let restored = archive.restore(&batch.id).unwrap();
+        let restored = archive.restore(&id).unwrap();
         assert_eq!(restored.skipped.len(), 1);
         assert_eq!(restored.skipped[0].0, ID);
         assert_eq!(restored.restored.len(), sessions.len() - 1);
         assert_eq!(fs::read(&transcript).unwrap(), b"new");
 
         fs::remove_file(&transcript).unwrap();
-        let restored = archive.restore(&batch.id).unwrap();
+        let restored = archive.restore(&id).unwrap();
         assert_eq!(restored.restored, vec![ID.to_owned()]);
         assert_eq!(fs::read(&transcript).unwrap(), original);
         assert!(claude.join(format!("file-history/{ID}")).is_dir());
         assert!(archive.batches().0.is_empty(), "empty batch removed");
-        assert_eq!(
-            ClaudeCode::at(&claude).sessions().unwrap().sessions.len(),
-            2
-        );
     }
 
     #[test]
@@ -2265,9 +2211,8 @@ mod tests {
         // Between the dry run and the move, one session started running again.
         let mut live = later();
         live.ids.insert((Agent::ClaudeCode, ID.into()));
-        let archive = Archive::at(tmp.0.join("archive"));
-        let report = execute(&plan, &archive, &live);
-        assert_eq!(report.archived.len(), 1);
+        let report = execute(&plan, &trash_in(&tmp.0), &live);
+        assert_eq!(report.moved.len(), 1);
         assert_eq!(report.refused.len(), 1);
         assert_eq!(report.refused[0].reason, PruneRefusal::Live);
         assert!(root
@@ -2291,9 +2236,9 @@ mod tests {
         assert!(archive.purge("123").is_err());
         assert!(archive.root().join("123").is_dir());
 
-        let (id, dir) = archive.new_batch(456).unwrap();
-        assert_eq!(id, "456");
-        assert_eq!(archive.new_batch(456).unwrap().0, "456-1");
+        let id = "456".to_owned();
+        let dir = archive.root().join(&id);
+        fs::create_dir_all(&dir).unwrap();
         write_manifest(
             &dir,
             &Batch {
@@ -2413,21 +2358,17 @@ mod tests {
         assert!(kept.contains(&ItemKind::ShellSnapshot));
         assert!(kept.contains(&ItemKind::McpLogs), "same project");
 
-        let archive = Archive::at(tmp.0.join("archive"));
-        let report = execute(&plan, &archive, &guard);
+        let trash = trash_in(&tmp.0);
+        let report = execute(&plan, &trash, &guard);
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        assert_eq!(report.archived.len(), plan.items().len());
+        assert_eq!(report.moved.len(), plan.items().len());
         assert!(!codex.join(".tmp/git-Ab12").exists());
         assert!(!cache.join("-tmp-demo/mcp-logs-github/1.jsonl").exists());
         assert!(codex.join("auth.json").is_file());
         let batch = report.batch.unwrap();
-        let stored = archive
-            .root()
-            .join(&batch)
-            .join("codex/temp-clones/.tmp/git-Ab12/HEAD");
-        assert!(stored.is_file());
+        assert!(trash.bin().join("git-Ab12/HEAD").is_file());
 
-        let restored = archive.restore(&batch).unwrap();
+        let restored = trash.restore(&batch, None).unwrap();
         assert!(restored.skipped.is_empty(), "{:?}", restored.skipped);
         assert_eq!(fs::read(codex.join(".tmp/git-Ab12/HEAD")).unwrap(), b"ref");
         assert!(cache.join("-tmp-demo/mcp-logs-github/1.jsonl").is_file());
@@ -2558,11 +2499,11 @@ mod tests {
         assert!(git(&wt, &["checkout", "-q", "feature"]));
         assert!(git(&wt, &["merge", "-q", "--ff-only", "HEAD@{1}"]));
 
-        // Clean again: archive it, then restore it and git still knows it.
+        // Clean again: move it to the Trash, then restore it and git still knows it.
         let plan = plan_now(&guard);
         assert_eq!(plan.items().len(), 1, "{:?}", plan.refused());
-        let archive = Archive::at(tmp.0.join("archive"));
-        let report = execute(&plan, &archive, &guard);
+        let trash = trash_in(&tmp.0);
+        let report = execute(&plan, &trash, &guard);
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         assert!(!wt.exists());
         assert!(
@@ -2570,12 +2511,8 @@ mod tests {
             "the main checkout is untouched"
         );
         let batch = report.batch.unwrap();
-        assert!(archive
-            .root()
-            .join(&batch)
-            .join("claude-code/worktrees/0/feature/b.txt")
-            .is_file());
-        let restored = archive.restore(&batch).unwrap();
+        assert!(trash.bin().join("feature/b.txt").is_file());
+        let restored = trash.restore(&batch, None).unwrap();
         assert!(restored.skipped.is_empty(), "{:?}", restored.skipped);
         assert!(git(&wt, &["status", "--porcelain"]));
         assert!(wt.join("b.txt").is_file());

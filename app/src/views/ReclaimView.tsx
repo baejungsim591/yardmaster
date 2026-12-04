@@ -18,7 +18,7 @@ import { ViewHeader } from "./ViewHeader";
 /**
  * Disk used by agent session files, by agent and by project, plus the one way to free
  * it: a dry run (`previewPrune`) over sessions, leftover caches, or agent worktrees, then
- * moving exactly that plan into the app's archive (`runPrune`). Only the Archive section
+ * moving exactly that plan to the Trash (`runPrune`). Only the Archive section
  * deletes for good. Every check (live sessions, recent writes, processes inside a
  * worktree, uncommitted work, which paths may move) happens in Rust, in
  * `yardmaster_agents::prune`.
@@ -61,7 +61,7 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
         title="Reclaim"
         subtitle={
           storage
-            ? `${storage.total} of agent transcripts in ${storage.sessions} session${storage.sessions === 1 ? "" : "s"}. Clean up moves old sessions, leftovers, and worktrees to an archive you can restore from.`
+            ? `${storage.total} of agent transcripts in ${storage.sessions} session${storage.sessions === 1 ? "" : "s"}. Clean up moves old sessions, leftovers, and worktrees to the Trash.`
             : "Disk used by agent transcripts on this machine."
         }
       >
@@ -547,8 +547,8 @@ function Confirmation({
     <div className="rise mb-1.5 rounded-control bg-wash px-2 py-2 text-meta">
       {showItems && <ItemList preview={preview} />}
       <div className={`flex items-center justify-end gap-1.5 ${showItems ? "mt-2" : ""}`}>
-        <span className="mr-auto truncate px-0.5 text-fine text-ink-3" title={preview.archive_dir}>
-          Moved to the archive, not deleted. Restore any time below.
+        <span className="mr-auto truncate px-0.5 text-fine text-ink-3" title={preview.trash_dir || undefined}>
+          Moved to the Trash, not deleted. Emptying the Trash frees the space.
         </span>
         {moving ? (
           <span className="text-ink-2">Moving…</span>
@@ -556,7 +556,7 @@ function Confirmation({
           <>
             <Button onClick={onCancel}>Cancel</Button>
             <Button variant="accent" icon={<Icon.Disk />} onClick={onMove} autoFocus>
-              Move {preview.size} to the archive
+              Move {preview.size} to the Trash
             </Button>
           </>
         )}
@@ -640,7 +640,7 @@ function Archive({
 
       {count === 0 ? (
         <p className="px-2.5 py-1.5 text-meta text-ink-3 [text-wrap:pretty]">
-          {vendor.length > 0 ? "Nothing archived by Yardmaster yet." : "Nothing archived."} What you clean up waits here until you restore it or delete it for good.
+          {vendor.length > 0 ? "Nothing archived by Yardmaster." : "Nothing archived."} Clean up now moves to the Trash; batches archived earlier wait here until you restore them or delete them for good.
         </p>
       ) : (
         <ul className="flex flex-col gap-px">

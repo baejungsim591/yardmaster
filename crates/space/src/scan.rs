@@ -34,17 +34,9 @@ pub fn scan(targets: &[Target], env: &Env, options: &ScanOptions) -> SpaceReport
     // Resolve every target's items first, so one walk measures them all.
     let mut found: Vec<(&Target, Vec<PathBuf>, Vec<ItemSpec>)> = Vec::new();
     for target in targets.iter().filter(wanted) {
-        let roots: Vec<PathBuf> = target.paths.iter().filter(|p| exists(p)).cloned().collect();
+        let (roots, specs) = resolve(target, env);
         if roots.is_empty() {
             continue;
-        }
-        let mut specs = Vec::new();
-        for root in &roots {
-            specs.extend(
-                items_of(target, root, env)
-                    .into_iter()
-                    .filter(|s| inside(s, root, target)),
-            );
         }
         found.push((target, roots, specs));
     }
@@ -99,6 +91,22 @@ pub fn scan(targets: &[Target], env: &Env, options: &ScanOptions) -> SpaceReport
         disk: disk_for(&env.home),
         targets: reports,
     }
+}
+
+/// A target's existing folders and the items they hold now, catalog-checked (every
+/// item inside its folder). The scan and the cleaner both resolve items only here, so
+/// nothing is offered or moved that the catalog would not list.
+pub(crate) fn resolve(target: &Target, env: &Env) -> (Vec<PathBuf>, Vec<ItemSpec>) {
+    let roots: Vec<PathBuf> = target.paths.iter().filter(|p| exists(p)).cloned().collect();
+    let mut specs = Vec::new();
+    for root in &roots {
+        specs.extend(
+            items_of(target, root, env)
+                .into_iter()
+                .filter(|s| inside(s, root, target)),
+        );
+    }
+    (roots, specs)
 }
 
 /// The items of one existing folder of a target.
@@ -160,7 +168,7 @@ fn exists(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() || m.is_file())
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

@@ -1,0 +1,743 @@
+//! Cleaning dev data: the one path that moves catalog items to the Trash.
+//!
+//! Two steps, enforced by the types, the way agent-data prune works.
+//! [`plan_clean`] is the dry run: it resolves the selected items from the catalog now
+//! (never from a stored report), measures them, and refuses what must stay; the
+//! [`CleanPlan`] it returns can be built nowhere else. [`clean_safely`] takes only such
+//! a plan, resolves and checks every item again (a fresh process list, a fresh walk for
+//! the newest write), and moves the ones that pass through [`crate::trash`], which
+//! records them so they can be put back.
+//!
+//! An item is refused when:
+//!
+//! - its target is cleaned up elsewhere (its owner tracks it), or the catalog keeps it
+//!   (the default Rust toolchain);
+//! - the catalog does not list it now, or one of its paths is gone or is a link;
+//! - a path lies on another volume than the home folder (the Trash is a rename);
+//! - its owner is running, a process works inside it, or anything in it was written in
+//!   the last [`RECENT_WRITE_MS`](crate::busy::RECENT_WRITE_MS).
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::busy::Busy;
+use crate::env::Env;
+use crate::model::{Class, ItemSpec, Measure, Target};
+use crate::scan::resolve;
+use crate::size::measure_all;
+use crate::trash::Trash;
+
+/// What to clean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Selection {
+    /// Every safe item that is not kept: Quick clean, and auto clean with `targets`.
+    Safe {
+        /// Only these target ids; every target when `None`.
+        #[serde(default)]
+        targets: Option<Vec<String>>,
+    },
+    /// Every item of one target that may move (safe and review).
+    Target {
+        /// The target id.
+        id: String,
+    },
+    /// These items, each named by its target and its main (first) path.
+    Items {
+        /// The items.
+        items: Vec<Pick>,
+    },
+}
+
+/// One item picked by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pick {
+    /// The target id.
+    pub target: String,
+    /// The item's main path, as the scan reported it.
+    pub path: PathBuf,
+}
+
+/// Why an item stays where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CleanRefusal {
+    /// Its owner tracks it; the target's handoff says where to clean it up.
+    Elsewhere,
+    /// The catalog never offers it.
+    Kept {
+        /// Why (`The default toolchain`).
+        why: String,
+    },
+    /// The catalog does not list it (anymore).
+    NotListed,
+    /// A path is gone.
+    Gone,
+    /// A path is a symbolic link.
+    Link {
+        /// The link.
+        path: PathBuf,
+    },
+    /// A path lies on another volume than the home folder.
+    OtherVolume {
+        /// The path.
+        path: PathBuf,
+    },
+    /// The program that owns it is running.
+    OwnerRunning {
+        /// Process id.
+        pid: u32,
+        /// Process name.
+        name: String,
+    },
+    /// A process works inside it.
+    InUse {
+        /// Process id.
+        pid: u32,
+        /// Process name.
+        name: String,
+    },
+    /// Something in it was written in the last ten minutes.
+    RecentlyWritten {
+        /// The newest modification, Unix ms.
+        modified_ms: u64,
+    },
+}
+
+impl CleanRefusal {
+    /// One short phrase for lists.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Elsewhere => "cleaned up by its owner",
+            Self::Kept { .. } => "kept",
+            Self::NotListed => "not in the catalog",
+            Self::Gone => "already gone",
+            Self::Link { .. } => "a link",
+            Self::OtherVolume { .. } => "on another volume",
+            Self::OwnerRunning { .. } => "its app is running",
+            Self::InUse { .. } => "in use by a running process",
+            Self::RecentlyWritten { .. } => "written in the last 10 minutes",
+        }
+    }
+}
+
+/// One item the plan will move, as it was when planned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CleanItem {
+    /// Target id.
+    pub target: String,
+    /// Target name.
+    pub target_name: String,
+    /// The item's name.
+    pub label: String,
+    /// Its class.
+    pub class: Class,
+    /// Its paths, main one first.
+    pub paths: Vec<PathBuf>,
+    /// Its sizes when planned.
+    pub measure: Measure,
+}
+
+/// An item left in place, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CleanRefused {
+    /// Target id.
+    pub target: String,
+    /// Target name.
+    pub target_name: String,
+    /// The item's name.
+    pub label: String,
+    /// Its paths.
+    pub paths: Vec<PathBuf>,
+    /// Bytes it holds.
+    pub bytes: u64,
+    /// Why it stays.
+    pub reason: CleanRefusal,
+}
+
+/// The dry run. Built only by [`plan_clean`]; executed only by [`clean_safely`].
+#[derive(Debug, Clone, Serialize)]
+pub struct CleanPlan {
+    items: Vec<CleanItem>,
+    refused: Vec<CleanRefused>,
+    bytes: u64,
+    frees: u64,
+    planned_at_ms: u64,
+    #[serde(skip)]
+    targets: Vec<Target>,
+    #[serde(skip)]
+    env: Option<Env>,
+}
+
+impl CleanPlan {
+    /// Items that will move.
+    #[must_use]
+    pub fn items(&self) -> &[CleanItem] {
+        &self.items
+    }
+
+    /// Items the selection picked that stay.
+    #[must_use]
+    pub fn refused(&self) -> &[CleanRefused] {
+        &self.refused
+    }
+
+    /// Bytes the items hold.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Bytes emptying the Trash would free afterwards (hard links elsewhere excluded).
+    #[must_use]
+    pub fn frees(&self) -> u64 {
+        self.frees
+    }
+
+    /// When it was planned, Unix ms.
+    #[must_use]
+    pub fn planned_at_ms(&self) -> u64 {
+        self.planned_at_ms
+    }
+
+    /// Nothing to move.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// One item moved to the Trash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Cleaned {
+    /// Target id.
+    pub target: String,
+    /// The item's name.
+    pub label: String,
+    /// Bytes moved.
+    pub bytes: u64,
+}
+
+/// One item that could not move; whatever of it moved came back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CleanFailure {
+    /// Target id.
+    pub target: String,
+    /// The item's name.
+    pub label: String,
+    /// What went wrong.
+    pub error: String,
+}
+
+/// What [`clean_safely`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CleanReport {
+    /// The Trash batch, when anything moved.
+    pub batch: Option<String>,
+    /// Items now in the Trash.
+    pub moved: Vec<Cleaned>,
+    /// Items refused when checked again just before moving.
+    pub refused: Vec<CleanRefused>,
+    /// Items that could not move.
+    pub failed: Vec<CleanFailure>,
+    /// Bytes moved.
+    pub bytes: u64,
+}
+
+/// The dry run: resolve the items `selection` picks from `targets` (the catalog for
+/// `env`) as they are now, measure them, and refuse what must stay. Reads the file
+/// system and the process list; changes nothing.
+#[must_use]
+pub fn plan_clean(targets: &[Target], env: &Env, selection: &Selection) -> CleanPlan {
+    let busy = Busy::scan();
+    plan_with(targets, env, selection, &busy)
+}
+
+/// Moves every item of `plan` to `trash`, after resolving and checking each one again
+/// with a fresh process list and a fresh walk. An item moves completely or not at all.
+#[must_use]
+pub fn clean_safely(plan: &CleanPlan, trash: &Trash) -> CleanReport {
+    let busy = Busy::scan();
+    execute(plan, trash, &busy)
+}
+
+/// One candidate before checks.
+struct Candidate<'a> {
+    target: &'a Target,
+    spec: ItemSpec,
+}
+
+fn plan_with(targets: &[Target], env: &Env, selection: &Selection, busy: &Busy) -> CleanPlan {
+    let mut candidates: Vec<Candidate<'_>> = Vec::new();
+    for target in targets {
+        let wanted_target = match selection {
+            Selection::Safe { targets: only } => {
+                target.class == Class::Safe
+                    && only
+                        .as_ref()
+                        .is_none_or(|ids| ids.iter().any(|id| id == target.id))
+            }
+            Selection::Target { id } => id == target.id,
+            Selection::Items { items } => items.iter().any(|p| p.target == target.id),
+        };
+        if !wanted_target {
+            continue;
+        }
+        let (_, specs) = resolve(target, env);
+        for spec in specs {
+            let picked = match selection {
+                // Quick clean never offers what the catalog keeps.
+                Selection::Safe { .. } => spec.keep.is_none(),
+                Selection::Target { .. } => true,
+                Selection::Items { items } => items
+                    .iter()
+                    .any(|p| p.target == target.id && spec.paths.first() == Some(&p.path)),
+            };
+            if picked {
+                candidates.push(Candidate { target, spec });
+            }
+        }
+    }
+
+    let paths: Vec<Vec<PathBuf>> = candidates.iter().map(|c| c.spec.paths.clone()).collect();
+    let measures = measure_all(&paths, 0);
+    let home_dev = device(&env.home);
+
+    let mut plan = CleanPlan {
+        items: Vec::new(),
+        refused: Vec::new(),
+        bytes: 0,
+        frees: 0,
+        planned_at_ms: busy.now_ms(),
+        targets: targets.to_vec(),
+        env: Some(env.clone()),
+    };
+    for (c, measure) in candidates.into_iter().zip(measures) {
+        match vet(c.target, &c.spec, &measure, busy, home_dev) {
+            Ok(()) => {
+                plan.bytes += measure.bytes;
+                plan.frees += measure.frees;
+                plan.items.push(CleanItem {
+                    target: c.target.id.to_owned(),
+                    target_name: c.target.name.to_owned(),
+                    label: c.spec.label,
+                    class: c.target.class,
+                    paths: c.spec.paths,
+                    measure,
+                });
+            }
+            Err(reason) => plan.refused.push(CleanRefused {
+                target: c.target.id.to_owned(),
+                target_name: c.target.name.to_owned(),
+                label: c.spec.label,
+                paths: c.spec.paths,
+                bytes: measure.bytes,
+                reason,
+            }),
+        }
+    }
+    plan
+}
+
+fn execute(plan: &CleanPlan, trash: &Trash, busy: &Busy) -> CleanReport {
+    let mut report = CleanReport::default();
+    let Some(env) = plan.env.as_ref() else {
+        return report;
+    };
+    let home_dev = device(&env.home);
+
+    // Resolve again: each item must still be one the catalog lists, with the same paths.
+    let mut ready: Vec<(&CleanItem, &Target, ItemSpec)> = Vec::new();
+    for item in &plan.items {
+        let refuse = |reason: CleanRefusal| CleanRefused {
+            target: item.target.clone(),
+            target_name: item.target_name.clone(),
+            label: item.label.clone(),
+            paths: item.paths.clone(),
+            bytes: item.measure.bytes,
+            reason,
+        };
+        let Some(target) = plan.targets.iter().find(|t| t.id == item.target) else {
+            report.refused.push(refuse(CleanRefusal::NotListed));
+            continue;
+        };
+        let (_, specs) = resolve(target, env);
+        match specs.into_iter().find(|s| s.paths == item.paths) {
+            Some(spec) => ready.push((item, target, spec)),
+            None => report.refused.push(refuse(CleanRefusal::NotListed)),
+        }
+    }
+
+    // A fresh walk per path: the newest write for the re-check, the size for the
+    // journal.
+    let per_path: Vec<Vec<PathBuf>> = ready
+        .iter()
+        .flat_map(|(_, _, spec)| spec.paths.iter().map(|p| vec![p.clone()]))
+        .collect();
+    let mut sizes = measure_all(&per_path, 0).into_iter();
+
+    let mut batch = trash.batch();
+    for (item, target, spec) in ready {
+        let path_measures: Vec<Measure> = spec
+            .paths
+            .iter()
+            .map(|_| sizes.next().unwrap_or_default())
+            .collect();
+        let mut measure = Measure::default();
+        for m in &path_measures {
+            measure.add(m);
+        }
+        if let Err(reason) = vet(target, &spec, &measure, busy, home_dev) {
+            report.refused.push(CleanRefused {
+                target: item.target.clone(),
+                target_name: item.target_name.clone(),
+                label: item.label.clone(),
+                paths: item.paths.clone(),
+                bytes: measure.bytes,
+                reason,
+            });
+            continue;
+        }
+        let paths: Vec<(PathBuf, u64)> = spec
+            .paths
+            .iter()
+            .cloned()
+            .zip(path_measures.iter().map(|m| m.bytes))
+            .collect();
+        match batch.move_item(target.id, &spec.label, &paths) {
+            Ok(()) => {
+                report.bytes += measure.bytes;
+                report.moved.push(Cleaned {
+                    target: target.id.to_owned(),
+                    label: spec.label,
+                    bytes: measure.bytes,
+                });
+            }
+            Err(error) => report.failed.push(CleanFailure {
+                target: target.id.to_owned(),
+                label: spec.label,
+                error,
+            }),
+        }
+    }
+    if !batch.is_empty() {
+        report.batch = Some(batch.id().to_owned());
+    }
+    report
+}
+
+/// The checks shared by the dry run and the move.
+fn vet(
+    target: &Target,
+    spec: &ItemSpec,
+    measure: &Measure,
+    busy: &Busy,
+    home_dev: Option<u64>,
+) -> Result<(), CleanRefusal> {
+    if target.class == Class::Elsewhere {
+        return Err(CleanRefusal::Elsewhere);
+    }
+    if let Some(why) = &spec.keep {
+        return Err(CleanRefusal::Kept { why: why.clone() });
+    }
+    for path in &spec.paths {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return Err(CleanRefusal::Gone);
+        };
+        if meta.file_type().is_symlink() {
+            return Err(CleanRefusal::Link { path: path.clone() });
+        }
+        if home_dev.is_some() && device(path) != home_dev {
+            return Err(CleanRefusal::OtherVolume { path: path.clone() });
+        }
+    }
+    if let Some(p) = busy.owner(target.owners) {
+        return Err(CleanRefusal::OwnerRunning {
+            pid: p.pid,
+            name: p.name.clone(),
+        });
+    }
+    if let Some(p) = busy.working_inside(&spec.paths) {
+        return Err(CleanRefusal::InUse {
+            pid: p.pid,
+            name: p.name.clone(),
+        });
+    }
+    if busy.recent(measure.newest_ms) {
+        return Err(CleanRefusal::RecentlyWritten {
+            modified_ms: measure.newest_ms.unwrap_or_default(),
+        });
+    }
+    Ok(())
+}
+
+/// The device a path lives on (Unix); `None` elsewhere or when unreadable.
+fn device(path: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).ok().map(|m| m.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+    use crate::busy::Proc;
+    use crate::env::Os;
+    use crate::model::{any_child, file_name, Group, Handoff, Unit};
+    use crate::trash::ItemState;
+    use std::fs;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    fn target(id: &'static str, class: Class, unit: Unit, path: PathBuf) -> Target {
+        Target {
+            id,
+            group: Group::PackageCaches,
+            name: id,
+            about: "",
+            after: "",
+            class,
+            unit,
+            paths: vec![path],
+            owners: &["Toolapp"],
+            handoff: (class == Class::Elsewhere).then_some(Handoff {
+                command: None,
+                app: None,
+                how: "elsewhere",
+            }),
+        }
+    }
+
+    fn children() -> Unit {
+        Unit::Children {
+            only: any_child,
+            label: file_name,
+        }
+    }
+
+    fn file(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Dates `path` and everything under it an hour back, so nothing reads as recently
+    /// written.
+    fn age(path: &Path) {
+        if path.is_dir() {
+            for entry in fs::read_dir(path).unwrap().flatten() {
+                age(&entry.path());
+            }
+        }
+        let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+    }
+
+    fn quiet() -> Busy {
+        Busy::from_processes(Vec::new(), crate::scan::now_ms())
+    }
+
+    struct World {
+        _tmp: tempfile::TempDir,
+        env: Env,
+        trash: Trash,
+        targets: Vec<Target>,
+    }
+
+    fn world() -> World {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let env = Env::new(&home, Os::Mac, &[]);
+        file(&home.join(".npm/_cacache/a"), "aaaa");
+        file(&home.join("versions/1.0/bin"), "1");
+        file(&home.join("versions/2.0/bin"), "22");
+        file(&home.join("sims/A/data"), "sim");
+        age(&home);
+        let targets = vec![
+            target("npm", Class::Safe, Unit::Whole, home.join(".npm/_cacache")),
+            target("versions", Class::Review, children(), home.join("versions")),
+            target("sims", Class::Elsewhere, children(), home.join("sims")),
+        ];
+        let trash = Trash::new(&env, tmp.path().join("state"));
+        World {
+            _tmp: tmp,
+            env,
+            trash,
+            targets,
+        }
+    }
+
+    #[test]
+    fn quick_clean_takes_safe_items_only() {
+        let w = world();
+        let plan = plan_with(
+            &w.targets,
+            &w.env,
+            &Selection::Safe { targets: None },
+            &quiet(),
+        );
+        let ids: Vec<&str> = plan.items().iter().map(|i| i.target.as_str()).collect();
+        assert_eq!(ids, ["npm"]);
+        assert!(plan.refused().is_empty());
+        assert!(plan.bytes() > 0);
+
+        let report = execute(&plan, &w.trash, &quiet());
+        assert_eq!(report.moved.len(), 1);
+        assert!(report.batch.is_some());
+        assert!(!w.env.home.join(".npm/_cacache").exists());
+        assert!(w.env.home.join(".Trash/_cacache/a").is_file());
+        // Review and elsewhere stay.
+        assert!(w.env.home.join("versions/1.0").is_dir());
+        assert!(w.env.home.join("sims/A").is_dir());
+
+        let (batches, _) = w.trash.batches();
+        assert_eq!(batches[0].items[0].what, "npm");
+        assert_eq!(batches[0].items[0].state, ItemState::InTrash);
+    }
+
+    #[test]
+    fn picked_items_and_elsewhere_refusal() {
+        let w = world();
+        let home = &w.env.home;
+        let selection = Selection::Items {
+            items: vec![
+                Pick {
+                    target: "versions".into(),
+                    path: home.join("versions/1.0"),
+                },
+                Pick {
+                    target: "sims".into(),
+                    path: home.join("sims/A"),
+                },
+                // Not an item of that target: never resolved, never moved.
+                Pick {
+                    target: "versions".into(),
+                    path: home.join(".npm/_cacache"),
+                },
+            ],
+        };
+        let plan = plan_with(&w.targets, &w.env, &selection, &quiet());
+        assert_eq!(plan.items().len(), 1);
+        assert_eq!(plan.items()[0].label, "1.0");
+        assert_eq!(plan.refused().len(), 1);
+        assert_eq!(plan.refused()[0].reason, CleanRefusal::Elsewhere);
+
+        let report = execute(&plan, &w.trash, &quiet());
+        assert_eq!(report.moved.len(), 1);
+        assert!(!home.join("versions/1.0").exists());
+        assert!(home.join("versions/2.0").is_dir());
+        assert!(home.join(".npm/_cacache").is_dir());
+    }
+
+    #[test]
+    fn running_owner_cwd_and_recent_writes_refuse() {
+        let w = world();
+        let home = w.env.home.clone();
+        let all = Selection::Target {
+            id: "versions".into(),
+        };
+
+        let owner = Busy::from_processes(
+            vec![Proc {
+                pid: 9,
+                name: "toolapp".into(),
+                exe: None,
+                cwd: None,
+            }],
+            crate::scan::now_ms(),
+        );
+        let plan = plan_with(&w.targets, &w.env, &all, &owner);
+        assert!(plan.items().is_empty());
+        assert!(matches!(
+            plan.refused()[0].reason,
+            CleanRefusal::OwnerRunning { pid: 9, .. }
+        ));
+
+        let inside = Busy::from_processes(
+            vec![Proc {
+                pid: 7,
+                name: "zsh".into(),
+                exe: None,
+                cwd: Some(home.join("versions/2.0/bin")),
+            }],
+            crate::scan::now_ms(),
+        );
+        let plan = plan_with(&w.targets, &w.env, &all, &inside);
+        assert_eq!(plan.items().len(), 1);
+        assert!(matches!(
+            plan.refused()[0].reason,
+            CleanRefusal::InUse { pid: 7, .. }
+        ));
+
+        fs::write(home.join("versions/1.0/new"), "x").unwrap();
+        let plan = plan_with(&w.targets, &w.env, &all, &quiet());
+        assert!(plan
+            .refused()
+            .iter()
+            .any(|r| matches!(r.reason, CleanRefusal::RecentlyWritten { .. })));
+    }
+
+    #[test]
+    fn execute_checks_again() {
+        let w = world();
+        let home = w.env.home.clone();
+        let plan = plan_with(
+            &w.targets,
+            &w.env,
+            &Selection::Target {
+                id: "versions".into(),
+            },
+            &quiet(),
+        );
+        assert_eq!(plan.items().len(), 2);
+        // After the dry run: one item is written to, the other replaced by a link.
+        fs::write(home.join("versions/1.0/fresh"), "x").unwrap();
+        fs::remove_dir_all(home.join("versions/2.0")).unwrap();
+        std::os::unix::fs::symlink(home.join(".npm"), home.join("versions/2.0")).unwrap();
+
+        let report = execute(&plan, &w.trash, &quiet());
+        assert!(report.moved.is_empty());
+        assert_eq!(report.refused.len(), 2);
+        assert!(home.join("versions/1.0/fresh").is_file());
+        assert!(home.join(".npm/_cacache/a").is_file());
+        assert!(report.batch.is_none());
+        assert!(w.trash.batches().0.is_empty());
+    }
+
+    #[test]
+    fn kept_items_never_move() {
+        fn keep_first(root: &Path, _env: &Env) -> Vec<ItemSpec> {
+            let mut a = ItemSpec::one(root.join("1.0"), "1.0");
+            a.keep = Some("The default".into());
+            vec![a, ItemSpec::one(root.join("2.0"), "2.0")]
+        }
+        let mut w = world();
+        w.targets[1].unit = Unit::Custom(keep_first);
+        let quick = plan_with(
+            &w.targets,
+            &w.env,
+            &Selection::Target {
+                id: "versions".into(),
+            },
+            &quiet(),
+        );
+        assert_eq!(quick.items().len(), 1);
+        assert_eq!(quick.items()[0].label, "2.0");
+        assert!(matches!(
+            quick.refused()[0].reason,
+            CleanRefusal::Kept { .. }
+        ));
+    }
+}

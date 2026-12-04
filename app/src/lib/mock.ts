@@ -3045,7 +3045,7 @@ export const mockBackend = {
         .sort((a, b) => b.bytes - a.bytes)
         .map(({ bytes: itemBytes, ...item }) => ({ ...item, size: mb(itemBytes) })),
       more: 0,
-      archive_dir: "~/Library/Application Support/yardmaster/archive",
+      trash_dir: "~/.Trash",
     });
   },
   runPrune(planId: number): Promise<ReclaimResult> {

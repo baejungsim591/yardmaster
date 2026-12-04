@@ -955,6 +955,11 @@ pub async fn stop_leftovers(
     Ok(agents_view::stop_summary(&reports))
 }
 
+fn trash() -> Result<yardmaster_space::Trash, String> {
+    yardmaster_space::Trash::default_location()
+        .ok_or_else(|| "no home or data folder for the Trash".to_owned())
+}
+
 fn archive() -> Result<Archive, String> {
     Archive::default_location().ok_or_else(|| "no data directory for the archive".to_owned())
 }
@@ -970,7 +975,7 @@ pub async fn preview_prune(
     pending: State<'_, PendingPlan>,
     request: PruneRequest,
 ) -> Result<PrunePreview, String> {
-    let archive = archive()?;
+    let trash = trash()?;
     let plan = tauri::async_runtime::spawn_blocking(move || {
         let scan = yardmaster_agents::scan_all();
         yardmaster_agents::plan_prune(
@@ -987,14 +992,14 @@ pub async fn preview_prune(
         &plan,
         plan_id,
         now_ms() / 1000,
-        archive.root(),
+        trash.bin(),
         home.as_deref(),
     );
     *pending.0.lock().map_err(|e| e.to_string())? = Some((plan_id, plan));
     Ok(shown)
 }
 
-/// Move the previewed sessions into the archive (`prune_safely` checks each again).
+/// Move the previewed items to the Trash (`prune_safely` checks each again).
 ///
 /// # Errors
 ///
@@ -1014,9 +1019,9 @@ pub async fn run_prune(
             }
         }
     };
-    let archive = archive()?;
+    let trash = trash()?;
     let report = tauri::async_runtime::spawn_blocking(move || {
-        yardmaster_agents::prune_safely(&plan, &archive)
+        yardmaster_agents::prune_safely(&plan, &trash)
     })
     .await
     .map_err(|e| e.to_string())?;

@@ -1,5 +1,7 @@
-//! `yardmaster prune` and `yardmaster archive`: the CLI side of Reclaim. Every move and delete
-//! happens in `yardmaster_agents::prune`; this module picks, prints, and asks for `--yes`.
+//! `yardmaster prune` and `yardmaster archive`: the CLI side of Reclaim for agent data.
+//! Every move happens in `yardmaster_agents::prune` (into the system Trash, through
+//! `yardmaster_space::trash`), every delete in `Archive::purge` (batches archived before
+//! the Trash); this module picks, prints, and asks for `--yes`.
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +14,7 @@ use yardmaster_agents::{
     kinds_label, plan_prune, prune_safely, ItemKind, PrunePlan, PruneReport, Roots, Scope,
     Selection,
 };
+use yardmaster_space::Trash;
 
 use super::config::tilde;
 use super::{human_bytes, human_uptime, plural, truncate, ui, AgentFilter};
@@ -117,23 +120,23 @@ pub(crate) fn prune(
         scope,
     };
     let plan = plan_prune(&Roots::default_locations(), &scan.sessions, &selection);
-    let archive = Archive::default_location().context("no data directory for the archive")?;
+    let trash = Trash::default_location().context("no home or data folder for the Trash")?;
 
     if !yes {
         if json {
             println!("{}", serde_json::to_string_pretty(&plan)?);
         } else {
-            print_plan(&plan, archive.root());
+            print_plan(&plan);
             if !plan.is_empty() {
                 println!(
-                    "Re-run with --yes to move them. Nothing is deleted: `yardmaster archive restore <batch>` puts them back."
+                    "Re-run with --yes to move them. Nothing is deleted: `yardmaster trash restore <batch>` puts them back."
                 );
             }
         }
         return Ok(());
     }
 
-    let report = prune_safely(&plan, &archive);
+    let report = prune_safely(&plan, &trash);
     if json {
         println!(
             "{}",
@@ -175,17 +178,16 @@ pub(crate) fn resolve_ids(
     Ok(ids)
 }
 
-fn print_plan(plan: &PrunePlan, archive: &Path) {
+fn print_plan(plan: &PrunePlan) {
     if plan.is_empty() && plan.refused().is_empty() {
         println!("Nothing matches.");
         return;
     }
     if !plan.is_empty() {
         println!(
-            "Would move {} ({}) to the archive in {}:",
+            "Would move {} ({}) to the Trash:",
             kinds_label(plan.items().iter().map(|i| i.kind)),
             human_bytes(plan.bytes()),
-            archive.display()
         );
         let kinds = plan.items().iter().any(|i| i.kind != ItemKind::Session);
         let mut header = vec!["AGENT", "PROJECT", "TITLE", "ACTIVE", "SIZE"];
@@ -254,12 +256,12 @@ fn print_report(report: &PruneReport, plan: &PrunePlan) {
     match &report.batch {
         Some(batch) => {
             println!(
-                "Moved {} ({}) to the archive, batch {batch}.",
-                kinds_label(report.archived.iter().map(|a| a.kind)),
+                "Moved {} ({}) to the Trash, batch {batch}.",
+                kinds_label(report.moved.iter().map(|a| a.kind)),
                 human_bytes(report.bytes)
             );
             println!(
-                "Undo: yardmaster archive restore {batch}   Free the space: yardmaster archive empty {batch} --yes"
+                "Undo: yardmaster trash restore {batch}   The space is freed when the Trash is emptied."
             );
         }
         None if plan.is_empty() => println!("Nothing to move."),
@@ -274,9 +276,6 @@ fn print_report(report: &PruneReport, plan: &PrunePlan) {
             f.session_id,
             f.error
         );
-    }
-    for note in &report.notes {
-        eprintln!("note: {note}");
     }
 }
 

@@ -14,6 +14,11 @@ serde_json = { workspace = true }
 # Volume totals for the disk picture. Already in the tree through yardmaster-core.
 sysinfo = "0.38"
 
+# The Windows Recycle Bin (MIT, Byron/trash-rs, maintained). macOS and Linux move into
+# the Trash with std renames; this crate is only built on Windows.
+[target.'cfg(windows)'.dependencies]
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
+
 [dev-dependencies]
 tempfile = "3"
 

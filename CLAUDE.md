@@ -38,7 +38,9 @@ crates/agents yardmaster-agents — read-only vendor adapters (Claude Code, Code
                               OpenCode): sessions,
                               sizes, tokens from the files agents keep on disk; live
                               sessions, leftovers, `stop` (via core), and `prune`
-                              (Reclaim: dry run, archive, restore, purge);
+                              (Reclaim: dry run, then a move to the system Trash
+                              through yardmaster-space; restore and purge of the old
+                              archive);
                               transcripts, full-text search, Markdown export (History);
                               tokens per day, project, model, Codex limits (Usage);
                               `config`: what each agent loads (MCP servers, skills,

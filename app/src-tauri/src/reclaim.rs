@@ -1,7 +1,7 @@
-//! Reclaim actions for the main window: the prune preview, the prune itself, and the
-//! archive. Every move and delete happens in `yardmaster_agents::prune`; this module keeps
-//! the last preview so "Move to archive" runs exactly the plan the user reviewed, and
-//! computes every label the view shows.
+//! Reclaim actions for the main window: the prune preview, the prune itself (into the
+//! Trash), and the archive of earlier batches. Every move and delete happens in
+//! `yardmaster_agents::prune`; this module keeps the last preview so "Move to the Trash"
+//! runs exactly the plan the user reviewed, and computes every label the view shows.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -102,8 +102,9 @@ pub struct PrunePreview {
     pub items: Vec<PreviewItem>,
     /// Items not listed.
     pub more: usize,
-    /// Where they go, home shortened to `~`.
-    pub archive_dir: String,
+    /// The Trash folder they go to, home shortened to `~`; empty on Windows (the Recycle
+    /// Bin has no folder to show).
+    pub trash_dir: String,
 }
 
 /// One item in a preview.
@@ -173,7 +174,7 @@ pub fn preview(
     plan: &PrunePlan,
     plan_id: u64,
     now_s: u64,
-    archive_dir: &Path,
+    trash_dir: &Path,
     home: Option<&Path>,
 ) -> PrunePreview {
     let mut items: Vec<&PruneItem> = plan.items().iter().collect();
@@ -214,7 +215,11 @@ pub fn preview(
             })
             .collect(),
         more,
-        archive_dir: tilde(archive_dir, home),
+        trash_dir: if trash_dir.as_os_str().is_empty() {
+            String::new()
+        } else {
+            tilde(trash_dir, home)
+        },
     }
 }
 
@@ -267,13 +272,13 @@ fn refused_label(refused: &[Refused]) -> Option<String> {
 /// Label what a prune did.
 #[must_use]
 pub fn prune_result(report: &PruneReport) -> ReclaimResult {
-    let moved = report.archived.len();
+    let moved = report.moved.len();
     let mut message = if moved == 0 {
         "Nothing was moved.".to_owned()
     } else {
         format!(
-            "Moved {} ({}) to the archive. Restore them there, or delete the batch to free the space.",
-            kinds_label(report.archived.iter().map(|a| a.kind)),
+            "Moved {} ({}) to the Trash. Emptying the Trash frees the space.",
+            kinds_label(report.moved.iter().map(|a| a.kind)),
             size_label(report.bytes)
         )
     };
@@ -519,7 +524,7 @@ mod tests {
     fn prune_results_say_what_happened() {
         let mut report = PruneReport::default();
         assert_eq!(prune_result(&report).result, "nothing");
-        report.archived.push(Pruned {
+        report.moved.push(Pruned {
             kind: ItemKind::Session,
             agent: Agent::ClaudeCode,
             session_id: "a".into(),

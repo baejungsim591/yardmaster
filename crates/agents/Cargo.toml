@@ -9,6 +9,9 @@ rust-version.workspace = true
 
 [dependencies]
 yardmaster-core = { workspace = true }
+# The system Trash mover and its journal: prune moves agent data through it, the same
+# path dev-data cleaning uses. A workspace crate.
+yardmaster-space = { workspace = true }
 serde = { workspace = true }
 # raw_value: parse a Codex line's `payload` only for the few line types we read, so
 # multi-megabyte tool outputs are scanned once and never allocated.
