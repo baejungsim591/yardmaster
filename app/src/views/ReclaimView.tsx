@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
-import { onReclaimChanged, spaceOverview } from "../lib/ipc";
+import { useReclaimEvents } from "../hooks/useSpace";
+import { spaceOverview } from "../lib/ipc";
 import type { SpacePayload } from "../types";
 import { ReclaimAgents } from "./ReclaimAgents";
 import { ReclaimList } from "./ReclaimList";
@@ -31,9 +32,12 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
   // Only the newest request may set state.
   const seq = useRef(0);
 
+  // `busy` is a Measure again the user asked for; a plain reload is quick (Rust keeps
+  // the scan) and must not flash "Measuring…". A scan running anyway shows through
+  // `space.scanning`, and its end reloads through `useReclaimEvents`.
   const reload = useCallback((rescan: boolean) => {
     const mine = ++seq.current;
-    setBusy(true);
+    setBusy(rescan);
     spaceOverview(rescan)
       .then((p) => {
         if (seq.current !== mine) return;
@@ -52,19 +56,10 @@ export function ReclaimView({ sessions }: { sessions: SessionsState }) {
     reload(false);
   }, [reload]);
 
-  // An auto clean moved things in the background; Rust already dropped its cache.
-  useEffect(() => {
-    let off: (() => void) | undefined;
-    let gone = false;
-    void onReclaimChanged(() => reload(false)).then((un) => {
-      if (gone) un();
-      else off = un;
-    });
-    return () => {
-      gone = true;
-      off?.();
-    };
-  }, [reload]);
+  // Something moved in the background (Rust already dropped its cache), or a scan
+  // ended: without this a payload that said `scanning` would stay "Measuring…".
+  const again = useCallback(() => reload(false), [reload]);
+  useReclaimEvents(again);
 
   if (!space) {
     return (

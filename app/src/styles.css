@@ -444,6 +444,17 @@ input.stepper {
   animation: shimmer 900ms ease-in-out infinite alternate;
 }
 
+/* A refresh that is running: its arrow turns until the work ends. */
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  display: inline-flex;
+  animation: spin 900ms linear infinite;
+}
+
 /* Agent tiles: the glyph wears the vendor colour unless the setting asks for mono. */
 :root:not([data-agent-icons="mono"]) .agent-tile {
   color: var(--agent-color);
@@ -484,6 +495,7 @@ input.stepper {
 
 @media (prefers-reduced-motion: reduce) {
   .rise,
+  .spin,
   .shimmer,
   .working-pulse,
   .tray-pulse {

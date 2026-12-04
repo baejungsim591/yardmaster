@@ -53,11 +53,14 @@ export function Button({
 export function IconButton({
   label,
   active = false,
+  busy = false,
   onClick,
   children,
 }: {
   label: string;
   active?: boolean;
+  /** Work it started is running: the button rests (no clicks, no press) and says so. */
+  busy?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -67,10 +70,12 @@ export function IconButton({
       title={label}
       aria-label={label}
       aria-pressed={active}
+      aria-busy={busy || undefined}
+      disabled={busy}
       onClick={onClick}
-      className={`grid h-7 w-7 place-items-center rounded-control transition-[background-color,color,transform] duration-150 ease-out-quick hover:bg-wash active:scale-95 ${
-        active ? "bg-accent/15 text-accent-ink" : "text-ink-2 hover:text-ink"
-      }`}
+      className={`grid h-7 w-7 place-items-center rounded-control transition-[background-color,color,transform] duration-150 ease-out-quick ${
+        busy ? "cursor-default text-ink-3" : "hover:bg-wash active:scale-95"
+      } ${busy ? "" : active ? "bg-accent/15 text-accent-ink" : "text-ink-2 hover:text-ink"}`}
     >
       {children}
     </button>

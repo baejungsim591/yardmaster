@@ -3842,6 +3842,9 @@ export const mockBackend = {
   onReclaimChanged(): Promise<() => void> {
     return Promise.resolve(() => undefined);
   },
+  onReclaimMeasured(): Promise<() => void> {
+    return Promise.resolve(() => undefined);
+  },
   spaceOverview(rescan: boolean): Promise<SpacePayload> {
     return later(spaceOverviewPayload(rescan), rescan ? 1200 : 300);
   },

@@ -1,11 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { onReclaimChanged, spaceOverview } from "../lib/ipc";
+import { onReclaimChanged, onReclaimMeasured, spaceOverview } from "../lib/ipc";
 import type { SpacePayload } from "../types";
+
+/**
+ * Calls `reload` when Reclaim changed the disk (`reclaim://changed`: a clean, a restore,
+ * an owner command, an auto clean) or a scan ended (`reclaim://measured`, also the
+ * background one, so a payload that said `scanning` is replaced once it is done).
+ */
+export function useReclaimEvents(reload: () => void): void {
+  useEffect(() => {
+    const offs: (() => void)[] = [];
+    let gone = false;
+    for (const on of [onReclaimChanged, onReclaimMeasured]) {
+      void on(reload).then((un) => {
+        if (gone) un();
+        else offs.push(un);
+      });
+    }
+    return () => {
+      gone = true;
+      for (const off of offs) off();
+    };
+  }, [reload]);
+}
 
 /**
  * The Reclaim overview (`space_overview`): Rust keeps its scan for an hour, so mounting
  * this is cheap after the first measure. It reloads when Reclaim changes something (a
- * clean, a restore, an owner command) and `reload(true)` measures again. A stale answer
+ * clean, a restore, an owner command) or a scan ends, and `reload(true)` measures again. A stale answer
  * (an older request finishing after a newer one) is dropped.
  */
 export function useSpace(): {
@@ -34,18 +56,8 @@ export function useSpace(): {
     void reload(false);
   }, [reload]);
 
-  useEffect(() => {
-    let off: (() => void) | undefined;
-    let gone = false;
-    void onReclaimChanged(() => void reload(false)).then((un) => {
-      if (gone) un();
-      else off = un;
-    });
-    return () => {
-      gone = true;
-      off?.();
-    };
-  }, [reload]);
+  const again = useCallback(() => void reload(false), [reload]);
+  useReclaimEvents(again);
 
   return { data, error, reload };
 }

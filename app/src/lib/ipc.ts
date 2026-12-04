@@ -98,6 +98,7 @@ export const EVENTS = {
   dashboardTab: "dashboard://tab",
   hygieneScan: "hygiene://scan",
   reclaimChanged: "reclaim://changed",
+  reclaimMeasured: "reclaim://measured",
 } as const;
 
 /** Label of the main window (`dashboard::WINDOW_LABEL`); the popover is "main". */
@@ -241,6 +242,8 @@ interface Backend {
   checkReclaimRoot(path: string): Promise<string>;
   /** Something moved dev data without the UI asking (an auto clean); reload. */
   onReclaimChanged(handler: () => void): Promise<UnlistenFn>;
+  /** A dev-data scan ended (the background one included); the cached overview is fresh, reload. */
+  onReclaimMeasured(handler: () => void): Promise<UnlistenFn>;
   /** What Yardmaster moved to the Trash, newest first. */
   trashList(): Promise<TrashPayload>;
   /** Put a batch back, or one item of it (`item` is its index). */
@@ -372,6 +375,7 @@ const tauriBackend: Backend = {
   autoCleanStatus: () => invoke<AutoCleanStatus>("auto_clean_status"),
   checkReclaimRoot: (path) => invoke<string>("check_reclaim_root", { path }),
   onReclaimChanged: (handler) => listen<null>(EVENTS.reclaimChanged, () => handler()),
+  onReclaimMeasured: (handler) => listen<null>(EVENTS.reclaimMeasured, () => handler()),
   trashList: () => invoke<TrashPayload>("trash_list"),
   restoreTrash: (batch, item) => invoke<ReclaimResult>("restore_trash", { batch, item }),
   getMcpOverview: () => invoke<McpOverview>("get_mcp_overview"),
@@ -474,6 +478,7 @@ export const {
   autoCleanStatus,
   checkReclaimRoot,
   onReclaimChanged,
+  onReclaimMeasured,
   trashList,
   restoreTrash,
   getMcpOverview,

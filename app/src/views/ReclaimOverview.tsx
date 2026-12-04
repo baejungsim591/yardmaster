@@ -41,8 +41,8 @@ export function ReclaimOverview({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ViewHeader title="Reclaim" subtitle={busy ? "Measuring…" : space.measured}>
-        <IconButton label="Measure again" onClick={() => reload(true)}>
-          <span className={busy ? "shimmer" : ""}>
+        <IconButton label={busy ? "Measuring…" : "Measure again"} busy={busy} onClick={() => reload(true)}>
+          <span className={busy ? "spin" : "inline-flex"}>
             <Icon.Refresh />
           </span>
         </IconButton>
