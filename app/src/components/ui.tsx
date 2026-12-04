@@ -202,11 +202,14 @@ export function TabBar<T extends string>({
   tabs,
   onChange,
   label,
+  trailing,
 }: {
   value: T;
   tabs: TabOption<T>[];
   onChange: (next: T) => void;
   label: string;
+  /** Controls at the row's right end, outside the tab order (the popover Now tab's Customize). */
+  trailing?: ReactNode;
 }) {
   const index = tabs.findIndex((t) => t.value === value);
   const { row, ref, place } = useSlidingIndicator(index);
@@ -252,6 +255,7 @@ export function TabBar<T extends string>({
           </button>
         );
       })}
+      {trailing && <div className="ml-auto flex shrink-0 items-center self-center">{trailing}</div>}
       {place && (
         <span
           aria-hidden

@@ -29,6 +29,8 @@ interface Props {
   settingsOpen: boolean;
   /** Popover only; the main window has a Settings tab. */
   onToggleSettings?: (() => void) | undefined;
+  /** Popover only: open the command palette. */
+  onOpenPalette?: (() => void) | undefined;
   /** Extra buttons before the rescan one (the Now tab's Customize menu). */
   actions?: ReactNode;
 }
@@ -57,6 +59,11 @@ export function Header(p: Props) {
         )}
         <div className="flex-1" />
         {p.actions}
+        {p.onOpenPalette && (
+          <IconButton label="Commands (⌘K)" onClick={p.onOpenPalette}>
+            <Icon.Search />
+          </IconButton>
+        )}
         {p.onToggleShowAll && (
           <IconButton
             label={p.showAll ? "Hide system and editor ports" : `Show ${p.hiddenCount} hidden`}

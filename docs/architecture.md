@@ -599,7 +599,9 @@ and a "?" that opens the step-by-step guide (`components/RelayGuide.tsx`). Comma
 `get_agents`. The main window's Now shows an Agents section above the port list
 (`components/AgentsSection.tsx`), filtered by the same query, then "Left behind"
 (leftovers). The popover has five tabs instead (⌘1–⌘5, kept in React state, not
-saved): **Limits** (`components/LimitsPanel.tsx`: one block per tool from
+saved; a search button or ⌘K opens `components/CommandPalette.tsx`, a list of
+navigation and read-only commands defined as data in `lib/commands.ts`, which never stops
+a process; the Now tab's Customize sits at the right end of the tab row): **Limits** (`components/LimitsPanel.tsx`: one block per tool from
 `usage_view::live_limits`, a thin meter per window with the reset time, "Updated 2m ago"
 from `at_ms`, and the `missing` note for a tool without a reading, never 0 %),
 **Sessions** (Agents, Left behind, then "Finished today"), **Ports** (the list
