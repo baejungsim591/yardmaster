@@ -142,7 +142,7 @@ is re-checked before it happens and recorded so it can be undone.
 |---|---|
 | `env` | `Env { home, os }` plus the environment variables a catalog may read. Every catalog path comes from it (`cache_dir`, `app_support`, `data_dir`, `local_app_data`, `path_var` resolving `~` and relative values against home), never from `std::env`, so tests resolve the whole catalog inside a temporary home for any `Os`. |
 | `model` | `Class` (`safe`: re-created on demand, nothing user-made; `review`: costly or impossible to get back; `elsewhere`: its owner tracks it, never moved, with a `Handoff { command, app, how }`), `Group` (list order: agent data, Xcode, Android, package caches, toolchains, test browsers, editors, local AI, containers, projects, Downloads, app caches), `Target` (stable kebab-case `id`, name, `about`, `after`, class, `Unit`, resolved `paths`, `owners` process names), `Unit` (`Whole`, `Children { only, label }`, `Custom(fn(&Path, &Env) -> Vec<ItemSpec>)`), `ItemSpec` / `Item` (paths that move together, label, `keep` reason for items never offered, e.g. the default toolchain), `Measure`, `TargetReport`, `Disk`, `SpaceReport`. |
-| `catalog` | `catalog(&Env) -> Vec<Target>`: every target for the OS in list order, each honouring its tool's own variables first (`npm_config_cache`, `GOMODCACHE`, `GRADLE_USER_HOME`, `ANDROID_AVD_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, …). Tests check unique ids, a handoff exactly for `elsewhere`, group order, and that Safe and Review paths stay inside the user's folders. |
+| `catalog` | `catalog(&Env) -> Vec<Target>`: every target for the OS in list order, each honouring its tool's own variables first (`npm_config_cache`, `GOMODCACHE`, `GRADLE_USER_HOME`, `ANDROID_AVD_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, …). Xcode DerivedData folders are named after the workspace their `info.plist` records (`WorkspacePath`, 64 KB cap), marked "(project gone)" when that folder no longer exists. Tests check unique ids, a handoff exactly for `elsewhere`, group order, and that Safe and Review paths stay inside the user's folders. |
 | `size` | `measure_all(&[Vec<PathBuf>], threads) -> Vec<Measure>`: one pool of walker threads (default: CPU count clamped to 2–8) over a shared queue of folders tagged with their item. Sizes are allocated blocks (`st_blocks * 512`) on Unix, file lengths on Windows; links are never followed; a walk never crosses into another file system; a file with several hard links counts once per item and adds to `frees` only when every link is inside the item (pnpm, Bun, uv). APFS clones are not detected. Unreadable folders are counted, not fatal. |
 | `disk` | `disk_for(path) -> Option<Disk>`: the longest mount point holding the path, from `sysinfo::Disks`; on macOS the Data volume takes the `/` volume's name. |
 | `scan` | `scan(&[Target], &Env, &ScanOptions { only, threads }) -> SpaceReport`: resolves each target's existing folders into items (`resolve`, shared with `clean`), drops any item outside its folder (a `Whole` item must be the folder itself, others strictly below it with no `..`), measures all items in one walk, sorts items largest first, and adds the disk. |
@@ -585,12 +585,15 @@ preview (`change: "status_line"`) of `write::statusline` that `apply_write` appl
 and a "?" that opens the step-by-step guide (`components/RelayGuide.tsx`). Command
 `get_agents`. The main window's Now shows an Agents section above the port list
 (`components/AgentsSection.tsx`), filtered by the same query, then "Left behind"
-(leftovers). The popover has three tabs instead (⌘1/⌘2/⌘3, kept in React state, not
+(leftovers). The popover has five tabs instead (⌘1–⌘5, kept in React state, not
 saved): **Limits** (`components/LimitsPanel.tsx`: one block per tool from
 `usage_view::live_limits`, a thin meter per window with the reset time, "Updated 2m ago"
 from `at_ms`, and the `missing` note for a tool without a reading, never 0 %),
-**Sessions** (Agents, Left behind, then "Finished today"), and **Ports** (the list
-alone). A typed command (`kill 3000`) jumps to Ports. "Finished today" is
+**Sessions** (Agents, Left behind, then "Finished today"), **Ports** (the list
+alone), **Tokens** (today's usage), and **Disk** (`components/DiskTab.tsx`: free space
+on the home volume, "Safe to clean" with Quick clean through the compact `CleanSheet`,
+the four largest targets, and a link to Reclaim; it reads `space_overview` on mount
+and rescans only after a move, never polls). A typed command (`kill 3000`) jumps to Ports. "Finished today" is
 `AgentsPayload::ended`: `agents_view::ended_between` compares two scans by pid and
 `merge_ended` keeps today's (local date), newest first, at most 12; it lives in
 `Shared`, so it only knows sessions that ended while the app was running.
@@ -634,6 +637,22 @@ from the catalog) and `restore_trash {batch, item | null}` puts a batch or one i
 back, never over something already there. A clean or a restore marks the report stale.
 Every label (sizes, ages, the overview sentence, class words, refusal reasons) is made
 in `space_view`.
+
+The Reclaim pillar (`views/ReclaimView.tsx`) is two columns: a list of every target
+with a size, by group (`ReclaimList.tsx`, with "AI agent data" and "Moved to the
+Trash" at the end), and a page. The overview (`ReclaimOverview.tsx`) has the disk bar
+split into safe / review / elsewhere / other, the class totals, Quick clean, "Start
+here", and everything by group or by size. A target page (`ReclaimTarget.tsx`) says
+what it is, what happens after it goes, the owner command and app for "clean up
+elsewhere" targets (Copy only; Yardmaster never runs it), and lists items with
+checkboxes for the ones that may move ("Select all safe", or "Select all" on a review
+target); a kept item shows its reason instead. "AI agent data" is the agent view from
+before (`ReclaimAgents.tsx`), and the Trash page (`ReclaimTrash.tsx`) lists journal
+batches with Put back per batch and per item. Every move goes through one component,
+`CleanSheet` (`ReclaimClean.tsx`): it asks `preview_clean` for the dry run of a
+selection, shows what moves and what stays and why, and its button runs that plan's
+id; the result stays as a `ResultNote` until dismissed. The WebView never sends a path
+that is not an item the catalog resolves.
 
 Config (`config_view` module): `get_agent_config {request: {agent?}}` runs
 `yardmaster_agents::inventory_for` over the sessions of the last scan (their working
@@ -820,7 +839,7 @@ Settings tab; a `NowSummary` row of cards on top — agents running and waiting 
 poller, limit rings per tool with a reading, tokens today from `get_usage { days: 1 }`
 over the window's scan, agent data on disk from the scan's `storage` — each leading to
 Usage or Reclaim; then sessions and ports in two columns that scroll on their own from
-1024 px, stacked below that), Reclaim (⌘2, sizes by agent and project, Clean up, Archive), History (⌘3,
+1024 px, stacked below that), Reclaim (⌘2, below), History (⌘3,
 session list filtered by labels and, from 3 characters after a 300 ms pause, by what
 was said; detail with the first prompt, id and resume command to copy, and Markdown
 export), Usage (⌘4, period Today / 7 d / 30 d / All and agent filter; total and split,

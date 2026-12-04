@@ -40,7 +40,7 @@ export function Button({
       disabled={disabled}
       autoFocus={autoFocus}
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-control font-medium transition-[background-color,color,transform] duration-150 ease-out-quick active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 ${
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control font-medium transition-[background-color,color,transform] duration-150 ease-out-quick active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 ${
         size === "sm" ? "h-6 px-1.5 text-fine" : "h-7 px-2 text-ui"
       } ${tone[variant]}`}
     >
@@ -398,8 +398,8 @@ export function Kbd({ children }: { children: ReactNode }) {
 
 export function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) {
   return (
-    <div className="flex items-baseline justify-between px-2.5 pt-3 pb-1">
-      <h3 className="text-meta font-semibold text-ink">{children}</h3>
+    <div className="flex items-baseline justify-between gap-2 px-2.5 pt-3 pb-1">
+      <h3 className="min-w-0 text-meta font-semibold text-ink">{children}</h3>
       {trailing}
     </div>
   );

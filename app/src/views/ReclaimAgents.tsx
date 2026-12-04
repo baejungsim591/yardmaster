@@ -1,0 +1,791 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EmptyState } from "../components/EmptyState";
+import { AgentTile, Icon } from "../components/icons";
+import { Button, IconButton, SectionLabel, Segmented, SkeletonRows } from "../components/ui";
+import type { SessionsState } from "../hooks/useSessions";
+import { emptyArchive, getArchive, previewPrune, restoreArchive, runPrune, vendorArchives } from "../lib/ipc";
+import type {
+  ArchivePayload,
+  BatchRow,
+  PrunePreview,
+  PruneRequest,
+  ReclaimResult,
+  SessionRow,
+  VendorArchiveGroup,
+} from "../types";
+import { ViewHeader } from "./ViewHeader";
+
+/**
+ * Disk used by agent session files, by agent and by project, plus the one way to free
+ * it: a dry run (`previewPrune`) over sessions, leftover caches, or agent worktrees, then
+ * moving exactly that plan to the Trash (`runPrune`). Only the Archive section
+ * deletes for good. Every check (live sessions, recent writes, processes inside a
+ * worktree, uncommitted work, which paths may move) happens in Rust, in
+ * `yardmaster_agents::prune`.
+ *
+ * The filter bar (what, age, agent) and the picked agent or project drive one dry run that
+ * is repeated whenever they change, so the totals in the footer always describe exactly
+ * what "Reclaim" would move. The By agent and Largest projects bars are drawn from the
+ * same filter.
+ */
+export function ReclaimAgents({ sessions }: { sessions: SessionsState }) {
+  const { data, loading, error, refresh } = sessions;
+  const storage = data?.storage;
+  const [archive, setArchive] = useState<ArchivePayload | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [vendor, setVendor] = useState<VendorArchiveGroup[]>([]);
+
+  const loadArchive = useCallback(() => {
+    getArchive()
+      .then((a) => {
+        setArchive(a);
+        setArchiveError(null);
+      })
+      .catch((err: unknown) => setArchiveError(String(err)));
+    // The backend may not offer this yet; an error is the same as "no groups".
+    vendorArchives()
+      .then((v) => setVendor(v.groups))
+      .catch(() => setVendor([]));
+  }, []);
+  useEffect(loadArchive, [loadArchive]);
+
+  const changed = () => {
+    refresh();
+    loadArchive();
+  };
+  const hasRows = (data?.rows.length ?? 0) > 0;
+
+  return (
+    <div className="flex h-full flex-col">
+      <ViewHeader
+        title="AI agent data"
+        subtitle={
+          storage
+            ? `${storage.total} of agent transcripts in ${storage.sessions} session${storage.sessions === 1 ? "" : "s"}. Clean up moves old sessions, leftovers, and worktrees to the Trash.`
+            : "Disk used by agent transcripts on this machine."
+        }
+      >
+        <IconButton label="Scan again" onClick={changed}>
+          <span className={loading ? "shimmer" : ""}>
+            <Icon.Refresh />
+          </span>
+        </IconButton>
+      </ViewHeader>
+
+      {error && (
+        <div className="px-4">
+          <Notice>{error}</Notice>
+        </div>
+      )}
+      {!data ? (
+        <main className="flex-1 overflow-y-auto px-4 pb-4">
+          <SkeletonRows count={5} />
+        </main>
+      ) : !hasRows ? (
+        <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
+          <EmptyState
+            title="No agent sessions found"
+            hint="Yardmaster reads the folders each agent keeps on disk (~/.claude, ~/.codex, …). Nothing is there yet."
+          />
+          {archiveError && <Notice>{archiveError}</Notice>}
+          {archive && <Archive archive={archive} vendor={vendor} onChanged={changed} />}
+          <Footnotes durationMs={data.duration_ms} notes={[...data.notes, ...(archive?.notes ?? [])]} />
+        </main>
+      ) : (
+        <CleanUp
+          rows={data.rows}
+          dataKey={`${data.rows.length}:${data.storage.total_bytes}`}
+          onChanged={changed}
+          below={
+            <>
+              {archiveError && <Notice>{archiveError}</Notice>}
+              {archive && <Archive archive={archive} vendor={vendor} onChanged={changed} />}
+              <Footnotes durationMs={data.duration_ms} notes={[...data.notes, ...(archive?.notes ?? [])]} />
+            </>
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+function Notice({ children }: { children: React.ReactNode }) {
+  return <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{children}</p>;
+}
+
+function Readout({ children }: { children: React.ReactNode }) {
+  return <span className="tnum font-mono text-fine text-ink-3">{children}</span>;
+}
+
+/* --- clean up ------------------------------------------------------------------------ */
+
+type What = NonNullable<PruneRequest["what"]>;
+type Age = "7" | "30" | "90" | "180" | "365";
+type CleanAgent = NonNullable<PruneRequest["agent"]>;
+type AgentChoice = "all" | CleanAgent;
+
+const WHATS: { value: What; label: string; title: string }[] = [
+  { value: "sessions", label: "Sessions", title: "Session transcripts and their files" },
+  { value: "caches", label: "Leftovers", title: "Debug logs, shell snapshots, MCP logs, and temporary files" },
+  { value: "worktrees", label: "Worktrees", title: "Git worktrees agents created; only ones with nothing uncommitted" },
+  { value: "all", label: "All", title: "Sessions, leftovers, and worktrees" },
+];
+
+const AGES: { value: Age; label: string; title: string }[] = [
+  { value: "7", label: "1 w", title: "Not used for a week" },
+  { value: "30", label: "30 d", title: "Not used for 30 days" },
+  { value: "90", label: "90 d", title: "Not used for 90 days" },
+  { value: "180", label: "6 mo", title: "Not used for six months" },
+  { value: "365", label: "1 y", title: "Not used for a year" },
+];
+
+/** The agents Yardmaster can clean up, in the order the filter lists them. */
+const CLEANABLE: CleanAgent[] = ["claude-code", "codex", "gemini-cli", "cursor", "pi", "qwen-code"];
+
+function cleanable(agent: SessionRow["session"]["agent"]): CleanAgent | null {
+  return typeof agent === "string" && (CLEANABLE as string[]).includes(agent) ? (agent as CleanAgent) : null;
+}
+
+function agentKey(agent: SessionRow["session"]["agent"]): string {
+  return typeof agent === "string" ? agent : agent.other;
+}
+
+/** Same format as `size_label` in `sessions.rs`. */
+function sizeLabel(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
+interface Group {
+  key: string;
+  label: string;
+  detail: string | null;
+  bytes: number;
+  sessions: number;
+  /** The agent id for an agent row; `null` when it cannot be cleaned up. */
+  agent: CleanAgent | null;
+  /** The serde id of the agent, for the tile. */
+  tile: string;
+  ids: string[];
+}
+
+function groupRows(rows: SessionRow[], keyOf: (r: SessionRow) => string, labelOf: (r: SessionRow) => string, detailOf: (r: SessionRow) => string | null): Group[] {
+  const groups = new Map<string, Group>();
+  for (const r of rows) {
+    const key = keyOf(r);
+    const g = groups.get(key) ?? {
+      key,
+      label: labelOf(r),
+      detail: detailOf(r),
+      bytes: 0,
+      sessions: 0,
+      agent: cleanable(r.session.agent),
+      tile: agentKey(r.session.agent),
+      ids: [],
+    };
+    g.bytes += r.session.bytes;
+    g.sessions += 1;
+    g.ids.push(r.session.id);
+    groups.set(key, g);
+  }
+  return [...groups.values()].sort((a, b) => b.bytes - a.bytes);
+}
+
+type CleanFlow =
+  | { phase: "idle" }
+  | { phase: "confirming" }
+  | { phase: "moving" }
+  | { phase: "done"; result: ReclaimResult }
+  | { phase: "failed"; message: string };
+
+type DryRun = { state: "loading" } | { state: "ready"; preview: PrunePreview } | { state: "failed"; message: string };
+
+const PROJECTS_SHOWN = 8;
+
+function CleanUp({
+  rows,
+  dataKey,
+  onChanged,
+  below,
+}: {
+  rows: SessionRow[];
+  /** Changes whenever the scan changed what is on disk. */
+  dataKey: string;
+  onChanged: () => void;
+  below: React.ReactNode;
+}) {
+  const [what, setWhat] = useState<What>("sessions");
+  const [age, setAge] = useState<Age>("30");
+  const [agentPick, setAgentPick] = useState<AgentChoice>("all");
+  const [project, setProject] = useState<string | null>(null);
+  const [flow, setFlow] = useState<CleanFlow>({ phase: "idle" });
+
+  // Only agents that are in the data and can be cleaned up are offered.
+  const agentOptions = useMemo(() => {
+    const seen = new Map<CleanAgent, string>();
+    for (const r of rows) {
+      const a = cleanable(r.session.agent);
+      if (a && !seen.has(a)) seen.set(a, r.display.agent);
+    }
+    return [
+      { value: "all" as AgentChoice, label: "All agents" },
+      ...CLEANABLE.filter((a) => seen.has(a)).map((a) => ({ value: a as AgentChoice, label: seen.get(a) ?? a })),
+    ];
+  }, [rows]);
+  const agent: AgentChoice = agentOptions.some((o) => o.value === agentPick) ? agentPick : "all";
+  const agentLabel = agentOptions.find((o) => o.value === agent)?.label ?? "";
+
+  const includesSessions = what === "sessions" || what === "all";
+
+  // The bars below the filter, drawn from the same criteria as the dry run.
+  const { byAgent, byProject } = useMemo(() => {
+    const cutoff = Date.now() - Number(age) * 86_400_000;
+    const old = rows.filter((r) => r.session.modified_ms !== null && r.session.modified_ms < cutoff);
+    const byAgent = groupRows(old, (r) => agentKey(r.session.agent), (r) => r.display.agent, () => null);
+    const scoped = old.filter((r) => {
+      const a = cleanable(r.session.agent);
+      return a !== null && (agent === "all" || a === agent);
+    });
+    const byProject = groupRows(scoped, (r) => r.session.cwd ?? "", (r) => r.display.project, (r) => r.display.folder);
+    return { byAgent, byProject };
+  }, [rows, age, agent]);
+
+  // A project that dropped out of the filter is no longer picked.
+  const pickedProject = project === null ? null : (byProject.find((g) => g.key === project) ?? null);
+
+  const request = useMemo<PruneRequest>(() => {
+    const base: PruneRequest = { older_than_days: Number(age), what, ...(agent === "all" ? {} : { agent }) };
+    return pickedProject ? { ...base, what: "sessions", ids: pickedProject.ids } : base;
+  }, [age, what, agent, pickedProject]);
+
+  const dry = useDryRun(request, dataKey);
+  // Changing the criteria makes a shown plan stale; drop the confirmation rather than run it.
+  const requestKey = JSON.stringify(request);
+  useEffect(() => {
+    setFlow((f) => (f.phase === "confirming" || f.phase === "failed" ? { phase: "idle" } : f));
+  }, [requestKey, dataKey]);
+
+  const reset = () => setFlow({ phase: "idle" });
+  const move = (preview: PrunePreview) => {
+    setFlow({ phase: "moving" });
+    runPrune(preview.plan_id)
+      .then((result) => {
+        setFlow({ phase: "done", result });
+        onChanged();
+      })
+      .catch((err: unknown) => setFlow({ phase: "failed", message: String(err) }));
+  };
+
+  const pickAgent = (a: AgentChoice) => {
+    setAgentPick(a);
+    setProject(null);
+  };
+  const scopeLabel = pickedProject ? pickedProject.label : agent === "all" ? "all" : agentLabel;
+  const preview = dry.state === "ready" ? dry.preview : null;
+  const busy = flow.phase === "moving";
+
+  return (
+    <>
+      <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
+        <SectionLabel>Clean up</SectionLabel>
+        <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 px-2.5 pb-1">
+          <span className="text-meta text-ink-3">Clean up</span>
+          <div>
+            <Segmented label="What" value={what} options={WHATS} onChange={(v) => setWhat(v)} />
+          </div>
+          <span className="text-meta text-ink-3">Not used for</span>
+          <div>
+            <Segmented label="Not used for" value={age} options={AGES} onChange={(v) => setAge(v)} />
+          </div>
+          <span className="text-meta text-ink-3">Agent</span>
+          <div>
+            <Segmented label="Agent" value={agent} options={agentOptions} onChange={pickAgent} />
+          </div>
+        </div>
+
+        {includesSessions ? (
+          <>
+            <SectionLabel trailing={<Readout>{Number(age) >= 365 ? "a year" : `${age} days`} or older</Readout>}>By agent</SectionLabel>
+            {byAgent.length === 0 ? (
+              <Quiet>No sessions are that old.</Quiet>
+            ) : (
+              <GroupList
+                groups={byAgent}
+                selected={agent === "all" ? null : agent}
+                isSelected={(g) => g.agent !== null && g.agent === agent}
+                onPick={(g) => pickAgent(g.agent === agent ? "all" : (g.agent ?? "all"))}
+                locked="Yardmaster cannot clean up this agent's files."
+                withTile
+              />
+            )}
+            <SectionLabel>Largest projects</SectionLabel>
+            {byProject.length === 0 ? (
+              <Quiet>No projects match.</Quiet>
+            ) : (
+              <GroupList
+                groups={byProject.slice(0, PROJECTS_SHOWN)}
+                selected={pickedProject?.key ?? null}
+                isSelected={(g) => g.key === pickedProject?.key}
+                onPick={(g) => setProject(g.key === pickedProject?.key ? null : g.key)}
+                more={byProject.length - PROJECTS_SHOWN}
+              />
+            )}
+            {what === "all" && (
+              <Quiet>Leftovers and worktrees are counted in the footer but not listed here.</Quiet>
+            )}
+          </>
+        ) : (
+          <>
+            <SectionLabel trailing={preview ? <Readout>{preview.size}</Readout> : undefined}>
+              {what === "caches" ? "Leftovers that would move" : "Worktrees that would move"}
+            </SectionLabel>
+            {dry.state === "loading" && !preview ? (
+              <SkeletonRows count={3} />
+            ) : preview && preview.count > 0 ? (
+              <ItemList preview={preview} />
+            ) : (
+              <Quiet>Nothing matches.</Quiet>
+            )}
+          </>
+        )}
+
+        {below}
+      </main>
+
+      <footer className="shrink-0 border-t border-line bg-surface px-4 py-2">
+        {flow.phase === "confirming" && preview && (
+          <Confirmation
+            preview={preview}
+            showItems={includesSessions}
+            moving={false}
+            onCancel={reset}
+            onMove={() => move(preview)}
+          />
+        )}
+        {flow.phase === "moving" && <p className="px-0.5 pb-1.5 text-meta text-ink-2">Moving…</p>}
+        {flow.phase === "done" && <ResultLine result={flow.result} onDismiss={reset} />}
+        {flow.phase === "failed" && (
+          <div className="rise mb-1.5 flex items-center gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
+            <span className="mr-auto text-danger">{flow.message}</span>
+            <Button onClick={reset}>OK</Button>
+          </div>
+        )}
+        <div className="flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="tnum truncate text-ui text-ink" title={preview?.summary}>
+              {dry.state === "loading" ? (
+                <span className="text-ink-3">Checking what would move…</span>
+              ) : dry.state === "failed" ? (
+                <span className="text-danger">{dry.message}</span>
+              ) : (
+                (preview?.summary ?? "")
+              )}
+            </p>
+            {preview?.refused && (
+              <p className="truncate text-fine text-ink-3" title={preview.refused}>
+                {preview.refused}
+              </p>
+            )}
+          </div>
+          <Button
+            variant="accent"
+            icon={<Icon.Disk />}
+            onClick={() => setFlow({ phase: "confirming" })}
+            disabled={busy || flow.phase === "confirming" || !preview || preview.count === 0}
+            title="Shows exactly what moves before anything does"
+          >
+            {scopeLabel === "all" ? "Reclaim all" : `Reclaim ${scopeLabel}`}
+          </Button>
+        </div>
+      </footer>
+    </>
+  );
+}
+
+/**
+ * The dry run for `request`, repeated when it (or the scan) changes. Runs one at a time and
+ * in order, so the plan the backend keeps is always the newest one the view asked for.
+ */
+function useDryRun(request: PruneRequest, dataKey: string): DryRun {
+  const [dry, setDry] = useState<DryRun>({ state: "loading" });
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  const requestKey = JSON.stringify(request);
+  useEffect(() => {
+    let cancelled = false;
+    setDry((d) => (d.state === "ready" ? { state: "loading" } : d));
+    const timer = setTimeout(() => {
+      chain.current = chain.current.then(async () => {
+        if (cancelled) return;
+        try {
+          const preview = await previewPrune(request);
+          if (!cancelled) setDry({ state: "ready", preview });
+        } catch (err: unknown) {
+          if (!cancelled) setDry({ state: "failed", message: String(err) });
+        }
+      });
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // `request` is captured by value through `requestKey`.
+  }, [requestKey, dataKey]);
+  return dry;
+}
+
+function Quiet({ children }: { children: React.ReactNode }) {
+  return <p className="px-2.5 py-1.5 text-meta text-ink-3 [text-wrap:pretty]">{children}</p>;
+}
+
+function GroupList({
+  groups,
+  isSelected,
+  onPick,
+  locked,
+  withTile = false,
+  more = 0,
+}: {
+  groups: Group[];
+  selected: string | null;
+  isSelected: (g: Group) => boolean;
+  onPick: (g: Group) => void;
+  /** Tooltip for rows that cannot be picked (an agent Yardmaster cannot clean up). */
+  locked?: string;
+  withTile?: boolean;
+  more?: number;
+}) {
+  const max = Math.max(1, ...groups.map((g) => g.bytes));
+  return (
+    <ul className="flex flex-col gap-px">
+      {groups.map((g) => {
+        const disabled = withTile && g.agent === null;
+        const on = isSelected(g);
+        return (
+          <li key={g.key}>
+            <button
+              type="button"
+              disabled={disabled}
+              aria-pressed={on}
+              title={disabled ? locked : on ? "Click again to clear" : "Reclaim only this"}
+              onClick={() => onPick(g)}
+              className={`grid w-full grid-cols-[minmax(0,1fr)_120px_76px_64px] items-center gap-3 rounded-row px-2.5 py-1.5 text-left transition-colors duration-150 ${
+                on ? "bg-accent/12" : disabled ? "opacity-60" : "hover:bg-wash"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                {withTile && <AgentTile agent={g.tile} label={g.label} muted={disabled} />}
+                <div className="min-w-0">
+                  <div className="truncate text-title font-title text-ink" title={g.label}>
+                    {g.label}
+                  </div>
+                  {g.detail && (
+                    <div className="truncate text-meta text-ink-3" title={g.detail}>
+                      {g.detail}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-wash-2">
+                <div className="h-full rounded-full bg-accent/70" style={{ width: `${Math.max((g.bytes / max) * 100, 1)}%` }} />
+              </div>
+              <span className="tnum text-right font-mono text-meta text-ink-2">{sizeLabel(g.bytes)}</span>
+              <span className="tnum text-right text-meta text-ink-3">
+                {g.sessions} {g.sessions === 1 ? "session" : "sessions"}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+      {more > 0 && <li className="px-2.5 py-1 text-fine text-ink-3">and {more} more</li>}
+    </ul>
+  );
+}
+
+function ItemList({ preview }: { preview: PrunePreview }) {
+  return (
+    <ul className="scroll flex max-h-56 flex-col gap-px overflow-y-auto">
+      {preview.items.map((item) => (
+        <li key={item.key} className="grid grid-cols-[minmax(0,1fr)_auto_64px] items-center gap-3 rounded-row px-1.5 py-1">
+          <div className="min-w-0">
+            <div className={`truncate text-ui ${item.title ? "text-ink" : "text-ink-3"}`} title={item.title}>
+              {item.title}
+            </div>
+            <div className="truncate text-fine text-ink-3" title={item.detail}>
+              {item.detail}
+            </div>
+          </div>
+          <span className="tnum text-right text-fine text-ink-3">{item.active ?? ""}</span>
+          <span className="tnum text-right font-mono text-fine text-ink-2">{item.size}</span>
+        </li>
+      ))}
+      {preview.more > 0 && <li className="px-1.5 py-1 text-fine text-ink-3">and {preview.more} more</li>}
+    </ul>
+  );
+}
+
+/** The second step: what will move (and what stays), then the one button that moves it. */
+function Confirmation({
+  preview,
+  showItems,
+  moving,
+  onCancel,
+  onMove,
+}: {
+  preview: PrunePreview;
+  showItems: boolean;
+  moving: boolean;
+  onCancel: () => void;
+  onMove: () => void;
+}) {
+  return (
+    <div className="rise mb-1.5 rounded-control bg-wash px-2 py-2 text-meta">
+      {showItems && <ItemList preview={preview} />}
+      <div className={`flex items-center justify-end gap-1.5 ${showItems ? "mt-2" : ""}`}>
+        <span className="mr-auto truncate px-0.5 text-fine text-ink-3" title={preview.trash_dir || undefined}>
+          Moved to the Trash, not deleted. Emptying the Trash frees the space.
+        </span>
+        {moving ? (
+          <span className="text-ink-2">Moving…</span>
+        ) : (
+          <>
+            <Button onClick={onCancel}>Cancel</Button>
+            <Button variant="accent" icon={<Icon.Disk />} onClick={onMove} autoFocus>
+              Move {preview.size} to the Trash
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ResultLine({ result, onDismiss }: { result: ReclaimResult; onDismiss: () => void }) {
+  return (
+    <div className="rise mx-1 mb-1.5 flex items-center gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
+      {result.result === "done" ? (
+        <span className="mr-auto inline-flex items-center gap-1 text-live [text-wrap:pretty]">
+          <Icon.Check />
+          {result.message}
+        </span>
+      ) : (
+        <span className={`mr-auto [text-wrap:pretty] ${result.result === "partial" ? "text-accent-ink" : "text-ink-2"}`}>
+          {result.message}
+        </span>
+      )}
+      <Button onClick={onDismiss}>OK</Button>
+    </div>
+  );
+}
+
+/* --- archive ------------------------------------------------------------------------- */
+
+/** What is pending on the archive: one row's restore or delete, or emptying all of it. */
+type ArchiveFlow =
+  | { phase: "idle" }
+  | { phase: "confirm"; target: string | null }
+  | { phase: "working"; target: string | null; verb: string }
+  | { phase: "done"; result: ReclaimResult }
+  | { phase: "failed"; message: string };
+
+function Archive({
+  archive,
+  vendor,
+  onChanged,
+}: {
+  archive: ArchivePayload;
+  vendor: VendorArchiveGroup[];
+  onChanged: () => void;
+}) {
+  const [flow, setFlow] = useState<ArchiveFlow>({ phase: "idle" });
+  const reset = () => setFlow({ phase: "idle" });
+  const run = (target: string | null, verb: string, action: () => Promise<ReclaimResult>) => {
+    setFlow({ phase: "working", target, verb });
+    action()
+      .then((result) => {
+        setFlow({ phase: "done", result });
+        onChanged();
+      })
+      .catch((err: unknown) => setFlow({ phase: "failed", message: String(err) }));
+  };
+  const restore = (row: BatchRow) => run(row.id, "Restoring…", () => restoreArchive(row.id));
+  const purge = (target: string | null) => run(target, "Deleting…", () => emptyArchive(target === null ? null : [target]));
+
+  const count = archive.batches.length;
+  const confirmAll = flow.phase === "confirm" && flow.target === null;
+
+  return (
+    <section>
+      <SectionLabel
+        trailing={
+          count > 0 ? (
+            <span className="inline-flex items-center gap-2">
+              <Readout>{archive.total}</Readout>
+              {flow.phase !== "confirm" && flow.phase !== "working" && (
+                <Button variant="danger" size="sm" onClick={() => setFlow({ phase: "confirm", target: null })}>
+                  Empty archive
+                </Button>
+              )}
+            </span>
+          ) : undefined
+        }
+      >
+        Archive
+      </SectionLabel>
+
+      {count === 0 ? (
+        <p className="px-2.5 py-1.5 text-meta text-ink-3 [text-wrap:pretty]">
+          {vendor.length > 0 ? "Nothing archived by Yardmaster." : "Nothing archived."} Clean up now moves to the Trash; batches archived earlier wait here until you restore them or delete them for good.
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-px">
+          {archive.batches.map((b) => {
+            const confirming = flow.phase === "confirm" && flow.target === b.id;
+            const working = flow.phase === "working" && flow.target === b.id;
+            return (
+              <li key={b.id} className="rounded-row px-2.5 py-1.5 hover:bg-wash">
+                <div className="grid grid-cols-[minmax(0,1fr)_76px_auto] items-center gap-3">
+                  <div className="min-w-0">
+                    <div className="truncate text-title font-title text-ink">{b.title}</div>
+                    <div className="truncate text-meta text-ink-3" title={b.detail}>
+                      {b.detail}
+                    </div>
+                  </div>
+                  <span className="tnum text-right font-mono text-meta text-ink-2">{b.size}</span>
+                  <span className="flex items-center gap-0.5">
+                    {working ? (
+                      <span className="text-meta text-ink-2">{flow.verb}</span>
+                    ) : (
+                      <>
+                        <Button size="sm" onClick={() => restore(b)} disabled={flow.phase === "working" || confirming}>
+                          Restore
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() => setFlow({ phase: "confirm", target: b.id })}
+                          disabled={flow.phase === "working" || confirming}
+                        >
+                          Delete
+                        </Button>
+                      </>
+                    )}
+                  </span>
+                </div>
+                {confirming && (
+                  <Confirm
+                    message={`Delete these ${b.title} (${b.size}) for good? They cannot be restored afterwards.`}
+                    action="Delete"
+                    onCancel={reset}
+                    onConfirm={() => purge(b.id)}
+                  />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {confirmAll && (
+        <Confirm
+          message={`Delete everything in the archive (${archive.total}) for good? None of it can be restored afterwards.`}
+          action={`Delete ${archive.total}`}
+          onCancel={reset}
+          onConfirm={() => purge(null)}
+        />
+      )}
+      {flow.phase === "working" && flow.target === null && (
+        <p className="mx-1 mt-1 rounded-control bg-wash px-2 py-1.5 text-meta text-ink-2">{flow.verb}</p>
+      )}
+      {flow.phase === "done" && <ResultLine result={flow.result} onDismiss={reset} />}
+      {flow.phase === "failed" && (
+        <div className="rise mx-1 flex items-center gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
+          <span className="mr-auto text-danger">{flow.message}</span>
+          <Button onClick={reset}>OK</Button>
+        </div>
+      )}
+      <p className="truncate px-2.5 pt-1 text-fine text-ink-3" title={archive.dir}>
+        Kept in {archive.dir}
+      </p>
+
+      {vendor.length > 0 && (
+        <>
+          <SectionLabel>Archived by the agents themselves</SectionLabel>
+          <ul className="flex flex-col gap-px">
+            {vendor.map((g) => (
+              <li key={g.agent} className="grid grid-cols-[minmax(0,1fr)_76px_64px] items-center gap-3 rounded-row px-2.5 py-1.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <AgentTile agent={g.agent} label={g.label} muted />
+                  <div className="min-w-0">
+                    <div className="truncate text-title font-title text-ink">{g.label}</div>
+                    <div className="truncate text-meta text-ink-3" title={`${g.detail} · ${g.dir}`}>
+                      {g.detail} · {g.dir}
+                    </div>
+                  </div>
+                </div>
+                <span className="tnum text-right font-mono text-meta text-ink-2">{g.size}</span>
+                <span className="tnum text-right text-meta text-ink-3">
+                  {g.sessions} {g.sessions === 1 ? "session" : "sessions"}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="px-2.5 pt-1 text-fine text-ink-3">These stay where the agent keeps them; Yardmaster only lists them.</p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Confirm({
+  message,
+  action,
+  onCancel,
+  onConfirm,
+}: {
+  message: string;
+  action: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="rise mt-1 flex flex-wrap items-center justify-end gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
+      <span className="mr-auto text-ink-2 [text-wrap:pretty]">{message}</span>
+      <Button onClick={onCancel} autoFocus>
+        Cancel
+      </Button>
+      <Button variant="danger" onClick={onConfirm}>
+        {action}
+      </Button>
+    </div>
+  );
+}
+
+export function Footnotes({
+  durationMs,
+  notes,
+  lead = "Agent files are only moved when you clean up, and only deleted from the archive.",
+}: {
+  durationMs: number;
+  notes: string[];
+  /** The sentence after the scan time. */
+  lead?: string;
+}) {
+  return (
+    <div className="px-2.5 pt-4 text-fine text-ink-3">
+      <p className="tnum">
+        Scanned in {(durationMs / 1000).toFixed(1)} s. {lead}
+      </p>
+      {notes.map((n) => (
+        <p key={n} className="mt-0.5">
+          {n}
+        </p>
+      ))}
+    </div>
+  );
+}

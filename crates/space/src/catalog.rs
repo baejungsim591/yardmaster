@@ -157,7 +157,50 @@ fn version_items(dir: &Path, keep: impl Fn(&str) -> bool, why: &str) -> Vec<Item
 // Xcode and simulators (macOS only)
 // ---------------------------------------------------------------------------------
 
-/// `Name-abcdefghijklmnop` (DerivedData's project folders) → `Name`.
+/// One item per child of DerivedData, named after the project it was built from: the
+/// `WorkspacePath` in the folder's `info.plist` (`App · ~/code/shop/ios/App`, with
+/// "project gone" when that project no longer exists), else the folder name without
+/// Xcode's hash.
+fn derived_data(dir: &Path, env: &Env) -> Vec<ItemSpec> {
+    let Ok(read) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut children: Vec<PathBuf> = read
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| any_child(p))
+        .collect();
+    children.sort();
+    children
+        .into_iter()
+        .map(|path| {
+            let label =
+                workspace_label(&path, &env.home).unwrap_or_else(|| derived_data_label(&path));
+            ItemSpec::one(path, label)
+        })
+        .collect()
+}
+
+/// `App · ~/code/shop/ios/App` from `dir/info.plist`'s `WorkspacePath`.
+fn workspace_label(dir: &Path, home: &Path) -> Option<String> {
+    let text = read_text(&dir.join("info.plist"), 64 * 1024)?;
+    let workspace = PathBuf::from(plist_string(&text, "WorkspacePath")?);
+    let name = workspace.file_stem()?.to_string_lossy().into_owned();
+    let folder = workspace.parent()?;
+    let shown = match folder.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => folder.display().to_string(),
+    };
+    let gone = if workspace.exists() {
+        ""
+    } else {
+        " (project gone)"
+    };
+    Some(format!("{name} · {shown}{gone}"))
+}
+
+/// A DerivedData folder's name without Xcode's hash (`MyApp-abcdefg…` → `MyApp`).
 fn derived_data_label(path: &Path) -> String {
     let name = file_name(path);
     match name.rsplit_once('-') {
@@ -208,10 +251,7 @@ fn xcode_data(env: &Env, out: &mut Vec<Target>) {
             "Intermediate build products, indexes, and logs Xcode keeps per project.",
             "Xcode rebuilds a project's data on its next build, which takes longer once. \
              Index and build logs of that project start over.",
-            Unit::Children {
-                only: any_child,
-                label: derived_data_label,
-            },
+            Unit::Custom(derived_data),
             vec![xcode.join("DerivedData")],
         )
     });
@@ -302,13 +342,20 @@ fn device_label(dir: &Path) -> Option<String> {
     }
 }
 
-/// The `<string>` that directly follows `<key>key</key>` in XML plist text.
+/// The `<string>` that directly follows `<key>key</key>` in XML plist text, with the
+/// five XML entities decoded. Enough for Xcode's small plists; not a plist parser.
 fn plist_string(text: &str, key: &str) -> Option<String> {
     let marker = format!("<key>{key}</key>");
     let rest = text[text.find(&marker)? + marker.len()..].trim_start();
     let rest = rest.strip_prefix("<string>")?;
-    let value = rest[..rest.find("</string>")?].trim();
-    (!value.is_empty()).then(|| value.to_owned())
+    let value = rest[..rest.find("</string>")?]
+        .trim()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    (!value.is_empty()).then_some(value)
 }
 
 /// `com.apple.CoreSimulator.SimRuntime.iOS-17-2` → `iOS 17.2`.
@@ -1685,6 +1732,58 @@ mod tests {
             .find(|t| t.id == "npm-cache")
             .map(|t| t.paths);
         assert_eq!(npm, Some(vec![PathBuf::from("/c/npm/_cacache")]));
+    }
+
+    #[test]
+    fn derived_data_items_are_named_after_their_project() {
+        let root = std::env::temp_dir().join(format!("ym-dd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let dd = home.join("Library/Developer/Xcode/DerivedData");
+        let project = home.join("code/shop/ios/App");
+        fs::create_dir_all(project.join("App.xcodeproj")).unwrap();
+        let plist = |ws: &str| {
+            format!(
+                "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n\
+                 \t<key>LastAccessedDate</key>\n\t<date>2026-12-01T13:39:13Z</date>\n\
+                 \t<key>WorkspacePath</key>\n\t<string>{ws}</string>\n</dict>\n</plist>\n"
+            )
+        };
+        for (dir, ws) in [
+            (
+                "App-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                project.join("App.xcodeproj"),
+            ),
+            (
+                "App-bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                home.join("old/R&amp;D/App.xcworkspace"),
+            ),
+        ] {
+            fs::create_dir_all(dd.join(dir)).unwrap();
+            fs::write(
+                dd.join(dir).join("info.plist"),
+                plist(&ws.display().to_string()),
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(dd.join("ModuleCache.noindex")).unwrap();
+        fs::create_dir_all(dd.join("Tool-cccccccccccccccccccccccccc")).unwrap();
+
+        let env = Env::new(&home, Os::Mac, &[]);
+        let labels: Vec<String> = derived_data(&dd, &env)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "App · ~/code/shop/ios/App".to_owned(),
+                "App · ~/old/R&D (project gone)".to_owned(),
+                "ModuleCache.noindex".to_owned(),
+                "Tool".to_owned(),
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

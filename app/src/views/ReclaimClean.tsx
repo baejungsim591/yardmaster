@@ -1,0 +1,185 @@
+import { useEffect, useState } from "react";
+import { Icon } from "../components/icons";
+import { Button } from "../components/ui";
+import { previewClean, runClean } from "../lib/ipc";
+import type { CleanPreview, CleanSelection, ReclaimResult, SpaceClass } from "../types";
+
+/**
+ * The one way dev data leaves its folder in the UI: a dry run (`previewClean`) of
+ * `selection`, shown item by item with what stays and why, then a single button that
+ * moves exactly that plan to the Trash (`runClean` with its `plan_id`). Rust checks every
+ * item again before it moves (owner running, a process inside, a write in the last 10
+ * minutes, the path still the one the catalog resolves).
+ *
+ * Mounted where the user asked to clean (overview, a target page, the popover); it
+ * unmounts through `onClose` (Cancel) or after `onDone` (with the result to show).
+ */
+export function CleanSheet({
+  selection,
+  compact = false,
+  onClose,
+  onDone,
+}: {
+  selection: CleanSelection;
+  /** Popover: no item list, one line of totals. */
+  compact?: boolean;
+  onClose: () => void;
+  onDone: (result: ReclaimResult) => void;
+}) {
+  const [state, setState] = useState<
+    { phase: "loading" } | { phase: "ready"; preview: CleanPreview } | { phase: "moving"; preview: CleanPreview } | { phase: "failed"; message: string }
+  >({ phase: "loading" });
+  // The selection object is rebuilt on every parent render; key the dry run on its content.
+  const key = JSON.stringify(selection);
+
+  useEffect(() => {
+    let cancelled = false;
+    setState({ phase: "loading" });
+    previewClean(JSON.parse(key) as CleanSelection)
+      .then((preview) => {
+        if (!cancelled) setState({ phase: "ready", preview });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setState({ phase: "failed", message: String(e) });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [key]);
+
+  const move = (preview: CleanPreview) => {
+    setState({ phase: "moving", preview });
+    runClean(preview.plan_id)
+      .then(onDone)
+      .catch((e: unknown) => onDone({ result: "nothing", message: String(e) }));
+  };
+
+  if (state.phase === "loading") {
+    return <Sheet>
+      <p className="px-0.5 text-ink-3">Checking what can move…</p>
+    </Sheet>;
+  }
+  if (state.phase === "failed") {
+    return (
+      <Sheet>
+        <div className="flex items-center gap-1.5">
+          <p className="mr-auto px-0.5 text-danger [text-wrap:pretty]">{state.message}</p>
+          <Button onClick={onClose}>Close</Button>
+        </div>
+      </Sheet>
+    );
+  }
+
+  const { preview } = state;
+  const moving = state.phase === "moving";
+  return (
+    <Sheet>
+      {!compact && preview.items.length > 0 && (
+        <ul className="scroll flex max-h-56 flex-col gap-px overflow-y-auto">
+          {preview.items.map((item) => (
+            <li
+              key={`${item.target_name}\u0000${item.detail}`}
+              className="grid grid-cols-[minmax(0,1fr)_64px] items-center gap-3 rounded-row px-1.5 py-1"
+            >
+              <div className="min-w-0">
+                <div className="truncate text-ui text-ink" title={item.label}>
+                  {item.label}
+                  <span className="text-ink-3"> · {item.target_name}</span>
+                </div>
+                <div className="truncate text-fine text-ink-3" title={item.detail}>
+                  {item.detail}
+                </div>
+              </div>
+              <span className="tnum text-right font-mono text-fine text-ink-2">{item.size}</span>
+            </li>
+          ))}
+          {preview.more > 0 && <li className="px-1.5 py-1 text-fine text-ink-3">and {preview.more} more</li>}
+        </ul>
+      )}
+      {preview.refused.length > 0 && (
+        <details className={`px-0.5 text-fine text-ink-3 ${compact ? "" : "mt-1.5"}`}>
+          <summary className="cursor-default select-none">
+            {preview.refused.length + preview.refused_more} stay where they are
+          </summary>
+          <ul className="mt-1 flex flex-col gap-0.5">
+            {preview.refused.map((r) => (
+              <li key={`${r.target_name}\u0000${r.label}\u0000${r.reason}`} className="flex gap-2">
+                <span className="min-w-0 truncate">
+                  {r.label} · {r.target_name}
+                </span>
+                <span className="ml-auto shrink-0 text-ink-2">{r.reason}</span>
+              </li>
+            ))}
+            {preview.refused_more > 0 && <li>and {preview.refused_more} more</li>}
+          </ul>
+        </details>
+      )}
+      {compact && (
+        <p className="mt-1 px-0.5 text-fine text-ink-3 [text-wrap:pretty]" title={preview.trash_dir || undefined}>
+          {preview.count === 0 ? "Nothing here can move right now." : preview.note}
+        </p>
+      )}
+      <div className="mt-2 flex items-center justify-end gap-1.5">
+        {!compact && (
+          <span className="mr-auto truncate px-0.5 text-fine text-ink-3" title={preview.trash_dir || undefined}>
+            {preview.count === 0 ? "Nothing here can move right now." : preview.note}
+          </span>
+        )}
+        {moving ? (
+          <span className="text-ink-2">Moving…</span>
+        ) : (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            {preview.count > 0 && (
+              <Button variant="accent" icon={<Icon.Disk />} onClick={() => move(preview)} autoFocus>
+                Move {preview.size} to the Trash
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+function Sheet({ children }: { children: React.ReactNode }) {
+  return <div className="rise rounded-control bg-wash px-2 py-2 text-meta">{children}</div>;
+}
+
+/** The result of a clean or restore, until dismissed. */
+export function ResultNote({ result, onDismiss }: { result: ReclaimResult; onDismiss: () => void }) {
+  const tone =
+    result.result === "done" ? "text-live" : result.result === "partial" ? "text-accent-ink" : "text-ink-2";
+  return (
+    <div className="rise flex items-center gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
+      <span className={`mr-auto inline-flex items-center gap-1 [text-wrap:pretty] ${tone}`}>
+        {result.result === "done" && <Icon.Check />}
+        {result.message}
+      </span>
+      <Button size="sm" onClick={onDismiss}>
+        Dismiss
+      </Button>
+    </div>
+  );
+}
+
+const CLASS_DOT: Record<SpaceClass, string> = {
+  safe: "bg-live",
+  review: "bg-accent",
+  elsewhere: "bg-level-ok",
+};
+
+/** A class in words with its colour on a 6 px square only (no pills). */
+export function ClassTag({ cls, label }: { cls: SpaceClass; label: string }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 text-fine text-ink-3">
+      <span aria-hidden className={`size-1.5 rounded-[1px] ${CLASS_DOT[cls]}`} />
+      {label}
+    </span>
+  );
+}
+
+/** Colour class for a 6 px bar or a map block of `cls`. */
+export function classFill(cls: SpaceClass): string {
+  return CLASS_DOT[cls];
+}

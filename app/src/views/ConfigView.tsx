@@ -40,7 +40,7 @@ import { Hooks } from "./ConfigHooks";
 import { McpList } from "./ConfigMcp";
 import { Empty, Row, RowActions, messageOf, where } from "./ConfigParts";
 import { Rules } from "./ConfigRules";
-import { Footnotes } from "./ReclaimView";
+import { Footnotes } from "./ReclaimAgents";
 import { Skills } from "./ConfigSkills";
 import { ViewHeader } from "./ViewHeader";
 

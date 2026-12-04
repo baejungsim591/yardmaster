@@ -31,6 +31,8 @@ pub struct DiskView {
     pub total: u64,
     /// Free bytes.
     pub available: u64,
+    /// Free bytes alone: `71.2 GB`.
+    pub free: String,
     /// `71.2 GB free`.
     pub free_label: String,
     /// `460.0 GB`.
@@ -435,6 +437,7 @@ pub fn overview(
             name: d.name.clone(),
             total: d.total,
             available: d.available,
+            free: size_label(d.available),
             free_label: format!("{} free", size_label(d.available)),
             total_label: size_label(d.total),
             used_share,

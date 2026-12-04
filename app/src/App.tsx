@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AgentsSection, agentsMatching, EndedSection, endedMatching } from "./components/AgentsSection";
 import { ContextMenu } from "./components/ContextMenu";
+import { DiskTab } from "./components/DiskTab";
 import { EmptyState } from "./components/EmptyState";
 import { Header } from "./components/Header";
 import { LimitsPanel } from "./components/LimitsPanel";
@@ -58,11 +59,11 @@ export function isShown(row: PortRow): boolean {
 /** `kill 3000`, `open 5173`, `copy 8080`, `pin 3000`, `hide 5000` typed into the filter. */
 const COMMAND = /^(kill|stop|open|copy|pin|hide)\s+(\d{1,5})$/i;
 
-/** The popover's tabs, in ⌘1 to ⌘4 order. */
-type PopoverTab = "limits" | "sessions" | "ports" | "tokens";
-const POPOVER_TABS: PopoverTab[] = ["limits", "sessions", "ports", "tokens"];
+/** The popover's tabs, in ⌘1 to ⌘5 order. */
+type PopoverTab = "limits" | "sessions" | "ports" | "tokens" | "disk";
+const POPOVER_TABS: PopoverTab[] = ["limits", "sessions", "ports", "tokens", "disk"];
 /** Tabs with no list to filter: the search field is hidden there. */
-const NO_SEARCH: PopoverTab[] = ["limits", "tokens"];
+const NO_SEARCH: PopoverTab[] = ["limits", "tokens", "disk"];
 
 interface Menu {
   x: number;
@@ -257,7 +258,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
         );
         return;
       }
-      const tabIndex = popover && mod && !e.shiftKey ? ["1", "2", "3", "4"].indexOf(e.key) : -1;
+      const tabIndex = popover && mod && !e.shiftKey ? ["1", "2", "3", "4", "5"].indexOf(e.key) : -1;
       const nextTab = POPOVER_TABS[tabIndex];
       if (nextTab) {
         e.preventDefault();
@@ -375,6 +376,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
                   { value: "sessions", label: "Sessions", count: live, title: keys("Agent sessions (⌘2)") },
                   { value: "ports", label: "Ports", count: rows.filter((r) => showAll || isShown(r)).length, title: keys("Listening ports (⌘3)") },
                   { value: "tokens", label: "Tokens", title: keys("Tokens used today (⌘4)") },
+                  { value: "disk", label: "Disk", title: keys("Free space and cleanup (⌘5)") },
                 ]}
               />
             ) : undefined
@@ -418,6 +420,8 @@ export function PortsView({ ports, config, mode, onOpenSettings, summary }: Port
                     <LimitsPanel limits={limits} settings={settings} />
                   ) : tab === "tokens" ? (
                     <TokensPanel />
+                  ) : tab === "disk" ? (
+                    <DiskTab />
                   ) : !agents ? (
                     <SkeletonRows />
                   ) : sessionsShown === 0 ? (

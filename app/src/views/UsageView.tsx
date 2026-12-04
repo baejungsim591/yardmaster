@@ -7,7 +7,7 @@ import type { SessionsState } from "../hooks/useSessions";
 import { getUsage } from "../lib/ipc";
 import type { Agent, AppSettings, UsageLimits, UsagePart, UsagePayload, UsageRequest, UsageShare } from "../types";
 import { ViewHeader } from "./ViewHeader";
-import { Footnotes } from "./ReclaimView";
+import { Footnotes } from "./ReclaimAgents";
 
 type Period = "1" | "7" | "30" | "0";
 type AgentChoice = "all" | NonNullable<UsageRequest["agent"]>;

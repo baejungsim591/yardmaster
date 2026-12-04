@@ -3208,6 +3208,7 @@ function spaceOverviewPayload(rescanned: boolean): SpacePayload {
       name: MOCK_DISK.name,
       total: MOCK_DISK.total,
       available: MOCK_DISK.available,
+      free: spaceSize(MOCK_DISK.available),
       free_label: `${spaceSize(MOCK_DISK.available)} free`,
       total_label: spaceSize(MOCK_DISK.total),
       used_share: (MOCK_DISK.total - MOCK_DISK.available) / MOCK_DISK.total,

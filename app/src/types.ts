@@ -1979,6 +1979,8 @@ export interface DiskView {
   name: string;
   total: number;
   available: number;
+  /** Free bytes alone (`71.2 GB`). */
+  free: string;
   /** `71.2 GB free`. */
   free_label: string;
   total_label: string;

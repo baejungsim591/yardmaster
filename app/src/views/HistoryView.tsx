@@ -6,7 +6,7 @@ import type { SessionsState } from "../hooks/useSessions";
 import { copyText, exportSession, searchSessions } from "../lib/ipc";
 import type { SearchPayload, SearchRow, SessionRow, SnippetLine } from "../types";
 import { ActivityPanel, type ActivityKind } from "./HistoryActivity";
-import { Footnotes } from "./ReclaimView";
+import { Footnotes } from "./ReclaimAgents";
 import { ViewHeader } from "./ViewHeader";
 
 const ALL = "all";
