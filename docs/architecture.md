@@ -652,7 +652,10 @@ through `clean_safely` or refuses an out-of-date id. The paths in a pick are nam
 only: `plan_clean` keeps a pick only when the catalog resolves that very item on this
 machine. `trash_list` lists the Trash journal (dev data and agent data, target ids named
 from the catalog) and `restore_trash {batch, item | null}` puts a batch or one item
-back, never over something already there. A clean or a restore marks the report stale.
+back, never over something already there. Anything that moves into or out of the Trash (a
+clean, an agent-data prune, a Trash or archive restore, emptying the archive, an owner
+command) marks the report stale and emits `reclaim://changed`, so every readout in the
+window and the popover (sidebar, Now Disk tile, Disk tab, Trash list) reloads.
 `preview_owner_command {target}` runs `owner::plan_owner` for a target whose handoff is
 `runnable` and keeps the plan in `PendingOwner` (one slot per command, so previewing
 pnpm keeps the simulator preview); `run_owner_command {planId}` takes it (an unknown id
@@ -895,8 +898,8 @@ Settings tab; `PortsView` hands its two lists to `NowBoard`, which lays out the 
 of `NOW_TILES` in the order and visibility of `now_tiles` / `now_tiles_hidden`:
 agents from the poller, limits per tool in `now_limit_style`, tokens from
 `get_usage { days: 7 }` over the window's scan, free space and the biggest targets
-from `space_overview` (`useSpace`, shared with the popover's Disk tab, asked only while
-the tile shows), each leading to Usage or Reclaim; then sessions and ports in two columns
+from `space_overview` (`useSpace`, shared with the popover's Disk tab and the
+sidebar's Reclaim readout), each leading to Usage or Reclaim; then sessions and ports in two columns
 that scroll on their own from 1024 px, stacked below that; `NowCustomize` in the
 header reorders and hides tiles and sets `popover_now`, which adds a Now tab
 (`NowPopover`, its own scan on mount and on focus after 60 s) in front of the
@@ -905,7 +908,11 @@ session list filtered by labels and, from 3 characters after a 300 ms pause, by 
 was said; detail with the first prompt, id and resume command to copy, and Markdown
 export), Usage (⌘4, period Today / 7 d / 30 d / All and agent filter; total and split,
 limits per tool, bars, by agent, projects, models, largest sessions), Config (⌘5),
-Hygiene (⌘6), Settings. Reclaim, History, Usage, Config, and Hygiene stay mounted
+Hygiene (⌘6), Settings. The sidebar is a 48 px rail of icons that widens to 188 px over the
+view while the pointer (or keyboard focus) is on it; its pin button or Settings →
+Appearance → "Keep the sidebar open" (`sidebar_pinned`) keeps it open beside the view.
+Readouts: shown ports, what Reclaim can clean safely (`useSpace`, reloaded on
+`reclaim://changed`), session count, config warnings (a dot on the rail). Reclaim, History, Usage, Config, and Hygiene stay mounted
 (hidden with `display: none`) once opened, so a running apply, clean-up, or scan and
 its result survive a switch to another tab; History's keyboard shortcuts are off while
 it is hidden. Now and Settings mount only while shown. The tray menu is described below; the popover

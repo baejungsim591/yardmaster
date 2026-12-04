@@ -542,6 +542,9 @@ pub struct AppSettings {
     pub now_windows_hidden: Vec<String>,
     /// Show the Now summary as the first tab of the tray popover. Off by default.
     pub popover_now: bool,
+    /// Keep the main window's sidebar open with its labels. Off by default: the sidebar
+    /// is a rail of icons that opens over the view while the pointer is on it.
+    pub sidebar_pinned: bool,
     /// Agents whose column the Config → Skills matrix hides. Empty (every installed
     /// agent that loads skills is shown) by default.
     pub skills_hidden_agents: Vec<Agent>,
@@ -607,6 +610,7 @@ impl Default for AppSettings {
             now_limits_hidden: Vec::new(),
             now_windows_hidden: Vec::new(),
             popover_now: false,
+            sidebar_pinned: false,
             skills_hidden_agents: Vec::new(),
             claude_config_dir: None,
         }

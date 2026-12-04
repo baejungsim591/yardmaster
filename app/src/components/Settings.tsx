@@ -799,6 +799,15 @@ function Appearance({ settings, save }: { settings: AppSettings; save: Save }) {
           icon after a change.
         </p>
       </Section>
+
+      <Section title="Main window">
+        <Switch
+          label="Keep the sidebar open"
+          hint="Off: the sidebar is a row of icons that opens while the pointer is on it."
+          checked={settings.sidebar_pinned}
+          onChange={(v) => void save({ sidebar_pinned: v })}
+        />
+      </Section>
     </div>
   );
 }

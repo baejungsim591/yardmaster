@@ -55,6 +55,7 @@ export const defaultSettings: AppSettings = {
   now_limits_hidden: [],
   now_windows_hidden: [],
   popover_now: false,
+  sidebar_pinned: false,
   skills_hidden_agents: [],
   claude_config_dir: null,
 };
