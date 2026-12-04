@@ -218,5 +218,5 @@ First public pre-release. `portkit` is a placeholder name.
 - Release workflow producing CLI archives for five targets, app bundles for three
   OSes, and Homebrew formula/cask templates.
 
-[Unreleased]: https://github.com/baristanriverdi/portkit/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/baristanriverdi/portkit/releases/tag/v0.1.0
+[Unreleased]: https://github.com/bartan34/yardmaster/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/bartan34/yardmaster/releases/tag/v0.1.0

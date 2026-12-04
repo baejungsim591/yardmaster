@@ -61,7 +61,7 @@ SmartScreen warnings are expected until it is.
 
 ## 3. Homebrew
 
-The tap lives in a separate repository, `baristanriverdi/homebrew-tap`, with
+The tap lives in a separate repository, `bartan34/homebrew-tap`, with
 `Formula/yardmaster.rb` (CLI + MCP server) and `Casks/yardmaster-app.rb` (tray app).
 
 After publishing a release:
@@ -73,7 +73,7 @@ After publishing a release:
 3. Commit and push the tap. Users then run:
 
 ```bash
-brew tap baristanriverdi/tap
+brew tap bartan34/tap
 brew install yardmaster             # CLI + MCP server
 brew install --cask yardmaster-app  # tray app
 ```
@@ -82,7 +82,7 @@ Once the project is renamed, update the class/cask names in `packaging/homebrew/
 
 ## 4. Other install paths
 
-- `cargo install --git https://github.com/baristanriverdi/yardmaster yardmaster-cli yardmaster-mcp`
+- `cargo install --git https://github.com/bartan34/yardmaster yardmaster-cli yardmaster-mcp`
   works today; crates.io publishing waits for the final name.
 - Linux: the `.deb` installs to `/usr/bin/yardmaster-app`; the AppImage is self-contained.
   A tray icon requires an AppIndicator-capable desktop (GNOME needs the AppIndicator
