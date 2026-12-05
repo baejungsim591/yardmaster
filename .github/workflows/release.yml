@@ -1,51 +1,192 @@
-# Cut a release: bump versions (scripts/bump-version.sh), commit, tag `vX.Y.Z`, push the
-# tag. This builds the CLI + MCP binaries for five targets, the tray app for three OSes,
-# uploads everything to a *draft* GitHub Release, and attaches rendered Homebrew files.
-# Signing and notarization run only when the matching secrets exist (see docs/release.md).
+# Release pipeline, in two halves (docs/release.md has the checklist):
+#
+# 1. Build: a pushed `vX.Y.Z` tag builds the CLI + MCP binaries for five targets and the
+#    tray app for three OSes, uploads them to a *draft* GitHub Release together with
+#    stable-name copies of the app installers, SHA256SUMS, and the rendered Homebrew,
+#    Scoop, and winget files. A manual run is a dry run by default: the same builds, kept
+#    as workflow artifacts only (no release, no tag, nothing published).
+# 2. Publish: when the maintainer publishes that draft, this workflow runs again and
+#    publishes the npm packages, pushes the formula and cask to bartan34/homebrew-tap, and
+#    publishes the crates, each only when its secret exists. Nothing reaches a registry
+#    before a person has reviewed the draft.
+#
+# Third-party actions are pinned to commit SHAs (Dependabot keeps them current); caches
+# are not restored here, so a release is built only from the tagged source.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: >-
+          Dry run: build everything and keep it as workflow artifacts; no release, no
+          tag, nothing published. Turn off only when running from a vX.Y.Z tag, to redo
+          that tag's draft release.
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # ---------------------------------------------------------------- build half
+  plan:
+    name: plan
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    outputs:
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: plan
+        name: Decide release or dry run
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          semver_tag='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          if [ "$EVENT" = workflow_dispatch ] && [ "$DRY_RUN_INPUT" != false ]; then
+            dry_run=true
+          elif [ "$REF_TYPE" = tag ] && [[ "$REF_NAME" =~ $semver_tag ]]; then
+            dry_run=false
+          else
+            echo "::error::A release needs a vX.Y.Z tag, and '$REF_NAME' is a $REF_TYPE. Run manually with dry_run on, or push a tag."
+            exit 1
+          fi
+
+          if [ "$dry_run" = true ]; then
+            # Dry-run artifacts never carry a ref name.
+            version=0.0.0-dev
+          else
+            version="${REF_NAME#v}"
+            # The tag must match what the binaries, the crates, and the app report.
+            cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+            app_crate_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' app/src-tauri/Cargo.toml | head -n1)"
+            tauri_version="$(jq -r .version app/src-tauri/tauri.conf.json)"
+            for pair in "Cargo.toml:$cargo_version" "app/src-tauri/Cargo.toml:$app_crate_version" "tauri.conf.json:$tauri_version"; do
+              if [ "${pair#*:}" != "$version" ]; then
+                echo "::error::$REF_NAME does not match ${pair%%:*} (${pair#*:}). Run scripts/bump-version.sh $version, commit, and tag again."
+                exit 1
+              fi
+            done
+          fi
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          {
+            echo "dry_run=$dry_run"
+            echo "version=$version"
+            echo "tag=v$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release plan"
+            echo "- dry run: \`$dry_run\` (commit \`${SHA::12}\`)"
+            echo "- version: \`$version\`, pre-release: \`$prerelease\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  draft:
+    name: draft release
+    needs: plan
+    if: needs.plan.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
+    steps:
+      - id: draft
+        name: Create or reuse the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # A rerun for the same tag reuses its draft; a published release is never touched.
+          existing="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft)\"" | head -n1)"
+          if [ -n "$existing" ]; then
+            id="${existing% *}"
+            if [ "${existing#* }" != true ]; then
+              echo "::error::The release for $TAG is already published; its assets are not replaced. Bump the version instead."
+              exit 1
+            fi
+            echo "reusing draft release $id"
+          else
+            id="$(gh api -X POST "repos/$REPO/releases" \
+              -f tag_name="$TAG" -f name="Yardmaster $TAG" \
+              -f body="See CHANGELOG.md for what changed." \
+              -F draft=true -F prerelease="$PRERELEASE" --jq .id)"
+            echo "created draft release $id"
+          fi
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
   cli:
     name: cli (${{ matrix.target }})
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: macos-latest, target: x86_64-apple-darwin }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          # 22.04 runners: the Linux binaries need glibc 2.35, not the newest runner's.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
       - name: Build
-        run: cargo build --release --locked -p yardmaster-cli -p yardmaster-mcp --target ${{ matrix.target }}
+        shell: bash
+        run: cargo build --release --locked -p yardmaster-cli -p yardmaster-mcp --target "$TARGET"
+      - name: Smoke-run the binaries
+        # The Intel macOS build cannot run on the Apple-silicon runner.
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "target/$TARGET/release/yardmaster" --version
+          "target/$TARGET/release/yardmaster-mcp" --version
       - name: Package (unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          name="yardmaster-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="yardmaster-v${VERSION}-${TARGET}"
           mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/yardmaster" "target/${{ matrix.target }}/release/yardmaster-mcp" LICENSE README.md "dist/$name/"
+          cp "target/$TARGET/release/yardmaster" "target/$TARGET/release/yardmaster-mcp" LICENSE README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
           rm -rf "dist/$name"
@@ -53,21 +194,31 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $name = "yardmaster-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          $ErrorActionPreference = 'Stop'
+          $name = "yardmaster-v$env:VERSION-$env:TARGET"
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/yardmaster.exe","target/${{ matrix.target }}/release/yardmaster-mcp.exe",LICENSE,README.md "dist/$name/"
+          Copy-Item "target/$env:TARGET/release/yardmaster.exe","target/$env:TARGET/release/yardmaster-mcp.exe",LICENSE,README.md "dist/$name/"
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
           $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip" | Out-File -Encoding ascii "dist/$name.zip.sha256"
+          # LF line ending, like shasum, so `sha256sum -c` reads it on any OS.
+          [IO.File]::WriteAllText("$PWD/dist/$name.zip.sha256", "$hash  $name.zip`n")
           Remove-Item -Recurse -Force "dist/$name"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cli-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
+          retention-days: 14
 
   app:
     name: app (${{ matrix.os }})
+    needs: [plan, draft]
+    # Runs in a dry run too, where `draft` is skipped.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.draft.result == 'success' || needs.draft.result == 'skipped')
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -84,22 +235,22 @@ jobs:
             args: --bundles nsis
             targets: ""
     runs-on: ${{ matrix.os }}
+    env:
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      TAG: ${{ needs.plan.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.targets }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> target"
       - name: Tauri system dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -108,10 +259,10 @@ jobs:
       - name: Frontend dependencies
         working-directory: app
         run: pnpm install --frozen-lockfile
-      - name: Build and upload bundles
-        uses: tauri-apps/tauri-action@v0
+      - name: Build the bundles (and upload them to the draft release)
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           # macOS code signing + notarization; all optional (docs/release.md).
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -123,41 +274,359 @@ jobs:
           projectPath: app
           tauriScript: pnpm tauri
           args: ${{ matrix.args }}
-          tagName: ${{ github.ref_name }}
-          releaseName: Yardmaster ${{ github.ref_name }}
-          releaseBody: See CHANGELOG.md for details.
-          releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          # Empty in a dry run, which makes tauri-action build without uploading.
+          releaseId: ${{ needs.draft.outputs.release_id }}
+          includeUpdaterJson: false
+      - name: Stable-name copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p stable
+          # copy <stable name> <glob…>: exactly one bundle must match.
+          copy() {
+            local name="$1"; shift
+            if [ "$#" -ne 1 ]; then
+              echo "::error::expected one bundle for $name, found $#: ${*:-none}"
+              exit 1
+            fi
+            cp "$1" "stable/$name"
+            echo "$1 -> $name"
+          }
+          case "$RUNNER_OS" in
+            macOS)
+              copy Yardmaster-macOS-universal.dmg target/universal-apple-darwin/release/bundle/dmg/*.dmg ;;
+            Windows)
+              copy Yardmaster-Windows-x64-setup.exe target/release/bundle/nsis/*-setup.exe ;;
+            Linux)
+              copy Yardmaster-Linux-amd64.deb target/release/bundle/deb/*.deb
+              copy Yardmaster-Linux-x86_64.AppImage target/release/bundle/appimage/*.AppImage ;;
+          esac
+      - name: Upload the stable-name copies to the draft release
+        if: env.DRY_RUN == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" stable/* --clobber --repo "$REPO"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: app-${{ runner.os }}
+          path: stable/*
+          if-no-files-found: error
+          retention-days: 14
 
-  publish:
-    name: attach CLI binaries and Homebrew files
-    needs: [cli, app]
+  attach:
+    name: checksums and package-manager files
+    needs: [plan, draft, cli, app]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.cli.result == 'success' && needs.app.result == 'success' &&
+      (needs.draft.result == 'success' || needs.draft.result == 'skipped')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: cli-*
           path: dist
           merge-multiple: true
-      - name: Render Homebrew formula
+      - name: App installers (workflow artifacts, dry run)
+        if: env.DRY_RUN == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: app-*
+          path: apps
+          merge-multiple: true
+      - name: App installers (from the draft release)
+        if: env.DRY_RUN == 'false'
+        shell: bash
+        # Checksums come from the files users will download, not from a local copy.
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$REPO" --dir apps \
+            --pattern Yardmaster-macOS-universal.dmg \
+            --pattern Yardmaster-Windows-x64-setup.exe \
+            --pattern Yardmaster-Linux-amd64.deb \
+            --pattern Yardmaster-Linux-x86_64.AppImage
+      - name: Verify the CLI archives and write SHA256SUMS
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          sha() { cut -d' ' -f1 "dist/yardmaster-${GITHUB_REF_NAME}-$1.tar.gz.sha256"; }
-          sed -e "s/__VERSION__/$version/g" \
-              -e "s/__SHA_MAC_ARM__/$(sha aarch64-apple-darwin)/" \
-              -e "s/__SHA_MAC_INTEL__/$(sha x86_64-apple-darwin)/" \
-              -e "s/__SHA_LINUX_ARM__/$(sha aarch64-unknown-linux-gnu)/" \
-              -e "s/__SHA_LINUX_INTEL__/$(sha x86_64-unknown-linux-gnu)/" \
-              packaging/homebrew/yardmaster.rb.tmpl > dist/yardmaster.rb
-          # The cask needs the DMG's sha, which tauri-action uploaded directly; the
-          # maintainer fills it in from the release page (docs/release.md).
-          sed -e "s/__VERSION__/$version/g" packaging/homebrew/yardmaster-app.rb.tmpl > dist/yardmaster-app.rb
-          ls -la dist
-      - uses: softprops/action-gh-release@v2
+          (cd dist && for f in *.sha256; do tr -d '\r' < "$f" | sha256sum -c -; done)
+          for f in apps/Yardmaster-macOS-universal.dmg apps/Yardmaster-Windows-x64-setup.exe \
+                   apps/Yardmaster-Linux-amd64.deb apps/Yardmaster-Linux-x86_64.AppImage; do
+            test -s "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          (cd dist && sha256sum -- *.tar.gz *.zip; cd ../apps && sha256sum -- Yardmaster-*) > SHA256SUMS
+          cat SHA256SUMS
+      - name: Render Homebrew, Scoop, and winget files
+        shell: bash
+        run: |
+          set -euo pipefail
+          sum() { tr -d '\r' < "dist/yardmaster-v${VERSION}-$1.sha256" | cut -d' ' -f1; }
+          file_sum() { sha256sum "apps/$1" | cut -d' ' -f1; }
+          SHA_MAC_ARM="$(sum aarch64-apple-darwin.tar.gz)" \
+          SHA_MAC_INTEL="$(sum x86_64-apple-darwin.tar.gz)" \
+          SHA_LINUX_ARM="$(sum aarch64-unknown-linux-gnu.tar.gz)" \
+          SHA_LINUX_INTEL="$(sum x86_64-unknown-linux-gnu.tar.gz)" \
+          SHA_WIN_X64="$(sum x86_64-pc-windows-msvc.zip)" \
+          SHA_DMG="$(file_sum Yardmaster-macOS-universal.dmg)" \
+          SHA_SETUP_EXE="$(file_sum Yardmaster-Windows-x64-setup.exe)" \
+            packaging/render.sh "$VERSION" rendered
+          ruby -c rendered/yardmaster.rb
+          ruby -c rendered/yardmaster-app.rb
+          jq -e .version rendered/yardmaster.json
+          (cd rendered/winget && zip -q ../winget-manifests.zip ./*.yaml)
+          mkdir -p upload
+          cp dist/* SHA256SUMS rendered/yardmaster.rb rendered/yardmaster-app.rb \
+             rendered/yardmaster.json rendered/winget-manifests.zip upload/
+          ls -la upload
+      - name: Attach to the draft release
+        if: env.DRY_RUN == 'false'
+        shell: bash
+        run: gh release upload "$TAG" upload/* --clobber --repo "$REPO"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          tag_name: ${{ github.ref_name }}
-          draft: true
-          files: dist/*
+          name: release-files
+          path: upload/*
+          if-no-files-found: error
+          retention-days: 14
+
+  npm-pack:
+    name: npm packages (build and check)
+    needs: [plan, cli]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: cli-*
+          path: archives
+          merge-multiple: true
+      - name: Launcher tests
+        run: node --test npm/test/launcher.test.mjs
+      - name: Build and pack the seven packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          node npm/scripts/build-packages.mjs --version "$VERSION" --archives archives --out npm-dist
+          mkdir -p tarballs
+          while read -r pkg; do
+            npm pack "./npm-dist/$pkg" --pack-destination tarballs
+          done < npm-dist/publish-order.txt
+      - name: Run the packed launcher with the real Linux binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          nm="$RUNNER_TEMP/smoke/node_modules"
+          for pkg in yardmaster yardmaster-mcp yardmaster-linux-x64; do
+            mkdir -p "$nm/$pkg"
+            tar -xzf "tarballs/$pkg-$VERSION.tgz" -C "$nm/$pkg" --strip-components=1
+          done
+          node "$nm/yardmaster/bin/yardmaster.js" --version
+          node "$nm/yardmaster-mcp/bin/yardmaster-mcp.js" --version
+          # A stdio MCP handshake: initialize, then end of input.
+          request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release-smoke","version":"0"}}}'
+          reply="$(printf '%s\n' "$request" | timeout 30 node "$nm/yardmaster-mcp/bin/yardmaster-mcp.js")"
+          echo "$reply"
+          echo "$reply" | grep -q '"serverInfo"'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-packages
+          path: tarballs/*.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  # -------------------------------------------------------------- publish half
+  # Runs when the maintainer publishes the draft. Each channel is skipped while its
+  # secret is missing; every step can be rerun (versions already published are skipped).
+  publish-plan:
+    name: publish plan
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      npm: ${{ steps.plan.outputs.npm }}
+      tap: ${{ steps.plan.outputs.tap }}
+      crates: ${{ steps.plan.outputs.crates }}
+    steps:
+      - id: plan
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          HAS_NPM: ${{ secrets.NPM_TOKEN != '' }}
+          HAS_TAP: ${{ secrets.TAP_GITHUB_TOKEN != '' }}
+          HAS_CARGO: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::'$TAG' is not a vX.Y.Z tag; nothing is published."
+            exit 1
+          fi
+          # A pre-release never moves the Homebrew tap.
+          tap="$HAS_TAP"
+          if [ "$PRERELEASE" = true ]; then tap=false; fi
+          {
+            echo "version=${TAG#v}"
+            echo "tag=$TAG"
+            echo "prerelease=$PRERELEASE"
+            echo "npm=$HAS_NPM"
+            echo "tap=$tap"
+            echo "crates=$HAS_CARGO"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Publishing $TAG"
+            echo "- npm: \`$HAS_NPM\` (NPM_TOKEN)"
+            echo "- Homebrew tap: \`$tap\` (TAP_GITHUB_TOKEN; never for a pre-release)"
+            echo "- crates.io: \`$HAS_CARGO\` (CARGO_REGISTRY_TOKEN)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  npm:
+    name: publish npm packages
+    needs: publish-plan
+    if: needs.publish-plan.outputs.npm == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    env:
+      VERSION: ${{ needs.publish-plan.outputs.version }}
+      TAG: ${{ needs.publish-plan.outputs.tag }}
+      PRERELEASE: ${{ needs.publish-plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: CLI archives from the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh release download "$TAG" --repo "$REPO" --dir archives --pattern "yardmaster-v${VERSION}-*"
+      - name: Launcher tests
+        run: node --test npm/test/launcher.test.mjs
+      - name: Build the packages
+        run: node npm/scripts/build-packages.mjs --version "$VERSION" --archives archives --out npm-dist
+      - name: Publish (platform packages, then yardmaster, then yardmaster-mcp)
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          dist_tag=latest
+          if [ "$PRERELEASE" = true ]; then dist_tag=next; fi
+          while read -r pkg; do
+            if [ -n "$(npm view "$pkg@$VERSION" version 2>/dev/null || true)" ]; then
+              echo "$pkg@$VERSION is already on npm; skipped"
+              continue
+            fi
+            npm publish "./npm-dist/$pkg" --provenance --access public --tag "$dist_tag"
+          done < npm-dist/publish-order.txt
+
+  homebrew-tap:
+    name: update bartan34/homebrew-tap
+    needs: publish-plan
+    if: needs.publish-plan.outputs.tap == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.publish-plan.outputs.version }}
+      TAG: ${{ needs.publish-plan.outputs.tag }}
+    steps:
+      - name: Formula and cask from the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$REPO" --dir rendered \
+            --pattern yardmaster.rb --pattern yardmaster-app.rb
+          grep -q "version \"$VERSION\"" rendered/yardmaster.rb
+          grep -q "version \"$VERSION\"" rendered/yardmaster-app.rb
+          # Every download the formula and cask point at must already be public.
+          base="https://github.com/$REPO/releases/download/$TAG"
+          for asset in "yardmaster-$TAG-aarch64-apple-darwin.tar.gz" "yardmaster-$TAG-x86_64-apple-darwin.tar.gz" \
+                       "yardmaster-$TAG-aarch64-unknown-linux-gnu.tar.gz" "yardmaster-$TAG-x86_64-unknown-linux-gnu.tar.gz" \
+                       Yardmaster-macOS-universal.dmg; do
+            curl -fsSIL --retry 3 -o /dev/null "$base/$asset" || { echo "::error::$base/$asset is not downloadable"; exit 1; }
+          done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: bartan34/homebrew-tap
+          token: ${{ secrets.TAP_GITHUB_TOKEN }}
+          path: tap
+      - name: Commit and push
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p tap/Formula tap/Casks
+          cp rendered/yardmaster.rb tap/Formula/yardmaster.rb
+          cp rendered/yardmaster-app.rb tap/Casks/yardmaster-app.rb
+          cd tap
+          git add Formula/yardmaster.rb Casks/yardmaster-app.rb
+          if git diff --cached --quiet; then
+            echo "the tap already has $VERSION"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "yardmaster $VERSION"
+          git push
+
+  crates:
+    name: publish crates
+    needs: publish-plan
+    if: needs.publish-plan.outputs.crates == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.publish-plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Publish in dependency order
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+          if [ "$cargo_version" != "$VERSION" ]; then
+            echo "::error::Cargo.toml says $cargo_version, the release is $VERSION"
+            exit 1
+          fi
+          for crate in yardmaster-core yardmaster-space yardmaster-agents yardmaster-mcp yardmaster-cli; do
+            # Sparse index path for names of four or more characters: ab/cd/<name>.
+            if curl -fsS "https://index.crates.io/${crate:0:2}/${crate:2:2}/$crate" 2>/dev/null \
+                | grep -qF "\"vers\":\"$VERSION\""; then
+              echo "$crate $VERSION is already on crates.io; skipped"
+              continue
+            fi
+            cargo publish -p "$crate"
+          done

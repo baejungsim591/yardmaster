@@ -1,0 +1,29 @@
+{
+    "version": "__VERSION__",
+    "description": "Mission control for the AI coding agents on your machine: the yardmaster CLI and the yardmaster-mcp MCP server.",
+    "homepage": "https://getyardmaster.app",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/bartan34/yardmaster/releases/download/v__VERSION__/yardmaster-v__VERSION__-x86_64-pc-windows-msvc.zip",
+            "hash": "__SHA_WIN_X64__"
+        }
+    },
+    "bin": [
+        "yardmaster.exe",
+        "yardmaster-mcp.exe"
+    ],
+    "checkver": {
+        "github": "https://github.com/bartan34/yardmaster"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/bartan34/yardmaster/releases/download/v$version/yardmaster-v$version-x86_64-pc-windows-msvc.zip",
+                "hash": {
+                    "url": "$url.sha256"
+                }
+            }
+        }
+    }
+}

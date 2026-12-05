@@ -1,23 +1,49 @@
-# Homebrew cask for the tray app. Rendered by the release workflow and attached to the
-# GitHub Release as `yardmaster-app.rb`; fill in the DMG's sha256 from the release page
-# (`shasum -a 256 Yardmaster_<version>_universal.dmg`) and copy into the tap's `Casks/`.
+# Homebrew cask for the tray app. Rendered by packaging/render.sh in the release workflow
+# (the DMG's sha256 is computed from the file on the draft release), attached to the
+# GitHub Release as `yardmaster-app.rb`, and pushed to bartan34/homebrew-tap as
+# `Casks/yardmaster-app.rb` when the release is published (docs/release.md).
+#   brew install --cask bartan34/tap/yardmaster-app
 cask "yardmaster-app" do
   version "__VERSION__"
   sha256 "__SHA_DMG__"
 
-  url "https://github.com/bartan34/yardmaster/releases/download/v#{version}/Yardmaster_#{version}_universal.dmg"
+  url "https://github.com/bartan34/yardmaster/releases/download/v#{version}/Yardmaster-macOS-universal.dmg",
+      verified: "github.com/bartan34/yardmaster/"
   name "Yardmaster"
-  desc "Menu-bar app that shows what is listening on localhost and stops it safely"
-  homepage "https://github.com/bartan34/yardmaster"
+  desc "Menu-bar mission control for the AI coding agents on your machine"
+  homepage "https://getyardmaster.app"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
 
   depends_on macos: ">= :monterey"
 
   app "Yardmaster.app"
 
+  uninstall quit: "dev.yardmaster.app"
+
   zap trash: [
     "~/Library/Application Support/dev.yardmaster.app",
     "~/Library/Application Support/yardmaster",
     "~/Library/Caches/dev.yardmaster.app",
+    "~/Library/HTTPStorages/dev.yardmaster.app",
+    "~/Library/LaunchAgents/Yardmaster.plist",
+    "~/Library/Preferences/dev.yardmaster.app.plist",
+    "~/Library/Saved Application State/dev.yardmaster.app.savedState",
     "~/Library/WebKit/dev.yardmaster.app",
   ]
+
+  # The app is not notarized yet. The quarantine flag is left in place on purpose, so
+  # macOS checks the app like any other download; the first launch needs one approval.
+  caveats <<~EOS
+    Yardmaster is not notarized by Apple yet, so macOS blocks the first launch.
+    To open it once:
+      1. Open Yardmaster from Applications and dismiss the warning.
+      2. Open System Settings > Privacy & Security, scroll to Security, and click
+         "Open Anyway" next to the message about Yardmaster.
+      3. Confirm with your password or Touch ID.
+    macOS remembers the choice for this version.
+  EOS
 end

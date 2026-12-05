@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ports", "localhost", "process", "dev-server", "kill"]
+categories = ["development-tools", "network-programming", "os"]
 
 [dependencies]
 listeners = "0.6"
