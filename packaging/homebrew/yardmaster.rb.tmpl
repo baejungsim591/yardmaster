@@ -1,9 +1,11 @@
-# Homebrew formula for the CLI and MCP server. Rendered by the release workflow
-# (placeholders filled with the tarball checksums) and attached to the GitHub Release as
-# `yardmaster.rb`; copy it into the tap repo's `Formula/` directory.
+# Homebrew formula for the CLI and the MCP server. Rendered by packaging/render.sh in
+# the release workflow (placeholders filled with the archive checksums), attached to the
+# GitHub Release as `yardmaster.rb`, and pushed to bartan34/homebrew-tap as
+# `Formula/yardmaster.rb` when the release is published (docs/release.md).
+#   brew install bartan34/tap/yardmaster
 class Yardmaster < Formula
-  desc "See, name, and safely stop everything listening on localhost"
-  homepage "https://github.com/bartan34/yardmaster"
+  desc "Mission control for the AI coding agents on your machine (CLI and MCP server)"
+  homepage "https://getyardmaster.app"
   version "__VERSION__"
   license "MIT"
 
@@ -36,6 +38,7 @@ class Yardmaster < Formula
 
   test do
     assert_match version.to_s, shell_output("#{bin}/yardmaster --version")
+    assert_match version.to_s, shell_output("#{bin}/yardmaster-mcp --version")
     assert_match "listening", shell_output("#{bin}/yardmaster whois 65500 2>&1", 0)
   end
 end

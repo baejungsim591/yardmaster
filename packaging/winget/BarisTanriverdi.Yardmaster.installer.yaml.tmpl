@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+# Rendered by packaging/render.sh. The installer is Tauri's NSIS setup, per-user
+# (bundle.windows.nsis.installMode = currentUser in app/src-tauri/tauri.conf.json).
+PackageIdentifier: BarisTanriverdi.Yardmaster
+PackageVersion: __VERSION__
+InstallerType: nullsoft
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+UpgradeBehavior: install
+ReleaseDate: __RELEASE_DATE__
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/bartan34/yardmaster/releases/download/v__VERSION__/Yardmaster-Windows-x64-setup.exe
+    InstallerSha256: __SHA_SETUP_EXE__
+ManifestType: installer
+ManifestVersion: 1.10.0
