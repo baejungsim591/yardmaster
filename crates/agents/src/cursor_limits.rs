@@ -17,13 +17,17 @@
 //! default only on a click; macOS asks the user first), keeps the derived key in
 //! memory for later fetches, and never writes, logs, or stores the key or the token.
 //!
-//! One `GET https://cursor.com/api/usage-summary` with that cookie. The billing cycle
-//! becomes one window (its percentage used, resetting at the cycle's end), with Auto
-//! and API as windows of their own when Cursor splits them. When the summary has no
-//! plan meter (Enterprise and team seats, legacy request plans), the personal cap or
-//! the team pool gives the share, and one more `GET https://cursor.com/api/usage?user=<id>`
-//! (same cookie) asks for a request quota, which wins when there is one. Dollar amounts
-//! are not read (Yardmaster shows no prices).
+//! One `GET https://cursor.com/api/usage-summary` with that cookie gives the plan and
+//! the billing cycle (one window, resetting at the cycle's end). Then one
+//! `POST https://cursor.com/api/dashboard/get-current-period-usage` (body `{}`, the
+//! dashboard's own call, `Origin: https://cursor.com`) gives the shares the dashboard
+//! shows, "Cursor models" (`autoPercentUsed`) and "Other models" (`apiPercentUsed`),
+//! which replace the summary's blended total; that summary can lag the dashboard and
+//! leave them out on Enterprise seats. When neither has a plan meter (legacy request
+//! plans), the personal cap or the team pool gives the share, and one more
+//! `GET https://cursor.com/api/usage?user=<id>` (same cookie) asks for a request quota,
+//! which wins when there is one. Dollar amounts are not read (Yardmaster shows no
+//! prices). With the same cookie, [`crate::cursor_usage`] reads the token counts.
 //!
 //! Rules (CLAUDE.md, "Cursor limits"): the token and the cookie stay in memory or in
 //! the user's own files, travel only on stdin to `curl` and only to cursor.com, are
@@ -47,6 +51,14 @@ use crate::quota::write_limits;
 const USAGE_URL: &str = "https://cursor.com/api/usage-summary";
 /// Legacy request plans' quota, asked only when the summary has no plan meter.
 const REQUESTS_URL: &str = "https://cursor.com/api/usage";
+/// The dashboard's current-period usage (a POST with an empty JSON body).
+const PERIOD_URL: &str = "https://cursor.com/api/dashboard/get-current-period-usage";
+/// The scope of the share of Cursor's own models (Auto, Composer): `autoPercentUsed`.
+pub const CURSOR_MODELS: &str = "Cursor models";
+/// The scope of the share of other vendors' models: `apiPercentUsed`.
+pub const OTHER_MODELS: &str = "Other models";
+/// The scope of the personal cap or team pool when it is shown beside the shares.
+pub const ON_DEMAND: &str = "On-demand";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a 429 holds the source when no `Retry-After` came.
 const RATE_LIMIT_HOLD_MS: u64 = 5 * 60 * 1000;
@@ -91,7 +103,7 @@ const PLANS: &[&str] = &[
     "Enterprise",
 ];
 /// The scopes Yardmaster writes.
-const SCOPES: &[&str] = &["Auto", "API"];
+const SCOPES: &[&str] = &[CURSOR_MODELS, OTHER_MODELS, ON_DEMAND];
 
 /// Where Cursor's last reading is kept: `limits/cursor.json` under Yardmaster's data
 /// directory.
@@ -169,6 +181,8 @@ impl CursorReport {
 pub struct CursorLimitsFetcher {
     hold_until_ms: Option<u64>,
     sealing_key: Option<[u8; 16]>,
+    /// When the token counts were last asked for.
+    tokens_at_ms: Option<u64>,
 }
 
 impl std::fmt::Debug for CursorLimitsFetcher {
@@ -176,6 +190,7 @@ impl std::fmt::Debug for CursorLimitsFetcher {
         f.debug_struct("CursorLimitsFetcher")
             .field("hold_until_ms", &self.hold_until_ms)
             .field("sealing_key", &self.sealing_key.map(|_| "<in memory>"))
+            .field("tokens_at_ms", &self.tokens_at_ms)
             .finish()
     }
 }
@@ -317,8 +332,16 @@ impl CursorLimitsFetcher {
             Err(why) => return CursorReport::failed(why),
         };
         self.hold_until_ms = None;
-        let mut limits = summary.limits;
-        if !summary.metered {
+        let Summary {
+            mut limits,
+            metered,
+            capped,
+        } = summary;
+        let mut metered = metered;
+        if let Some(period) = period_usage(http, &cookie) {
+            metered |= apply_period(&mut limits, &period, metered, capped);
+        }
+        if !metered {
             if let Some(used) = request_quota(http, &cookie) {
                 // A request plan's quota is its meter; the token shares mean nothing there.
                 limits.windows.truncate(1);
@@ -331,11 +354,143 @@ impl CursorLimitsFetcher {
         if let Err(e) = write_limits(&cursor_limits_path(&req.data_dir), &limits) {
             return CursorReport::failed(format!("could not store the reading ({e})"));
         }
+        self.refresh_tokens(http, &cookie, req);
         CursorReport {
             reading: Some(limits),
             error: None,
         }
     }
+}
+
+impl CursorLimitsFetcher {
+    /// Ask for the token counts with the cookie that just worked, on a click or when
+    /// the last ask is [`crate::cursor_usage::USAGE_FLOOR_MS`] old. They never block
+    /// the reading: a failure is logged (never with the cookie) and a 429 holds both.
+    fn refresh_tokens(&mut self, http: &dyn Http, cookie: &str, req: &CursorRequest) {
+        let due = self.tokens_at_ms.is_none_or(|at| {
+            req.now_ms.saturating_sub(at) >= crate::cursor_usage::USAGE_FLOOR_MS || at > req.now_ms
+        });
+        if !req.user_action && !due {
+            return;
+        }
+        self.tokens_at_ms = Some(req.now_ms);
+        match crate::cursor_usage::refresh(http, cookie, &req.data_dir, req.now_ms) {
+            Ok(()) => {}
+            Err(crate::cursor_usage::FetchError::RateLimited(secs)) => {
+                let hold = secs
+                    .map_or(RATE_LIMIT_HOLD_MS, |s| s.saturating_mul(1000))
+                    .clamp(60_000, RATE_LIMIT_MAX_MS);
+                self.hold_until_ms = Some(req.now_ms + hold);
+            }
+            Err(crate::cursor_usage::FetchError::Failed(why)) => {
+                eprintln!("yardmaster: Cursor tokens not read: {why}");
+            }
+        }
+    }
+}
+
+/// The shares `get-current-period-usage` reports, in percent, and its cycle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Period {
+    auto: Option<f64>,
+    api: Option<f64>,
+    start_ms: Option<u64>,
+    end_ms: Option<u64>,
+}
+
+/// The dashboard's current-period shares, or `None` when the ask fails or holds none:
+/// they only ever refine a reading the summary already gave.
+fn period_usage(http: &dyn Http, cookie: &str) -> Option<Period> {
+    let response = http
+        .post(
+            &Request {
+                url: PERIOD_URL,
+                headers: vec![
+                    ("Cookie", format!("WorkosCursorSessionToken={cookie}")),
+                    ("Origin", "https://cursor.com".to_owned()),
+                    ("Content-Type", "application/json".to_owned()),
+                    ("Accept", "application/json".to_owned()),
+                ],
+                timeout: TIMEOUT,
+            },
+            "{}",
+        )
+        .ok()?;
+    (response.status == 200)
+        .then(|| parse_period(&response.body))
+        .flatten()
+}
+
+/// `{"billingCycleStart": "<ms>", "billingCycleEnd": "<ms>", "planUsage":
+/// {"autoPercentUsed": 1.2, "apiPercentUsed": 0, ...}}`. Percentages are already
+/// percentages; dates are milliseconds as a number or a string, or RFC 3339.
+fn parse_period(json: &[u8]) -> Option<Period> {
+    let v: Value = serde_json::from_slice(json).ok()?;
+    let plan = v
+        .get("planUsage")
+        .or_else(|| v.get("usage").and_then(|u| u.get("planUsage")))?;
+    let pct = |key: &str| {
+        plan.get(key)
+            .and_then(Value::as_f64)
+            .filter(|p| p.is_finite() && *p >= 0.0)
+    };
+    let auto = pct("autoPercentUsed");
+    let api = pct("apiPercentUsed");
+    if auto.is_none() && api.is_none() {
+        return None;
+    }
+    let date = |key: &str| {
+        v.get(key).and_then(|d| match d {
+            Value::Number(n) => n.as_u64(),
+            Value::String(s) => s.trim().parse().ok().or_else(|| iso_ms(s)),
+            _ => None,
+        })
+    };
+    Some(Period {
+        auto,
+        api,
+        start_ms: date("billingCycleStart"),
+        end_ms: date("billingCycleEnd"),
+    })
+}
+
+/// Put the dashboard's shares in `limits` in place of the summary's blended total, and
+/// say whether they are the meter. They count when the summary's plan block is the
+/// meter or some share is above zero (an Enterprise seat reports zeros it does not
+/// meter). A personal cap or team pool the summary fell back on stays, as "On-demand".
+fn apply_period(limits: &mut RateLimits, period: &Period, metered: bool, capped: bool) -> bool {
+    let shares: Vec<(f64, &str)> = [(period.auto, CURSOR_MODELS), (period.api, OTHER_MODELS)]
+        .into_iter()
+        .filter_map(|(p, scope)| p.map(|p| (p, scope)))
+        .collect();
+    if shares.is_empty() || !(metered || shares.iter().any(|(p, _)| *p > 0.0)) {
+        return false;
+    }
+    let first = limits.windows.first();
+    let cycle = match (period.start_ms, period.end_ms) {
+        (Some(s), Some(e)) => Some((e.saturating_sub(s) + 30_000) / 60_000)
+            .filter(|m| (CYCLE_MIN..=CYCLE_MAX).contains(m)),
+        _ => None,
+    };
+    let window_minutes = first.and_then(|w| w.window_minutes).or(cycle);
+    let resets_at_ms = first
+        .and_then(|w| w.resets_at_ms)
+        .or(period.end_ms.filter(|_| cycle.is_some()));
+    let mut windows: Vec<RateWindow> = Vec::new();
+    if capped {
+        windows.extend(limits.windows.first().cloned().map(|w| RateWindow {
+            scope: Some(ON_DEMAND.to_owned()),
+            ..w
+        }));
+    }
+    windows.extend(shares.into_iter().map(|(used, scope)| RateWindow {
+        used_percent: used.clamp(0.0, 100.0),
+        window_minutes,
+        resets_at_ms,
+        scope: Some(scope.to_owned()),
+    }));
+    limits.windows = windows;
+    true
 }
 
 /// The legacy request quota's share (`GET /api/usage?user=<id>`, same cookie, same
@@ -711,6 +866,8 @@ pub fn forget_reading(data_dir: &Path) -> crate::Result<()> {
 struct Summary {
     limits: RateLimits,
     metered: bool,
+    /// The only window is the personal cap or the team pool.
+    capped: bool,
 }
 
 /// `/api/usage-summary` as limits: the billing cycle's total use, then Auto and API
@@ -763,6 +920,7 @@ fn parse_summary(json: &[u8], now_ms: u64) -> Result<Summary, String> {
         (false, Some(c)) => (Some(c), false),
         _ => (plan_total(), true),
     };
+    let capped = !scoped;
     let total = match total {
         Some(t) => t,
         // A plan with nothing used yet may report no numbers at all.
@@ -775,11 +933,17 @@ fn parse_summary(json: &[u8], now_ms: u64) -> Result<Summary, String> {
         resets_at_ms: end,
         scope: scope.map(str::to_owned),
     };
-    let mut windows = vec![window(total, None)];
-    if scoped {
-        windows.extend(auto.map(|a| window(a, Some("Auto"))));
-        windows.extend(api.map(|a| window(a, Some("API"))));
-    }
+    // The two shares, as the dashboard shows them, replace the blend they make.
+    let shares: Vec<RateWindow> = [(auto, CURSOR_MODELS), (api, OTHER_MODELS)]
+        .into_iter()
+        .filter_map(|(p, scope)| p.map(|p| window(p, Some(scope))))
+        .collect();
+    // Shares of an unmetered plan block mean nothing (an Enterprise seat's zeros).
+    let windows = if metered && !shares.is_empty() {
+        shares
+    } else {
+        vec![window(total, None)]
+    };
     Ok(Summary {
         limits: RateLimits {
             at_ms: now_ms,
@@ -792,6 +956,7 @@ fn parse_summary(json: &[u8], now_ms: u64) -> Result<Summary, String> {
             resets: None,
         },
         metered,
+        capped,
     })
 }
 
@@ -866,8 +1031,24 @@ pub fn cursor_limits(data_dir: &Path) -> Option<RateLimits> {
         return None;
     }
     let stored: RateLimits = serde_json::from_slice(&buf).ok()?;
-    let windows: Vec<RateWindow> = stored
-        .windows
+    // Readings from before 2026-12-05 named the shares "Auto" and "API" beside a
+    // blended total.
+    let renamed = |w: RateWindow| RateWindow {
+        scope: w.scope.map(|s| match s.as_str() {
+            "Auto" => CURSOR_MODELS.to_owned(),
+            "API" => OTHER_MODELS.to_owned(),
+            _ => s,
+        }),
+        ..w
+    };
+    let mut windows: Vec<RateWindow> = stored.windows.into_iter().map(renamed).collect();
+    if windows
+        .iter()
+        .any(|w| matches!(w.scope.as_deref(), Some(CURSOR_MODELS | OTHER_MODELS)))
+    {
+        windows.retain(|w| w.scope.is_some());
+    }
+    let windows: Vec<RateWindow> = windows
         .into_iter()
         .filter(|w| w.used_percent.is_finite())
         .filter(|w| {
@@ -907,6 +1088,9 @@ mod tests {
     struct FakeHttp {
         answers: RefCell<Vec<Response>>,
         seen: RefCell<Vec<Seen>>,
+        /// Answers to POSTs, apart from the GETs so their counts stay as they were.
+        posts: RefCell<Vec<Response>>,
+        posts_seen: RefCell<Vec<(Seen, String)>>,
     }
 
     impl Http for FakeHttp {
@@ -919,6 +1103,18 @@ mod tests {
                 return Err("offline".to_owned());
             }
             Ok(answers.remove(0))
+        }
+
+        fn post(&self, request: &Request<'_>, body: &str) -> Result<Response, String> {
+            self.posts_seen.borrow_mut().push((
+                (request.url.to_owned(), request.headers.clone()),
+                body.to_owned(),
+            ));
+            let mut posts = self.posts.borrow_mut();
+            if posts.is_empty() {
+                return Err("offline".to_owned());
+            }
+            Ok(posts.remove(0))
         }
     }
 
@@ -1064,19 +1260,23 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_becomes_a_monthly_window_with_auto_and_api() {
+    fn the_summary_becomes_the_two_monthly_shares_the_dashboard_shows() {
         let l = parse_summary(SUMMARY.as_bytes(), NOW).unwrap().limits;
         assert_eq!(l.plan.as_deref(), Some("Pro+"));
-        assert_eq!(l.windows.len(), 3);
-        let total = &l.windows[0];
-        assert!((total.used_percent - 20.0).abs() < 1e-9);
-        assert_eq!(total.window_minutes, Some(31 * DAY_MINUTES));
-        assert_eq!(total.resets_at_ms, iso_ms("2026-11-13T00:00:00Z"));
-        assert_eq!(total.scope, None);
-        assert_eq!(l.windows[1].scope.as_deref(), Some("Auto"));
-        assert_eq!(l.windows[2].scope.as_deref(), Some("API"));
-        assert!((l.windows[2].used_percent - 0.36).abs() < 1e-9);
+        assert_eq!(l.windows.len(), 2, "the shares replace the blend they make");
+        let cursor = &l.windows[0];
+        assert!((cursor.used_percent - 12.5).abs() < 1e-9);
+        assert_eq!(cursor.window_minutes, Some(31 * DAY_MINUTES));
+        assert_eq!(cursor.resets_at_ms, iso_ms("2026-11-13T00:00:00Z"));
+        assert_eq!(cursor.scope.as_deref(), Some(CURSOR_MODELS));
+        assert_eq!(l.windows[1].scope.as_deref(), Some(OTHER_MODELS));
+        assert!((l.windows[1].used_percent - 0.36).abs() < 1e-9);
         assert!(l.resets.is_none());
+        // Only a total: one unscoped window.
+        let total = r#"{"membershipType":"pro","individualUsage":{"plan":{"totalPercentUsed":4}}}"#;
+        let l = parse_summary(total.as_bytes(), NOW).unwrap().limits;
+        assert_eq!(l.windows.len(), 1);
+        assert_eq!(l.windows[0].scope, None);
     }
 
     #[test]
@@ -1138,8 +1338,9 @@ mod tests {
         let zeros = r#"{"membershipType":"enterprise","individualUsage":{"plan":{"used":0,"limit":0,"autoPercentUsed":0,"apiPercentUsed":0,"totalPercentUsed":0}}}"#;
         let s = parse_summary(zeros.as_bytes(), NOW).unwrap();
         assert!(!s.metered);
-        assert_eq!(s.limits.windows.len(), 3);
-        assert!(s.limits.windows.iter().all(|w| w.used_percent.abs() < 1e-9));
+        assert_eq!(s.limits.windows.len(), 1, "no shares of an unmetered plan");
+        assert_eq!(s.limits.windows[0].scope, None);
+        assert!(s.limits.windows[0].used_percent.abs() < 1e-9);
         // A Pro plan with nothing used yet has a cap: its zeros are real.
         let fresh = r#"{"membershipType":"pro","individualUsage":{"plan":{"used":0,"limit":2000,"autoPercentUsed":0,"apiPercentUsed":0,"totalPercentUsed":0},"overall":{"used":5,"limit":10}}}"#;
         let s = parse_summary(fresh.as_bytes(), NOW).unwrap();
@@ -1165,6 +1366,104 @@ mod tests {
         );
         assert_eq!(cookie_user_id("us&er%3A%3Aa.b.c"), None);
         assert_eq!(cookie_user_id("a.b.c"), None);
+    }
+
+    #[test]
+    fn the_dashboards_period_shares_win_over_an_empty_summary() {
+        let dir = temp("period");
+        let cookie = format!(
+            "user_01ABC%3A%3A{}",
+            token("auth0|user_01ABC", 2_000_000_000)
+        );
+        save_cookie(&dir, Some(&cookie)).unwrap();
+        let mut req = CursorRequest {
+            source: CursorLimitsSource::Cookie,
+            data_dir: dir.clone(),
+            user_dir: None,
+            now_ms: NOW,
+            keychain: KeychainAccess::Never,
+            user_action: true,
+        };
+        // An Enterprise seat: the summary meters nothing but the personal cap; the
+        // dashboard's period says 1 % of Cursor models.
+        let period = r#"{"billingCycleStart":"1795996800000","billingCycleEnd":"1798588800000","planUsage":{"totalSpend":12,"autoPercentUsed":1.04,"apiPercentUsed":0,"totalPercentUsed":0.52},"spendLimitUsage":{}}"#;
+        let http = FakeHttp::default();
+        http.answers.borrow_mut().push(answer(200, ENTERPRISE));
+        http.posts.borrow_mut().push(answer(200, period));
+        let mut f = CursorLimitsFetcher::new();
+        let l = f
+            .fetch_with(&http, &FakeKeychain::default(), &req)
+            .reading
+            .unwrap();
+        let scopes: Vec<_> = l.windows.iter().map(|w| w.scope.as_deref()).collect();
+        assert_eq!(
+            scopes,
+            [Some(ON_DEMAND), Some(CURSOR_MODELS), Some(OTHER_MODELS)]
+        );
+        assert!((l.windows[0].used_percent - 73.84).abs() < 1e-9);
+        assert!((l.windows[1].used_percent - 1.04).abs() < 1e-9);
+        assert_eq!(l.windows[1].window_minutes, Some(30 * DAY_MINUTES));
+        assert_eq!(l.windows[1].resets_at_ms, iso_ms("2026-12-26T00:00:00Z"));
+        assert_eq!(http.seen.borrow().len(), 1, "metered now: no request quota");
+        let posts = http.posts_seen.borrow();
+        assert_eq!(posts[0].0 .0, PERIOD_URL);
+        assert_eq!(posts[0].1, "{}");
+        assert!(posts[0]
+            .0
+             .1
+            .iter()
+            .any(|(k, v)| *k == "Origin" && v == "https://cursor.com"));
+        assert!(posts[0]
+            .0
+             .1
+            .iter()
+            .any(|(k, v)| *k == "Cookie" && v.ends_with(&cookie)));
+        // The click also asked for the token counts, with the same cookie.
+        assert_eq!(posts.len(), 2);
+        assert_eq!(
+            posts[1].0 .0,
+            "https://cursor.com/api/dashboard/get-filtered-usage-events"
+        );
+        drop(posts);
+        assert_eq!(cursor_limits(&dir).unwrap().windows.len(), 3);
+
+        // A period of zeros on an unmetered seat, or one that is not JSON, changes
+        // nothing; the request quota is asked as before.
+        let zeros = r#"{"planUsage":{"autoPercentUsed":0,"apiPercentUsed":0}}"#;
+        for body in [zeros, "<html>", r#"{"planUsage":{}}"#] {
+            let http = FakeHttp::default();
+            http.answers
+                .borrow_mut()
+                .extend([answer(200, ENTERPRISE), answer(500, "")]);
+            http.posts.borrow_mut().push(answer(200, body));
+            req.user_action = false;
+            req.now_ms += 60_000;
+            let l = f
+                .fetch_with(&http, &FakeKeychain::default(), &req)
+                .reading
+                .unwrap();
+            assert_eq!(l.windows.len(), 1, "{body}");
+            assert_eq!(l.windows[0].scope, None);
+            assert!((l.windows[0].used_percent - 73.84).abs() < 1e-9);
+            assert_eq!(http.seen.borrow().len(), 2, "the request quota is asked");
+            // Not a click and asked a minute ago: no token fetch.
+            assert_eq!(http.posts_seen.borrow().len(), 1);
+        }
+        // A metered summary takes the period's newer shares, without the blend.
+        let http = FakeHttp::default();
+        http.answers.borrow_mut().push(answer(200, SUMMARY));
+        http.posts.borrow_mut().push(answer(
+            200,
+            r#"{"planUsage":{"autoPercentUsed":14,"apiPercentUsed":1}}"#,
+        ));
+        let l = f
+            .fetch_with(&http, &FakeKeychain::default(), &req)
+            .reading
+            .unwrap();
+        assert_eq!(l.windows.len(), 2);
+        assert!((l.windows[0].used_percent - 14.0).abs() < 1e-9);
+        assert_eq!(l.windows[0].window_minutes, Some(31 * DAY_MINUTES));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1214,7 +1513,7 @@ mod tests {
             .fetch_with(&http, &FakeKeychain::default(), &req)
             .reading
             .unwrap();
-        assert_eq!(l.windows.len(), 3);
+        assert_eq!(l.windows.len(), 1);
         // A metered plan never asks for it.
         let http = FakeHttp::default();
         http.answers.borrow_mut().push(answer(200, SUMMARY));
@@ -1495,14 +1794,35 @@ mod tests {
         write_limits(&cursor_limits_path(&dir), &l).unwrap();
         assert!(cursor_limits(&dir).is_none());
         l.source = Some(LimitSource::Web);
-        l.windows[1].scope = Some("<script>".to_owned());
-        l.windows[0].window_minutes = Some(300);
+        l.windows[0].scope = Some("<script>".to_owned());
+        l.windows[1].window_minutes = Some(300);
         l.plan = Some("Gold".to_owned());
         write_limits(&cursor_limits_path(&dir), &l).unwrap();
+        assert!(cursor_limits(&dir).is_none(), "nothing valid is left");
+        // A reading from before the rename: a blend, then Auto and API.
+        let old = |scope: Option<&str>, used: f64| RateWindow {
+            used_percent: used,
+            window_minutes: Some(30 * DAY_MINUTES),
+            resets_at_ms: None,
+            scope: scope.map(str::to_owned),
+        };
+        l.windows = vec![
+            old(None, 6.0),
+            old(Some("Auto"), 12.0),
+            old(Some("API"), 150.0),
+        ];
+        l.plan = Some("Pro".to_owned());
+        write_limits(&cursor_limits_path(&dir), &l).unwrap();
         let back = cursor_limits(&dir).unwrap();
-        assert_eq!(back.windows.len(), 1);
-        assert_eq!(back.windows[0].scope.as_deref(), Some("API"));
-        assert_eq!(back.plan, None);
+        assert_eq!(
+            back.windows.len(),
+            2,
+            "the blend goes once the shares are named"
+        );
+        assert_eq!(back.windows[0].scope.as_deref(), Some(CURSOR_MODELS));
+        assert_eq!(back.windows[1].scope.as_deref(), Some(OTHER_MODELS));
+        assert!((back.windows[1].used_percent - 100.0).abs() < 1e-9);
+        assert_eq!(back.plan.as_deref(), Some("Pro"));
         forget_reading(&dir).unwrap();
         assert!(cursor_limits(&dir).is_none());
         forget_reading(&dir).unwrap();

@@ -42,6 +42,8 @@ pub(crate) fn run(
     };
     // The app's usage ledger keeps sessions whose transcripts were deleted; read only.
     let sessions = yardmaster_agents::ledger::with_saved(scan.sessions);
+    // Cursor's tokens, as the app last read them from cursor.com; read only.
+    let sessions = yardmaster_agents::cursor_usage::with_account_here(sessions);
     let report = usage(&sessions, &options);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -94,8 +96,13 @@ pub(crate) fn run(
         } else {
             "sessions"
         };
+        let hint = if u.agent == yardmaster_core::Agent::Cursor {
+            "; turn on Cursor in the app's Settings → Limits to read them from cursor.com"
+        } else {
+            ""
+        };
         println!(
-            "Not counted: {} {} {noun} ({} keeps no token counts on disk)",
+            "Not counted: {} {} {noun} ({} keeps no token counts on disk{hint})",
             u.sessions, u.label, u.label
         );
     }
@@ -177,6 +184,9 @@ fn rows(report: &UsageReport, sessions: &[yardmaster_agents::Session], by: By) -
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let title = match s {
+                    Some(s) if yardmaster_agents::cursor_usage::is_account(s) => {
+                        "Cursor account (cursor.com)".to_owned()
+                    }
                     Some(s) if yardmaster_agents::ledger::is_recorded_only(s) => {
                         "(transcript deleted)".to_owned()
                     }

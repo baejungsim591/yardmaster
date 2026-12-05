@@ -952,6 +952,8 @@ impl YardmasterServer {
             // The app's usage ledger keeps sessions whose transcripts were deleted;
             // read only, never written here.
             let sessions = yardmaster_agents::ledger::with_saved(scan.sessions);
+            // Cursor's tokens, as the app last read them from cursor.com.
+            let sessions = yardmaster_agents::cursor_usage::with_account_here(sessions);
             (yardmaster_agents::usage(&sessions, &options), claude)
         })
         .await

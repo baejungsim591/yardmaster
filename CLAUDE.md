@@ -234,9 +234,11 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
 - **Cursor limits and Codex reset credits** (`yardmaster-agents::cursor_limits`,
   `codex_resets`, run by the app's `vendor_fetch` thread; CodexBar, MIT, ideas only).
   Both off by default, turned on in Settings → Limits (or Turn on in the popover).
-  - Cursor: GET `cursor.com/api/usage-summary` (and, only when that summary has no
-    plan meter, as on Enterprise seats and legacy request plans, GET
-    `cursor.com/api/usage?user=<id>` for the request quota) with a `WorkosCursorSessionToken`
+  - Cursor: GET `cursor.com/api/usage-summary`, then POST
+    `cursor.com/api/dashboard/get-current-period-usage` (body `{}`, the dashboard's
+    "Cursor models" / "Other models" shares; a failure keeps the summary's reading),
+    and, only when neither has a plan meter (legacy request plans), GET
+    `cursor.com/api/usage?user=<id>` for the request quota, with a `WorkosCursorSessionToken`
     cookie built from the token Cursor keeps in its own `state.vscdb` (read-only,
     never refreshed or written back) or from a cookie the user pastes, stored in
     `data_dir()/secrets/cursor-session-cookie` (0600, atomic), sent only to
@@ -247,6 +249,16 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
     decrypts in memory, and keeps only the derived key in memory until the app quits
     (dropped under Never); nothing is written or logged. Tests seal hand-made tokens
     with a hand-made password and use a fake Keychain.
+  - Cursor tokens (`yardmaster-agents::cursor_usage`): Cursor keeps none on disk, so
+    the same fetch, with the same cookie, pages through POST
+    `cursor.com/api/dashboard/get-filtered-usage-events` (on a click, else at most
+    every 15 min; 30 days the first time, then from two hours before the last fetch).
+    Only each event's time, model, and token counts are read (never costs, the
+    account, or the team), summed into 15-minute slots per model in
+    `data_dir()/usage/cursor.json` (0600, atomic). Usage shows them as one "Cursor
+    account" session with no project (the events name no folder). Like the usage
+    ledger, the counts stay when the source is turned off; the CLI and the MCP server
+    read the file and never fetch.
   - Codex: GET `chatgpt.com/backend-api/wham/rate-limit-reset-credits` with the
     access token and account id from Codex's `auth.json` (never refreshed or
     written back; an expired one asks the user to run `codex`).
@@ -254,7 +266,7 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
     `https` only, no redirects, 429 hold). Background fetches follow the refresh
     setting, at most every 5 min (Cursor) and 30 min (resets), none under Manual.
     Stored readings hold percentages, counts, and dates only, never dollar amounts
-    or a token; turning a source off removes its reading. Tests use temporary
+    or a token; turning a source off removes its reading (not Cursor's token counts). Tests use temporary
     files and fake backends.
 - **Gemini limits** (`yardmaster-agents::gemini_limits`, run by `vendor_fetch`;
   CodexBar, MIT, ideas only). One "Gemini" card from two sources, both off by default

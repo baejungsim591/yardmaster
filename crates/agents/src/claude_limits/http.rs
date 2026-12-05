@@ -55,6 +55,12 @@ pub(crate) trait Http {
     /// The response, or why there is none (no curl, timeout, network error).
     fn get(&self, request: &Request<'_>) -> Result<Response, String>;
 
+    /// An HTTPS POST of `body`, JSON Yardmaster wrote itself, under the same rules as
+    /// [`Http::get`] (`https` only, no redirects, headers on stdin).
+    fn post(&self, _request: &Request<'_>, _body: &str) -> Result<Response, String> {
+        Err("POST requests are not supported here".to_owned())
+    }
+
     /// A POST to this machine; see [`LocalPost`].
     fn post_local(&self, _request: &LocalPost<'_>) -> Result<Response, String> {
         Err("local requests are not supported here".to_owned())
@@ -74,6 +80,13 @@ impl Http for Curl {
     fn get(&self, request: &Request<'_>) -> Result<Response, String> {
         let program = curl_path().ok_or_else(|| "curl is not installed".to_owned())?;
         let config = config_text(request)?;
+        run(&program, &config, request.timeout)
+    }
+
+    fn post(&self, request: &Request<'_>, body: &str) -> Result<Response, String> {
+        let program = curl_path().ok_or_else(|| "curl is not installed".to_owned())?;
+        let mut config = config_text(request)?;
+        config.push_str(&body_line(body)?);
         run(&program, &config, request.timeout)
     }
 
@@ -132,12 +145,7 @@ fn local_config_text(request: &LocalPost<'_>) -> Result<String, String> {
     if !path_ok || request.port == 0 {
         return Err("refused an unexpected address".to_owned());
     }
-    // The body goes in a quoted config string: `\` and `"` escaped, nothing else
-    // outside printable ASCII.
-    if !request.body.bytes().all(|b| (0x20..0x7f).contains(&b)) {
-        return Err("refused an unexpected request body".to_owned());
-    }
-    let body = request.body.replace('\\', "\\\\").replace('"', "\\\"");
+    let body = body_line(request.body)?;
     let scheme = if request.tls { "https" } else { "http" };
     let mut text = String::new();
     let _ = writeln!(
@@ -160,13 +168,23 @@ fn local_config_text(request: &LocalPost<'_>) -> Result<String, String> {
         }
         let _ = writeln!(text, "header = \"{name}: {value}\"");
     }
-    let _ = writeln!(text, "data-binary = \"{body}\"");
+    text.push_str(&body);
     let _ = writeln!(
         text,
         "write-out = \"{}%{{http_code}} %header{{retry-after}} %header{{cf-mitigated}}\"",
         STATUS_MARK.replace('\n', "\\n")
     );
     Ok(text)
+}
+
+/// The `data-binary` line for a request body: it goes in a quoted config string, `\`
+/// and `"` escaped, nothing else outside printable ASCII.
+fn body_line(body: &str) -> Result<String, String> {
+    if !body.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return Err("refused an unexpected request body".to_owned());
+    }
+    let body = body.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("data-binary = \"{body}\"\n"))
 }
 
 fn run(program: &Path, config: &str, timeout: Duration) -> Result<Response, String> {

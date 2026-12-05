@@ -343,7 +343,9 @@ pub fn recorded(sessions: &[Session], now_ms: u64) -> Vec<Session> {
     if let Err(e) = writer.record(sessions, now_ms) {
         eprintln!("yardmaster: usage ledger not saved: {e}");
     }
-    writer.ledger().apply(sessions.to_vec())
+    // Cursor's tokens come from cursor.com, after the ledger: they are Yardmaster's own
+    // record already and never a transcript that could be deleted.
+    yardmaster_agents::cursor_usage::with_account(writer.ledger().apply(sessions.to_vec()), &dir)
 }
 
 /// The options for `yardmaster_agents::usage`.
@@ -472,10 +474,12 @@ fn untracked_line(u: &yardmaster_agents::UntrackedAgent) -> String {
     } else {
         "sessions"
     };
-    format!(
-        "Not counted: {} {} {noun} ({} keeps no token counts on disk)",
-        u.sessions, u.label, u.label
-    )
+    let why = if u.agent == Agent::Cursor {
+        "Cursor keeps no token counts on disk; turn on Cursor in Settings → Limits to read them from cursor.com".to_owned()
+    } else {
+        format!("{} keeps no token counts on disk", u.label)
+    };
+    format!("Not counted: {} {} {noun} ({why})", u.sessions, u.label)
 }
 
 /// The largest sessions, titled from `sessions` (the slice the report indexes).
@@ -487,6 +491,9 @@ fn session_shares(report: &UsageReport, sessions: &[Session], total: u64) -> Vec
         .map(|u| {
             let s = sessions.get(u.index);
             let title = match s {
+                Some(s) if yardmaster_agents::cursor_usage::is_account(s) => {
+                    "Cursor account (cursor.com)".to_owned()
+                }
                 Some(s) if is_recorded_only(s) => "Transcript deleted".to_owned(),
                 _ => s
                     .and_then(|s| s.title.as_deref().or(s.first_prompt.as_deref()))
@@ -1854,7 +1861,7 @@ mod tests {
         assert_eq!(p.sessions[0].note, "Codex");
         assert_eq!(
             p.untracked,
-            ["Not counted: 1 Cursor session (Cursor keeps no token counts on disk)"]
+            ["Not counted: 1 Cursor session (Cursor keeps no token counts on disk; turn on Cursor in Settings → Limits to read them from cursor.com)"]
         );
 
         let today = payload(
