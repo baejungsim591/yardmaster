@@ -220,6 +220,15 @@ pub fn update_settings(
             &settings.reclaim_roots,
         )?;
     }
+    if settings.reclaim_exclude != previous.reclaim_exclude {
+        // Same check as a project root: never the home folder or above it.
+        let home = yardmaster_agents::paths::home().ok_or("no home folder known")?;
+        settings.reclaim_exclude = yardmaster_agents::reclaim::check_roots(
+            &home,
+            &previous.reclaim_exclude,
+            &settings.reclaim_exclude,
+        )?;
+    }
     if settings.shortcut != previous.shortcut {
         if let Err(e) = shortcut::apply(&app, settings.shortcut.as_deref()) {
             // Restore the old binding so the user is never left without one.
@@ -236,10 +245,12 @@ pub fn update_settings(
         settings.reclaim_agent_folders,
         &settings.reclaim_roots,
         settings.reclaim_downloads,
+        &settings.reclaim_exclude,
     ) != (
         previous.reclaim_agent_folders,
         &previous.reclaim_roots,
         previous.reclaim_downloads,
+        &previous.reclaim_exclude,
     );
     let result = shared.update_config(&app, |c| c.app = settings.clone());
     if folders_changed && result.is_ok() {

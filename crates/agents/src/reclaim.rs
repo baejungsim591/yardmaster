@@ -35,9 +35,15 @@ pub fn with_settings(env: Env, app: &AppSettings, agent_folders: Vec<PathBuf>) -
         .iter()
         .filter_map(|r| expand(&env.home, r))
         .collect();
+    let excluded: Vec<PathBuf> = app
+        .reclaim_exclude
+        .iter()
+        .filter_map(|r| expand(&env.home, r))
+        .collect();
     let downloads = app.reclaim_downloads;
     env.with_projects(agent_folders.into_iter().chain(own))
         .with_downloads(downloads)
+        .with_excluded(excluded)
 }
 
 /// A folder the user typed: `~` and `~/x` are resolved against `home`; anything else
@@ -82,9 +88,9 @@ pub fn check_root(home: &Path, typed: &str) -> Result<String, String> {
     }
     if home.starts_with(&path) {
         return Err(if path == home {
-            "That is your whole home folder; pick the folder that holds your projects."
+            "That is your whole home folder; pick a folder inside it."
         } else {
-            "That folder holds your home folder; pick the folder that holds your projects."
+            "That folder holds your home folder; pick a folder inside it."
         }
         .to_owned());
     }
@@ -156,6 +162,7 @@ mod tests {
         let app = AppSettings {
             reclaim_roots: vec!["~/code".into(), "~".into(), "rel".into()],
             reclaim_downloads: true,
+            reclaim_exclude: vec!["~/code/keep".into(), "~".into(), "/Volumes/x".into()],
             ..AppSettings::default()
         };
         let got = with_settings(
@@ -168,6 +175,13 @@ mod tests {
             [abs("/Users/me/code"), abs("/Users/me/work/api")]
         );
         assert!(got.downloads());
+        assert_eq!(
+            got.excluded(),
+            [
+                PathBuf::from("/Users/me/code/keep"),
+                PathBuf::from("/Volumes/x")
+            ]
+        );
     }
 
     #[test]
@@ -216,7 +230,7 @@ mod tests {
         );
         assert_eq!(
             check_roots(&home, &saved, &["~".into()]).unwrap_err(),
-            "~: That is your whole home folder; pick the folder that holds your projects."
+            "~: That is your whole home folder; pick a folder inside it."
         );
         assert!(check_roots(&home, &saved, &["/".into()]).is_err());
         assert!(check_roots(&home, &saved, &["rel".into()]).is_err());

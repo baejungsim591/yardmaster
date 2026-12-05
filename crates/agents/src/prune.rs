@@ -489,6 +489,11 @@ pub struct PruneItem {
     pub root: PathBuf,
     /// Files and directories to move, transcript first.
     pub paths: Vec<PathBuf>,
+    /// Worktrees only: whether it is finished (its `HEAD` is already in the main line
+    /// and no stash was made on its branch). An unfinished one still moves only when
+    /// nothing would be lost, but the user should look first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<bool>,
 }
 
 /// An item left in place, and why.
@@ -786,6 +791,8 @@ fn build_plan(
         match vet(&c.target(), guard) {
             Ok(paths) => {
                 plan.bytes = plan.bytes.saturating_add(c.bytes);
+                let finished = (c.kind == ItemKind::Worktree)
+                    .then(|| paths.iter().all(|p| worktrees::is_finished(&c.agent, p)));
                 plan.items.push(PruneItem {
                     kind: c.kind,
                     agent: c.agent.clone(),
@@ -796,6 +803,7 @@ fn build_plan(
                     bytes: c.bytes,
                     root: c.root.clone().unwrap_or_default(),
                     paths,
+                    finished,
                 });
             }
             Err(reason) => plan.refused.push(Refused {
@@ -2467,6 +2475,13 @@ mod tests {
         assert_eq!(item.session_id, "feature");
         assert_eq!(item.title.as_deref(), Some("feature"));
         assert!(item.cwd.as_deref().is_some_and(|c| c.ends_with("app")));
+        // Nothing beyond the main line yet: finished.
+        assert_eq!(item.finished, Some(true));
+        // A stash made on its branch: not finished.
+        fs::write(wt.join("a.txt"), b"changed").unwrap();
+        assert!(git(&wt, &["stash", "-q"]));
+        assert_eq!(plan_now(&guard).items()[0].finished, Some(false));
+        assert!(git(&wt, &["stash", "drop", "-q"]));
 
         // Untracked work stays.
         fs::write(wt.join("notes.txt"), b"wip").unwrap();
@@ -2502,6 +2517,8 @@ mod tests {
         // Clean again: move it to the Trash, then restore it and git still knows it.
         let plan = plan_now(&guard);
         assert_eq!(plan.items().len(), 1, "{:?}", plan.refused());
+        // Its branch holds a commit the main line does not: not finished.
+        assert_eq!(plan.items()[0].finished, Some(false));
         let trash = trash_in(&tmp.0);
         let report = execute(&plan, &trash, &guard);
         assert!(report.failed.is_empty(), "{:?}", report.failed);

@@ -4,7 +4,7 @@
 //! resolve the whole catalog inside a temporary home with chosen variables.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The operating system a catalog resolves for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +41,7 @@ pub struct Env {
     vars: BTreeMap<String, String>,
     projects: Vec<PathBuf>,
     downloads: bool,
+    excluded: Vec<PathBuf>,
 }
 
 impl Env {
@@ -58,6 +59,7 @@ impl Env {
             vars,
             projects: Vec::new(),
             downloads: false,
+            excluded: Vec::new(),
         })
     }
 
@@ -73,6 +75,7 @@ impl Env {
                 .collect(),
             projects: Vec::new(),
             downloads: false,
+            excluded: Vec::new(),
         }
     }
 
@@ -91,6 +94,36 @@ impl Env {
     pub fn with_downloads(mut self, on: bool) -> Self {
         self.downloads = on;
         self
+    }
+
+    /// The same machine, with folders the user never wants offered: an item inside one,
+    /// or one that holds one, is kept ("You excluded this folder"). Only absolute paths
+    /// count; the home folder and anything above it are ignored (they would exclude
+    /// everything, which the off switch already does).
+    #[must_use]
+    pub fn with_excluded(mut self, folders: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for f in folders {
+            if f.is_absolute() && !self.home.starts_with(&f) && !out.contains(&f) {
+                out.push(f);
+            }
+        }
+        self.excluded = out;
+        self
+    }
+
+    /// The folders the user excluded.
+    #[must_use]
+    pub fn excluded(&self) -> &[PathBuf] {
+        &self.excluded
+    }
+
+    /// Whether `path` lies inside an excluded folder or holds one.
+    #[must_use]
+    pub fn is_excluded(&self, path: &Path) -> bool {
+        self.excluded
+            .iter()
+            .any(|ex| path.starts_with(ex) || ex.starts_with(path))
     }
 
     /// The folders project build output is looked for under.

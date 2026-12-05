@@ -493,6 +493,7 @@ mod tests {
             bytes: 1,
             root: PathBuf::from("/r"),
             paths: Vec::new(),
+            finished: None,
         };
         let mcp = item(ItemKind::McpLogs, None, Some("/w/app"));
         assert_eq!(item_title(&mcp), "app/mcp-logs-github");

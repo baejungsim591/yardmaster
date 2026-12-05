@@ -85,6 +85,12 @@ pub enum CleanRefusal {
         /// The link.
         path: PathBuf,
     },
+    /// A folder above a path (below the home folder, or anywhere for a path outside
+    /// it) is a symbolic link, so the path may lead somewhere the catalog never named.
+    LinkedFolder {
+        /// The linked folder.
+        path: PathBuf,
+    },
     /// A path lies on another volume than the home folder.
     OtherVolume {
         /// The path.
@@ -129,6 +135,7 @@ impl CleanRefusal {
             Self::NowReview => "needs a review first now",
             Self::Gone => "already gone",
             Self::Link { .. } => "a link",
+            Self::LinkedFolder { .. } => "inside a linked folder",
             Self::OtherVolume { .. } => "on another volume",
             Self::OwnerRunning { .. } => "its app is running",
             Self::InUse { .. } => "in use by a running process",
@@ -365,7 +372,7 @@ fn plan_from(
 ) -> CleanPlan {
     let paths: Vec<Vec<PathBuf>> = candidates.iter().map(|c| c.spec.paths.clone()).collect();
     let measures = measure_all(&paths, threads);
-    let home_dev = device(&env.home);
+    let home = Home::of(&env.home);
 
     let mut plan = CleanPlan {
         items: Vec::new(),
@@ -378,7 +385,7 @@ fn plan_from(
         env: Some(env.clone()),
     };
     for (c, measure) in candidates.into_iter().zip(measures) {
-        match vet(c.target, &c.spec, &measure, busy, home_dev) {
+        match vet(c.target, &c.spec, &measure, busy, &home) {
             Ok(()) => {
                 plan.bytes += measure.bytes;
                 plan.frees += measure.frees;
@@ -409,7 +416,7 @@ fn execute(plan: &CleanPlan, trash: &Trash, busy: &Busy) -> CleanReport {
     let Some(env) = plan.env.as_ref() else {
         return report;
     };
-    let home_dev = device(&env.home);
+    let home = Home::of(&env.home);
 
     // Resolve again: each item must still be one the catalog lists, with the same paths.
     // Each target of the plan is resolved once, now (a project target walks its whole
@@ -472,7 +479,7 @@ fn execute(plan: &CleanPlan, trash: &Trash, busy: &Busy) -> CleanReport {
         for m in &path_measures {
             measure.add(m);
         }
-        if let Err(reason) = vet(target, &spec, &measure, busy, home_dev) {
+        if let Err(reason) = vet(target, &spec, &measure, busy, &home) {
             report.refused.push(CleanRefused {
                 target: item.target.clone(),
                 target_name: item.target_name.clone(),
@@ -518,7 +525,7 @@ fn vet(
     spec: &ItemSpec,
     measure: &Measure,
     busy: &Busy,
-    home_dev: Option<u64>,
+    home: &Home,
 ) -> Result<(), CleanRefusal> {
     if spec.class_in(target) == Class::Elsewhere {
         return Err(CleanRefusal::Elsewhere);
@@ -533,7 +540,10 @@ fn vet(
         if meta.file_type().is_symlink() {
             return Err(CleanRefusal::Link { path: path.clone() });
         }
-        if home_dev.is_some() && device(path) != home_dev {
+        if let Some(folder) = linked_ancestor(path, &home.path) {
+            return Err(CleanRefusal::LinkedFolder { path: folder });
+        }
+        if home.dev.is_some() && device(path) != home.dev {
             return Err(CleanRefusal::OtherVolume { path: path.clone() });
         }
     }
@@ -573,6 +583,42 @@ fn vet(
         });
     }
     Ok(())
+}
+
+/// The home folder and the device it lives on, read once per plan or move.
+struct Home {
+    path: PathBuf,
+    dev: Option<u64>,
+}
+
+impl Home {
+    fn of(path: &std::path::Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            dev: device(path),
+        }
+    }
+}
+
+/// The first folder above `path` that is a symbolic link (or cannot be read), walking
+/// up to the home folder (not checked: a home reached through a link is the user's
+/// setup) or, for a path outside home, to the filesystem root. A link anywhere in
+/// between could send the move somewhere the catalog never named.
+fn linked_ancestor(path: &std::path::Path, home: &std::path::Path) -> Option<PathBuf> {
+    let under_home = path.starts_with(home);
+    for folder in path.ancestors().skip(1) {
+        if folder.as_os_str().is_empty() || (under_home && folder == home) {
+            break;
+        }
+        if folder.parent().is_none() {
+            break; // the filesystem root (or a Windows drive root)
+        }
+        match std::fs::symlink_metadata(folder) {
+            Ok(meta) if !meta.file_type().is_symlink() => {}
+            _ => return Some(folder.to_path_buf()),
+        }
+    }
+    None
 }
 
 /// The device a path lives on (Unix); `None` elsewhere or when unreadable.
@@ -887,6 +933,58 @@ mod tests {
         w.targets[0].group = Group::PackageCaches;
         let plan = plan_test(&w.targets, &w.env, &pick, &server);
         assert_eq!(plan.items().len(), 1);
+    }
+
+    #[test]
+    fn an_item_behind_a_linked_folder_stays() {
+        let mut w = world();
+        let home = w.env.home.clone();
+        let elsewhere = home.parent().unwrap().join("elsewhere");
+        file(&elsewhere.join("cache/a"), "aaaa");
+        age(&elsewhere);
+        std::os::unix::fs::symlink(&elsewhere, home.join("linked")).unwrap();
+        w.targets = vec![target(
+            "linked",
+            Class::Safe,
+            Unit::Whole,
+            home.join("linked/cache"),
+        )];
+        let plan = plan_test(
+            &w.targets,
+            &w.env,
+            &Selection::Safe { targets: None },
+            &quiet(),
+        );
+        assert!(plan.items().is_empty(), "{:?}", plan.items());
+        assert_eq!(
+            plan.refused()[0].reason,
+            CleanRefusal::LinkedFolder {
+                path: home.join("linked")
+            }
+        );
+        assert!(elsewhere.join("cache/a").is_file());
+    }
+
+    #[test]
+    fn linked_ancestor_stops_at_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir_all(real.join("a/b")).unwrap();
+        let home = tmp.path().join("home");
+        std::os::unix::fs::symlink(&real, &home).unwrap();
+        // A home reached through a link is the user's setup.
+        assert_eq!(linked_ancestor(&home.join("a/b"), &home), None);
+        // A link below home is not.
+        std::os::unix::fs::symlink(real.join("a"), real.join("l")).unwrap();
+        assert_eq!(
+            linked_ancestor(&home.join("l/b"), &home),
+            Some(home.join("l"))
+        );
+        // A missing folder counts as unsafe too.
+        assert_eq!(
+            linked_ancestor(&home.join("gone/b"), &home),
+            Some(home.join("gone"))
+        );
     }
 
     #[test]

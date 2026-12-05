@@ -4092,7 +4092,7 @@ export const mockBackend = {
   checkReclaimRoot(path: string): Promise<string> {
     const p = path.trim();
     if (p === "") return Promise.reject("Type a folder path.");
-    if (p === "~" || p === "~/") return Promise.reject("That is your whole home folder; pick the folder that holds your projects.");
+    if (p === "~" || p === "~/") return Promise.reject("That is your whole home folder; pick a folder inside it.");
     if (p.startsWith("~/")) return later(p, 80);
     if (p.startsWith("/Users/you/")) return later(`~/${p.slice("/Users/you/".length)}`, 80);
     if (p.startsWith("/")) return later(p, 80);

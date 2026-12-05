@@ -202,6 +202,90 @@ pub(crate) fn check_committed(agent: &Agent, unit: &Path) -> Result<(), PruneRef
     Ok(())
 }
 
+/// Whether a worktree that passed [`check_committed`] is finished: every checkout's
+/// `HEAD` is already in the repository's main line (`origin/HEAD`, `main`, or `master`,
+/// local or on `origin`), and no stash was made on its branch. Squash merges read as
+/// not finished. Anything git cannot answer counts as not finished, so the user
+/// reviews it.
+pub(crate) fn is_finished(agent: &Agent, unit: &Path) -> bool {
+    let found = checkouts(agent, unit);
+    !found.is_empty() && found.iter().all(|c| checkout_finished(c))
+}
+
+fn checkout_finished(checkout: &Path) -> bool {
+    let mains = main_lines(checkout);
+    if mains.is_empty() {
+        return false;
+    }
+    let merged = mains.iter().any(|m| {
+        git(
+            checkout,
+            &["merge-base", "--is-ancestor", "HEAD", m.as_str()],
+        )
+        .is_ok()
+    });
+    if !merged {
+        return false;
+    }
+    let branch = match read_repo(checkout).map(|i| i.head) {
+        Some(Head::Branch(b)) => b,
+        Some(Head::Detached(_)) => "(no branch)".to_owned(),
+        _ => return false,
+    };
+    match git(checkout, &["stash", "list", "--format=%gs"]) {
+        Ok(list) => !stash_on(&list, &branch),
+        Err(_) => false,
+    }
+}
+
+/// The main-line refs that exist in the repository of `checkout`.
+fn main_lines(checkout: &Path) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(origin_head) = git(
+        checkout,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    ) {
+        let r = origin_head.trim();
+        if !r.is_empty() {
+            names.push(r.to_owned());
+        }
+    }
+    for r in [
+        "refs/heads/main",
+        "refs/heads/master",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+    ] {
+        names.push(r.to_owned());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let probe = format!("{name}^{{commit}}");
+        if !out.contains(&name)
+            && git(
+                checkout,
+                &["rev-parse", "--verify", "--quiet", probe.as_str()],
+            )
+            .is_ok()
+        {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Whether `git stash list --format=%gs` names a stash made on `branch`
+/// (`WIP on <branch>: …` or `On <branch>: …`).
+fn stash_on(list: &str, branch: &str) -> bool {
+    list.lines().any(|line| {
+        let rest = line
+            .strip_prefix("WIP on ")
+            .or_else(|| line.strip_prefix("On "));
+        rest.and_then(|r| r.strip_prefix(branch))
+            .is_some_and(|r| r.starts_with(':'))
+    })
+}
+
 /// `git status --porcelain=v1 --branch` → (no changes, `HEAD` detached).
 fn parse_status(out: &str) -> (bool, bool) {
     let mut clean = true;
@@ -271,6 +355,17 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stashes_are_matched_by_branch() {
+        let list = "WIP on feat/x: 1a2b3c msg\nOn main: saved\nWIP on feat/xy: 9 m\n";
+        assert!(stash_on(list, "feat/x"));
+        assert!(stash_on(list, "main"));
+        assert!(stash_on(list, "feat/xy"));
+        assert!(!stash_on(list, "feat"));
+        assert!(!stash_on(list, "other"));
+        assert!(stash_on("WIP on (no branch): 1 m", "(no branch)"));
+    }
 
     #[test]
     fn status_lines_are_read() {

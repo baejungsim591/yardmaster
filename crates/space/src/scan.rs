@@ -183,10 +183,23 @@ pub(crate) fn resolve(target: &Target, env: &Env) -> (Vec<PathBuf>, Vec<ItemSpec
         specs.extend(
             items_of(target, root, env)
                 .into_iter()
-                .filter(|s| inside(s, root, target)),
+                .filter(|s| inside(s, root, target))
+                .map(|s| excluded(s, env)),
         );
     }
     (roots, specs)
+}
+
+/// The reason an item the user excluded is kept.
+pub const EXCLUDED: &str = "You excluded this folder";
+
+/// An item inside a folder the user excluded, or holding one, is kept (a catalog keep
+/// reason wins: it says more).
+fn excluded(mut spec: ItemSpec, env: &Env) -> ItemSpec {
+    if spec.keep.is_none() && spec.paths.iter().any(|p| env.is_excluded(p)) {
+        spec.keep = Some(EXCLUDED.to_owned());
+    }
+    spec
 }
 
 /// The items of one existing folder of a target.
@@ -313,6 +326,55 @@ mod tests {
         assert_eq!(labels, ["2.0", "1.0"], "largest first, hidden left out");
         assert_eq!(kids.total.files, 2);
         assert!(report.bytes_of(Class::Safe) > 0);
+    }
+
+    #[test]
+    fn excluded_folders_keep_what_is_inside_or_holds_them() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        write(&h.join("versions/1.0/x.bin"), 1_000);
+        write(&h.join("versions/2.0/keepme/x.bin"), 1_000);
+        write(&h.join("versions/3.0/x.bin"), 1_000);
+        write(&h.join("cache/a.bin"), 1_000);
+        let env = Env::new(h, Os::Linux, &[]).with_excluded([
+            h.join("versions/1.0"),         // the item itself
+            h.join("versions/2.0/keepme"),  // inside an item
+            h.to_path_buf(),                // home: ignored
+            PathBuf::from("relative/path"), // not absolute: ignored
+        ]);
+        assert_eq!(env.excluded().len(), 2);
+        let targets = vec![
+            target(
+                "kids",
+                Unit::Children {
+                    only: any_child,
+                    label: file_name,
+                },
+                vec![h.join("versions")],
+            ),
+            target("whole", Unit::Whole, vec![h.join("cache")]),
+        ];
+        let report = scan(&targets, &env, &ScanOptions::default());
+        let kids = report.targets.iter().find(|t| t.id == "kids").unwrap();
+        let kept: Vec<(&str, Option<&str>)> = {
+            let mut v: Vec<_> = kids
+                .items
+                .iter()
+                .map(|i| (i.label.as_str(), i.keep.as_deref()))
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(
+            kept,
+            [
+                ("1.0", Some(EXCLUDED)),
+                ("2.0", Some(EXCLUDED)),
+                ("3.0", None)
+            ]
+        );
+        let whole = report.targets.iter().find(|t| t.id == "whole").unwrap();
+        assert_eq!(whole.items[0].keep, None);
     }
 
     #[test]
