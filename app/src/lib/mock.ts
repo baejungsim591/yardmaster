@@ -62,6 +62,8 @@ import type {
   DrillRow,
   Suggestion,
   AutoCleanStatus,
+  AutoPreview,
+  AutoSkipped,
   AutoTarget,
   GrowthBar,
   GrowthPayload,
@@ -3473,13 +3475,31 @@ function autoCleanStatusPayload(): AutoCleanStatus {
     }),
   );
   const next =
-    a.auto_clean === "weekly"
-      ? "Next run in about 4 days."
-      : a.auto_clean === "low_space"
-        ? `Runs when free space falls under ${a.low_space_gb} GB (58.6 GB free now).`
-        : null;
-  return { last: null, next, targets };
+    a.auto_clean === "daily"
+      ? "Next run in about 9 hours."
+      : a.auto_clean === "weekly"
+        ? "Next run in about 4 days."
+        : a.auto_clean === "monthly"
+          ? "Next run in about 23 days."
+          : a.auto_clean === "low_space"
+            ? `Runs when free space falls under ${a.low_space_gb} GB (58.6 GB free now).`
+            : null;
+  const preview: AutoPreview | null =
+    a.auto_clean === "off"
+      ? null
+      : {
+          summary: "Next run moves about 3.1 GB",
+          targets: [
+            { id: "xcode-derived-data", name: "Xcode DerivedData", size: "1.9 GB" },
+            { id: "go-build-cache", name: "Go build cache", size: "820 MB" },
+            { id: "gradle-caches", name: "Gradle caches", size: "410 MB" },
+          ],
+        };
+  return { last: null, next, preview, skipped: mockAutoSkipped, targets };
 }
+
+/** Targets auto clean skips after a restore; "Include again" clears one. */
+let mockAutoSkipped: AutoSkipped[] = [{ id: "npm-cache", name: "npm cache" }];
 
 function spaceOverviewPayload(rescanned: boolean): SpacePayload {
   const live = spaceTargets.filter((t) => spaceItems.some((i) => i.target === t.id));
@@ -4100,6 +4120,10 @@ export const mockBackend = {
   },
   autoCleanStatus(): Promise<AutoCleanStatus> {
     return later(autoCleanStatusPayload(), 80);
+  },
+  autoCleanInclude(id: string): Promise<void> {
+    mockAutoSkipped = mockAutoSkipped.filter((s) => s.id !== id);
+    return later(undefined, 60);
   },
   onReclaimChanged(): Promise<() => void> {
     return Promise.resolve(() => undefined);

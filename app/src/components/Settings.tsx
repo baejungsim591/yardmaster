@@ -4,6 +4,7 @@ import { StatusLineSetup } from "./StatusLineSetup";
 import {
   appVersion,
   autostartEnabled,
+  autoCleanInclude,
   autoCleanStatus,
   checkReclaimRoot,
   claudeLimitsStatus,
@@ -1199,6 +1200,7 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
   const [rootText, setRootText] = useState("");
   const [rootError, setRootError] = useState<string | null>(null);
   const [rootBusy, setRootBusy] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
 
   const addRoot = () => {
     if (rootText.trim() === "" || rootBusy) return;
@@ -1269,13 +1271,15 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
           onChange={(v) => void setMode(v)}
           options={[
             { value: "off", label: "Off" },
+            { value: "daily", label: "Daily" },
             { value: "weekly", label: "Weekly" },
+            { value: "monthly", label: "Monthly" },
             { value: "low_space", label: "When space is low" },
           ]}
         />
         <p className="pt-1 text-fine leading-snug text-ink-3">
           Moves the safe caches you tick below to the Trash while Yardmaster runs. Nothing is deleted; put anything back from
-          Reclaim → Moved to the Trash.
+          Reclaim → Moved to the Trash. The first run only previews what it would move.
         </p>
       </Field>
       <Field label="Low space below" hint="Used by the auto clean trigger and the notice.">
@@ -1291,6 +1295,45 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
       </Field>
       {status?.last && <p className="px-0.5 text-fine text-ink-3">{status.last}</p>}
       {status?.next && <p className="px-0.5 text-fine text-ink-3">{status.next}</p>}
+      {status?.preview && (
+        <div className="px-0.5">
+          <p className="text-fine text-ink-3">
+            {status.preview.summary} ·{" "}
+            <button
+              type="button"
+              className="text-accent-ink hover:underline"
+              aria-expanded={showPreview}
+              onClick={() => setShowPreview((v) => !v)}
+            >
+              {showPreview ? "Hide preview" : "Preview…"}
+            </button>
+          </p>
+          {showPreview && (
+            <ul className="flex flex-col pt-1">
+              {status.preview.targets.map((t) => (
+                <li key={t.id} className="flex items-center gap-2 py-0.5 text-meta text-ink">
+                  <span className="min-w-0 flex-1 truncate" title={t.name}>
+                    {t.name}
+                  </span>
+                  <span className="tnum shrink-0 font-mono text-fine text-ink-3">{t.size}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {status?.skipped.map((s) => (
+        <p key={s.id} className="flex items-center gap-2 px-0.5 text-fine text-ink-3">
+          <span className="min-w-0 flex-1">Skipped: you put back {s.name} from the Trash</span>
+          <button
+            type="button"
+            className="shrink-0 text-accent-ink hover:underline"
+            onClick={() => void autoCleanInclude(s.id).then(refresh)}
+          >
+            Include again
+          </button>
+        </p>
+      ))}
       {groups.length > 0 && (
         <div className={`flex flex-col gap-2 pt-1 transition-opacity duration-150 ${off ? "opacity-45" : ""}`}>
           {groups.map((g) => (
@@ -1378,7 +1421,89 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
           />
         </div>
       </div>
+      <div className="pt-1">
+        <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">Never touch</h4>
+        <FolderList
+          paths={settings.reclaim_exclude}
+          onChange={(paths) => void save({ reclaim_exclude: paths })}
+          placeholder="~/code/keep-this"
+          ariaLabel="Folder Reclaim never touches"
+          help="Reclaim never offers anything inside these folders, or any folder that holds one."
+        />
+      </div>
     </Section>
+  );
+}
+
+/** A list of folders typed as paths: each is checked and normalised by the backend before it is added. */
+function FolderList({
+  paths,
+  onChange,
+  placeholder,
+  ariaLabel,
+  help,
+}: {
+  paths: string[];
+  onChange: (paths: string[]) => void;
+  placeholder: string;
+  ariaLabel: string;
+  help: string;
+}) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const add = () => {
+    if (text.trim() === "" || busy) return;
+    setBusy(true);
+    checkReclaimRoot(text)
+      .then((path) => {
+        setError(null);
+        if (!paths.includes(path)) onChange([...paths, path]);
+        setText("");
+      })
+      .catch((e: unknown) => setError(typeof e === "string" ? e : e instanceof Error ? e.message : "Could not check that folder."))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      {paths.length > 0 && (
+        <ul className="flex flex-col gap-0.5">
+          {paths.map((p) => (
+            <li key={p} className="flex items-center gap-2 px-0.5">
+              <span className="min-w-0 flex-1 truncate font-mono text-meta text-ink" title={p}>
+                {p}
+              </span>
+              <Button size="sm" onClick={() => onChange(paths.filter((x) => x !== p))}>
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex items-center gap-2 px-0.5">
+        <input
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") add();
+          }}
+          placeholder={placeholder}
+          aria-label={ariaLabel}
+          spellCheck={false}
+          className="h-7 min-w-0 flex-1 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
+        />
+        <Button size="sm" disabled={text.trim() === "" || busy} onClick={add}>
+          Add
+        </Button>
+      </div>
+      {error && <p className="px-0.5 text-fine text-danger">{error}</p>}
+      <p className="px-0.5 text-fine text-ink-3">{help}</p>
+    </div>
   );
 }
 
