@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
 use crate::error::{Error, Result};
 use crate::model::{PortEntry, Protocol};
@@ -305,6 +305,7 @@ pub fn supervisor_hint(
     None
 }
 
+#[derive(Clone)]
 struct Target {
     pid: u32,
     name: String,
@@ -436,21 +437,31 @@ fn terminate(
         Identity::Same(t) => t,
     };
 
-    let children = if options.kill_tree {
-        descendants(&mut system, target.pid)
+    // Each descendant passes the same refusals as the target (other user, protected
+    // list); a refused one is left running and its own subtree is not entered.
+    let (children, refused) = if options.kill_tree {
+        let snapshot = tree_snapshot(&mut system);
+        walk_tree(target.pid, &snapshot, std::process::id(), options)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let mut all: Vec<Target> = Vec::with_capacity(children.len() + 1);
     all.push(main);
     all.extend(children);
     let pids: Vec<u32> = all.iter().map(|t| t.pid).collect();
 
-    let graceful = signal_all(&mut system, &all, false, options.kill_tree);
+    let graceful = signal_all(&mut system, &all, false);
     let mut survivors = wait_until_gone(&mut system, &all, still_held, options.grace)?;
 
     let forced = if !survivors.is_empty() && options.force_after_grace {
-        signal_all(&mut system, &all, true, options.kill_tree);
+        // Only processes still alive with their recorded start time: a pid that
+        // exited during the grace period may already belong to someone else.
+        let remaining: Vec<Target> = all
+            .iter()
+            .filter(|t| survivors.contains(&t.pid))
+            .cloned()
+            .collect();
+        signal_all(&mut system, &remaining, true);
         survivors = wait_until_gone(&mut system, &all, still_held, Duration::from_secs(1))?;
         true
     } else {
@@ -481,6 +492,7 @@ fn terminate(
                 name: t.name.clone(),
                 outcome: outcome_for(t.pid),
             })
+            .chain(refused)
             .collect(),
         pids,
     })
@@ -540,50 +552,108 @@ fn identify(system: &mut System, target: &ProcessTarget) -> Identity {
     })
 }
 
-/// One snapshot of the whole process tree, BFS from `root`, excluding ourselves and
-/// PIDs ≤ 1 (a refused parent never expands into its tree).
-fn descendants(system: &mut System, root: u32) -> Vec<Target> {
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for (pid, process) in system.processes() {
-        if let Some(parent) = process.parent() {
-            children
-                .entry(parent.as_u32())
-                .or_default()
-                .push(pid.as_u32());
+/// One process in a [`tree_snapshot`].
+struct Node {
+    pid: u32,
+    parent: Option<u32>,
+    name: String,
+    exe: Option<PathBuf>,
+    started_at: Option<u64>,
+    /// Owner, as an opaque comparable string (`None` when the OS did not say).
+    user: Option<String>,
+}
+
+/// The process table in one pass, plus the user running this code.
+struct Snapshot {
+    nodes: Vec<Node>,
+    me_user: Option<String>,
+}
+
+fn tree_snapshot(system: &mut System) -> Snapshot {
+    let kind = ProcessRefreshKind::nothing()
+        .with_user(UpdateKind::OnlyIfNotSet)
+        .with_exe(UpdateKind::OnlyIfNotSet);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    let user_of = |p: &sysinfo::Process| p.user_id().map(|u| format!("{u:?}"));
+    let me_user = system
+        .process(Pid::from_u32(std::process::id()))
+        .and_then(user_of);
+    let nodes = system
+        .processes()
+        .iter()
+        .map(|(pid, p)| Node {
+            pid: pid.as_u32(),
+            parent: p.parent().map(Pid::as_u32),
+            name: p.name().to_string_lossy().into_owned(),
+            exe: p.exe().map(Path::to_path_buf),
+            started_at: Some(p.start_time()).filter(|t| *t > 0),
+            user: user_of(p),
+        })
+        .collect();
+    Snapshot { nodes, me_user }
+}
+
+/// BFS from `root` over `snapshot`, excluding `me` and PIDs <= 1. Returns the
+/// descendants to signal and the ones refused (other user, protected list), which
+/// are reported and never expanded: a refused process keeps its own children.
+fn walk_tree(
+    root: u32,
+    snapshot: &Snapshot,
+    me: u32,
+    options: &KillOptions,
+) -> (Vec<Target>, Vec<ChildOutcome>) {
+    let mut children: BTreeMap<u32, Vec<&Node>> = BTreeMap::new();
+    for node in &snapshot.nodes {
+        if let Some(parent) = node.parent {
+            children.entry(parent).or_default().push(node);
         }
     }
-    let me = std::process::id();
     let mut out = Vec::new();
+    let mut refused = Vec::new();
     let mut seen = BTreeSet::from([root]);
     let mut queue = vec![root];
     while let Some(current) = queue.pop() {
-        for child in children.get(&current).into_iter().flatten() {
-            if *child <= 1 || *child == me || !seen.insert(*child) {
+        for node in children.get(&current).into_iter().flatten() {
+            if node.pid <= 1 || node.pid == me || !seen.insert(node.pid) {
                 continue;
             }
-            if let Some(p) = system.process(Pid::from_u32(*child)) {
-                out.push(Target {
-                    pid: *child,
-                    name: p.name().to_string_lossy().into_owned(),
-                    started_at: Some(p.start_time()).filter(|t| *t > 0),
+            // Unknown owners count as different when ours is known (safe side); when
+            // ours is unknown the OS still refuses signals to other users.
+            let other_user = snapshot
+                .me_user
+                .as_ref()
+                .is_some_and(|mine| node.user.as_ref() != Some(mine));
+            let reason = if other_user {
+                Some(RefuseReason::OtherUser)
+            } else if options.allow_protected {
+                None
+            } else {
+                protected_in(&node.name, node.exe.as_deref(), &options.protected)
+                    .map(|matched| RefuseReason::Protected { matched })
+            };
+            if let Some(reason) = reason {
+                refused.push(ChildOutcome {
+                    pid: node.pid,
+                    name: node.name.clone(),
+                    outcome: KillOutcome::Refused { reason },
                 });
+                continue;
             }
-            queue.push(*child);
+            out.push(Target {
+                pid: node.pid,
+                name: node.name.clone(),
+                started_at: node.started_at,
+            });
+            queue.push(node.pid);
         }
     }
-    out
+    (out, refused)
 }
 
-/// Send the graceful or forceful signal to every target, parent first. Returns
-/// pid → "signal delivered".
+/// Send the graceful or forceful signal to every target, parent first, skipping any
+/// pid whose start time no longer matches (recycled). Returns pid → "signal delivered".
 #[cfg(unix)]
-fn signal_all(
-    system: &mut System,
-    targets: &[Target],
-    force: bool,
-    _tree: bool,
-) -> BTreeMap<u32, bool> {
+fn signal_all(system: &mut System, targets: &[Target], force: bool) -> BTreeMap<u32, bool> {
     use sysinfo::Signal;
     let pids: Vec<u32> = targets.iter().map(|t| t.pid).collect();
     refresh(system, &pids);
@@ -593,6 +663,7 @@ fn signal_all(
         .map(|t| {
             let delivered = system
                 .process(Pid::from_u32(t.pid))
+                .filter(|p| same_start(t, p))
                 .and_then(|p| p.kill_with(signal))
                 .unwrap_or(false);
             (t.pid, delivered)
@@ -600,29 +671,26 @@ fn signal_all(
         .collect()
 }
 
-/// Windows has no SIGTERM: `taskkill` asks politely, `/F` terminates. `/T` covers the
-/// tree in one call, so only the root is signalled when `tree` is on.
+/// Windows has no SIGTERM: `taskkill` asks politely, `/F` terminates. Each target is
+/// signalled on its own, never with `/T`, so a descendant the engine refused (another
+/// user, the protected list) is not reached through its parent's tree.
 #[cfg(windows)]
-fn signal_all(
-    _system: &mut System,
-    targets: &[Target],
-    force: bool,
-    tree: bool,
-) -> BTreeMap<u32, bool> {
+fn signal_all(system: &mut System, targets: &[Target], force: bool) -> BTreeMap<u32, bool> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let pids: Vec<u32> = targets.iter().map(|t| t.pid).collect();
+    refresh(system, &pids);
     let mut out = BTreeMap::new();
-    let roots: Vec<&Target> = if tree {
-        targets.iter().take(1).collect()
-    } else {
-        targets.iter().collect()
-    };
-    for t in roots {
+    for t in targets {
+        let current = system
+            .process(Pid::from_u32(t.pid))
+            .is_some_and(|p| same_start(t, p));
+        if !current {
+            out.insert(t.pid, false);
+            continue;
+        }
         let mut cmd = std::process::Command::new("taskkill");
         cmd.arg("/PID").arg(t.pid.to_string());
-        if tree {
-            cmd.arg("/T");
-        }
         if force {
             cmd.arg("/F");
         }
@@ -636,10 +704,16 @@ fn signal_all(
         };
         out.insert(t.pid, delivered);
     }
-    for t in targets {
-        out.entry(t.pid).or_insert(true);
-    }
     out
+}
+
+/// The live process at `t.pid` is the one recorded (start times agree, or one is unknown).
+fn same_start(t: &Target, p: &sysinfo::Process) -> bool {
+    let start = Some(p.start_time()).filter(|s| *s > 0);
+    match (t.started_at, start) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
 }
 
 fn alive(system: &mut System, targets: &[Target]) -> BTreeSet<u32> {
@@ -948,6 +1022,78 @@ mod tests {
         let report = stop_process_safely(&ghost, &KillOptions::default());
         assert_eq!(report.outcome, KillOutcome::AlreadyGone);
         assert!(report.all_gone());
+    }
+
+    fn node(pid: u32, parent: u32, name: &str, user: &str) -> Node {
+        Node {
+            pid,
+            parent: Some(parent),
+            name: name.into(),
+            exe: None,
+            started_at: Some(100),
+            user: Some(user.into()),
+        }
+    }
+
+    #[test]
+    fn tree_walk_refuses_protected_and_foreign_children_and_keeps_their_subtrees() {
+        // 10 (agent shell) -> 11 node -> 12 esbuild
+        //                  -> 20 postgres -> 21 postgres worker
+        //                  -> 30 other user's helper -> 31 its child
+        let snapshot = Snapshot {
+            nodes: vec![
+                node(11, 10, "node", "me"),
+                node(12, 11, "esbuild", "me"),
+                node(20, 10, "postgres", "me"),
+                node(21, 20, "worker", "me"),
+                node(30, 10, "helper", "root"),
+                node(31, 30, "child", "me"),
+            ],
+            me_user: Some("me".into()),
+        };
+        let (signal, refused) = walk_tree(10, &snapshot, 999, &KillOptions::default());
+        let mut pids: Vec<u32> = signal.iter().map(|t| t.pid).collect();
+        pids.sort_unstable();
+        assert_eq!(pids, vec![11, 12]);
+        let reasons: BTreeMap<u32, KillOutcome> =
+            refused.into_iter().map(|c| (c.pid, c.outcome)).collect();
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+        assert!(matches!(
+            reasons[&20],
+            KillOutcome::Refused {
+                reason: RefuseReason::Protected { .. }
+            }
+        ));
+        assert_eq!(
+            reasons[&30],
+            KillOutcome::Refused {
+                reason: RefuseReason::OtherUser
+            }
+        );
+
+        // The protected override reaches children too; other users never.
+        let allow = KillOptions {
+            allow_protected: true,
+            ..KillOptions::default()
+        };
+        let (signal, refused) = walk_tree(10, &snapshot, 999, &allow);
+        let mut pids: Vec<u32> = signal.iter().map(|t| t.pid).collect();
+        pids.sort_unstable();
+        assert_eq!(pids, vec![11, 12, 20, 21]);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].pid, 30);
+
+        // An unknown owner counts as another user when ours is known.
+        let unknown = Snapshot {
+            nodes: vec![Node {
+                user: None,
+                ..node(11, 10, "node", "me")
+            }],
+            me_user: Some("me".into()),
+        };
+        let (signal, refused) = walk_tree(10, &unknown, 999, &KillOptions::default());
+        assert!(signal.is_empty(), "{} targets", signal.len());
+        assert_eq!(refused.len(), 1);
     }
 
     #[test]
