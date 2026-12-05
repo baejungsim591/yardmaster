@@ -929,6 +929,42 @@ export interface VendorArchiveGroup {
   detail: string;
 }
 
+/**
+ * Mirrors `agent_data_map::AgentDataMapPayload` (command `agent_data_map`): what each
+ * agent keeps on disk, by category. Read-only; category totals only.
+ */
+export interface AgentDataMapPayload {
+  /** One per agent with a folder on this machine, largest first. */
+  vendors: AgentDataBar[];
+}
+
+export interface AgentDataBar {
+  /** Serde id of the agent (`claude-code`, `codex`, `gemini-cli`, `opencode`). */
+  agent: string;
+  /** `Claude Code`. */
+  label: string;
+  /** Home shortened: `~/.claude`. */
+  dir: string;
+  bytes: number;
+  /** `4.1 GB`. */
+  size: string;
+  /** Categories with something in them, Kept last. */
+  categories: AgentDataCategory[];
+}
+
+export interface AgentDataCategory {
+  key: "sessions" | "checkpoints" | "logs" | "caches" | "other" | "kept";
+  /** `Sessions`, `Logs and debug`, `Kept`, … */
+  label: string;
+  bytes: number;
+  /** `4.1 GB`. */
+  size: string;
+  /** The locked category: Yardmaster never moves it. */
+  kept: boolean;
+  /** `3.2 GB older than 30 days can go`, `Kept: Yardmaster never moves these`, or absent. */
+  detail: string | null;
+}
+
 export interface ArchivePayload {
   bytes: number;
   total: string;
