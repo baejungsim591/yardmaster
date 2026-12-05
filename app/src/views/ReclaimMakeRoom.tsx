@@ -1,0 +1,230 @@
+import { useCallback, useRef, useState } from "react";
+import { Badge, Button, SectionLabel } from "../components/ui";
+import { spaceMakeRoom } from "../lib/ipc";
+import type { MakeRoom, MakeRoomPick, ReclaimResult } from "../types";
+import { classFill, CleanSheet } from "./ReclaimClean";
+
+const GIB = 1024 ** 3;
+
+const pickKey = (p: { target: string; path: string }) => `${p.target}\u0000${p.path}`;
+
+/**
+ * "Make room": the user says how much free space they need; Rust picks the safest
+ * items that get there (safe ones largest first, then review ones oldest first, never
+ * kept or clean-up-elsewhere items) and reports free now, free after, and whether it
+ * fits. Every number and sentence on this card comes from the `MakeRoom` payload. A
+ * tick removes a pick from the totals (Rust plans again with it left out); the button
+ * opens the usual clean preview for exactly the ticked picks, and nothing moves before
+ * its confirmation.
+ */
+export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) => void }) {
+  const [goalText, setGoalText] = useState("");
+  const [room, setRoom] = useState<MakeRoom | null>(null);
+  const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+  // Only the newest answer may set state.
+  const seq = useRef(0);
+
+  const plan = useCallback((goal: number, skip: ReadonlySet<string>) => {
+    const mine = ++seq.current;
+    setBusy(true);
+    setError(null);
+    const list = [...skip].map((k) => {
+      const [target = "", path = ""] = k.split("\u0000");
+      return { target, path };
+    });
+    spaceMakeRoom(goal, list)
+      .then((r) => {
+        if (seq.current === mine) setRoom(r);
+      })
+      .catch((e: unknown) => {
+        if (seq.current === mine) {
+          setRoom(null);
+          setError(String(e));
+        }
+      })
+      .finally(() => {
+        if (seq.current === mine) setBusy(false);
+      });
+  }, []);
+
+  const goalBytes = (): number => {
+    const gb = Number.parseFloat(goalText.replace(",", "."));
+    return Number.isFinite(gb) && gb > 0 ? Math.round(gb * GIB) : 0;
+  };
+
+  const submit = () => {
+    const goal = goalBytes();
+    setCleaning(false);
+    setUnticked(new Set());
+    if (goal === 0) {
+      seq.current += 1;
+      setRoom(null);
+      setBusy(false);
+      setError("Type how much free space you need, in GB.");
+      return;
+    }
+    plan(goal, new Set());
+  };
+
+  const toggle = (p: MakeRoomPick) => {
+    if (!room) return;
+    const next = new Set(unticked);
+    const k = pickKey(p);
+    if (next.has(k)) next.delete(k);
+    else next.add(k);
+    setUnticked(next);
+    setCleaning(false);
+    plan(room.goal, next);
+  };
+
+  const ticked: MakeRoomPick[] = room ? room.targets.flatMap((t) => t.picks).filter((p) => p.ticked) : [];
+
+  return (
+    <section className="pt-1" aria-label="Make room">
+      <SectionLabel>Make room</SectionLabel>
+      <form
+        className="flex items-center gap-2 pb-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <label className="flex items-center gap-1.5 text-meta text-ink-2" htmlFor="make-room-goal">
+          I need
+        </label>
+        <input
+          id="make-room-goal"
+          inputMode="decimal"
+          autoComplete="off"
+          placeholder="100"
+          value={goalText}
+          onChange={(e) => setGoalText(e.target.value)}
+          className="tnum h-7 w-20 rounded-control bg-wash px-2 text-right font-mono text-meta text-ink outline-none placeholder:text-ink-3 focus-visible:ring-1 focus-visible:ring-accent/60"
+        />
+        <span className="text-meta text-ink-2">GB free</span>
+        <Button variant="tint" disabled={busy} onClick={submit}>
+          {busy && room === null ? "Planning…" : "Plan"}
+        </Button>
+      </form>
+
+      {error && <p className="pb-1 text-meta text-danger [text-wrap:pretty]">{error}</p>}
+
+      {room && (
+        <div className="rise flex flex-col gap-2 rounded-row border border-line px-3 py-2.5">
+          <RoomBar room={room} />
+          <div className="flex items-baseline gap-2">
+            <span className={`text-meta font-medium ${room.fits ? "text-live" : "text-level-warn"}`}>{room.verdict}</span>
+            <span className="tnum font-mono text-fine text-ink-3">
+              {room.free_now_label} free now · {room.free_after_label} after · goal {room.goal_label}
+            </span>
+          </div>
+          <p className="text-meta text-ink-2 [text-wrap:pretty]">{room.summary}</p>
+
+          {room.targets.length > 0 && (
+            <ul className="flex flex-col gap-1.5">
+              {room.targets.map((t) => (
+                <li key={t.id}>
+                  <div className="flex items-baseline gap-2 px-1">
+                    <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink" title={t.name}>
+                      {t.name}
+                    </span>
+                    <span className="tnum shrink-0 font-mono text-fine text-ink-3">{t.size}</span>
+                  </div>
+                  <ul className="flex flex-col">
+                    {t.picks.map((p) => (
+                      <li key={pickKey(p)}>
+                        <label className="flex cursor-pointer items-center gap-2 rounded-control px-1 py-1 focus-within:bg-wash hover:bg-wash">
+                          <input
+                            type="checkbox"
+                            className="size-3.5 shrink-0 accent-[var(--accent)]"
+                            checked={p.ticked}
+                            disabled={cleaning}
+                            onChange={() => toggle(p)}
+                          />
+                          <span className="flex min-w-0 flex-1 flex-col">
+                            <span className="flex min-w-0 items-baseline gap-1.5">
+                              <span className="truncate text-ui text-ink" title={p.label}>
+                                {p.label}
+                              </span>
+                              {p.review && (
+                                <Badge tone="ghost" title="Check this one: it may hold work you want">
+                                  Review
+                                </Badge>
+                              )}
+                            </span>
+                            {p.note && (
+                              <span className="truncate text-fine text-ink-3" title={p.note}>
+                                {p.note}
+                              </span>
+                            )}
+                          </span>
+                          <span className="shrink-0 text-fine text-ink-3">{p.age}</span>
+                          <span className="tnum w-16 shrink-0 text-right font-mono text-meta text-ink">{p.size}</span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <p className="text-fine text-ink-3 [text-wrap:pretty]">{room.note}</p>
+
+          {room.targets.length > 0 &&
+            (cleaning ? (
+              <CleanSheet
+                selection={{ kind: "items", items: ticked.map((p) => ({ target: p.target, path: p.path })) }}
+                onClose={() => setCleaning(false)}
+                onDone={(r) => {
+                  setCleaning(false);
+                  setRoom(null);
+                  setUnticked(new Set());
+                  onDone(r);
+                }}
+              />
+            ) : (
+              <div className="flex items-center gap-3">
+                <p className="min-w-0 flex-1 truncate text-fine text-ink-3">
+                  <span className="tnum text-ink-2">
+                    {room.count} {room.count === 1 ? "item" : "items"} picked
+                  </span>
+                  {room.review_count > 0 && ` · ${room.review_count} to review`}
+                  {" · "}Nothing moves until you confirm
+                </p>
+                <Button variant="accent" disabled={busy || ticked.length === 0} onClick={() => setCleaning(true)}>
+                  {ticked.length === 0 ? "Move to the Trash…" : `Move ${room.picked_label} to the Trash…`}
+                </Button>
+              </div>
+            ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Free now, what the picks add, and the goal as a marker; the shares are Rust's. */
+function RoomBar({ room }: { room: MakeRoom }) {
+  const pct = (share: number) => `${Math.max(0, Math.min(1, share)) * 100}%`;
+  return (
+    <div className="relative">
+      <div
+        className="flex h-2.5 overflow-hidden rounded-full bg-wash"
+        role="img"
+        aria-label={`${room.free_now_label} free now, ${room.free_after_label} after, goal ${room.goal_label}`}
+      >
+        <span className="h-full bg-ink-3/40" style={{ width: pct(room.free_now_share) }} />
+        <span className={`h-full ${classFill("safe")}`} style={{ width: pct(room.picked_share) }} />
+      </div>
+      <span
+        aria-hidden
+        className="absolute -top-0.5 h-3.5 w-px bg-ink"
+        style={{ left: pct(room.goal_share) }}
+        title={`Goal ${room.goal_label}`}
+      />
+    </div>
+  );
+}

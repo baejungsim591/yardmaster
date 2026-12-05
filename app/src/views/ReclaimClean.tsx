@@ -51,7 +51,7 @@ export function CleanSheet({
     setState({ phase: "moving", preview });
     runClean(preview.plan_id)
       .then(onDone)
-      .catch((e: unknown) => onDone({ result: "nothing", message: String(e) }));
+      .catch((e: unknown) => onDone({ result: "nothing", message: String(e), accounting: null }));
   };
 
   if (state.phase === "loading") {
@@ -152,9 +152,12 @@ export function ResultNote({ result, onDismiss }: { result: ReclaimResult; onDis
     result.result === "done" ? "text-live" : result.result === "partial" ? "text-accent-ink" : "text-ink-2";
   return (
     <div className="rise flex items-center gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
-      <span className={`mr-auto inline-flex items-center gap-1 [text-wrap:pretty] ${tone}`}>
-        {result.result === "done" && <Icon.Check />}
-        {result.message}
+      <span className="mr-auto flex min-w-0 flex-col [text-wrap:pretty]">
+        <span className={`inline-flex items-center gap-1 ${tone}`}>
+          {result.result === "done" && <Icon.Check />}
+          {result.message}
+        </span>
+        {result.accounting && <span className="tnum text-fine text-ink-3">{result.accounting}</span>}
       </span>
       <Button size="sm" onClick={onDismiss}>
         Dismiss

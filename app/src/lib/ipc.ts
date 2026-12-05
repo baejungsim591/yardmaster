@@ -51,6 +51,7 @@ import type {
   OwnerPreview,
   OwnerResult,
   CleanSelection,
+  MakeRoom,
   SpacePayload,
   TargetDetail,
   TrashPayload,
@@ -231,8 +232,11 @@ interface Backend {
   spaceTarget(id: string): Promise<TargetDetail>;
   /** Dry run; nothing moves until `runClean` with its `plan_id`. */
   previewClean(selection: CleanSelection): Promise<CleanPreview>;
-  /** Move the previewed items to the system Trash. */
+  /** Move the previewed items to the system Trash; the result says what free space really did. */
   runClean(planId: number): Promise<ReclaimResult>;
+  /** Plan how to reach `goalBytes` free, safest items first; `unticked` picks stay listed but leave the totals. Moves nothing. */
+  spaceMakeRoom(goalBytes: number, unticked: { target: string; path: string }[]): Promise<MakeRoom>;
+  spaceSizeLabel(bytes: number): Promise<string>;
   /** Dry run of an owner's cleanup command for a target; nothing runs until `runOwnerCommand`. */
   previewOwnerCommand(target: string): Promise<OwnerPreview>;
   /** Run the previewed owner command (checked again first). */
@@ -373,6 +377,8 @@ const tauriBackend: Backend = {
   spaceTarget: (id) => invoke<TargetDetail>("space_target", { id }),
   previewClean: (selection) => invoke<CleanPreview>("preview_clean", { selection }),
   runClean: (planId) => invoke<ReclaimResult>("run_clean", { planId }),
+  spaceMakeRoom: (goalBytes, unticked) => invoke<MakeRoom>("space_make_room", { goalBytes, unticked }),
+  spaceSizeLabel: (bytes) => invoke<string>("space_size_label", { bytes }),
   previewOwnerCommand: (target) => invoke<OwnerPreview>("preview_owner_command", { target }),
   runOwnerCommand: (planId) => invoke<OwnerResult>("run_owner_command", { planId }),
   spaceGrowth: (span) => invoke<GrowthPayload>("space_growth", { span }),
@@ -477,6 +483,8 @@ export const {
   spaceTarget,
   previewClean,
   runClean,
+  spaceMakeRoom,
+  spaceSizeLabel,
   previewOwnerCommand,
   runOwnerCommand,
   spaceGrowth,

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/icons";
 import { Button, SectionLabel, SkeletonRows } from "../components/ui";
 import { useReclaimEvents } from "../hooks/useSpace";
-import { previewOwnerCommand, runOwnerCommand, spaceTarget } from "../lib/ipc";
+import { previewOwnerCommand, runOwnerCommand, spaceSizeLabel, spaceTarget } from "../lib/ipc";
 import type { ItemRow, OwnerPreview, OwnerResult, ReclaimResult, TargetDetail } from "../types";
 import { CleanSheet, ClassTag, ResultNote } from "./ReclaimClean";
-import { Paths } from "./ReclaimRows";
+import { Paths, ViaTag } from "./ReclaimRows";
 
 /**
  * One Reclaim target opened up: what it is, what happens when it goes, its items
@@ -77,6 +77,27 @@ export function ReclaimTarget({
     [detail, picked],
   );
 
+  // The size of the picked items is worded in Rust, like every other size on the page.
+  const chosenBytes = useMemo(() => chosen.reduce((n, i) => n + i.bytes, 0), [chosen]);
+  const [chosenSize, setChosenSize] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    if (chosenBytes === 0) {
+      setChosenSize("");
+      return;
+    }
+    spaceSizeLabel(chosenBytes)
+      .then((label) => {
+        if (!cancelled) setChosenSize(label);
+      })
+      .catch(() => {
+        if (!cancelled) setChosenSize("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chosenBytes]);
+
   const togglePaths = (path: string) =>
     setShown((prev) => {
       const next = new Set(prev);
@@ -133,15 +154,16 @@ export function ReclaimTarget({
             {row.name}
           </h2>
           <ClassTag cls={row.class} label={row.class_label} />
+          {row.via && <ViaTag via={row.via} />}
           <span className="tnum ml-auto shrink-0 font-mono text-ui text-ink">{row.size}</span>
         </div>
         <p className="text-meta text-ink-3 [text-wrap:pretty]">{row.meta}</p>
       </div>
 
-      <div className="flex flex-col gap-1.5 text-meta text-ink-2 [text-wrap:pretty]">
+      <div className="flex flex-col gap-2 text-meta text-ink-2 [text-wrap:pretty]">
         <p>{detail.about}</p>
-        <p>
-          <span className="text-ink-3">When it goes. </span>
+        <p className="rounded-control bg-wash px-2 py-1.5">
+          <span className="font-medium text-ink">When it goes: </span>
           {detail.after}
         </p>
       </div>
@@ -285,6 +307,11 @@ export function ReclaimTarget({
                       )}
                     </span>
                     {shown.has(item.path) && <Paths paths={item.paths} />}
+                    {item.note && (
+                      <span className="truncate text-fine text-ink-3" title={item.note}>
+                        {item.note}
+                      </span>
+                    )}
                     {item.keep && <span className="truncate text-fine text-accent-ink">{item.keep}</span>}
                   </span>
                   <span className="shrink-0 text-right text-fine text-ink-3">
@@ -326,9 +353,15 @@ export function ReclaimTarget({
               }}
             />
           ) : (
-            <div className="flex justify-end">
+            <div className="flex items-center gap-3">
+              <p className="min-w-0 flex-1 truncate text-fine text-ink-3">
+                <span className="tnum text-ink-2">
+                  {chosen.length} {chosen.length === 1 ? "item" : "items"} picked
+                </span>
+                {" · "}Nothing moves until you confirm
+              </p>
               <Button variant="accent" disabled={chosen.length === 0} onClick={() => setCleaning(true)}>
-                Move {chosen.length} {chosen.length === 1 ? "item" : "items"} to the Trash
+                {chosen.length === 0 ? "Move to the Trash…" : `Move ${chosenSize ? `${chosenSize} ` : ""}to the Trash…`}
               </Button>
             </div>
           )}

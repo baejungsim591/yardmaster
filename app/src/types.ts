@@ -896,6 +896,8 @@ export interface PrunePreview {
 export interface ReclaimResult {
   result: "done" | "partial" | "nothing";
   message: string;
+  /** A clean only: `Moved 4.2 GB · free space +0.0 GB until you empty the Trash`. */
+  accounting?: string | null;
 }
 
 export interface BatchRow {
@@ -2138,6 +2140,8 @@ export interface TargetRow {
   meta: string;
   /** Bytes relative to the largest target, 0 to 1. */
   share: number;
+  /** Program of its owner's cleanup command (`xcrun`), for a `via` tag; null without one. */
+  via: string | null;
 }
 
 /** Mirrors `space_view::StartHere`: the biggest safe win. */
@@ -2167,6 +2171,8 @@ export interface Suggestion {
   action: "clean" | "review" | "elsewhere";
   headline: string;
   why: string;
+  /** What happens when the target goes (`When it goes: …`). */
+  after: string;
 }
 
 /** Mirrors `space_view::DrillRow`: one row behind an overview number. */
@@ -2212,6 +2218,8 @@ export interface SpacePayload {
   /** What Yardmaster moved still takes room until the Trash is emptied; null when nothing of it is there. */
   trash_note: string | null;
   summary: string;
+  /** What Yardmaster moved to the Trash over time. */
+  freed: Freed;
   quick_clean: string | null;
   start_here: StartHere | null;
   /** Ranked: safe wins, then old items to review, then owner commands; at most 8. */
@@ -2320,6 +2328,68 @@ export interface CleanPreview {
   refused_more: number;
   trash_dir: string;
   note: string;
+}
+
+/** Mirrors `space_view::Freed`: what Yardmaster moved to the Trash, never counting what was put back. */
+export interface Freed {
+  total: number;
+  this_year: number;
+  /** `Freed so far 84.0 GB · 31.0 GB this year`, or `Freed so far: none yet`. */
+  line: string;
+}
+
+/** Mirrors `space_view::MakeRoomPick`: one item a make-room plan would move. */
+export interface MakeRoomPick {
+  /** Target id and main path: the pick sent to the clean preview. */
+  target: string;
+  path: string;
+  label: string;
+  class: SpaceClass;
+  class_label: string;
+  /** Needs the user's review first. */
+  review: boolean;
+  /** Counted in the totals. */
+  ticked: boolean;
+  bytes: number;
+  size: string;
+  frees: number;
+  age: string;
+  note: string | null;
+}
+
+/** Mirrors `space_view::MakeRoomTarget`: the picks of one target. */
+export interface MakeRoomTarget {
+  id: string;
+  name: string;
+  group: string;
+  /** What its picks free. */
+  size: string;
+  review: boolean;
+  picks: MakeRoomPick[];
+}
+
+/** Mirrors `space_view::MakeRoom`: a plan to reach a free-space goal, safest items first. */
+export interface MakeRoom {
+  goal: number;
+  goal_label: string;
+  free_now: number;
+  free_now_label: string;
+  picked: number;
+  picked_label: string;
+  free_after: number;
+  free_after_label: string;
+  fits: boolean;
+  /** `Fits` or `Short by 12.0 GB`. */
+  verdict: string;
+  summary: string;
+  count: number;
+  review_count: number;
+  /** 0 to 1 on one scale: free now, the ticked picks, and the goal's position. */
+  free_now_share: number;
+  picked_share: number;
+  goal_share: number;
+  note: string;
+  targets: MakeRoomTarget[];
 }
 
 /** Mirrors `space_view::TrashItemRow`: one item in a Trash batch. */

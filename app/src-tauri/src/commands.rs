@@ -1249,9 +1249,9 @@ fn fresh_disk(payload: &mut SpacePayload, home: &std::path::Path) {
     }
 }
 
-/// Bytes Yardmaster's moves still hold in the Trash.
-fn trash_bytes(trash: Option<&yardmaster_space::Trash>) -> u64 {
-    trash.map_or(0, |t| t.batches().0.iter().map(|b| b.bytes_in_trash).sum())
+/// Bytes Yardmaster's moves still hold in the Trash, from one reading of the journal.
+fn trash_bytes(batches: &[yardmaster_space::TrashBatch]) -> u64 {
+    batches.iter().map(|b| b.bytes_in_trash).sum()
 }
 
 /// Reclaim's overview: dev data on this disk by group and class. Reuses the last scan
@@ -1277,13 +1277,16 @@ pub async fn space_overview(
             view_report(&cache, &env, &targets, &reclaim)
         };
         crate::reclaim_schedule::record_history(&report);
-        let trash = yardmaster_space::Trash::default_location();
+        let batches = yardmaster_space::Trash::default_location()
+            .map(|t| t.batches().0)
+            .unwrap_or_default();
         let mut shown = space_view::overview(
             &report,
-            trash_bytes(trash.as_ref()),
+            trash_bytes(&batches),
             cache.is_measuring(),
             now_ms(),
         );
+        shown.freed = space_view::freed(&batches, now_ms());
         fresh_disk(&mut shown, &env.home);
         Ok(shown)
     })
@@ -1435,16 +1438,19 @@ pub async fn run_clean(
     pending: State<'_, PendingClean>,
     cache: State<'_, SpaceCache>,
     plan_id: u64,
-) -> Result<ReclaimResult, String> {
+) -> Result<space_view::CleanOutcome, String> {
     let plan = pending
         .take(plan_id)
         .ok_or_else(|| "that preview is out of date; review again".to_owned())?;
     let settings = shared.config().app;
     let home = space_env(&settings)?.home;
     let trash = trash()?;
-    let (report, disk) = tauri::async_runtime::spawn_blocking(move || {
+    let (report, before, disk) = tauri::async_runtime::spawn_blocking(move || {
+        // Free space is read before and after so the result can say what the move
+        // really gave back (nothing, until the Trash is emptied).
+        let before = yardmaster_space::disk::disk_for(&home);
         let report = yardmaster_space::clean_safely(&plan, &trash);
-        (report, yardmaster_space::disk::disk_for(&home))
+        (report, before, yardmaster_space::disk::disk_for(&home))
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -1453,7 +1459,59 @@ pub async fn run_clean(
         cache.patch(&report.moved, disk.as_ref());
         space_changed(&app, &cache, settings);
     }
-    Ok(space_view::clean_result(&report))
+    Ok(space_view::clean_outcome(
+        &report,
+        before.map(|d| d.available),
+        disk.map(|d| d.available),
+    ))
+}
+
+/// A byte count as the words every Reclaim number uses (`1.5 GB`), so the page never
+/// formats sizes itself (the footer of a target page sums the picked items).
+#[tauri::command]
+#[must_use]
+pub fn space_size_label(bytes: u64) -> String {
+    crate::sessions::size_label(bytes)
+}
+
+/// A plan to reach `goal_bytes` of free space from the cached scan, safest items first
+/// (see `space_view::make_room`). `unticked` are picks the user left out of the totals.
+/// It reads and plans only; the picks go through `preview_clean` and `run_clean`.
+///
+/// # Errors
+///
+/// Returns a message when the goal is zero, no home folder or free space is known, or
+/// the task fails.
+#[tauri::command]
+pub async fn space_make_room(
+    shared: State<'_, Arc<Shared>>,
+    cache: State<'_, SpaceCache>,
+    goal_bytes: u64,
+    unticked: Vec<yardmaster_space::Pick>,
+) -> Result<space_view::MakeRoom, String> {
+    if goal_bytes == 0 {
+        return Err("Type how much free space you need.".to_owned());
+    }
+    let reclaim = shared.config().app;
+    let cache = cache.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = space_env(&reclaim)?;
+        let targets = yardmaster_space::catalog(&env);
+        let report = view_report(&cache, &env, &targets, &reclaim);
+        let free_now = yardmaster_space::disk::disk_for(&env.home)
+            .or_else(|| report.disk.clone())
+            .map(|d| d.available)
+            .ok_or_else(|| "free space on this disk is not known".to_owned())?;
+        Ok(space_view::make_room(
+            &report,
+            free_now,
+            goal_bytes,
+            &unticked,
+            now_ms(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The dry run of an owner's cleanup command for `target` (`simulator-devices`,
