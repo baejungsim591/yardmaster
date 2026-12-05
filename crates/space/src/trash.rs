@@ -170,7 +170,8 @@ fn found_at(trashed: &Path, ident: Option<&Ident>) -> Found {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Line {
-    Moved(Moved),
+    // Boxed: a moved record is far larger than a restore line (clippy, Windows paths).
+    Moved(Box<Moved>),
     Restored {
         batch: String,
         item: u32,
@@ -307,7 +308,7 @@ impl Trash {
         let mut moved: BTreeMap<(String, u32), Vec<Moved>> = BTreeMap::new();
         for line in lines {
             match line {
-                Line::Moved(m) => moved.entry((m.batch.clone(), m.item)).or_default().push(m),
+                Line::Moved(m) => moved.entry((m.batch.clone(), m.item)).or_default().push(*m),
                 Line::Restored { batch, item, at_ms } => {
                     restored.insert((batch, item), at_ms);
                 }
@@ -398,7 +399,7 @@ impl Trash {
             let paths: Vec<&Moved> = lines
                 .iter()
                 .filter_map(|l| match l {
-                    Line::Moved(m) if m.batch == it.batch && m.item == it.item => Some(m),
+                    Line::Moved(m) if m.batch == it.batch && m.item == it.item => Some(m.as_ref()),
                     _ => None,
                 })
                 .collect();
@@ -854,7 +855,11 @@ impl BatchWriter<'_> {
                 Err(err) => return Err(self.undo(&done, err)),
             }
         }
-        let lines: Vec<Line> = done.iter().cloned().map(Line::Moved).collect();
+        let lines: Vec<Line> = done
+            .iter()
+            .cloned()
+            .map(|m| Line::Moved(Box::new(m)))
+            .collect();
         if let Err(err) = self.trash.append(&lines) {
             return Err(self.undo(
                 &done,
