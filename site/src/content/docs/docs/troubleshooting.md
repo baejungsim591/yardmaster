@@ -8,9 +8,10 @@ until you turn it on, or an agent that needs a restart. Find your symptom below.
 
 ## macOS says Yardmaster is from an unidentified developer
 
-Builds are not signed yet. On the first launch, right-click the app, choose **Open**, and
-confirm once. On Windows, SmartScreen shows a warning: choose **More info**, then
-**Run anyway**. See [Install](/docs/getting-started/install/) for the details.
+Builds are not signed yet. On macOS, open the app once and dismiss the message, then go to
+System Settings, **Privacy & Security**, scroll to **Security**, and click **Open Anyway**
+next to Yardmaster. Current macOS no longer offers right-click, **Open** as a bypass. On
+Windows, SmartScreen shows a warning: choose **More info**, then **Run anyway**. See [Install](/docs/getting-started/install/) for the details.
 
 ## A port shows no project
 
