@@ -26,7 +26,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::env::Env;
-use crate::model::ItemSpec;
+use crate::model::{Class, ItemSpec};
 use crate::size::par_map;
 
 /// A project untouched this many days counts as idle.
@@ -62,6 +62,11 @@ const RULES: &[(&str, &[&str])] = &[
             ".astro",
             ".docusaurus",
             ".expo",
+            "coverage",
+            "storybook-static",
+            ".vite",
+            ".output",
+            ".vercel/output",
         ],
     ),
     ("angular.json", &[".angular"]),
@@ -92,20 +97,87 @@ const RULES: &[(&str, &[&str])] = &[
     ),
     ("Podfile", &["Pods"]),
     ("pubspec.yaml", &[".dart_tool", "build"]),
-    ("build.gradle", &["build", ".gradle"]),
-    ("build.gradle.kts", &["build", ".gradle"]),
-    ("settings.gradle", &["build", ".gradle"]),
-    ("settings.gradle.kts", &["build", ".gradle"]),
+    ("build.gradle", &["build", ".gradle", ".cxx"]),
+    ("build.gradle.kts", &["build", ".gradle", ".cxx"]),
+    ("settings.gradle", &["build", ".gradle", ".cxx"]),
+    ("settings.gradle.kts", &["build", ".gradle", ".cxx"]),
     ("tox.ini", &[".tox"]),
     ("noxfile.py", &[".nox"]),
     (".xcodeproj/", &["build"]),
     ("Package.swift", &[".build"]),
     ("pom.xml", &["target"]),
     ("build.sbt", &["target"]),
-    ("mix.exs", &["_build", "deps"]),
+    ("mix.exs", &["_build", "deps", ".elixir_ls"]),
     ("build.zig", &[".zig-cache", "zig-cache", "zig-out"]),
     ("stack.yaml", &[".stack-work"]),
+    ("composer.json", &["vendor"]),
+    ("Gemfile", &[".bundle", "vendor/bundle"]),
+    ("elm.json", &["elm-stuff"]),
+    ("deps.edn", &[".cpcache"]),
+    ("cabal.project", &["dist-newstyle"]),
+    ("*.cabal", &["dist-newstyle"]),
+    ("pixi.toml", &[".pixi"]),
+    ("*.ipynb", &[".ipynb_checkpoints"]),
+    ("*.tf", &[".terraform"]),
+    ("project.godot", &[".godot"]),
+    (
+        "*.uproject",
+        &["Intermediate", "Saved", "DerivedDataCache", "Binaries"],
+    ),
+    (
+        "ProjectSettings/ProjectVersion.txt",
+        &["Library", "Temp", "obj"],
+    ),
 ];
+
+/// Rules whose outputs are offered only while a proof file exists (relative to the
+/// project folder): a `bin` or `obj` without `obj/project.assets.json` may be hand-made
+/// content, a `build` without `CMakeCache.txt` is not a CMake build folder. No proof,
+/// not offered at all.
+const GATED: &[(&str, &[(&str, &str)])] = &[
+    ("*.csproj", DOTNET),
+    ("*.fsproj", DOTNET),
+    ("*.sln", DOTNET),
+    (
+        "CMakeLists.txt",
+        &[
+            ("build", "build/CMakeCache.txt"),
+            ("cmake-build-debug", "cmake-build-debug/CMakeCache.txt"),
+            ("cmake-build-release", "cmake-build-release/CMakeCache.txt"),
+        ],
+    ),
+];
+
+/// .NET: `dotnet restore` writes `obj/project.assets.json`.
+const DOTNET: &[(&str, &str)] = &[
+    ("bin", "obj/project.assets.json"),
+    ("obj", "obj/project.assets.json"),
+];
+
+/// What a tool leaves inside its own build folder, relative to it. An output of that
+/// name without any of them is still offered, but only for review.
+const PROOFS: &[(&str, &[&str])] = &[
+    // Cargo writes both at the top of `target` (the tag since 1.x).
+    ("target", &["CACHEDIR.TAG", ".rustc_info.json"]),
+    // Python's venv, virtualenv, and uv all write it.
+    (".venv", &["pyvenv.cfg"]),
+    // npm (hidden lockfile), pnpm, Yarn 1, and Yarn Berry's node-modules linker.
+    (
+        "node_modules",
+        &[
+            ".package-lock.json",
+            ".modules.yaml",
+            ".yarn-integrity",
+            ".yarn-state.yml",
+        ],
+    ),
+];
+
+/// The note of an output that lacks its proof.
+const NO_PROOF_NOTE: &str = "No build marker inside; check before moving";
+
+/// The first 43 bytes of a `CACHEDIR.TAG` that marks a cache folder (bford.info/cachedir).
+const CACHEDIR_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 
 /// Folders never walked into: dependency trees (hidden folders, `.git` among them, are
 /// skipped as well).
@@ -131,6 +203,12 @@ pub struct Output {
     /// [`find_with`]), it stops at the first change at or after it, so this is then
     /// that change, not necessarily the newest: the project is recent either way.
     pub active_ms: Option<u64>,
+    /// True when the folder lacks the file its tool leaves inside it (a Cargo `target`
+    /// without `CACHEDIR.TAG`): offered for review only.
+    pub unproven: bool,
+    /// How the folder comes back (`Comes back with cargo build`), or why it needs a
+    /// look first.
+    pub note: String,
 }
 
 /// Walker threads for the per-project work (activity walks, `git check-ignore`) when
@@ -250,7 +328,12 @@ pub fn items(root: &Path, age: Age, now_ms: u64) -> Vec<ItemSpec> {
         })
         .map(|o| {
             let label = label(root, &o.path);
-            ItemSpec::one(o.path, label)
+            let mut spec = ItemSpec::one(o.path, label);
+            if o.unproven {
+                spec.class = Some(Class::Review);
+            }
+            spec.note = Some(o.note);
+            spec
         })
         .collect()
 }
@@ -296,6 +379,80 @@ struct Project {
     present: Vec<String>,
 }
 
+/// `dir/rel` for a `/`-separated `rel` (`vendor/bundle`), joined part by part.
+fn join_rel(dir: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .fold(dir.to_path_buf(), |p, part| p.join(part))
+}
+
+/// Whether `path` is a real folder (a link to one is not).
+fn real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Whether `path` is a regular file (a link to one is not).
+fn real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// Whether `dir` holds a `CACHEDIR.TAG` that starts with the standard signature.
+fn tagged_cache(dir: &Path) -> bool {
+    let tag = dir.join("CACHEDIR.TAG");
+    if !real_file(&tag) {
+        return false;
+    }
+    let mut head = [0u8; CACHEDIR_SIGNATURE.len()];
+    fs::File::open(&tag)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && head == *CACHEDIR_SIGNATURE.as_bytes()
+}
+
+/// Whether the output `name` of the project `dir` lacks the proof its tool leaves
+/// inside it ([`PROOFS`]). Outputs with no known proof never lack one; `target` is
+/// judged only beside a `Cargo.toml` (Maven and sbt use the name too).
+fn lacks_proof(dir: &Path, name: &str) -> bool {
+    let Some((_, files)) = PROOFS.iter().find(|(n, _)| *n == name) else {
+        return false;
+    };
+    if name == "target" && !real_file(&dir.join("Cargo.toml")) {
+        return false;
+    }
+    let inside = dir.join(name);
+    !files.iter().any(|f| real_file(&inside.join(f)))
+}
+
+/// The JavaScript package manager a project uses, from its lockfile (`npm` when none).
+fn js_manager(dir: &Path) -> &'static str {
+    let has = |f: &str| real_file(&dir.join(f));
+    if has("pnpm-lock.yaml") {
+        "pnpm"
+    } else if has("yarn.lock") {
+        "yarn"
+    } else if has("bun.lockb") || has("bun.lock") {
+        "bun"
+    } else {
+        "npm"
+    }
+}
+
+/// One short phrase on how the output `name` of the project `dir` comes back.
+fn comes_back(dir: &Path, name: &str) -> String {
+    let how = match name {
+        "target" if real_file(&dir.join("Cargo.toml")) => "cargo build".to_owned(),
+        "node_modules" => format!("{} install", js_manager(dir)),
+        ".venv" if real_file(&dir.join("uv.lock")) => "uv sync".to_owned(),
+        ".venv" => "pip install".to_owned(),
+        "Pods" => "pod install".to_owned(),
+        "vendor" => "composer install".to_owned(),
+        ".bundle" | "vendor/bundle" => "bundle install".to_owned(),
+        ".terraform" => "terraform init".to_owned(),
+        ".pixi" => "pixi install".to_owned(),
+        _ => return "Comes back on the next build".to_owned(),
+    };
+    format!("Comes back with {how}")
+}
+
 /// [`find`], judging the projects' activity on up to `threads` threads. With
 /// `recent_from`, a project's activity walk stops at the first change at or after that
 /// moment (the project is recent whatever else it holds), so a busy project costs a
@@ -327,12 +484,18 @@ fn find_with(root: &Path, recent_from: Option<u64>, threads: usize) -> Vec<Outpu
                 files.push(name);
             }
         }
-        let outputs = outputs_named(&files, &dirs);
+        let mut outputs = outputs_named(&dir, &files, &dirs);
+        // A folder marked with `CACHEDIR.TAG` is a cache whatever its name.
+        for d in &dirs {
+            if d != ".git" && !outputs.contains(d) && tagged_cache(&dir.join(d)) {
+                outputs.push(d.clone());
+            }
+        }
         // A marker without its output folder (a `Cargo.toml` never built) offers
         // nothing, so its activity is never needed.
         let present: Vec<String> = outputs
             .iter()
-            .filter(|name| dirs.iter().any(|d| d == *name))
+            .filter(|name| real_dir(&join_rel(&dir, name)))
             .cloned()
             .collect();
         if !present.is_empty() {
@@ -361,10 +524,18 @@ fn find_with(root: &Path, recent_from: Option<u64>, threads: usize) -> Vec<Outpu
     let mut out = Vec::new();
     for (p, active_ms) in projects.into_iter().zip(actives) {
         for name in &p.present {
+            let unproven = lacks_proof(&p.dir, name);
+            let note = if unproven {
+                NO_PROOF_NOTE.to_owned()
+            } else {
+                comes_back(&p.dir, name)
+            };
             out.push(Output {
                 project: p.dir.clone(),
-                path: p.dir.join(name),
+                path: join_rel(&p.dir, name),
                 active_ms,
+                unproven,
+                note,
             });
         }
     }
@@ -372,18 +543,42 @@ fn find_with(root: &Path, recent_from: Option<u64>, threads: usize) -> Vec<Outpu
     out
 }
 
-/// The output names the markers among `files` and `dirs` give, each once.
-fn outputs_named(files: &[String], dirs: &[String]) -> Vec<String> {
+/// Whether `marker` names something in the project folder `dir`, whose files and
+/// folders are `files` and `dirs`: a file name, `*.ext` for a file ending in `.ext`,
+/// `a/b` for a file below the folder, or `.ext/` for a folder ending in `.ext`.
+fn marker_hit(dir: &Path, marker: &str, files: &[String], dirs: &[String]) -> bool {
+    if let Some(suffix) = marker.strip_suffix('/') {
+        dirs.iter().any(|d| d.ends_with(suffix))
+    } else if let Some(ext) = marker.strip_prefix('*') {
+        files
+            .iter()
+            .any(|f| f.len() > ext.len() && f.ends_with(ext))
+    } else if marker.contains('/') {
+        real_file(&join_rel(dir, marker))
+    } else {
+        files.iter().any(|f| f == marker)
+    }
+}
+
+/// The output names the markers in the project folder `dir` (holding `files` and
+/// `dirs`) give, each once; gated ones ([`GATED`]) only with their proof file.
+fn outputs_named(dir: &Path, files: &[String], dirs: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut add = |name: &str| {
+        if !out.iter().any(|o| o == name) {
+            out.push(name.to_owned());
+        }
+    };
     for (marker, names) in RULES {
-        let hit = match marker.strip_suffix('/') {
-            Some(suffix) => dirs.iter().any(|d| d.ends_with(suffix)),
-            None => files.iter().any(|f| f == marker),
-        };
-        if hit {
-            for n in *names {
-                if !out.iter().any(|o| o == n) {
-                    out.push((*n).to_owned());
+        if marker_hit(dir, marker, files, dirs) {
+            names.iter().for_each(|n| add(n));
+        }
+    }
+    for (marker, names) in GATED {
+        if marker_hit(dir, marker, files, dirs) {
+            for (name, proof) in *names {
+                if real_file(&join_rel(dir, proof)) {
+                    add(name);
                 }
             }
         }
@@ -1045,5 +1240,245 @@ mod tests {
             label(Path::new("/x/code/site"), Path::new("/x/code/site/target")),
             "site/target"
         );
+    }
+
+    #[test]
+    fn more_ecosystems_name_their_output() {
+        let root = tmp("ecosystems");
+        touch(&root.join("php/composer.json"));
+        touch(&root.join("php/vendor/autoload.php"));
+        touch(&root.join("rb/Gemfile"));
+        touch(&root.join("rb/.bundle/config"));
+        touch(&root.join("rb/vendor/bundle/x"));
+        touch(&root.join("elm/elm.json"));
+        touch(&root.join("elm/elm-stuff/x"));
+        touch(&root.join("clj/deps.edn"));
+        touch(&root.join("clj/.cpcache/x"));
+        touch(&root.join("hs/cabal.project"));
+        touch(&root.join("hs/dist-newstyle/x"));
+        touch(&root.join("hs2/app.cabal"));
+        touch(&root.join("hs2/dist-newstyle/x"));
+        touch(&root.join("px/pixi.toml"));
+        touch(&root.join("px/.pixi/x"));
+        touch(&root.join("nb/a.ipynb"));
+        touch(&root.join("nb/.ipynb_checkpoints/x"));
+        touch(&root.join("tf/main.tf"));
+        touch(&root.join("tf/.terraform/x"));
+        touch(&root.join("gd/project.godot"));
+        touch(&root.join("gd/.godot/x"));
+        touch(&root.join("ex/mix.exs"));
+        touch(&root.join("ex/.elixir_ls/x"));
+        touch(&root.join("an/build.gradle"));
+        touch(&root.join("an/.cxx/x"));
+        touch(&root.join("js/package.json"));
+        for d in [
+            "coverage",
+            "storybook-static",
+            ".vite",
+            ".output",
+            ".vercel/output",
+        ] {
+            touch(&root.join("js").join(d).join("x"));
+        }
+        touch(&root.join("loose/vendor/x")); // no composer.json
+        touch(&root.join("loose/coverage/x")); // no package.json
+        let got = rels(&find(&root), &root);
+        for want in [
+            "php/vendor",
+            "rb/.bundle",
+            "rb/vendor/bundle",
+            "elm/elm-stuff",
+            "clj/.cpcache",
+            "hs/dist-newstyle",
+            "hs2/dist-newstyle",
+            "px/.pixi",
+            "nb/.ipynb_checkpoints",
+            "tf/.terraform",
+            "gd/.godot",
+            "ex/.elixir_ls",
+            "an/.cxx",
+            "js/coverage",
+            "js/storybook-static",
+            "js/.vite",
+            "js/.output",
+            "js/.vercel/output",
+        ] {
+            assert!(got.iter().any(|g| g == want), "{want} in {got:?}");
+        }
+        assert!(got.iter().all(|g| !g.starts_with("loose")), "{got:?}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn game_engines_need_their_project_file() {
+        let root = tmp("engines");
+        touch(&root.join("unity/ProjectSettings/ProjectVersion.txt"));
+        for d in ["Library", "Temp", "obj"] {
+            touch(&root.join("unity").join(d).join("x"));
+        }
+        touch(&root.join("ue/Game.uproject"));
+        for d in ["Intermediate", "Saved", "DerivedDataCache", "Binaries"] {
+            touch(&root.join("ue").join(d).join("x"));
+        }
+        touch(&root.join("notunity/Library/x"));
+        touch(&root.join("notunity/Temp/x"));
+        let got = rels(&find(&root), &root);
+        assert_eq!(
+            got,
+            [
+                "ue/Binaries",
+                "ue/DerivedDataCache",
+                "ue/Intermediate",
+                "ue/Saved",
+                "unity/Library",
+                "unity/Temp",
+                "unity/obj",
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn dotnet_and_cmake_need_their_proof_file() {
+        let root = tmp("gated");
+        // .NET restored: bin and obj are offered.
+        touch(&root.join("net/App.csproj"));
+        touch(&root.join("net/obj/project.assets.json"));
+        touch(&root.join("net/bin/x"));
+        // .NET never restored: nothing.
+        touch(&root.join("net2/App.fsproj"));
+        touch(&root.join("net2/obj/x"));
+        touch(&root.join("net2/bin/x"));
+        // CMake configured: only the folder with a cache.
+        touch(&root.join("cm/CMakeLists.txt"));
+        touch(&root.join("cm/build/CMakeCache.txt"));
+        touch(&root.join("cm/cmake-build-debug/CMakeCache.txt"));
+        touch(&root.join("cm/cmake-build-release/x"));
+        // CMake folder without a cache: not a build folder.
+        touch(&root.join("cm2/CMakeLists.txt"));
+        touch(&root.join("cm2/build/keep"));
+        let got = rels(&find(&root), &root);
+        assert_eq!(
+            got,
+            ["cm/build", "cm/cmake-build-debug", "net/bin", "net/obj"]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_output_without_its_proof_is_for_review() {
+        let root = tmp("proof");
+        touch(&root.join("a/Cargo.toml"));
+        touch(&root.join("a/target/CACHEDIR.TAG"));
+        touch(&root.join("b/Cargo.toml"));
+        touch(&root.join("b/target/.rustc_info.json"));
+        touch(&root.join("c/Cargo.toml"));
+        touch(&root.join("c/target/x"));
+        touch(&root.join("d/pyproject.toml"));
+        touch(&root.join("d/.venv/pyvenv.cfg"));
+        touch(&root.join("e/pyproject.toml"));
+        touch(&root.join("e/.venv/bin/python"));
+        touch(&root.join("f/package.json"));
+        touch(&root.join("f/node_modules/.modules.yaml"));
+        touch(&root.join("g/package.json"));
+        touch(&root.join("g/node_modules/left-pad/index.js"));
+        touch(&root.join("h/pom.xml"));
+        touch(&root.join("h/target/x")); // Maven: no proof defined
+        let found = find(&root);
+        let unproven: Vec<String> = found
+            .iter()
+            .filter(|o| o.unproven)
+            .map(|o| rels(std::slice::from_ref(o), &root).remove(0))
+            .collect();
+        assert_eq!(unproven, ["c/target", "e/.venv", "g/node_modules"]);
+        let c = found.iter().find(|o| o.path.ends_with("c/target")).unwrap();
+        assert_eq!(c.note, "No build marker inside; check before moving");
+
+        let specs = items(&root, Age::Recent, now_ms());
+        let spec = specs
+            .iter()
+            .find(|s| s.label.ends_with("c/target"))
+            .unwrap();
+        assert_eq!(spec.class, Some(Class::Review));
+        let ok = specs.iter().find(|s| s.label.ends_with("a/target"));
+        // Not a repository: always recent, and a proven folder keeps its target's class.
+        assert_eq!(ok.map(|s| s.class), Some(None));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cachedir_tag_marks_a_cache_without_a_rule() {
+        let root = tmp("tag");
+        let sig = format!("{CACHEDIR_SIGNATURE}\n# This file is a cache directory tag.\n");
+        fs::create_dir_all(root.join("p/mycache")).unwrap();
+        fs::write(root.join("p/mycache/CACHEDIR.TAG"), &sig).unwrap();
+        fs::create_dir_all(root.join("p/.hiddencache")).unwrap();
+        fs::write(root.join("p/.hiddencache/CACHEDIR.TAG"), &sig).unwrap();
+        fs::create_dir_all(root.join("p/fake")).unwrap();
+        fs::write(root.join("p/fake/CACHEDIR.TAG"), "Signature: nope\n").unwrap();
+        fs::create_dir_all(root.join("p/short")).unwrap();
+        fs::write(root.join("p/short/CACHEDIR.TAG"), "Signature").unwrap();
+        touch(&root.join("p/plain/x"));
+        let got = rels(&find(&root), &root);
+        assert_eq!(got, ["p/.hiddencache", "p/mycache"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_cachedir_tag_or_proof_does_not_count() {
+        let root = tmp("tag-link");
+        let sig = format!("{CACHEDIR_SIGNATURE}\n");
+        fs::write(root.join("real.tag"), &sig).unwrap();
+        fs::create_dir_all(root.join("p/c")).unwrap();
+        std::os::unix::fs::symlink(root.join("real.tag"), root.join("p/c/CACHEDIR.TAG")).unwrap();
+        assert!(find(&root).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn notes_say_how_an_output_comes_back() {
+        let root = tmp("notes");
+        let make = |name: &str, files: &[&str], out: &str| {
+            let p = root.join(name);
+            for f in files {
+                touch(&p.join(f));
+            }
+            touch(&p.join(out).join("x"));
+        };
+        make("rust", &["Cargo.toml"], "target");
+        make("pn", &["package.json", "pnpm-lock.yaml"], "node_modules");
+        make("yn", &["package.json", "yarn.lock"], "node_modules");
+        make("bn", &["package.json", "bun.lockb"], "node_modules");
+        make("np", &["package.json", "package-lock.json"], "node_modules");
+        make("nl", &["package.json"], "node_modules");
+        make("uv", &["pyproject.toml", "uv.lock"], ".venv");
+        make("pip", &["requirements.txt"], ".venv");
+        make("nx", &["package.json"], ".next");
+        make("pods", &["Podfile"], "Pods");
+        let notes: std::collections::BTreeMap<String, String> = find(&root)
+            .into_iter()
+            .map(|o| (rels(std::slice::from_ref(&o), &root).remove(0), o.note))
+            .collect();
+        // Folders without the proof file are reviewed; their note is the review one.
+        for (k, v) in &notes {
+            assert!(v.len() < 45, "{k}: {v}");
+        }
+        assert_eq!(notes["rust/target"], NO_PROOF_NOTE);
+        assert_eq!(notes["nx/.next"], "Comes back on the next build");
+        assert_eq!(notes["pods/Pods"], "Comes back with pod install");
+
+        let how = |dir: &str, name: &str| comes_back(&root.join(dir), name);
+        assert_eq!(how("rust", "target"), "Comes back with cargo build");
+        assert_eq!(how("pn", "node_modules"), "Comes back with pnpm install");
+        assert_eq!(how("yn", "node_modules"), "Comes back with yarn install");
+        assert_eq!(how("bn", "node_modules"), "Comes back with bun install");
+        assert_eq!(how("np", "node_modules"), "Comes back with npm install");
+        assert_eq!(how("nl", "node_modules"), "Comes back with npm install");
+        assert_eq!(how("uv", ".venv"), "Comes back with uv sync");
+        assert_eq!(how("pip", ".venv"), "Comes back with pip install");
+        assert_eq!(how("nx", ".next"), "Comes back on the next build");
+        assert_eq!(how("nx", "target"), "Comes back on the next build");
+        fs::remove_dir_all(&root).unwrap();
     }
 }
