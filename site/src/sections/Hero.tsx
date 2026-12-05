@@ -1,11 +1,11 @@
 import { HERO } from "../content";
-import { Composite } from "../components/landing/Composite";
 import { InstallLine } from "../components/landing/InstallLine";
 import { Platforms } from "../components/landing/Platforms";
 import { DownloadActions } from "../components/landing/DownloadActions";
+import { Tour } from "../components/landing/Tour";
 
 /**
- * Headline and lede, the app beside them (desktop) or right under them (narrow
+ * Headline and lede, the app tour beside them (desktop) or right under them (narrow
  * screens, before the install box). Grid areas in landing.css do the reordering,
  * so the reading order stays headline, lede, app, install, buttons.
  */
@@ -19,7 +19,7 @@ export function Hero() {
           <p className="dek">{HERO.lede}</p>
         </div>
 
-        <Composite />
+        <Tour />
 
         <div className="hero-rest">
           <InstallLine />

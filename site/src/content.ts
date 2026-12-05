@@ -66,12 +66,45 @@ export const HERO = {
   title: "Mission control for the AI coding agents on your machine.",
   lede: "Yardmaster shows which AI coding agents are running, which one is waiting for you, and the ports, tokens, and disk each of them uses.",
   facts: ["MIT", "No telemetry", "No account", "Cleans into the Trash"],
-  composite: {
-    label: "The Yardmaster app: the Reclaim window in front of the Now window, and the tray popover.",
-    names: { now: "Now", reclaim: "Reclaim" },
-    now: "The main window on Now: three agents running, one waiting for you, tokens today, free disk space, and the plan limits for Claude Code, Gemini, and Codex.",
-    reclaim: "The Reclaim window: dev data by group with sizes, the disk split by what is safe to remove, and 30 days of growth.",
-    popover: "The tray popover on Now: three agents running and one waiting for you, the Claude Code, Gemini, and Codex limits, and tokens today.",
+  tour: {
+    label: "A tour of the Yardmaster app in five steps, from real captures of the main window.",
+    steps: [
+      {
+        id: "overview",
+        short: "Overview",
+        title: "Your agents at a glance",
+        text: "Agents running, tokens today, free disk, and plan limits, read from the files each agent keeps.",
+        alt: "The main window on Now: three agents running and one waiting for you, tokens today, free disk, and the limits for Claude Code, Gemini, and Codex.",
+      },
+      {
+        id: "waiting",
+        short: "Waiting",
+        title: "Who is waiting for you",
+        text: "One session needs an answer. Go to its terminal, or end it with its processes.",
+        alt: "An agent session waiting for you, opened: its folder, worktree, terminal, process, and the Go to terminal and End session buttons.",
+      },
+      {
+        id: "ports",
+        short: "Ports",
+        title: "Who owns each port",
+        text: "Every listening port with its project, framework, branch, and the agent session that started it.",
+        alt: "The Listening list: ports 1420, 3000, 5173, 5432, and 8000 with their project, framework, git branch, and owning agent.",
+      },
+      {
+        id: "limits",
+        short: "Limits",
+        title: "Limits before you hit them",
+        text: "Claude Code, Codex, and Gemini limits, with the pace to the next reset.",
+        alt: "Claude Code limits: the 5-hour and weekly limits, a near-limit warning, and the pace to the reset.",
+      },
+      {
+        id: "reclaim",
+        short: "Reclaim",
+        title: "Disk you can take back",
+        text: "Caches, simulators, models, and what agents left, sized and sorted. Cleaning moves them to the Trash.",
+        alt: "The Reclaim window: the disk split by what is safe to remove, free space, what is safe to clean, and what is in the Trash.",
+      },
+    ],
   },
 };
 

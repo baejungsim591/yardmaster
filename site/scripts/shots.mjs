@@ -37,6 +37,9 @@ const LANDING = [
   { name: "pop-tokens", ...POP_TALL, steps: ["click('Tokens')"] },
   { name: "pop-disk", ...POP_TALL, steps: ["click('Disk')"] },
   { name: "now", ...tab("now") },
+  // The hero tour (components/landing/Tour.tsx) also uses `now` and `reclaim`; its
+  // camera boxes are percentages of these captures, so check them after a recapture.
+  { name: "now-open", ...tab("now"), steps: ["scrollTo('Agents')", "click('Add a health check endpoint')", "blur()"] },
   { name: "reclaim", ...tab("reclaim") },
   { name: "history", ...tab("history") },
   { name: "usage", ...tab("usage") },
