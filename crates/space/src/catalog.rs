@@ -241,16 +241,20 @@ fn device_support_label(path: &Path) -> String {
     format!("{platform} {}", file_name(path))
 }
 
-/// The leading dotted number of a name (`17.2 (21C62) arm64e` → `[17, 2]`, trailing
-/// zeros dropped so `18` and `18.0` compare equal); `None` when it does not start with
-/// one.
-fn leading_version(name: &str) -> Option<Vec<u32>> {
-    let lead: String = name
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    let mut parts: Vec<u32> = lead
-        .trim_matches('.')
+/// The first word of a name that is a dotted number, as written (`17.2` in
+/// `17.2 (21C62) arm64e` and in Xcode 26's `iPhone18,3 26.1 (23B85)`).
+fn version_text(name: &str) -> Option<&str> {
+    name.split_whitespace().find(|w| {
+        w.starts_with(|c: char| c.is_ascii_digit())
+            && w.ends_with(|c: char| c.is_ascii_digit())
+            && w.chars().all(|c| c.is_ascii_digit() || c == '.')
+    })
+}
+
+/// [`version_text`] as numbers, trailing zeros dropped so `18` and `18.0` compare
+/// equal; `None` when the name has no version.
+fn version_of(name: &str) -> Option<Vec<u32>> {
+    let mut parts: Vec<u32> = version_text(name)?
         .split('.')
         .map(|p| p.parse().ok())
         .collect::<Option<_>>()?;
@@ -258,14 +262,6 @@ fn leading_version(name: &str) -> Option<Vec<u32>> {
         parts.pop();
     }
     Some(parts)
-}
-
-/// The leading `17.2` of `17.2 (21C62) arm64e`, as written.
-fn leading_version_text(name: &str) -> &str {
-    let end = name
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(name.len());
-    name[..end].trim_end_matches('.')
 }
 
 /// One item per OS version folder of a `<platform> DeviceSupport` folder. The newest
@@ -277,21 +273,21 @@ fn device_support(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
     let folders = child_dirs(dir);
     let newest = folders
         .iter()
-        .filter_map(|p| leading_version(&file_name(p)).map(|v| (v, file_name(p))))
+        .filter_map(|p| version_of(&file_name(p)).map(|v| (v, file_name(p))))
         .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
     folders
         .into_iter()
         .map(|path| {
             let folder = file_name(&path);
             let mut spec = ItemSpec::one(path.clone(), device_support_label(&path));
-            if let (Some((top, top_name)), Some(v)) = (&newest, leading_version(&folder)) {
+            if let (Some((top, top_name)), Some(v)) = (&newest, version_of(&folder)) {
                 if &v == top {
                     spec.class = Some(Class::Review);
                     spec.note = Some(format!("Newest {platform} here"));
                 } else {
                     spec.note = Some(format!(
                         "Older than {platform} {}",
-                        leading_version_text(top_name)
+                        version_text(top_name).unwrap_or_default()
                     ));
                 }
             }
@@ -658,7 +654,7 @@ fn ide_system_items(dir: &Path, prefixes: &[&str]) -> Vec<ItemSpec> {
             continue;
         }
         let product = name[..name.len() - tail.len()].to_owned();
-        let number = leading_version(tail).unwrap_or_default();
+        let number = version_of(tail).unwrap_or_default();
         found.push((
             product,
             number,
@@ -3108,13 +3104,17 @@ mod tests {
 
     #[test]
     fn version_parsing_orders_numbers_not_text() {
-        assert_eq!(leading_version("17.2 (21C62) arm64e"), Some(vec![17, 2]));
-        assert_eq!(leading_version("18.0 (22A3354)"), Some(vec![18]));
-        assert_eq!(leading_version("18 (x)"), Some(vec![18]));
-        assert!(leading_version("9.3") < leading_version("17.2"));
-        assert_eq!(leading_version("Unknown"), None);
-        assert_eq!(leading_version(""), None);
-        assert_eq!(leading_version_text("17.2 (21C62) arm64e"), "17.2");
+        assert_eq!(version_of("17.2 (21C62) arm64e"), Some(vec![17, 2]));
+        assert_eq!(version_of("18.0 (22A3354)"), Some(vec![18]));
+        assert_eq!(version_of("18 (x)"), Some(vec![18]));
+        assert!(version_of("9.3") < version_of("17.2"));
+        assert_eq!(version_of("Unknown"), None);
+        assert_eq!(version_of(""), None);
+        assert_eq!(version_text("17.2 (21C62) arm64e"), Some("17.2"));
+        // Xcode 26 puts the device model first.
+        assert_eq!(version_of("iPhone18,3 26.1 (23B85)"), Some(vec![26, 1]));
+        assert_eq!(version_text("iPhone18,3 26.1 (23B85)"), Some("26.1"));
+        assert_eq!(version_of("Unknown build"), None);
     }
 
     #[test]
