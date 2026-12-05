@@ -116,6 +116,22 @@ pub fn antigravity_root() -> Option<PathBuf> {
     home().map(|h| h.join(".gemini").join("antigravity"))
 }
 
+/// Every folder that holds Antigravity conversations in the same layout (`brain/`,
+/// `conversations/`, `conversation_summaries.db`): the Gemini app's
+/// ([`antigravity_root`]), the `agy` CLI's `~/.gemini/antigravity-cli`, and the
+/// Antigravity IDE's `~/.gemini/antigravity-ide` (checked 2026-12-05 against the paths
+/// in the shipped `agy` binaries and a real machine). Not moved by `GEMINI_CLI_HOME`.
+#[must_use]
+pub fn antigravity_session_roots() -> Vec<PathBuf> {
+    let Some(gemini) = home().map(|h| h.join(".gemini")) else {
+        return Vec::new();
+    };
+    ["antigravity", "antigravity-cli", "antigravity-ide"]
+        .iter()
+        .map(|name| gemini.join(name))
+        .collect()
+}
+
 /// The settings folder the Gemini app's Antigravity agent, `agy`, and the Antigravity
 /// IDE share: `~/.gemini/config` (`skills/`, `mcp_config.json`, `config.json`; checked
 /// 2026-11-28 against the paths in the shipped `agy` binary). Not moved by

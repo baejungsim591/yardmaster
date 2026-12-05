@@ -154,7 +154,7 @@ pub fn vendors() -> Vec<Box<dyn Vendor>> {
     if let Some(root) = paths::cursor_root() {
         out.push(Box::new(Cursor::at(root)));
     }
-    if let Some(root) = paths::antigravity_root() {
+    for root in paths::antigravity_session_roots() {
         out.push(Box::new(Antigravity::at(root)));
     }
     if let Some(root) = paths::pi_sessions_root() {
@@ -183,5 +183,6 @@ pub fn scan_all() -> Scan {
         }
     }
     merged.sort_newest_first();
+    merged.dedup_sessions();
     merged
 }

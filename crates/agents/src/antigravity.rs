@@ -1,13 +1,16 @@
 //! Antigravity: `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`.
 //!
 //! Checked 2026-11-07 against files Antigravity wrote on a real machine (field names
-//! and numbers only; fixtures are hand-written).
+//! and numbers only; fixtures are hand-written). The `agy` CLI writes the same layout
+//! to `~/.gemini/antigravity-cli` and the Antigravity IDE to `~/.gemini/antigravity-ide`
+//! (checked 2026-12-05); [`crate::vendors`] reads one [`Antigravity`] per folder.
 //!
 //! - A transcript line is one step: `source` (`USER_EXPLICIT`, `MODEL`, `SYSTEM`),
 //!   `type` (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, …), `created_at` (RFC 3339),
 //!   `content`, `tool_calls` (`name`, `args`), and on model steps `input_tokens`
 //!   (cached input excluded), `cache_read_tokens`, `output_tokens`. A `MODEL` /
-//!   `GENERIC` step is tool output, not a reply. No step names the model.
+//!   `GENERIC` step is tool output, not a reply. The app's steps name no model; the
+//!   CLI's model steps carry `model` (e.g. `gemini-4-neon-xhigh`).
 //! - `conversation_summaries.db` (SQLite, opened read-only) holds each conversation's
 //!   `title`, `workspace_uris` (a JSON array of `file://` folders), and
 //!   `parent_conversation_id` (subagents are folded into their parent). Only those
@@ -208,7 +211,7 @@ fn read_session(root: &Path, id: &str, path: &Path, summary: &Summary) -> std::i
     s.cwd.clone_from(&summary.cwd);
     let mut sink = SlotSink::default();
     let mut entries = Vec::new();
-    let mut steps: Vec<(Option<String>, TokenTotals)> = Vec::new();
+    let mut steps: Vec<(Option<String>, Option<String>, TokenTotals)> = Vec::new();
     s.skipped_lines = for_each_line(path, |line| {
         let Ok(step) = serde_json::from_slice::<Step>(line) else {
             return false;
@@ -216,7 +219,7 @@ fn read_session(root: &Path, id: &str, path: &Path, summary: &Summary) -> std::i
         step_entries(&step, &mut entries);
         let tokens = step.tokens();
         if tokens.total() > 0 {
-            steps.push((step.created_at.clone(), tokens));
+            steps.push((step.created_at.clone(), step.model_name(), tokens));
         }
         if let Some(at) = step.created_at.as_deref() {
             s.saw_timestamp(at);
@@ -243,11 +246,17 @@ fn read_session(root: &Path, id: &str, path: &Path, summary: &Summary) -> std::i
         .and_then(rfc3339_ms)
         .or(s.modified_ms)
         .unwrap_or(0);
-    for (at, tokens) in &steps {
+    for (at, model, tokens) in &steps {
         s.tokens.add(tokens);
         let at = at.as_deref().and_then(rfc3339_ms).unwrap_or(fallback);
-        sink.add(at, None, tokens);
+        sink.add(at, model.as_deref(), tokens);
+        if let Some(model) = model {
+            if !s.models.contains(model) {
+                s.models.push(model.clone());
+            }
+        }
     }
+    s.models.sort();
     s.usage = sink.into_slots();
     let brain = root.join("brain").join(id);
     let db = root.join("conversations").join(format!("{id}.db"));
@@ -269,6 +278,7 @@ struct Step {
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     cache_read_tokens: Option<u64>,
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -278,6 +288,15 @@ struct ToolCall {
 }
 
 impl Step {
+    /// The model that answered, when the step names one.
+    fn model_name(&self) -> Option<String> {
+        self.model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+    }
+
     fn tokens(&self) -> TokenTotals {
         TokenTotals {
             input: self.input_tokens.unwrap_or(0),
@@ -395,6 +414,37 @@ mod tests {
         assert_eq!(total.input, 130);
         assert_eq!(total.cache_read, 8100);
         assert_eq!(total.output, 35);
+    }
+
+    /// The `agy` CLI names the model on each model step; the app's steps do not.
+    #[test]
+    fn cli_steps_carry_the_model() {
+        let dir = std::env::temp_dir().join(format!("ym-agy-cli-{}", std::process::id()));
+        let id = "77777777-aaaa-4bbb-8ccc-dddddddddddd";
+        let logs = dir.join("brain").join(id).join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let lines = [
+            r#"{"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-05T14:27:22Z","content":"hi"}"#,
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-05T14:27:30Z","content":"Hello.","model":"gemini-4-neon-xhigh","input_tokens":100,"output_tokens":20,"cache_read_tokens":900}"#,
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-05T14:28:00Z","content":"More.","model":" ","input_tokens":5,"output_tokens":1,"cache_read_tokens":0}"#,
+        ];
+        std::fs::write(logs.join("transcript.jsonl"), lines.join("\n")).unwrap();
+        let scan = Antigravity::at(&dir).sessions().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = &scan.sessions[0];
+        assert_eq!(s.models, vec!["gemini-4-neon-xhigh".to_owned()]);
+        assert_eq!(s.tokens.total(), 1026);
+        let named: u64 = s
+            .usage
+            .iter()
+            .filter(|u| u.model.as_deref() == Some("gemini-4-neon-xhigh"))
+            .map(|u| u.tokens.total())
+            .sum();
+        assert_eq!(named, 1020);
+        assert!(
+            s.usage.iter().any(|u| u.model.is_none()),
+            "a blank model is unnamed"
+        );
     }
 
     #[test]

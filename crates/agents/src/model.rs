@@ -390,6 +390,15 @@ impl Scan {
         self.notes.extend(other.notes);
     }
 
+    /// Keep one session per agent and id: the newest after [`Self::sort_newest_first`].
+    /// One vendor can read several folders (Antigravity's app, CLI, and IDE), and a
+    /// conversation copied between them must not count twice.
+    pub fn dedup_sessions(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.sessions
+            .retain(|s| seen.insert((s.agent.clone(), s.id.clone())));
+    }
+
     /// Sort by modification time, newest first; ties broken by id for stable output.
     pub fn sort_newest_first(&mut self) {
         self.sessions.sort_by(|a, b| {
@@ -455,6 +464,34 @@ mod tests {
         assert_eq!(parent.usage[0].start_ms, 0);
         assert_eq!(parent.usage[1].start_ms, USAGE_SLOT_MS);
         assert_eq!(parent.usage[1].tokens.input, 7);
+    }
+
+    #[test]
+    fn dedup_keeps_the_newest_per_agent_and_id() {
+        let at = |agent: Agent, id: &str, ms: u64| {
+            let mut s = Session::new(agent, id.into(), PathBuf::from(format!("{id}-{ms}")));
+            s.modified_ms = Some(ms);
+            s
+        };
+        let mut scan = Scan {
+            sessions: vec![
+                at(Agent::Antigravity, "x", 1),
+                at(Agent::Antigravity, "x", 5),
+                at(Agent::Codex, "x", 2),
+            ],
+            notes: Vec::new(),
+        };
+        scan.sort_newest_first();
+        scan.dedup_sessions();
+        let kept: Vec<_> = scan
+            .sessions
+            .iter()
+            .map(|s| (s.agent.clone(), s.modified_ms))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![(Agent::Antigravity, Some(5)), (Agent::Codex, Some(2))]
+        );
     }
 
     #[test]
