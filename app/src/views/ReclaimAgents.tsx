@@ -3,8 +3,20 @@ import { EmptyState } from "../components/EmptyState";
 import { AgentTile, Icon } from "../components/icons";
 import { Button, IconButton, SectionLabel, Segmented, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
-import { emptyArchive, getArchive, previewPrune, restoreArchive, runPrune, vendorArchives } from "../lib/ipc";
+import {
+  agentDataMap,
+  emptyArchive,
+  getArchive,
+  onReclaimChanged,
+  previewPrune,
+  restoreArchive,
+  runPrune,
+  vendorArchives,
+} from "../lib/ipc";
 import type {
+  AgentDataBar,
+  AgentDataCategory,
+  AgentDataMapPayload,
   ArchivePayload,
   BatchRow,
   PrunePreview,
@@ -62,6 +74,13 @@ export function ReclaimAgents({ sessions }: { sessions: SessionsState }) {
     refresh();
     loadArchive();
   };
+  // "Scan again" also measures the agents' folders again; after a clean-up the map
+  // hears `reclaim://changed` itself.
+  const [mapKey, setMapKey] = useState(0);
+  const scanAgain = () => {
+    changed();
+    setMapKey((k) => k + 1);
+  };
   const hasRows = (data?.rows.length ?? 0) > 0;
 
   return (
@@ -74,7 +93,7 @@ export function ReclaimAgents({ sessions }: { sessions: SessionsState }) {
             : "Disk used by agent transcripts on this machine."
         }
       >
-        <IconButton label="Scan again" onClick={changed}>
+        <IconButton label="Scan again" onClick={scanAgain}>
           <span className={loading ? "shimmer" : ""}>
             <Icon.Refresh />
           </span>
@@ -105,6 +124,7 @@ export function ReclaimAgents({ sessions }: { sessions: SessionsState }) {
           rows={data.rows}
           dataKey={`${data.rows.length}:${data.storage.total_bytes}`}
           onChanged={changed}
+          above={<AgentDataMap reloadKey={mapKey} />}
           below={
             <>
               {archiveError && <Notice>{archiveError}</Notice>}
@@ -124,6 +144,158 @@ function Notice({ children }: { children: React.ReactNode }) {
 
 function Readout({ children }: { children: React.ReactNode }) {
   return <span className="tnum font-mono text-fine text-ink-3">{children}</span>;
+}
+
+/* --- what each agent keeps on disk ---------------------------------------------------- */
+
+/**
+ * Fills of the bar and its legend, one accent: Sessions and Checkpoints in the accent,
+ * the rest in greys; Kept is hatched so it reads as locked without a colour.
+ */
+const CATEGORY_FILL: Record<AgentDataCategory["key"], string> = {
+  sessions: "bg-accent",
+  checkpoints: "bg-accent/50",
+  logs: "bg-ink-3/55",
+  caches: "bg-ink-3/35",
+  other: "bg-ink-3/20",
+  kept: "bg-wash-2",
+};
+
+const KEPT_HATCH = {
+  backgroundImage: "repeating-linear-gradient(135deg, currentColor 0 1.5px, transparent 1.5px 4px)",
+} as const;
+
+function Swatch({ category }: { category: AgentDataCategory["key"] }) {
+  return (
+    <span
+      aria-hidden
+      className={`size-1.5 shrink-0 rounded-[1px] ${CATEGORY_FILL[category]} ${category === "kept" ? "text-ink-3" : ""}`}
+      style={category === "kept" ? KEPT_HATCH : undefined}
+    />
+  );
+}
+
+function LockMark() {
+  return (
+    <svg
+      width="10"
+      height="10"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      role="img"
+      aria-label="Locked"
+    >
+      <rect x="3" y="7" width="10" height="7" rx="1.5" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+    </svg>
+  );
+}
+
+/**
+ * Per agent, one segmented bar of what its folder holds (Sessions, Checkpoints, Logs,
+ * Caches, Other, and the locked Kept) with a legend row per category. Read-only: the
+ * numbers and the "can go" sentences come from Rust (`agent_data_map`); the clean-up
+ * controls below are the only way anything moves. The backend keeps the result; it is
+ * measured again after `reclaim://changed` or when `reloadKey` changes.
+ */
+function AgentDataMap({ reloadKey }: { reloadKey: number }) {
+  const [map, setMap] = useState<AgentDataMapPayload | null>(null);
+  const [failed, setFailed] = useState(false);
+  const seq = useRef(0);
+
+  const load = useCallback((rescan: boolean) => {
+    const mine = ++seq.current;
+    agentDataMap(rescan)
+      .then((m) => {
+        if (seq.current !== mine) return;
+        setMap(m);
+        setFailed(false);
+      })
+      .catch(() => {
+        if (seq.current === mine) setFailed(true);
+      });
+  }, []);
+
+  useEffect(() => {
+    load(reloadKey > 0);
+  }, [load, reloadKey]);
+
+  useEffect(() => {
+    const unlisten = onReclaimChanged(() => load(true));
+    return () => {
+      void unlisten.then((off) => off()).catch(() => undefined);
+    };
+  }, [load]);
+
+  if (failed && !map) return null;
+  return (
+    <section>
+      <SectionLabel trailing={<Readout>read-only</Readout>}>What each agent keeps</SectionLabel>
+      {!map ? (
+        <div className="px-2.5 pb-1" aria-hidden>
+          <span className="shimmer block h-2.5 w-full rounded-full bg-wash-2" />
+        </div>
+      ) : map.vendors.length === 0 ? (
+        <Quiet>No agent folders found.</Quiet>
+      ) : (
+        <ul className="flex flex-col gap-3 px-2.5 pb-1">
+          {map.vendors.map((v) => (
+            <VendorBar key={v.agent} vendor={v} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function VendorBar({ vendor }: { vendor: AgentDataBar }) {
+  return (
+    <li>
+      <div className="flex items-center gap-2">
+        <AgentTile agent={vendor.agent} label={vendor.label} />
+        <span className="min-w-0 truncate text-title font-title text-ink">{vendor.label}</span>
+        <span className="min-w-0 truncate font-mono text-fine text-ink-3" title={vendor.dir}>
+          {vendor.dir}
+        </span>
+        <span className="flex-1" />
+        <span className="tnum font-mono text-meta text-ink-2">{vendor.size}</span>
+      </div>
+      <div
+        className="mt-1.5 flex h-2.5 gap-px overflow-hidden rounded-full bg-wash"
+        role="img"
+        aria-label={`${vendor.label}: ${vendor.categories.map((c) => `${c.label} ${c.size}`).join(", ")}`}
+      >
+        {vendor.categories.map((c) =>
+          c.bytes > 0 ? (
+            <span
+              key={c.key}
+              className={`h-full ${CATEGORY_FILL[c.key]} ${c.kept ? "text-ink-3" : ""}`}
+              style={{
+                width: `${(c.bytes / Math.max(1, vendor.bytes)) * 100}%`,
+                minWidth: 2,
+                ...(c.kept ? KEPT_HATCH : {}),
+              }}
+            />
+          ) : null,
+        )}
+      </div>
+      <ul className="flex flex-col pt-1.5">
+        {vendor.categories.map((c) => (
+          <li key={c.key} className="flex items-center gap-1.5 py-px text-fine text-ink-3" title={c.detail ?? undefined}>
+            <Swatch category={c.key} />
+            <span className={`w-28 shrink-0 ${c.kept ? "" : "text-ink-2"}`}>{c.label}</span>
+            <span className="tnum w-16 shrink-0 text-right font-mono text-ink-2">{c.size}</span>
+            {c.kept && <LockMark />}
+            {c.detail && <span className="min-w-0 truncate">{c.detail}</span>}
+          </li>
+        ))}
+      </ul>
+    </li>
+  );
 }
 
 /* --- clean up ------------------------------------------------------------------------ */
@@ -221,12 +393,15 @@ function CleanUp({
   rows,
   dataKey,
   onChanged,
+  above,
   below,
 }: {
   rows: SessionRow[];
   /** Changes whenever the scan changed what is on disk. */
   dataKey: string;
   onChanged: () => void;
+  /** Shown at the top of the page, before the clean-up controls. */
+  above: React.ReactNode;
   below: React.ReactNode;
 }) {
   const [what, setWhat] = useState<What>("sessions");
@@ -302,6 +477,7 @@ function CleanUp({
   return (
     <>
       <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
+        {above}
         <SectionLabel>Clean up</SectionLabel>
         <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 px-2.5 pb-1">
           <span className="text-meta text-ink-3">Clean up</span>

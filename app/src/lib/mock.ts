@@ -32,6 +32,7 @@ import type {
   AppSettings,
   ArchivePayload,
   VendorArchivesPayload,
+  AgentDataMapPayload,
   BatchRow,
   Config,
   ConfigPayload,
@@ -4205,6 +4206,57 @@ export const mockBackend = {
         ],
       },
       200,
+    );
+  },
+  agentDataMap(): Promise<AgentDataMapPayload> {
+    const kept = "Kept: Yardmaster never moves these";
+    return later(
+      {
+        vendors: [
+          {
+            agent: "claude-code",
+            label: "Claude Code",
+            dir: "~/.claude",
+            bytes: 7_900_000_000,
+            size: "7.4 GB",
+            categories: [
+              { key: "sessions", label: "Sessions", bytes: 4_400_000_000, size: "4.1 GB", kept: false, detail: "3.2 GB older than 30 days can go" },
+              { key: "checkpoints", label: "Checkpoints", bytes: 2_100_000_000, size: "2.0 GB", kept: false, detail: null },
+              { key: "logs", label: "Logs and debug", bytes: 640_000_000, size: "610 MB", kept: false, detail: "420 MB older than 30 days can go" },
+              { key: "caches", label: "Caches", bytes: 250_000_000, size: "238 MB", kept: false, detail: null },
+              { key: "other", label: "Other", bytes: 90_000_000, size: "86 MB", kept: false, detail: null },
+              { key: "kept", label: "Kept", bytes: 24_000_000, size: "23 MB", kept: true, detail: kept },
+            ],
+          },
+          {
+            agent: "codex",
+            label: "Codex",
+            dir: "~/.codex",
+            bytes: 2_600_000_000,
+            size: "2.4 GB",
+            categories: [
+              { key: "sessions", label: "Sessions", bytes: 1_700_000_000, size: "1.6 GB", kept: false, detail: "1.1 GB older than 30 days can go" },
+              { key: "logs", label: "Logs and debug", bytes: 520_000_000, size: "496 MB", kept: false, detail: null },
+              { key: "caches", label: "Caches", bytes: 260_000_000, size: "248 MB", kept: false, detail: "Nothing older than 30 days" },
+              { key: "other", label: "Other", bytes: 70_000_000, size: "67 MB", kept: false, detail: null },
+              { key: "kept", label: "Kept", bytes: 12_000_000, size: "11 MB", kept: true, detail: kept },
+            ],
+          },
+          {
+            agent: "gemini-cli",
+            label: "Gemini CLI",
+            dir: "~/.gemini",
+            bytes: 310_000_000,
+            size: "296 MB",
+            categories: [
+              { key: "sessions", label: "Sessions", bytes: 240_000_000, size: "229 MB", kept: false, detail: "180 MB older than 30 days can go" },
+              { key: "checkpoints", label: "Checkpoints", bytes: 52_000_000, size: "50 MB", kept: false, detail: null },
+              { key: "kept", label: "Kept", bytes: 18_000, size: "18 KB", kept: true, detail: kept },
+            ],
+          },
+        ],
+      },
+      240,
     );
   },
   restoreArchive(id: string): Promise<ReclaimResult> {

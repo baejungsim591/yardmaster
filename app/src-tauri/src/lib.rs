@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use tauri::{Manager, RunEvent, WindowEvent};
 
+pub mod agent_data_map;
 pub mod agents_view;
 pub mod app_icon;
 pub mod claude_fetch;
@@ -153,6 +154,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::search_sessions,
         commands::get_usage,
         commands::vendor_archives,
+        agent_data_map::agent_data_map,
         commands::limits_relay,
         commands::plan_statusline,
         commands::plan_permission_edit,

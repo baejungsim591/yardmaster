@@ -18,6 +18,7 @@ import type {
   AnchorPayload,
   ArchivePayload,
   VendorArchivesPayload,
+  AgentDataMapPayload,
   AgentConfigPayload,
   AgentConfigRequest,
   ConfigUsage,
@@ -222,6 +223,8 @@ interface Backend {
   getArchive(): Promise<ArchivePayload>;
   /** Chats the agents archived themselves (read-only). */
   vendorArchives(): Promise<VendorArchivesPayload>;
+  /** What each agent keeps on disk, by category; `rescan` measures again instead of using the last result. */
+  agentDataMap(rescan: boolean): Promise<AgentDataMapPayload>;
   /** Move a batch back where it came from (never overwrites). */
   restoreArchive(id: string): Promise<ReclaimResult>;
   /** Delete batches for good: the given ones, or all when `ids` is null. */
@@ -373,6 +376,7 @@ const tauriBackend: Backend = {
   runPrune: (planId) => invoke<ReclaimResult>("run_prune", { planId }),
   getArchive: () => invoke<ArchivePayload>("get_archive"),
   vendorArchives: () => invoke<VendorArchivesPayload>("vendor_archives"),
+  agentDataMap: (rescan) => invoke<AgentDataMapPayload>("agent_data_map", { rescan }),
   restoreArchive: (id) => invoke<ReclaimResult>("restore_archive", { id }),
   emptyArchive: (ids) => invoke<ReclaimResult>("empty_archive", { ids }),
   spaceOverview: (rescan) => invoke<SpacePayload>("space_overview", { rescan }),
@@ -480,6 +484,7 @@ export const {
   runPrune,
   getArchive,
   vendorArchives,
+  agentDataMap,
   restoreArchive,
   emptyArchive,
   spaceOverview,
