@@ -20,6 +20,7 @@ export const defaultSettings: AppSettings = {
   reclaim_growth_gb: 5,
   reclaim_agent_folders: true,
   reclaim_roots: [],
+  reclaim_exclude: [],
   reclaim_downloads: false,
   reclaim_scan: "daily",
   show_hidden: false,
