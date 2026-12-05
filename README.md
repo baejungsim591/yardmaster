@@ -1,42 +1,98 @@
 <div align="center">
 
-<!-- logo: replaced when the new brand lands (site redesign T3) -->
 <a href="https://getyardmaster.app">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/public/icon-256.png">
-    <source media="(prefers-color-scheme: light)" srcset="site/public/icon-256.png">
-    <img alt="Yardmaster" src="site/public/icon-256.png" width="96">
-  </picture>
+  <img alt="Yardmaster logo" src="docs/images/logo.png" width="96">
 </a>
 
 # Yardmaster
 
 **Mission control for the AI coding agents on your machine.**
 
-[![CI](https://github.com/bartan34/yardmaster/actions/workflows/ci.yml/badge.svg)](https://github.com/bartan34/yardmaster/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/bartan34/yardmaster?style=flat-square)](https://github.com/bartan34/yardmaster/releases)
+See which agents are running, what they hold, what they used, and what they left on disk.<br>
+Local only. No telemetry, no accounts.
+
+[![CI](https://img.shields.io/github/actions/workflow/status/bartan34/yardmaster/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/bartan34/yardmaster/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bartan34/yardmaster?include_prereleases&style=flat-square&label=release)](https://github.com/bartan34/yardmaster/releases)
 [![License: MIT](https://img.shields.io/github/license/bartan34/yardmaster?style=flat-square)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-informational?style=flat-square)
+![MCP server](https://img.shields.io/badge/MCP-server-blueviolet?style=flat-square)
+![Rust](https://img.shields.io/badge/rust-stable-orange?style=flat-square&logo=rust)
+[![Website](https://img.shields.io/badge/web-getyardmaster.app-blue?style=flat-square)](https://getyardmaster.app)
 
-[Website](https://getyardmaster.app) · [Docs](https://getyardmaster.app/docs) · [Install](#install) · [CLI](https://getyardmaster.app/docs/reference/cli/) · [MCP](https://getyardmaster.app/docs/reference/mcp/) · [Contributing](CONTRIBUTING.md)
+[Website](https://getyardmaster.app) · [Docs](https://getyardmaster.app/docs) · [Install](#install) · [CLI reference](https://getyardmaster.app/docs/reference/cli/) · [MCP reference](https://getyardmaster.app/docs/reference/mcp/) · [Contributing](CONTRIBUTING.md)
 
-<!-- hero: replaced by new captures after Reclaim v2 and the Usage rework land (T10) -->
-![Yardmaster demo: the Now, Reclaim, History, Usage, Config, and Hygiene tabs](docs/demo.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/now-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/now-light.webp">
+  <img alt="The Now tab: live agent sessions with their project, processes, and listening ports" src="docs/images/now-light.webp" width="900">
+</picture>
 
 </div>
+
+<details>
+<summary>More screenshots</summary>
+<br>
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/pop-now-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/pop-now-light.webp">
+  <img alt="The menu-bar popover on the Now tab" src="docs/images/pop-now-light.webp" width="260">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/pop-disk-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/pop-disk-light.webp">
+  <img alt="The menu-bar popover with disk use" src="docs/images/pop-disk-light.webp" width="260">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/reclaim-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/reclaim-light.webp">
+  <img alt="Reclaim: what development left on the disk, with a preview before anything moves to the Trash" src="docs/images/reclaim-light.webp" width="900">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/usage-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/usage-light.webp">
+  <img alt="Usage: tokens per day, project, and model" src="docs/images/usage-light.webp" width="900">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hygiene-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/hygiene-light.webp">
+  <img alt="Hygiene: credentials found in transcripts and config files, shown masked" src="docs/images/hygiene-light.webp" width="900">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/config-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/config-light.webp">
+  <img alt="Config: what each agent loads" src="docs/images/config-light.webp" width="900">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/history-light.webp">
+  <img alt="History: sessions across agents with full-text search" src="docs/images/history-light.webp" width="900">
+</picture>
+
+</div>
+</details>
 
 ## What it is
 
 Yardmaster shows which AI coding agents are running on your machine, what they hold,
-what they cost in tokens, and what they left behind. It reads the files the agents
+how many tokens they used, and what they left behind. It reads the files the agents
 already keep on disk. It comes as a tray app (menu-bar popover and main window), a CLI
-(`yardmaster`, every command takes `--json`), and an MCP server your agents can ask. It is MIT licensed, has no telemetry and no
-accounts. The app's only request on its own is reading Claude Code's plan limits with
-Claude Code's own sign-in (Settings → General → Limits, "Status line only" turns it off);
-every other network feature is off until you turn it on.
+(`yardmaster`, every command takes `--json`), and an MCP server your agents can ask.
+It is MIT licensed, has no telemetry and no accounts. The app's only request on its own
+is reading Claude Code's plan limits with Claude Code's own sign-in (Settings → General →
+Limits, "Status line only" turns it off); every other network feature is off until you
+turn it on.
 
-**Status: pre-release.** No public release yet. Builds are unsigned, so macOS warns about
-an unidentified developer until they are signed.
+> **Pre-release.** No tagged release exists yet, so the install commands below start
+> working with the first one. Builds will be unsigned at first: macOS warns about an
+> unidentified developer until they are signed.
 
 ## Features
 
@@ -64,28 +120,39 @@ an unidentified developer until they are signed.
 | Kimi Code | yes | yes | yes | no (indexed folders) | yes | no (no add command) |
 
 Other agents and editors (Copilot CLI, Aider, Windsurf, Zed, and more) get ports and
-processes attributed by process signature, without sessions.
+processes attributed by process signature, without sessions. Missing one you use? Open an
+[agent support request](https://github.com/bartan34/yardmaster/issues/new?template=agent-support.yml).
 
 ## Install
 
+**Homebrew** (macOS and Linux)
+
 ```bash
-brew tap bartan34/tap
-brew install yardmaster                # CLI + MCP server
-brew install --cask yardmaster-app     # tray app (macOS)
+brew install bartan34/tap/yardmaster                      # CLI + MCP server
+brew install --cask bartan34/tap/yardmaster-app           # tray app (macOS)
 ```
 
-<details>
-<summary>Downloads from Releases</summary>
+**npm** (prebuilt binaries)
 
-CLI and MCP archives for macOS (Apple Silicon, Intel), Linux (x86_64, arm64), and
-Windows, plus the tray app as a macOS DMG, a Windows installer, and Linux deb and
-AppImage, on the [Releases](https://github.com/bartan34/yardmaster/releases) page.
+```bash
+npm install -g yardmaster                                 # CLI + MCP server
+npx -y yardmaster-mcp                                     # run the MCP server without installing
+```
+
+**Direct downloads** (latest release)
+
+| Tray app | File |
+|---|---|
+| macOS (universal) | [Yardmaster-macOS-universal.dmg](https://github.com/bartan34/yardmaster/releases/latest/download/Yardmaster-macOS-universal.dmg) |
+| Windows (x64) | [Yardmaster-Windows-x64-setup.exe](https://github.com/bartan34/yardmaster/releases/latest/download/Yardmaster-Windows-x64-setup.exe) |
+| Linux (AppImage) | [Yardmaster-Linux-x86_64.AppImage](https://github.com/bartan34/yardmaster/releases/latest/download/Yardmaster-Linux-x86_64.AppImage) |
+| Linux (deb) | [Yardmaster-Linux-amd64.deb](https://github.com/bartan34/yardmaster/releases/latest/download/Yardmaster-Linux-amd64.deb) |
+
+CLI and MCP archives for each platform are on the [Releases](https://github.com/bartan34/yardmaster/releases) page.
 Until builds are signed, macOS asks you to right-click the app and choose Open once.
 More in the [install guide](https://getyardmaster.app/docs/getting-started/install/).
-</details>
 
-<details>
-<summary>From source with cargo</summary>
+**From source with cargo**
 
 ```bash
 cargo install --git https://github.com/bartan34/yardmaster yardmaster-cli yardmaster-mcp
@@ -93,7 +160,6 @@ cargo install --git https://github.com/bartan34/yardmaster yardmaster-cli yardma
 
 The tray app also needs Node 22+, pnpm, and the Tauri 2 prerequisites; see
 [CONTRIBUTING.md](CONTRIBUTING.md).
-</details>
 
 ## Quick start
 
@@ -120,7 +186,18 @@ Give your agents the same view you have:
 ```bash
 claude mcp add yardmaster -- yardmaster-mcp
 codex mcp add yardmaster -- yardmaster-mcp
-# other clients: { "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
+```
+
+Other clients, with the binary installed:
+
+```json
+{ "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
+```
+
+Or without installing anything, through npm:
+
+```json
+{ "mcpServers": { "yardmaster": { "command": "npx", "args": ["-y", "yardmaster-mcp"] } } }
 ```
 
 It has 16 tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`,
@@ -163,7 +240,8 @@ Small, focused pull requests are the easiest to review. See
 [good first issues](https://github.com/bartan34/yardmaster/labels/good%20first%20issue).
 The website and docs live in this repo under `site/`, so fixing a page needs no Rust
 build. Questions: [Discussions](https://github.com/bartan34/yardmaster/discussions) and
-[SUPPORT.md](SUPPORT.md).
+[SUPPORT.md](SUPPORT.md). Everyone taking part follows the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Security
 

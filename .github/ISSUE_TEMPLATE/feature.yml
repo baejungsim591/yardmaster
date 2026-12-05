@@ -2,10 +2,16 @@ name: Feature request
 description: Suggest an improvement.
 labels: ["enhancement", "needs-triage"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search [existing issues](https://github.com/bartan34/yardmaster/issues) first. Support for another
+        AI coding agent has its own form (Agent support request).
   - type: textarea
     id: problem
     attributes:
       label: What problem do you have?
+      description: Describe what you are trying to do and what gets in the way.
     validations:
       required: true
   - type: textarea
@@ -17,9 +23,21 @@ body:
   - type: dropdown
     id: area
     attributes:
-      label: Area
-      options: [Now, Reclaim, History, Usage, Config, Hygiene, MCP server, CLI, Other]
+      label: Where does it belong?
+      options: [Now, Reclaim, History, Usage, Config, Hygiene, MCP server, CLI, Tray app or popover, Other]
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      description: Only if it matters for this request.
+      multiple: true
+      options: [macOS, Windows, Linux]
   - type: textarea
     id: alternatives
     attributes:
       label: Alternatives you tried
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you like to work on it?
+      options: ["No", "Yes, with guidance", "Yes"]

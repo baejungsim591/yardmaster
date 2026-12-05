@@ -2,11 +2,18 @@ name: Bug report
 description: Something does not work as expected.
 labels: ["bug", "needs-triage"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please search [existing issues](https://github.com/bartan34/yardmaster/issues) first.
+        Questions about how to do something belong in [Discussions](https://github.com/bartan34/yardmaster/discussions/categories/q-a).
+        Security problems must be reported privately, see [SECURITY.md](https://github.com/bartan34/yardmaster/blob/main/SECURITY.md).
   - type: input
     id: version
     attributes:
-      label: Version
+      label: Yardmaster version
       description: Output of `yardmaster --version`, or the version shown in the app.
+      placeholder: "0.1.0"
     validations:
       required: true
   - type: dropdown
@@ -16,17 +23,45 @@ body:
       options: [macOS, Windows, Linux]
     validations:
       required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: OS version
+      description: For example macOS 15.2, Windows 11 23H2, Ubuntu 24.04 (GNOME or KDE, X11 or Wayland).
+    validations:
+      required: true
   - type: dropdown
     id: interface
     attributes:
       label: Interface
-      options: [App, CLI, MCP server]
+      options: [App (tray app), CLI, MCP server]
     validations:
       required: true
-  - type: input
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed it
+      options: [Homebrew, npm, Direct download, cargo install, Built from source, Not sure]
+  - type: dropdown
     id: agent
     attributes:
-      label: Agent and version (if one is involved)
+      label: Agent involved (if any)
+      options:
+        - None or not sure
+        - Claude Code
+        - Codex
+        - Gemini CLI
+        - OpenCode
+        - Cursor
+        - Antigravity
+        - Pi
+        - Qwen Code
+        - Kimi Code
+        - Another agent or editor
+  - type: input
+    id: agent_version
+    attributes:
+      label: Agent version
       placeholder: Claude Code 2.1, Codex 0.5, ...
   - type: textarea
     id: steps
@@ -38,20 +73,28 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: Expected
+      label: Expected behavior
     validations:
       required: true
   - type: textarea
     id: actual
     attributes:
-      label: Actual
-      description: Include error text. Do not paste transcripts, tokens, or private paths.
+      label: Actual behavior
+      description: What happened instead. Screenshots are welcome; check them for private paths first.
     validations:
       required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Command output or error text
+      description: |
+        For example the output of `yardmaster <command> --json`. Remove private paths first.
+        Never paste tokens, session keys, cookies, credential files, or agent transcripts.
+      render: shell
   - type: checkboxes
     id: safe
     attributes:
       label: Privacy
       options:
-        - label: I removed tokens, transcripts and private paths from what I pasted.
+        - label: I removed tokens, transcripts, and private paths from everything I pasted.
           required: true

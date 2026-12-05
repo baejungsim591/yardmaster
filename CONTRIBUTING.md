@@ -2,6 +2,15 @@
 
 Thanks for looking. Small, focused pull requests are the easiest to review.
 
+## Good first issues
+
+New here? Start with the issues labelled
+[good first issue](https://github.com/bartan34/yardmaster/labels/good%20first%20issue):
+each one names the files to look at, how to test, and when it is done. Comment on the
+issue before you start so two people do not do the same work. Questions are welcome in
+[Discussions](https://github.com/bartan34/yardmaster/discussions). Everyone taking part
+follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Setup
 
 - Rust stable via rustup (`rust-toolchain.toml` pins the channel and components).
@@ -70,8 +79,24 @@ and an offline link check. How to write a page, the components (`UiPath`, `Shot`
 
 ## Commits
 
-Conventional Commits: `feat(core): …`, `fix(cli): …`, `docs: …`, `chore: …`. One
-logical change per commit is ideal but not required for a PR.
+Use [Conventional Commits](https://www.conventionalcommits.org/): `feat(core): …`,
+`fix(cli): …`, `docs: …`, `chore: …`. The scope is the crate or area (`core`, `agents`,
+`space`, `cli`, `mcp`, `app`, `site`). One logical change per commit is ideal but not
+required for a PR.
+
+## Labels
+
+Maintainers set labels when they triage. You do not need to add any.
+
+| Label | Meaning |
+|---|---|
+| `bug`, `enhancement`, `docs`, `question` | What kind of issue it is. |
+| `good first issue`, `help wanted` | Small and well scoped, or open for anyone to take. |
+| `needs-triage`, `needs-repro`, `blocked` | Waiting for a maintainer, for steps to reproduce, or for something else. |
+| `agent-support` | Support for another AI coding agent. |
+| `area: app`, `area: cli`, `area: mcp`, `area: core`, `area: agents`, `area: reclaim`, `area: site`, `area: release` | Which part of the repository it touches. |
+| `os: macos`, `os: windows`, `os: linux` | Specific to one operating system. |
+| `accessibility` | Keyboard, screen reader, contrast, or motion problems. |
 
 ## Reporting a port that is misattributed
 

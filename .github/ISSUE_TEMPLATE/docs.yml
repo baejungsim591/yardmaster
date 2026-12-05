@@ -1,12 +1,20 @@
 name: Docs or website problem
-description: Something is wrong, missing, or unclear in the docs or on the site.
+description: Something is wrong, missing, or unclear in the docs, the README, or on the site.
 labels: ["docs", "needs-triage"]
 body:
   - type: input
     id: url
     attributes:
-      label: Page URL
+      label: Page URL or file
+      description: A getyardmaster.app page, or a file in the repository (README.md, docs/architecture.md, ...).
       placeholder: https://getyardmaster.app/docs/...
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of problem is it?
+      options: [Wrong or outdated, Missing, Unclear, Broken link or image, Typo, Other]
     validations:
       required: true
   - type: textarea
@@ -19,3 +27,4 @@ body:
     id: fix
     attributes:
       label: Suggested fix
+      description: Every docs page has an "Edit this page" link if you would rather send a pull request.
