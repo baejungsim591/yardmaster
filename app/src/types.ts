@@ -246,7 +246,7 @@ export interface AppSettings {
   /** Notice when a scheduled scan finds new high-confidence credentials. */
   notify_hygiene: boolean;
   /** When Reclaim moves safe dev data to the Trash by itself. */
-  auto_clean: "off" | "weekly" | "low_space";
+  auto_clean: "off" | "daily" | "weekly" | "monthly" | "low_space";
   /** Catalog target ids auto clean may move. */
   auto_clean_targets: string[];
   /** Free space in GB under which the disk counts as low (1–1000). */
@@ -2421,10 +2421,35 @@ export interface AutoTarget {
   ticked: boolean;
 }
 
+/** Mirrors `space_view::AutoPreviewTarget`. */
+export interface AutoPreviewTarget {
+  id: string;
+  name: string;
+  /** What the next run would move from it, `1.2 GB`. */
+  size: string;
+}
+
+/** Mirrors `space_view::AutoPreview`: what the first run found instead of moving it. */
+export interface AutoPreview {
+  /** `Next run moves about 3.1 GB`. */
+  summary: string;
+  targets: AutoPreviewTarget[];
+}
+
+/** Mirrors `space_view::AutoSkipped`: a target auto clean skips after a restore. */
+export interface AutoSkipped {
+  id: string;
+  name: string;
+}
+
 /** Mirrors `space_view::AutoCleanStatus`. */
 export interface AutoCleanStatus {
   last: string | null;
   next: string | null;
+  /** The plan the next run follows; null while off or when it held nothing. */
+  preview: AutoPreview | null;
+  /** Targets skipped because the user put one of their items back from the Trash. */
+  skipped: AutoSkipped[];
   targets: AutoTarget[];
 }
 
