@@ -17,11 +17,12 @@ use yardmaster_agents::config::{
     DriftState, FindingCode, Inventory, RuleFile, Scope, Severity, Skill, SkillLink,
     SkillProblemCode,
 };
+use yardmaster_agents::hygiene::mask_secrets;
 use yardmaster_agents::hygiene::{Confidence, ScanLog, SecretGroup, SecretReport};
 use yardmaster_agents::usage::{ms_rfc3339, window_label};
 use yardmaster_agents::write::{plan_drift_fix, DiffLine, DiffTag, PlanKind, RuleChange};
 use yardmaster_agents::{AgentLimits, LeftoverReason, LiveScan, SearchResult, Session};
-use yardmaster_core::redact::{redact_text, strip_control};
+use yardmaster_core::redact::strip_control;
 use yardmaster_core::Agent;
 
 use crate::{LimitsOutput, WindowOutput};
@@ -61,9 +62,9 @@ const SNIPPET_CHARS: usize = 300;
 /// Characters of a session title or first prompt.
 const TITLE_CHARS: usize = 120;
 
-/// Redact credential-shaped words, drop control characters, and cut to `max` characters.
+/// Mask credentials (the hygiene scanner's shapes), drop control characters, and cut to `max` characters.
 fn clean(text: &str, max: usize) -> String {
-    let text = strip_control(&redact_text(text));
+    let text = strip_control(&mask_secrets(text));
     let text = text.trim();
     if text.chars().count() <= max {
         return text.to_owned();

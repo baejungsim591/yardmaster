@@ -310,7 +310,10 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   or chooses in Settings (an MCP health check of a remote server, fetching a skill
   from GitHub, the Claude Code limits source, Cursor limits, Gemini limits, and Codex reset credits
   above; later an update check), each
-  documented. A health check starts only on a click or command,
+  documented. "Ask" and "Search" on a port row (`app/src-tauri/src/explain.rs`) send
+  nothing themselves: on a click they open the default browser at the chosen assistant
+  or search engine with the row's description in the URL (command line masked with
+  `hygiene::mask_secrets`). A health check starts only on a click or command,
   hands a server's environment values to that child alone (never to a log, a report,
   or a command line), sends no credentials to a remote server, and stops within 10 s.
   Skill-repo search (`yardmaster-agents::skill_search`, Config → Skills → Add a skill):

@@ -5,7 +5,7 @@
 //! user clicks "Ask" or "Search", through the OS default browser, and the settings pick
 //! which assistant and search engine to use. The prompt is built from the same
 //! redacted snapshot the list shows, so secrets stripped by `yardmaster-core` never end up
-//! in a query string.
+//! in a query string, and the command line also goes through the hygiene masker.
 
 use std::fmt::Write as _;
 
@@ -45,7 +45,13 @@ pub fn prompt(row: &PortRow, now_ms: u64) -> String {
     ));
     lines.push(format!("Process: {} (pid {})", e.process_name, e.pid));
     if !e.cmdline.is_empty() {
-        lines.push(format!("Command: {}", e.cmdline.join(" ")));
+        // The list's snapshot is already redacted; the hygiene masker also catches the
+        // shapes it knows (headers, JSON keys, vendor prefixes) before the text goes
+        // into a URL.
+        lines.push(format!(
+            "Command: {}",
+            yardmaster_agents::hygiene::mask_secrets(&e.cmdline.join(" "))
+        ));
     }
     if let Some(cwd) = &e.cwd {
         let gone = if e.cwd_exists {

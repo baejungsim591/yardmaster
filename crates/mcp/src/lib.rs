@@ -1634,7 +1634,7 @@ fn audit_output(
                 target: a
                     .detail
                     .as_deref()
-                    .map(yardmaster_core::redact::redact_text),
+                    .map(yardmaster_agents::hygiene::mask_secrets),
                 risks: a.risks.iter().map(|r| r.label().into()).collect(),
             })
             .collect(),
@@ -1644,7 +1644,7 @@ fn audit_output(
             .iter()
             .take(AUDIT_MAX_COMMANDS)
             .map(|k| AuditCommand {
-                text: yardmaster_core::redact::redact_text(&k.text),
+                text: yardmaster_agents::hygiene::mask_secrets(&k.text),
                 count: k.count,
             })
             .collect(),
@@ -2450,13 +2450,16 @@ mod tests {
         );
 
         let out = config_output(&inv, Sections::parse(Some("findings")).unwrap());
-        assert!(out.mcp.is_empty() && out.skills.is_empty() && out.rules.is_empty());
+        assert!(
+            out.mcp.is_empty() && out.skills.is_empty() && out.rules.is_empty(),
+            "expected nothing"
+        );
         assert_eq!(out.findings.len(), 2);
         assert_eq!(out.findings[0].severity, "warn");
         assert_eq!(out.findings[0].code, "blanket_allow");
 
         let out = config_output(&inv, Sections::parse(Some("mcp")).unwrap());
-        assert!(out.findings.is_empty());
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
         assert_eq!(out.mcp.len(), 1, "same identity groups across agents");
         assert_eq!(out.mcp[0].agents.len(), 2);
         assert_eq!(out.mcp[0].entries.len(), 3);
