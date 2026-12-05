@@ -20,6 +20,7 @@ import {
   planSkillInstall,
   planSkillLinks,
   planSkillUpdate,
+  planSkillUpdates,
   checkSkillUpdates,
   readRuleFile,
 } from "../lib/ipc";
@@ -78,6 +79,7 @@ const MCP_NOTE = "Yardmaster runs each agent's own command";
 const SKILL_NOTE = "Skills are shared as links into ~/.agents/skills; nothing is copied";
 const INSTALL_NOTE = "Nothing from the skill runs; its files are written as they are, then read back";
 const UPDATE_NOTE = "Replaces the folder only if it has not changed since this preview; the old one is kept as a backup";
+const UPDATE_ALL_NOTE = "Replaces each folder only if it has not changed since this preview; every old version is kept as a backup";
 const RULE_NOTE = "Replaces the file only if it has not changed since this preview";
 const PERMISSION_NOTE = "Changes only this setting, and only if the file has not changed since this preview";
 
@@ -148,6 +150,14 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
     plan(INSTALL_NOTE, () => planSkillInstall({ spec }), "Fetching the skill from GitHub…");
   const updateSkill = (name: string) =>
     plan(UPDATE_NOTE, () => planSkillUpdate({ spec: name }), "Fetching the new version from GitHub…");
+  const updateAllSkills = (names: string[]) => {
+    if (names.length === 0) return;
+    if (names.length === 1 && names[0]) {
+      updateSkill(names[0]);
+      return;
+    }
+    plan(UPDATE_ALL_NOTE, () => planSkillUpdates({ names }), `Fetching ${names.length} skills from GitHub…`);
+  };
   const fixDrift = (path: string) => plan(RULE_NOTE, () => planDriftFix({ path }));
   const editPermission = (edit: PermissionEdit) => plan(PERMISSION_NOTE, () => planPermissionEdit(edit));
   const restoreRule = (path: string, backup: string) => plan(RULE_NOTE, () => planRuleRestore({ path, backup }));
@@ -175,6 +185,18 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
         if (worked && extra?.type === "skill_update") {
           const { name } = extra;
           setUpdates((prev) => ({ ...prev, [name]: { name, state: "current", label: "Up to date", note: null } }));
+        }
+        if (extra?.type === "skill_updates") {
+          const updated = result.rows.filter((r) => r.outcome === "done" || r.outcome === "skipped").map((r) => r.item);
+          if (updated.length > 0) {
+            setUpdates((prev) => {
+              const next = { ...prev };
+              for (const name of updated) {
+                next[name] = { name, state: "current", label: "Up to date", note: null };
+              }
+              return next;
+            });
+          }
         }
         const next =
           extra?.type === "skill_install"
@@ -351,6 +373,7 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
                 updateError={updateError}
                 onCheckUpdates={checkUpdates}
                 onUpdate={updateSkill}
+                onUpdateAll={updateAllSkills}
               />
             )}
             {section === "rules" && (

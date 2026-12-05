@@ -1939,6 +1939,46 @@ pub async fn plan_skill_update(
     Ok(shown)
 }
 
+/// The dry run of updating several skills from their recorded GitHub sources (one
+/// clone per repository).
+///
+/// # Errors
+///
+/// Returns a message when `git` is missing, there is no home or data folder, or the
+/// task fails.
+#[tauri::command]
+pub async fn plan_skill_updates(
+    pending: State<'_, PendingWrite>,
+    request: SkillNamesRequest,
+) -> Result<WritePreview, String> {
+    let data = yardmaster_core::config::data_dir()
+        .ok_or_else(|| "no data folder for the backup".to_owned())?;
+    let for_plan = data.clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        let roots = write_roots()?;
+        yardmaster_agents::write::plan_skill_updates(&roots, Some(&for_plan), &request.names)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let plan_id = write_view::next_plan_id();
+    let backups = yardmaster_agents::write::skill_backup_dir().unwrap_or_else(|| data.clone());
+    let shown = write_view::skill_updates_preview(
+        plan_id,
+        &plan,
+        &backups,
+        yardmaster_agents::paths::home().as_deref(),
+    );
+    pending.store(
+        plan_id,
+        WritePlan::SkillUpdates {
+            plan: Box::new(plan),
+            data,
+        },
+    )?;
+    Ok(shown)
+}
+
 /// The text of a rule file Yardmaster can edit (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`
 /// the inventory found), for the editor to start from.
 ///

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ConfigBox, ConfigSection } from "../components/ConfigBox";
-import { AgentTile } from "../components/icons";
+import { AgentTile, Icon } from "../components/icons";
 import { Button, SectionLabel } from "../components/ui";
 import { getConfig, getSkillDetail, searchSkillRepos, skillSources, updateSettings } from "../lib/ipc";
 import type {
@@ -31,7 +31,7 @@ const SOURCE_SHAPE = /^[\w.-]+\/[\w.-]+(\/[^\s@]*)?(@\S+)?$/;
 const UPDATE_NOTE =
   "Asks github.com for the newest version of each skill whose source Yardmaster or the skills CLI recorded (one shallow fetch per repository); nothing is changed";
 
-/** The "Check for updates" line: how many skills have a known source, then what the check found. */
+/** The "Check for updates" line: how many skills have a known source, what the check found, and an "Update all" button when updates exist. */
 function UpdateBar({
   sources,
   updates,
@@ -39,6 +39,7 @@ function UpdateBar({
   error,
   busy,
   onCheck,
+  onUpdateAll,
 }: {
   sources: SkillSourceView[];
   updates: Readonly<Record<string, SkillUpdateRow>>;
@@ -46,12 +47,18 @@ function UpdateBar({
   error: string | null;
   busy: boolean;
   onCheck: () => void;
+  onUpdateAll: (names: string[]) => void;
 }) {
   if (sources.length === 0) return null;
   const rows = Object.values(updates);
+  const sourceNames = new Set(sources.map((s) => s.name));
+  const available = rows
+    .filter((r) => r.state === "available" && sourceNames.has(r.name))
+    .map((r) => r.name)
+    .sort((a, b) => a.localeCompare(b));
   const count = (state: SkillUpdateRow["state"]) => rows.filter((r) => r.state === state).length;
   const found = [
-    count("available") > 0 && `${count("available")} ${count("available") === 1 ? "update" : "updates"} available`,
+    available.length > 0 && `${available.length} ${available.length === 1 ? "update" : "updates"} available`,
     count("current") > 0 && `${count("current")} up to date`,
     count("unknown") > 0 && `${count("unknown")} could not be checked`,
   ].filter(Boolean);
@@ -60,7 +67,7 @@ function UpdateBar({
       <Button size="sm" disabled={checking || busy} title={UPDATE_NOTE} onClick={onCheck}>
         {checking ? "Checking…" : rows.length > 0 ? "Check again" : "Check for updates"}
       </Button>
-      <span className={`text-fine ${error ? "text-danger" : count("available") > 0 && !checking ? "text-accent-ink" : "text-ink-3"}`}>
+      <span className={`text-fine ${error ? "text-danger" : available.length > 0 && !checking ? "text-accent-ink" : "text-ink-3"}`}>
         {error ??
           (checking
             ? "Asking github.com…"
@@ -68,6 +75,23 @@ function UpdateBar({
               ? found.join(" · ")
               : `${sources.length} ${sources.length === 1 ? "skill has" : "skills have"} a recorded GitHub source`)}
       </span>
+      {available.length > 0 && !checking && (
+        <span className="ml-auto shrink-0">
+          <Button
+            variant="accent"
+            icon={<Icon.Download />}
+            disabled={busy}
+            title={
+              available.length === 1
+                ? `Preview updating ${available[0]}: every changed file and the SKILL.md diff`
+                : `Preview updating all ${available.length} skills with updates: every changed file and each SKILL.md diff`
+            }
+            onClick={() => onUpdateAll(available)}
+          >
+            {available.length === 1 ? "Update 1 skill…" : `Update all ${available.length}…`}
+          </Button>
+        </span>
+      )}
     </>
   );
 }
@@ -356,6 +380,7 @@ export function Skills({
   updateError,
   onCheckUpdates,
   onUpdate,
+  onUpdateAll,
 }: {
   config: AgentConfigPayload;
   agents: SkillLinkRequest["agents"];
@@ -372,6 +397,7 @@ export function Skills({
   updateError: string | null;
   onCheckUpdates: () => void;
   onUpdate: (name: string) => void;
+  onUpdateAll: (names: string[]) => void;
 }) {
   /** Skills with a recorded GitHub source; read from disk again whenever the config is. */
   const [sources, setSources] = useState<SkillSourceView[]>([]);
@@ -459,7 +485,15 @@ export function Skills({
           </div>
           {sources.length > 0 && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2">
-              <UpdateBar sources={sources} updates={updates} checking={checkingUpdates} error={updateError} busy={busy} onCheck={onCheckUpdates} />
+              <UpdateBar
+                sources={sources}
+                updates={updates}
+                checking={checkingUpdates}
+                error={updateError}
+                busy={busy}
+                onCheck={onCheckUpdates}
+                onUpdateAll={onUpdateAll}
+              />
             </div>
           )}
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-t border-line pt-2">

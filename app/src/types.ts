@@ -1721,6 +1721,7 @@ export interface WritePreview {
 export type PreviewExtra =
   | ({ type: "skill_install" } & SkillInstallView)
   | ({ type: "skill_update" } & SkillUpdateView)
+  | ({ type: "skill_updates" } & SkillUpdatesView)
   | ({ type: "rule_edit" } & RuleEditView);
 
 /** Mirrors `write_view::SkillUpdateView`. */
@@ -1746,6 +1747,24 @@ export interface SkillUpdateView {
   problems: string[];
   /** The SKILL.md diff (empty when it did not change). */
   diff: DiffRowView[];
+}
+
+/** Mirrors `write_view::SkillUpdatesView`. */
+export interface SkillUpdatesView {
+  /** The apply button: `Update 2 skills`. */
+  apply: string;
+  /** Tilde path where the installed versions move. */
+  backup: string;
+  /** One entry per planned skill (writable first, then refused, then skipped). */
+  items: SkillUpdateItemView[];
+}
+
+/** Mirrors `write_view::SkillUpdateItemView`. */
+export interface SkillUpdateItemView {
+  key: string;
+  kind: "write" | "skip" | "refuse";
+  detail: string;
+  view: SkillUpdateView;
 }
 
 /** Mirrors `write_view::SkillChangeView`. */

@@ -70,8 +70,9 @@ pub use statusline::{
     statusline_relayed, StatusLineChange, StatusLinePlan,
 };
 pub use update::{
-    apply_skill_update, check_skill_updates, plan_skill_update, skill_backup_dir, skill_origins,
-    OriginKind, SkillOrigin, SkillUpdateCheck, SkillUpdatePlan, UpdateState,
+    apply_skill_update, apply_skill_updates, check_skill_updates, plan_skill_update,
+    plan_skill_updates, skill_backup_dir, skill_origins, OriginKind, SkillOrigin, SkillUpdateCheck,
+    SkillUpdatePlan, SkillUpdatesPlan, UpdateState,
 };
 
 /// What a dry run will do for one agent and one item (a server or a skill).

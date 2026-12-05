@@ -290,6 +290,8 @@ interface Backend {
   checkSkillUpdates(request: SkillNamesRequest): Promise<SkillUpdateRow[]>;
   /** Dry run of updating one skill (`spec` is its folder name). */
   planSkillUpdate(request: SkillInstallRequest): Promise<WritePreview>;
+  /** Dry run of updating several skills (every skill with a recorded source when `names` is empty). */
+  planSkillUpdates(request: SkillNamesRequest): Promise<WritePreview>;
   /** The text of an editable rule file, for the editor to start from. */
   readRuleFile(request: RulePathRequest): Promise<RuleDocument>;
   /** Dry run of replacing a rule file's text: a line diff. */
@@ -416,6 +418,7 @@ const tauriBackend: Backend = {
   skillSources: () => invoke<SkillSourceView[]>("skill_sources"),
   checkSkillUpdates: (request) => invoke<SkillUpdateRow[]>("check_skill_updates", { request }),
   planSkillUpdate: (request) => invoke<WritePreview>("plan_skill_update", { request }),
+  planSkillUpdates: (request) => invoke<WritePreview>("plan_skill_updates", { request }),
   readRuleFile: (request) => invoke<RuleDocument>("read_rule_file", { request }),
   planRuleEdit: (request) => invoke<WritePreview>("plan_rule_edit", { request }),
   planDriftFix: (request) => invoke<WritePreview>("plan_drift_fix", { request }),
@@ -527,6 +530,7 @@ export const {
   skillSources,
   checkSkillUpdates,
   planSkillUpdate,
+  planSkillUpdates,
   readRuleFile,
   planRuleEdit,
   planDriftFix,

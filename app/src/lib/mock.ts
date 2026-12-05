@@ -109,7 +109,9 @@ import type {
   SkillInstallRequest,
   SkillNamesRequest,
   SkillSourceView,
+  SkillUpdateItemView,
   SkillUpdateRow,
+  SkillUpdateView,
   SkillLinkRequest,
   UsageBar,
   UsagePart,
@@ -2555,53 +2557,141 @@ function skillUpdateRows(request: SkillNamesRequest): SkillUpdateRow[] {
   }));
 }
 
+function mockSkillUpdateParts(name: string): { step: MockStep; view: SkillUpdateView } {
+  const source = mockSources.find((s) => s.name === name);
+  const backup = "~/Library/Application Support/yardmaster/skill-backups";
+  if (!source) {
+    const detail = `no recorded source for ${name}; only skills installed by Yardmaster or the skills CLI can be updated`;
+    return {
+      step: { agent: "~/.agents/skills", item: name, kind: "refuse", detail },
+      view: {
+        name,
+        apply: `Update ${name}`,
+        source: "",
+        recorded_by: "",
+        commits: "",
+        headline: detail,
+        warning: null,
+        backup,
+        files: [],
+        problems: [],
+        diff: [],
+      },
+    };
+  }
+  const available = source.update === "available";
+  const step: MockStep = available
+    ? {
+        agent: "~/.agents/skills",
+        item: name,
+        kind: "write",
+        detail: "2 added, 1 changed, 1 removed; the installed version moves to Yardmaster's skill backups",
+        run: () => {
+          source.update = "current";
+          source.modified = false;
+          return `updated ~/.agents/skills/${name}`;
+        },
+      }
+    : source.update === "unknown"
+      ? {
+          agent: "~/.agents/skills",
+          item: name,
+          kind: "refuse",
+          detail: "the folder is no longer in acme/agent-skills",
+        }
+      : { agent: "~/.agents/skills", item: name, kind: "skip", detail: "already the same as the source" };
+  return {
+    step,
+    view: {
+      name,
+      apply: `Update ${name}`,
+      source: source.source,
+      recorded_by: source.recorded_by,
+      commits: available ? (source.recorded_by.includes("Yardmaster") ? "3f9a2c1 → 8b41d07" : "→ 8b41d07") : "",
+      headline: available ? "1 changed · 2 added · 1 removed · 4 unchanged" : step.detail,
+      warning: source.modified ? "Edited since it was installed: those edits move to the backup with the old version" : null,
+      backup,
+      files: available
+        ? [
+            { path: "SKILL.md", change: "changed", size: "2.4 KB" },
+            { path: "reference/patterns.md", change: "added", size: "6.1 KB" },
+            { path: "scripts/check.sh", change: "added", size: "0.8 KB" },
+            { path: "examples.md", change: "removed", size: "" },
+          ]
+        : [],
+      problems: [],
+      diff: available
+        ? [
+            { tag: "context", old: 1, new: 1, text: "---" },
+            { tag: "context", old: 2, new: 2, text: `name: ${name}` },
+            { tag: "remove", old: 3, new: null, text: "description: Write tests first." },
+            { tag: "add", old: null, new: 3, text: "description: Write tests first, one behaviour at a time. Use when the user mentions TDD." },
+            { tag: "context", old: 4, new: 4, text: "---" },
+            { tag: "gap", old: null, new: null, text: "" },
+            { tag: "add", old: null, new: 21, text: "See reference/patterns.md for the patterns." },
+          ]
+        : [],
+    },
+  };
+}
+
 function skillUpdatePreview(request: SkillInstallRequest): WritePreview {
   const name = request.spec.trim();
   const source = mockSources.find((s) => s.name === name);
   if (!source) throw new Error(`no recorded source for ${name}; only skills installed by Yardmaster or the skills CLI can be updated`);
-  const step: MockStep =
-    source.update === "available"
-      ? {
-          agent: "~/.agents/skills",
-          item: name,
-          kind: "write",
-          detail: "2 added, 1 changed, 1 removed; the installed version moves to Yardmaster's skill backups",
-          run: () => {
-            source.update = "current";
-            source.modified = false;
-            return `updated ~/.agents/skills/${name}`;
-          },
-        }
-      : { agent: "~/.agents/skills", item: name, kind: "skip", detail: "already the same as the source" };
+  const { step, view } = mockSkillUpdateParts(name);
   const shown = keepPlan(`Update ${name}`, [step]);
   return {
     ...shown,
     extra: {
       type: "skill_update",
-      name,
-      apply: `Update ${name}`,
-      source: source.source,
-      recorded_by: source.recorded_by,
-      commits: source.recorded_by.includes("Yardmaster") ? "3f9a2c1 → 8b41d07" : "→ 8b41d07",
-      headline: "1 changed · 2 added · 1 removed · 4 unchanged",
-      warning: source.modified ? "Edited since it was installed: those edits move to the backup with the old version" : null,
+      ...view,
+    },
+  };
+}
+
+function skillUpdatesPreview(request: SkillNamesRequest): WritePreview {
+  const names =
+    request.names.length > 0
+      ? [...new Set(request.names.map((n) => n.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+      : mockSources.map((s) => s.name).sort((a, b) => a.localeCompare(b));
+  const parts = names.map((name) => mockSkillUpdateParts(name));
+  const writes = parts.filter((p) => p.step.kind === "write");
+  const title =
+    writes.length === 1 && writes[0]
+      ? `Update ${writes[0].view.name}`
+      : writes.length > 1
+        ? `Update ${writes.length} skills`
+        : names.length === 1 && names[0]
+          ? `Update ${names[0]}`
+          : names.length > 1
+            ? `Update ${names.length} skills`
+            : "Update skills";
+  const apply = writes.length === 1 && writes[0] ? `Update ${writes[0].view.name}` : `Update ${writes.length} skills`;
+  const shown = keepPlan(
+    title,
+    parts.map((p) => p.step),
+  );
+  const rank = (kind: MockStep["kind"]) => (kind === "write" ? 0 : kind === "refuse" ? 1 : 2);
+  const items: SkillUpdateItemView[] = parts
+    .map((p, i) => ({
+      rank: rank(p.step.kind),
+      item: {
+        key: `${i}:${p.step.agent}:${p.step.item}`,
+        kind: p.step.kind,
+        detail: p.step.detail,
+        view: p.view,
+      },
+    }))
+    .sort((a, b) => a.rank - b.rank)
+    .map((x) => x.item);
+  return {
+    ...shown,
+    extra: {
+      type: "skill_updates",
+      apply,
       backup: "~/Library/Application Support/yardmaster/skill-backups",
-      files: [
-        { path: "SKILL.md", change: "changed", size: "2.4 KB" },
-        { path: "reference/patterns.md", change: "added", size: "6.1 KB" },
-        { path: "scripts/check.sh", change: "added", size: "0.8 KB" },
-        { path: "examples.md", change: "removed", size: "" },
-      ],
-      problems: [],
-      diff: [
-        { tag: "context", old: 1, new: 1, text: "---" },
-        { tag: "context", old: 2, new: 2, text: `name: ${name}` },
-        { tag: "remove", old: 3, new: null, text: "description: Write tests first." },
-        { tag: "add", old: null, new: 3, text: "description: Write tests first, one behaviour at a time. Use when the user mentions TDD." },
-        { tag: "context", old: 4, new: 4, text: "---" },
-        { tag: "gap", old: null, new: null, text: "" },
-        { tag: "add", old: null, new: 21, text: "See reference/patterns.md for the patterns." },
-      ],
+      items,
     },
   };
 }
@@ -4561,6 +4651,13 @@ export const mockBackend = {
   planSkillUpdate(request: SkillInstallRequest): Promise<WritePreview> {
     try {
       return later(skillUpdatePreview(request), 900);
+    } catch (err) {
+      return later(null, 500).then(() => Promise.reject(err));
+    }
+  },
+  planSkillUpdates(request: SkillNamesRequest): Promise<WritePreview> {
+    try {
+      return later(skillUpdatesPreview(request), 1200);
     } catch (err) {
       return later(null, 500).then(() => Promise.reject(err));
     }

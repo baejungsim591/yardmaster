@@ -20,7 +20,7 @@
 //! the new one into place, reads every file back, and records the new source state.
 //! Nothing from the skill is run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -159,6 +159,27 @@ impl SkillUpdatePlan {
     #[must_use]
     pub fn writes(&self) -> bool {
         self.step.kind == PlanKind::Write
+    }
+}
+
+/// The dry run of updating several installed skills from their recorded sources.
+/// Built only by [`plan_skill_updates`]; applied only by [`apply_skill_updates`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillUpdatesPlan {
+    plans: Vec<SkillUpdatePlan>,
+}
+
+impl SkillUpdatesPlan {
+    /// One plan per requested skill, sorted by folder name.
+    #[must_use]
+    pub fn plans(&self) -> &[SkillUpdatePlan] {
+        &self.plans
+    }
+
+    /// How many skills would be replaced when applied.
+    #[must_use]
+    pub fn writes(&self) -> usize {
+        self.plans.iter().filter(|p| p.writes()).count()
     }
 }
 
@@ -592,7 +613,6 @@ pub fn plan_skill_update(
     plan_update_from(roots, data, name, &git, GITHUB)
 }
 
-#[allow(clippy::too_many_lines)] // one dry run, read top to bottom
 fn plan_update_from(
     roots: &ConfigRoots,
     data: Option<&Path>,
@@ -624,8 +644,171 @@ fn plan_update_from(
         .and_then(|folder| read_folder(&checkout.join(folder)));
     drop(scratch);
 
-    let mut plan = SkillUpdatePlan {
+    Ok(build_update_plan(&origin, source, target, commit, read))
+}
+
+/// Plan updating `names` (every skill with a known source when empty) from their
+/// recorded GitHub sources. Fetches each repository once; a repository that cannot be
+/// fetched refuses only the skills from it so the rest can still update.
+///
+/// # Errors
+///
+/// [`Error::SkillSource`] when `git` is missing or no home folder is known.
+pub fn plan_skill_updates(
+    roots: &ConfigRoots,
+    data: Option<&Path>,
+    names: &[String],
+) -> Result<SkillUpdatesPlan> {
+    let git = find("git", &roots.home)
+        .ok_or_else(|| Error::SkillSource("git is not installed (it fetches the skill)".into()))?;
+    plan_updates_from(roots, data, names, &git, GITHUB)
+}
+
+fn plan_updates_from(
+    roots: &ConfigRoots,
+    data: Option<&Path>,
+    names: &[String],
+    git: &Path,
+    base: &str,
+) -> Result<SkillUpdatesPlan> {
+    // One fetch per repository and branch.
+    type Repo = (String, String, Option<String>);
+    let skills_dir = roots
+        .skills
+        .as_deref()
+        .ok_or_else(|| Error::SkillSource("no home folder".into()))?;
+    let origins = skill_origins(roots, data);
+    let requested: Vec<String> = if names.is_empty() {
+        origins.keys().cloned().collect()
+    } else {
+        names
+            .iter()
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+
+    let mut groups: BTreeMap<Repo, Vec<(&SkillOrigin, SkillSource)>> = BTreeMap::new();
+    let mut plans = Vec::with_capacity(requested.len());
+    for name in &requested {
+        let Some(origin) = origins.get(name) else {
+            plans.push(refused_plan(
+                name,
+                None,
+                skills_dir.join(name),
+                format!(
+                    "no recorded source for {name:?}; Yardmaster updates only skills it or the \
+                     skills CLI installed from GitHub"
+                ),
+            ));
+            continue;
+        };
+        match parse_skill_source(&origin.source) {
+            Ok(source) => groups
+                .entry((
+                    source.owner.clone(),
+                    source.repo.clone(),
+                    source.git_ref.clone(),
+                ))
+                .or_default()
+                .push((origin, source)),
+            Err(e) => plans.push(refused_plan(
+                name,
+                Some(origin),
+                skills_dir.join(name),
+                e.to_string(),
+            )),
+        }
+    }
+
+    for members in groups.into_values() {
+        let Some((_, first)) = members.first() else {
+            continue;
+        };
+        let fetched = Scratch::new().and_then(|scratch| {
+            let checkout = scratch.0.join("repo");
+            let commit = fetch(first, git, base, &scratch.0, &checkout)?;
+            Ok((scratch, checkout, commit))
+        });
+        let (scratch, checkout, commit) = match fetched {
+            Ok(f) => f,
+            Err(e) => {
+                let why = e.to_string();
+                plans.extend(members.iter().map(|(origin, _)| {
+                    refused_plan(
+                        &origin.name,
+                        Some(origin),
+                        skills_dir.join(&origin.name),
+                        &why,
+                    )
+                }));
+                continue;
+            }
+        };
+        let found = skill_folders(&checkout);
+        for (origin, source) in &members {
+            let chosen = choose(source, &checkout, &found);
+            let read = chosen
+                .as_ref()
+                .map_err(ToString::to_string)
+                .and_then(|folder| read_folder(&checkout.join(folder)));
+            plans.push(build_update_plan(
+                origin,
+                source.clone(),
+                skills_dir.join(&origin.name),
+                commit.clone(),
+                read,
+            ));
+        }
+        drop(scratch);
+    }
+
+    plans.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(SkillUpdatesPlan { plans })
+}
+
+fn refused_plan(
+    name: &str,
+    origin: Option<&SkillOrigin>,
+    target: PathBuf,
+    detail: impl Into<String>,
+) -> SkillUpdatePlan {
+    SkillUpdatePlan {
         name: name.to_owned(),
+        source: origin.map_or_else(String::new, |o| o.source.clone()),
+        recorded_by: origin.map_or(OriginKind::Yardmaster, |o| o.recorded_by),
+        from_commit: origin.and_then(|o| o.commit.clone()),
+        commit: String::new(),
+        modified: origin.is_some_and(|o| o.modified.unwrap_or(false)),
+        added: Vec::new(),
+        removed: Vec::new(),
+        changed: Vec::new(),
+        unchanged: 0,
+        skill_md_diff: Vec::new(),
+        skill_md: String::new(),
+        problems: Vec::new(),
+        target,
+        step: Planned::new(&shared(), name, PlanKind::Refuse, detail),
+        before: Vec::new(),
+        after: Vec::new(),
+        tree_after: String::new(),
+        origin: None,
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one skill diff, read top to bottom
+fn build_update_plan(
+    origin: &SkillOrigin,
+    source: SkillSource,
+    target: PathBuf,
+    commit: String,
+    read: std::result::Result<Vec<Content>, String>,
+) -> SkillUpdatePlan {
+    let name = origin.name.as_str();
+    let mut plan = SkillUpdatePlan {
+        name: origin.name.clone(),
         source: origin.source.clone(),
         recorded_by: origin.recorded_by,
         from_commit: origin.commit.clone(),
@@ -638,7 +821,7 @@ fn plan_update_from(
         skill_md_diff: Vec::new(),
         skill_md: String::new(),
         problems: Vec::new(),
-        target: target.clone(),
+        target,
         step: Planned::new(&shared(), name, PlanKind::Refuse, ""),
         before: Vec::new(),
         after: Vec::new(),
@@ -649,18 +832,18 @@ fn plan_update_from(
         Ok(after) => after,
         Err(why) => {
             plan.step.detail = why;
-            return Ok(plan);
+            return plan;
         }
     };
-    if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
-        plan.step.detail = format!("{} is not a plain folder", target.display());
-        return Ok(plan);
+    if !fs::symlink_metadata(&plan.target).is_ok_and(|m| m.is_dir()) {
+        plan.step.detail = format!("{} is not a plain folder", plan.target.display());
+        return plan;
     }
-    let before = match read_folder(&target) {
+    let before = match read_folder(&plan.target) {
         Ok(before) => before,
         Err(why) => {
             plan.step.detail = format!("the installed skill cannot be read as plain files: {why}");
-            return Ok(plan);
+            return plan;
         }
     };
 
@@ -694,7 +877,7 @@ fn plan_update_from(
     };
     let Some(new_md) = md(&after) else {
         plan.step.detail = "the new SKILL.md is missing or not UTF-8 text".into();
-        return Ok(plan);
+        return plan;
     };
     let old_md = md(&before).unwrap_or_default();
     if old_md != new_md {
@@ -713,13 +896,13 @@ fn plan_update_from(
         if new_name != name {
             plan.step.detail =
                 format!("the new version is named {new_name:?}; install it as a new skill instead");
-            return Ok(plan);
+            return plan;
         }
     }
     if plan.added.is_empty() && plan.removed.is_empty() && plan.changed.is_empty() {
         plan.step.kind = PlanKind::Skip;
         plan.step.detail = "already the same as the source".into();
-        return Ok(plan);
+        return plan;
     }
     plan.step.kind = PlanKind::Write;
     plan.step.detail = format!(
@@ -729,7 +912,7 @@ fn plan_update_from(
         plan.changed.len(),
         plan.removed.len()
     );
-    Ok(plan)
+    plan
 }
 
 /// Update the planned skill: re-read the installed folder (it must be what the dry run
@@ -764,6 +947,19 @@ pub fn apply_skill_update(plan: &SkillUpdatePlan, data: &Path) -> WriteReport {
         step.carried()
     };
     WriteReport { results: vec![row] }
+}
+
+/// Update every planned skill: each is re-checked against its dry run, moved to
+/// `<data>/skill-backups/<time>-<name>`, replaced, verified, and recorded in
+/// `<data>/skill-sources.json` independently, so one refusal or failure leaves the
+/// others untouched.
+#[must_use]
+pub fn apply_skill_updates(plan: &SkillUpdatesPlan, data: &Path) -> WriteReport {
+    let mut results = Vec::with_capacity(plan.plans.len());
+    for item in &plan.plans {
+        results.extend(apply_skill_update(item, data).results);
+    }
+    WriteReport { results }
 }
 
 fn update(plan: &SkillUpdatePlan, data: &Path) -> super::Applied {
@@ -1228,5 +1424,150 @@ mod tests {
         assert!(check[0].detail.as_deref().unwrap().contains("skills/pdf"));
         let plan = plan_update_from(&roots, Some(&data), "pdf", &git(), &url).unwrap();
         assert_eq!(plan.step.kind, PlanKind::Refuse);
+    }
+
+    #[test]
+    fn batch_updates_skills_from_one_repo_and_keeps_refusals_separate() {
+        let base = temp("batch");
+        let work = repo(
+            &base,
+            &[
+                ("skills/alpha/SKILL.md", &skill_md("alpha", "")),
+                ("skills/beta/SKILL.md", &skill_md("beta", "")),
+                ("skills/gamma/SKILL.md", &skill_md("gamma", "")),
+            ],
+        );
+        let home = base.join("home");
+        let data = base.join("data");
+        let roots = ConfigRoots::under(&home);
+        let url = base_url(&base);
+
+        for name in ["alpha", "beta", "gamma"] {
+            let src = parse_skill_source(&format!("acme/kit/{name}")).unwrap();
+            let install = plan_from(&roots, &src, &git(), &url).unwrap();
+            assert_eq!(apply_skill_install(&install, Some(&data)).done(), 1);
+        }
+
+        // Update alpha and beta; leave gamma untouched.
+        write_files(
+            &work,
+            &[
+                ("skills/alpha/SKILL.md", &skill_md("alpha", "v2\n")),
+                ("skills/beta/SKILL.md", &skill_md("beta", "v2\n")),
+            ],
+        );
+        push(&base, &work);
+
+        // Request alpha (twice to test deduplication), beta, gamma (skip), and unknown (refuse).
+        let names: Vec<String> = ["beta", "alpha", "alpha", "gamma", "unknown"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let batch = plan_updates_from(&roots, Some(&data), &names, &git(), &url).unwrap();
+        assert_eq!(batch.writes(), 2);
+        let kinds: Vec<(&str, PlanKind)> = batch
+            .plans()
+            .iter()
+            .map(|p| (p.name.as_str(), p.step.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("alpha", PlanKind::Write),
+                ("beta", PlanKind::Write),
+                ("gamma", PlanKind::Skip),
+                ("unknown", PlanKind::Refuse),
+            ]
+        );
+
+        // Edit beta after the dry run: alpha must still update while beta is refused.
+        let beta_dir = home.join(".agents/skills/beta");
+        fs::write(beta_dir.join("local.md"), "mine\n").unwrap();
+
+        let report = apply_skill_updates(&batch, &data);
+        assert_eq!(report.done(), 1, "{report:?}");
+        assert_eq!(report.failed(), 0, "{report:?}");
+        let outcomes: Vec<(&str, Outcome)> = report
+            .results
+            .iter()
+            .map(|r| (r.item.as_str(), r.outcome))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                ("alpha", Outcome::Done),
+                ("beta", Outcome::Refused),
+                ("gamma", Outcome::Skipped),
+                ("unknown", Outcome::Refused),
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".agents/skills/alpha/SKILL.md")).unwrap(),
+            skill_md("alpha", "v2\n")
+        );
+        assert_eq!(
+            fs::read_to_string(beta_dir.join("local.md")).unwrap(),
+            "mine\n"
+        );
+        // After alpha updated, planning with empty names checks all recorded skills and finds only beta.
+        let all = plan_updates_from(&roots, Some(&data), &[], &git(), &url).unwrap();
+        assert_eq!(all.writes(), 1);
+        assert_eq!(
+            all.plans()
+                .iter()
+                .find(|p| p.writes())
+                .map(|p| p.name.as_str()),
+            Some("beta")
+        );
+    }
+
+    #[test]
+    fn batch_refuses_only_the_repo_that_cannot_be_fetched() {
+        let base = temp("batch-partial");
+        let work = repo(&base, &[("skills/alpha/SKILL.md", &skill_md("alpha", ""))]);
+        let home = base.join("home");
+        let data = base.join("data");
+        let roots = ConfigRoots::under(&home);
+        let url = base_url(&base);
+
+        let install = plan_from(
+            &roots,
+            &parse_skill_source("acme/kit/alpha").unwrap(),
+            &git(),
+            &url,
+        )
+        .unwrap();
+        assert_eq!(apply_skill_install(&install, Some(&data)).done(), 1);
+
+        // Record a second skill pointing at a repository that does not exist.
+        let broken_dir = home.join(".agents/skills/broken");
+        write_files(&broken_dir, &[("SKILL.md", &skill_md("broken", ""))]);
+        let broken_tree = tree_hash(&read_folder(&broken_dir).unwrap());
+        record_origin(
+            &data,
+            "broken",
+            "acme/missing/broken",
+            "0000000000000000000000000000000000000000",
+            &broken_tree,
+        )
+        .unwrap();
+
+        write_files(
+            &work,
+            &[("skills/alpha/SKILL.md", &skill_md("alpha", "v2\n"))],
+        );
+        push(&base, &work);
+
+        let batch = plan_updates_from(&roots, Some(&data), &[], &git(), &url).unwrap();
+        assert_eq!(batch.writes(), 1);
+        let kinds: Vec<(&str, PlanKind)> = batch
+            .plans()
+            .iter()
+            .map(|p| (p.name.as_str(), p.step.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [("alpha", PlanKind::Write), ("broken", PlanKind::Refuse)]
+        );
     }
 }

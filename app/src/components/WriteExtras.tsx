@@ -1,4 +1,16 @@
-import type { DiffRowView, PreviewExtra, RuleEditView, SkillInstallView, SkillUpdateView, WriteStepRow } from "../types";
+import { useState } from "react";
+import { Icon } from "./icons";
+import type {
+  DiffRowView,
+  PreviewExtra,
+  RuleEditView,
+  SkillChangeView,
+  SkillInstallView,
+  SkillUpdateItemView,
+  SkillUpdateView,
+  SkillUpdatesView,
+  WriteStepRow,
+} from "../types";
 
 /*
  * The parts of a write preview that a list of steps cannot show: what a skill from GitHub
@@ -13,6 +25,8 @@ export function ExtraBody({ extra, step }: { extra: PreviewExtra; step: WriteSte
       return <SkillInstallBody view={extra} step={step} />;
     case "skill_update":
       return <SkillUpdateBody view={extra} step={step} />;
+    case "skill_updates":
+      return <SkillUpdatesBody view={extra} />;
     case "rule_edit":
       return <RuleEditBody view={extra} step={step} />;
   }
@@ -93,6 +107,25 @@ const CHANGE_LOOK: Record<SkillUpdateView["files"][number]["change"], { sign: st
   removed: { sign: "−", tone: "text-danger" },
 };
 
+function SkillUpdateFiles({ files }: { files: SkillChangeView[] }) {
+  return (
+    <ul className="scroll flex max-h-[16vh] flex-col gap-px overflow-y-auto" aria-label="Files that change">
+      {files.map((f) => (
+        <li key={f.path} className="flex items-baseline gap-2 rounded-row px-1.5 py-0.5 text-fine">
+          <span className={`w-3 shrink-0 text-center font-mono ${CHANGE_LOOK[f.change].tone}`} aria-hidden>
+            {CHANGE_LOOK[f.change].sign}
+          </span>
+          <span className="min-w-0 flex-1 truncate font-mono text-ink-2" title={f.path}>
+            {f.path}
+          </span>
+          <span className="shrink-0 text-ink-3">{f.change}</span>
+          <span className="tnum w-16 shrink-0 text-right font-mono text-ink-3">{f.size}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function SkillUpdateBody({ view, step }: { view: SkillUpdateView; step: WriteStepRow | undefined }) {
   return (
     <div className="flex flex-col gap-1.5 pt-1">
@@ -117,22 +150,7 @@ function SkillUpdateBody({ view, step }: { view: SkillUpdateView; step: WriteSte
           ))}
         </ul>
       )}
-      {view.files.length > 0 && (
-        <ul className="scroll flex max-h-[16vh] flex-col gap-px overflow-y-auto" aria-label="Files that change">
-          {view.files.map((f) => (
-            <li key={f.path} className="flex items-baseline gap-2 rounded-row px-1.5 py-0.5 text-fine">
-              <span className={`w-3 shrink-0 text-center font-mono ${CHANGE_LOOK[f.change].tone}`} aria-hidden>
-                {CHANGE_LOOK[f.change].sign}
-              </span>
-              <span className="min-w-0 flex-1 truncate font-mono text-ink-2" title={f.path}>
-                {f.path}
-              </span>
-              <span className="shrink-0 text-ink-3">{f.change}</span>
-              <span className="tnum w-16 shrink-0 text-right font-mono text-ink-3">{f.size}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {view.files.length > 0 && <SkillUpdateFiles files={view.files} />}
       {view.diff.length > 0 && (
         <div>
           <div className="px-0.5 pb-0.5 text-fine text-ink-3">SKILL.md</div>
@@ -143,6 +161,117 @@ function SkillUpdateBody({ view, step }: { view: SkillUpdateView; step: WriteSte
         The installed folder moves to <span className="font-mono">{view.backup}</span> (nothing is deleted), the new one is read back after it is written, and nothing from the skill runs.
       </p>
       <StepStatus step={step} />
+    </div>
+  );
+}
+
+const ITEM_WORD: Record<SkillUpdateItemView["kind"], string> = {
+  write: "will change",
+  refuse: "refused",
+  skip: "already done",
+};
+
+const ITEM_TONE: Record<SkillUpdateItemView["kind"], string> = {
+  write: "text-ink-2",
+  refuse: "text-accent-ink",
+  skip: "text-ink-3",
+};
+
+function SkillUpdatesBody({ view }: { view: SkillUpdatesView }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (key: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+
+  return (
+    <div className="flex flex-col gap-1.5 pt-1">
+      <ul className="flex flex-col gap-1" aria-label="Skills to update">
+        {view.items.map((item) => {
+          const v = item.view;
+          const canExpand = v.files.length > 0 || v.diff.length > 0 || v.problems.length > 0;
+          const expanded = canExpand && open.has(item.key);
+          const header = (
+            <>
+              <span className="mt-1 inline-flex h-3 w-3 shrink-0 items-center justify-center text-ink-3 [&_svg]:h-3 [&_svg]:w-3">
+                {canExpand && <Icon.Chevron open={expanded} />}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  <span className="font-mono text-ui font-medium text-ink">{v.name}</span>
+                  {v.source && (
+                    <span className="min-w-0 truncate font-mono text-fine text-ink-3" title={`${v.source} ${v.commits}`.trim()}>
+                      {v.source}
+                      {v.commits ? ` ${v.commits}` : ""}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={`text-fine [text-wrap:pretty] ${
+                    item.kind === "refuse" ? "text-accent-ink" : item.kind === "write" ? "text-ink-2" : "text-ink-3"
+                  }`}
+                >
+                  {item.kind === "write" ? v.headline : item.detail}
+                </div>
+                {v.warning && (
+                  <div className="text-fine text-accent-ink [text-wrap:pretty]" role="status">
+                    {v.warning}
+                  </div>
+                )}
+                {!expanded && v.problems.length > 0 && (
+                  <div className="text-fine text-accent-ink [text-wrap:pretty]">
+                    Warning: {v.problems[0]}
+                    {v.problems.length > 1 ? ` · and ${v.problems.length - 1} more` : ""}
+                  </div>
+                )}
+              </div>
+              <span className={`shrink-0 pt-0.5 text-right text-fine ${ITEM_TONE[item.kind]}`}>{ITEM_WORD[item.kind]}</span>
+            </>
+          );
+          return (
+            <li key={item.key} className="rounded-row border border-line">
+              {canExpand ? (
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => toggle(item.key)}
+                  className="flex w-full items-start gap-2 rounded-row px-2 py-1.5 text-left outline-none hover:bg-wash-2 focus-visible:bg-wash-2"
+                >
+                  {header}
+                </button>
+              ) : (
+                <div className="flex items-start gap-2 px-2 py-1.5">{header}</div>
+              )}
+              {expanded && (
+                <div className="flex flex-col gap-1.5 border-t border-line px-2 py-1.5">
+                  {v.recorded_by && <div className="px-0.5 text-fine text-ink-3">{v.recorded_by}</div>}
+                  {v.problems.length > 0 && (
+                    <ul className="px-0.5 text-fine text-accent-ink">
+                      {v.problems.map((p) => (
+                        <li key={p} className="[text-wrap:pretty]">
+                          Warning: {p}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {v.files.length > 0 && <SkillUpdateFiles files={v.files} />}
+                  {v.diff.length > 0 && (
+                    <div>
+                      <div className="px-0.5 pb-0.5 text-fine text-ink-3">SKILL.md</div>
+                      <Diff rows={v.diff} />
+                    </div>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="px-0.5 text-fine text-ink-3 [text-wrap:pretty]">
+        Each installed folder moves to <span className="font-mono">{view.backup}</span> (nothing is deleted), each new one is read back after it is written, and nothing from a skill runs.
+      </p>
     </div>
   );
 }

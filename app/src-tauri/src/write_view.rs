@@ -12,10 +12,11 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use yardmaster_agents::write::{
     apply_mcp_copy, apply_mcp_disconnect, apply_permission_edit, apply_rule_edit,
-    apply_skill_install, apply_skill_links, apply_skill_update, apply_statusline, Applied,
-    DiffLine, DiffTag, McpCopyPlan, McpRemovePlan, OriginKind, Outcome, PermissionPlan, PlanKind,
-    Planned, RuleChange, RuleEditPlan, SkillInstallPlan, SkillLinkPlan, SkillOrigin,
-    SkillUpdateCheck, SkillUpdatePlan, StatusLineChange, StatusLinePlan, UpdateState, WriteReport,
+    apply_skill_install, apply_skill_links, apply_skill_update, apply_skill_updates,
+    apply_statusline, Applied, DiffLine, DiffTag, McpCopyPlan, McpRemovePlan, OriginKind, Outcome,
+    PermissionPlan, PlanKind, Planned, RuleChange, RuleEditPlan, SkillInstallPlan, SkillLinkPlan,
+    SkillOrigin, SkillUpdateCheck, SkillUpdatePlan, SkillUpdatesPlan, StatusLineChange,
+    StatusLinePlan, UpdateState, WriteReport,
 };
 use yardmaster_core::Agent;
 
@@ -48,6 +49,14 @@ pub enum WritePlan {
     SkillUpdate {
         /// The reviewed update.
         plan: Box<SkillUpdatePlan>,
+        /// Yardmaster's data folder.
+        data: PathBuf,
+    },
+    /// Update several skills from their GitHub sources; Yardmaster's data folder (the
+    /// backups and source record) was resolved when they were planned.
+    SkillUpdates {
+        /// The reviewed batch of updates.
+        plan: Box<SkillUpdatesPlan>,
         /// Yardmaster's data folder.
         data: PathBuf,
     },
@@ -91,6 +100,7 @@ impl WritePlan {
                 apply_skill_install(plan, yardmaster_core::config::data_dir().as_deref())
             }
             Self::SkillUpdate { plan, data } => apply_skill_update(plan, data),
+            Self::SkillUpdates { plan, data } => apply_skill_updates(plan, data),
             Self::Rule { plan, backups } => apply_rule_edit(plan, backups),
             Self::StatusLine { plan, backups } => apply_statusline(plan, backups),
             Self::Permission { plan, backups } => apply_permission_edit(plan, backups),
@@ -337,6 +347,8 @@ pub enum PreviewExtra {
     SkillInstall(SkillInstallView),
     /// A skill update: the files that change and the `SKILL.md` diff.
     SkillUpdate(SkillUpdateView),
+    /// Several skill updates together: one expandable summary per skill.
+    SkillUpdates(SkillUpdatesView),
     /// A rule file edit or a drift fix, as a line diff.
     RuleEdit(RuleEditView),
 }
@@ -366,6 +378,30 @@ pub struct SkillUpdateView {
     pub problems: Vec<String>,
     /// The `SKILL.md` diff (empty when it did not change).
     pub diff: Vec<DiffRowView>,
+}
+
+/// Several skill updates as the view shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillUpdatesView {
+    /// The apply button: `Update 2 skills`.
+    pub apply: String,
+    /// Where the installed versions move: `~/Library/Application Support/…`.
+    pub backup: String,
+    /// One entry per planned skill (what will change first, then refused, then skipped).
+    pub items: Vec<SkillUpdateItemView>,
+}
+
+/// One skill inside a batch update preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillUpdateItemView {
+    /// Stable React key.
+    pub key: String,
+    /// `write`, `skip`, or `refuse`.
+    pub kind: &'static str,
+    /// For a write: change summary; otherwise why it is skipped or refused.
+    pub detail: String,
+    /// The skill's full update view (files, diff, warnings, problems).
+    pub view: SkillUpdateView,
 }
 
 /// One file of a skill update.
@@ -650,6 +686,78 @@ pub fn skill_update_preview(
 ) -> WritePreview {
     let title = format!("Update {}", plan.name);
     let mut shown = preview(plan_id, &title, std::slice::from_ref(&plan.step));
+    shown.extra = Some(PreviewExtra::SkillUpdate(skill_update_view(
+        plan, backups, home,
+    )));
+    shown
+}
+
+/// The preview of updating several skills together: one expandable entry per skill,
+/// writable ones first, then refusals, then already up to date.
+#[must_use]
+pub fn skill_updates_preview(
+    plan_id: u64,
+    plan: &SkillUpdatesPlan,
+    backups: &Path,
+    home: Option<&Path>,
+) -> WritePreview {
+    let plans = plan.plans();
+    let writes = plan.writes();
+    let title = skill_updates_title(plans, writes);
+    let apply = if writes == 1 {
+        plans.iter().find(|p| p.writes()).map_or_else(
+            || "Update 1 skill".to_owned(),
+            |p| format!("Update {}", p.name),
+        )
+    } else {
+        format!("Update {writes} skills")
+    };
+    let steps: Vec<Planned> = plans.iter().map(|p| p.step.clone()).collect();
+    let mut shown = preview(plan_id, &title, &steps);
+    let mut ranked: Vec<(u8, SkillUpdateItemView)> = plans
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            (
+                kind_rank(p.step.kind),
+                SkillUpdateItemView {
+                    key: step_key(i, &p.step.agent, &p.step.item),
+                    kind: kind_label(p.step.kind),
+                    detail: p.step.detail.clone(),
+                    view: skill_update_view(p, backups, home),
+                },
+            )
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    shown.extra = Some(PreviewExtra::SkillUpdates(SkillUpdatesView {
+        apply,
+        backup: tilde(backups, home),
+        items: ranked.into_iter().map(|(_, item)| item).collect(),
+    }));
+    shown
+}
+
+fn skill_updates_title(plans: &[SkillUpdatePlan], writes: usize) -> String {
+    match writes {
+        1 => plans.iter().find(|p| p.writes()).map_or_else(
+            || "Update 1 skill".to_owned(),
+            |p| format!("Update {}", p.name),
+        ),
+        n if n > 1 => format!("Update {n} skills"),
+        _ => match plans {
+            [] => "Update skills".to_owned(),
+            [one] => format!("Update {}", one.name),
+            many => format!("Update {} skills", many.len()),
+        },
+    }
+}
+
+fn skill_update_view(
+    plan: &SkillUpdatePlan,
+    backups: &Path,
+    home: Option<&Path>,
+) -> SkillUpdateView {
     let mut files: Vec<SkillChangeView> = Vec::new();
     for (list, change) in [(&plan.changed, "changed"), (&plan.added, "added")] {
         files.extend(list.iter().map(|f| SkillChangeView {
@@ -664,22 +772,36 @@ pub fn skill_update_preview(
         size: String::new(),
     }));
     let from = plan.from_commit.as_deref().map(short_commit);
-    shown.extra = Some(PreviewExtra::SkillUpdate(SkillUpdateView {
-        name: plan.name.clone(),
-        apply: title,
-        source: plan.source.clone(),
-        recorded_by: recorded_by(plan.recorded_by),
-        commits: match from {
+    let commits = if plan.commit.is_empty() {
+        String::new()
+    } else {
+        match from {
             Some(from) => format!("{from} → {}", short_commit(&plan.commit)),
             None => format!("→ {}", short_commit(&plan.commit)),
-        },
-        headline: format!(
+        }
+    };
+    let headline = if plan.step.kind == PlanKind::Write {
+        format!(
             "{} changed · {} added · {} removed · {} unchanged",
             plan.changed.len(),
             plan.added.len(),
             plan.removed.len(),
             plan.unchanged
-        ),
+        )
+    } else {
+        plan.step.detail.clone()
+    };
+    SkillUpdateView {
+        name: plan.name.clone(),
+        apply: format!("Update {}", plan.name),
+        source: plan.source.clone(),
+        recorded_by: if plan.source.is_empty() {
+            String::new()
+        } else {
+            recorded_by(plan.recorded_by)
+        },
+        commits,
+        headline,
         warning: plan.modified.then(|| {
             "Edited since it was installed: those edits move to the backup with the old \
              version"
@@ -689,8 +811,7 @@ pub fn skill_update_preview(
         files,
         problems: plan.problems.clone(),
         diff: plan.skill_md_diff.iter().map(diff_row).collect(),
-    }));
-    shown
+    }
 }
 
 /// The preview of a rule edit or drift fix: its one step, and the diff.
@@ -1535,5 +1656,36 @@ mod tests {
         let json = serde_json::to_value(&shown).unwrap();
         assert_eq!(json["extra"]["type"], "rule_edit");
         assert_eq!(json["extra"]["apply"], "Save CLAUDE.md");
+    }
+
+    #[test]
+    fn batch_skill_update_preview_serialises_with_type_tag() {
+        let mut shown = preview(2, "Update 2 skills", &[]);
+        shown.extra = Some(PreviewExtra::SkillUpdates(SkillUpdatesView {
+            apply: "Update 2 skills".into(),
+            backup: "~/Library/Application Support/yardmaster/skill-backups".into(),
+            items: vec![SkillUpdateItemView {
+                key: "0:~/.agents/skills:tdd".into(),
+                kind: "write",
+                detail: "1 changed".into(),
+                view: SkillUpdateView {
+                    name: "tdd".into(),
+                    apply: "Update tdd".into(),
+                    source: "mattpocock/skills/tdd".into(),
+                    recorded_by: "Installed by Yardmaster".into(),
+                    commits: "3f9a2c1 → 8b41d07".into(),
+                    headline: "1 changed · 0 added · 0 removed · 2 unchanged".into(),
+                    warning: None,
+                    backup: "~/Library/Application Support/yardmaster/skill-backups".into(),
+                    files: Vec::new(),
+                    problems: Vec::new(),
+                    diff: Vec::new(),
+                },
+            }],
+        }));
+        let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(json["extra"]["type"], "skill_updates");
+        assert_eq!(json["extra"]["apply"], "Update 2 skills");
+        assert_eq!(json["extra"]["items"][0]["view"]["name"], "tdd");
     }
 }

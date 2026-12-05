@@ -215,6 +215,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::skill_sources,
         commands::check_skill_updates,
         commands::plan_skill_update,
+        commands::plan_skill_updates,
         commands::get_skill_detail,
         commands::search_skill_repos,
         commands::read_rule_file,
