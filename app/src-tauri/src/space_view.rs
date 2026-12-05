@@ -1626,6 +1626,41 @@ fn next_run_in(left_ms: u64) -> String {
     }
 }
 
+/// The pending preview of `state` for Settings; `None` when it held nothing to move.
+fn auto_preview_view(state: &crate::reclaim_schedule::AutoState) -> Option<AutoPreview> {
+    let p = state.preview.as_ref().filter(|p| p.items > 0)?;
+    Some(AutoPreview {
+        summary: format!("Next run moves about {}", size_label(p.bytes)),
+        targets: p
+            .targets
+            .iter()
+            .map(|t| AutoPreviewTarget {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                size: size_label(t.bytes),
+            })
+            .collect(),
+    })
+}
+
+/// The targets `state` skips, named from the catalog (the id when it is gone).
+fn auto_skipped_view(
+    state: &crate::reclaim_schedule::AutoState,
+    targets: &[Target],
+) -> Vec<AutoSkipped> {
+    state
+        .skipped
+        .iter()
+        .map(|id| AutoSkipped {
+            id: id.clone(),
+            name: targets
+                .iter()
+                .find(|t| t.id == id)
+                .map_or_else(|| id.clone(), |t| t.name.to_owned()),
+        })
+        .collect()
+}
+
 /// Auto clean's status from the settings, the last run on record, the schedule state
 /// on disk, the catalog, the last scan, and the free bytes now.
 #[must_use]
@@ -1676,9 +1711,9 @@ pub fn auto_status_with(
         text
     });
     let ticked = |id: &str| settings.auto_clean_targets.iter().any(|t| t == id);
-    let any_ticked = targets
-        .iter()
-        .any(|t| t.class == Class::Safe && ticked(t.id) && !state.skipped.iter().any(|s| s == t.id));
+    let any_ticked = targets.iter().any(|t| {
+        t.class == Class::Safe && ticked(t.id) && !state.skipped.iter().any(|s| s == t.id)
+    });
     let off = settings.auto_clean == AutoClean::Off;
     // The last run or preview starts the interval; else the moment it was turned on.
     let from = last
@@ -1723,38 +1758,11 @@ pub fn auto_status_with(
             .filter(|t| t.total.bytes > 0)
             .map(|t| size_label(t.total.bytes))
     };
-    let preview = state
-        .preview
-        .as_ref()
-        .filter(|p| !off && p.items > 0)
-        .map(|p| AutoPreview {
-            summary: format!("Next run moves about {}", size_label(p.bytes)),
-            targets: p
-                .targets
-                .iter()
-                .map(|t| AutoPreviewTarget {
-                    id: t.id.clone(),
-                    name: t.name.clone(),
-                    size: size_label(t.bytes),
-                })
-                .collect(),
-        });
-    let skipped = state
-        .skipped
-        .iter()
-        .map(|id| AutoSkipped {
-            id: id.clone(),
-            name: targets
-                .iter()
-                .find(|t| t.id == id)
-                .map_or_else(|| id.clone(), |t| t.name.to_owned()),
-        })
-        .collect();
     AutoCleanStatus {
         last: last_text,
         next,
-        preview,
-        skipped,
+        preview: auto_preview_view(state).filter(|_| !off),
+        skipped: auto_skipped_view(state, targets),
         targets: targets
             .iter()
             .filter(|t| t.class == Class::Safe)

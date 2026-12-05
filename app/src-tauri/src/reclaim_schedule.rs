@@ -255,6 +255,7 @@ pub fn include_again_in(state: &Path, id: &str) -> Result<bool, String> {
 ///
 /// Returns a message when no state folder is known or it cannot be written.
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri hands a command its arguments by value.
 pub fn auto_clean_include(id: String) -> Result<(), String> {
     let state = state_dir().ok_or_else(|| "No data folder is known.".to_owned())?;
     include_again_in(&state, &id).map(|_| ())
@@ -396,10 +397,69 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
         }
     }
 
-    let last_run = load_last(&state);
-    let mut auto = load_state(&state);
+    auto_tick(app, cache, &settings, &env, &state, memory, free);
+
+    if scan_due(
+        settings.reclaim_scan,
+        cache.measured_at_ms(),
+        memory.scanned,
+        now_ms(),
+    ) {
+        memory.scanned = true;
+        let targets = catalog(&env);
+        let report = cache.get_with(&env, &targets, true, now_ms(), BACKGROUND_THREADS);
+        record_history(&report);
+    }
+
+    let today = local_day(now_ms());
+    let history = History::new(&state);
+    let cached_day = cache.cached().map(|r| local_day(r.measured_at_ms));
+    let points = history.load();
+    let scan = history_scan(
+        &today,
+        points.last().map(|p| p.day.as_str()),
+        cached_day.as_deref(),
+        memory.forced_day.as_deref(),
+    );
+    if scan != HistoryScan::No && settings.reclaim_scan != ReclaimScan::Off {
+        let force = scan == HistoryScan::Fresh;
+        if force {
+            memory.forced_day = Some(today);
+        }
+        let targets = catalog(&env);
+        let report = cache.get_with(&env, &targets, force, now_ms(), BACKGROUND_THREADS);
+        record_history(&report);
+    }
+
+    // The settings may have changed during a scan; the toggles in force now decide.
+    let settings = shared.config().app;
+    let report = cache.current();
+    reclaim_notify::check(
+        app,
+        report.as_deref(),
+        &settings,
+        &env,
+        &state,
+        &local_day(now_ms()),
+    );
+}
+
+/// The auto clean step of a tick: learn what the user put back, decide whether a run is
+/// due, and make the preview or the real run.
+fn auto_tick(
+    app: &AppHandle,
+    cache: &SpaceCache,
+    settings: &AppSettings,
+    env: &Env,
+    state: &Path,
+    memory: &mut Memory,
+    free: Option<u64>,
+) {
+    let limit = u64::from(settings.low_space_gb) * GB;
+    let last_run = load_last(state);
+    let mut auto = load_state(state);
     let mut before = auto.clone();
-    let effective = effective_targets(&settings, &auto);
+    let effective = effective_targets(settings, &auto);
     if settings.auto_clean == AutoClean::Off {
         // Turning it on again starts over: a new interval and a new preview.
         auto.armed_ms = None;
@@ -449,7 +509,7 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
     );
     if due && needs_preview(&auto, &effective) {
         memory.attempted = Some(now_ms());
-        let preview = auto_preview(&effective, &env);
+        let preview = auto_preview(&effective, env);
         if preview.items > 0 {
             reclaim_notify::send(
                 app,
@@ -461,8 +521,8 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
         auto.confirmed = Some(effective.clone());
     } else if due {
         memory.attempted = Some(now_ms());
-        if let Some((run, moved)) = auto_clean(&effective, &env) {
-            if let Err(e) = save_last(&state, &run) {
+        if let Some((run, moved)) = auto_clean(&effective, env) {
+            if let Err(e) = save_last(state, &run) {
                 eprintln!("yardmaster: auto clean record: {e}");
             }
             auto.preview = None;
@@ -472,62 +532,18 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
                 let extra = auto.batches.len().saturating_sub(MAX_BATCHES);
                 auto.batches.drain(..extra);
             }
-            persist(&state, &mut before, &auto);
+            persist(state, &mut before, &auto);
             if run.moved > 0 {
                 cache.patch(&moved, yardmaster_space::disk::disk_for(&env.home).as_ref());
                 poller::notify(app, &auto_notice(&run));
                 if let Err(e) = app.emit(EVENT_CHANGED, ()) {
                     eprintln!("yardmaster: emit {EVENT_CHANGED} failed: {e}");
                 }
-                cache.refresh(&env, &catalog(&env), BACKGROUND_THREADS);
+                cache.refresh(env, &catalog(env), BACKGROUND_THREADS);
             }
         }
     }
-    persist(&state, &mut before, &auto);
-
-    if scan_due(
-        settings.reclaim_scan,
-        cache.measured_at_ms(),
-        memory.scanned,
-        now_ms(),
-    ) {
-        memory.scanned = true;
-        let targets = catalog(&env);
-        let report = cache.get_with(&env, &targets, true, now_ms(), BACKGROUND_THREADS);
-        record_history(&report);
-    }
-
-    let today = local_day(now_ms());
-    let history = History::new(&state);
-    let cached_day = cache.cached().map(|r| local_day(r.measured_at_ms));
-    let points = history.load();
-    let scan = history_scan(
-        &today,
-        points.last().map(|p| p.day.as_str()),
-        cached_day.as_deref(),
-        memory.forced_day.as_deref(),
-    );
-    if scan != HistoryScan::No && settings.reclaim_scan != ReclaimScan::Off {
-        let force = scan == HistoryScan::Fresh;
-        if force {
-            memory.forced_day = Some(today);
-        }
-        let targets = catalog(&env);
-        let report = cache.get_with(&env, &targets, force, now_ms(), BACKGROUND_THREADS);
-        record_history(&report);
-    }
-
-    // The settings may have changed during a scan; the toggles in force now decide.
-    let settings = shared.config().app;
-    let report = cache.current();
-    reclaim_notify::check(
-        app,
-        report.as_deref(),
-        &settings,
-        &env,
-        &state,
-        &local_day(now_ms()),
-    );
+    persist(state, &mut before, &auto);
 }
 
 /// Whether the scheduled background scan is due at `now_ms`: never under `Off`; once per
@@ -994,7 +1010,10 @@ mod tests {
         ];
         assert!(back_off(&mut auto, &batches));
         assert_eq!(auto.skipped, ["npm-cache"]);
-        assert!(!back_off(&mut auto, &batches), "nothing new the second time");
+        assert!(
+            !back_off(&mut auto, &batches),
+            "nothing new the second time"
+        );
         // The ticked list is left alone; the run's targets drop the skipped one.
         let s = settings(AutoClean::Daily, &["go-build-cache", "npm-cache"]);
         assert_eq!(effective_targets(&s, &auto), ["go-build-cache"]);
@@ -1044,7 +1063,11 @@ mod tests {
 
     #[test]
     fn the_status_names_every_cadence_the_preview_and_what_is_skipped() {
-        let env = Env::new(Path::new("/nonexistent-home"), yardmaster_space::Os::Mac, &[]);
+        let env = Env::new(
+            Path::new("/nonexistent-home"),
+            yardmaster_space::Os::Mac,
+            &[],
+        );
         let targets = catalog(&env);
         assert!(targets.iter().any(|t| t.id == "npm-cache"));
         let status = |mode, state: &AutoState, last: Option<&AutoRun>, now| {
@@ -1057,8 +1080,14 @@ mod tests {
         assert_eq!(status(AutoClean::Off, &fresh, None, now).next, None);
         for (mode, text) in [
             (AutoClean::Daily, "First run a day after it was turned on."),
-            (AutoClean::Weekly, "First run a week after it was turned on."),
-            (AutoClean::Monthly, "First run a month after it was turned on."),
+            (
+                AutoClean::Weekly,
+                "First run a week after it was turned on.",
+            ),
+            (
+                AutoClean::Monthly,
+                "First run a month after it was turned on.",
+            ),
         ] {
             assert_eq!(status(mode, &fresh, None, now).next.as_deref(), Some(text));
         }
@@ -1094,7 +1123,9 @@ mod tests {
         assert_eq!(got.skipped.len(), 1);
         assert_eq!(got.skipped[0].id, "go-build-cache");
         assert_ne!(got.skipped[0].name, "go-build-cache", "the catalog name");
-        assert!(status(AutoClean::Off, &pending, None, now).preview.is_none());
+        assert!(status(AutoClean::Off, &pending, None, now)
+            .preview
+            .is_none());
     }
 
     #[test]
