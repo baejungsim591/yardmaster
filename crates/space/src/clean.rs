@@ -76,6 +76,8 @@ pub enum CleanRefusal {
     },
     /// The catalog does not list it (anymore).
     NotListed,
+    /// The catalog now asks for a review first (the plan took it as safe).
+    NowReview,
     /// A path is gone.
     Gone,
     /// A path is a symbolic link.
@@ -124,6 +126,7 @@ impl CleanRefusal {
             Self::Elsewhere => "cleaned up by its owner",
             Self::Kept { .. } => "kept",
             Self::NotListed => "not in the catalog",
+            Self::NowReview => "needs a review first now",
             Self::Gone => "already gone",
             Self::Link { .. } => "a link",
             Self::OtherVolume { .. } => "on another volume",
@@ -334,8 +337,11 @@ fn candidates<'a>(targets: &'a [Target], env: &Env, selection: &Selection) -> Ve
         let (_, specs) = resolve(target, env);
         for spec in specs {
             let picked = match selection {
-                // Quick clean never offers what the catalog keeps.
-                Selection::Safe { .. } => spec.keep.is_none(),
+                // Quick clean never offers what the catalog keeps, nor an item stricter
+                // than its safe target.
+                Selection::Safe { .. } => {
+                    spec.keep.is_none() && spec.class_in(target) == Class::Safe
+                }
                 Selection::Target { .. } => true,
                 Selection::Items { items } => items
                     .iter()
@@ -379,8 +385,8 @@ fn plan_from(
                 plan.items.push(CleanItem {
                     target: c.target.id.to_owned(),
                     target_name: c.target.name.to_owned(),
+                    class: c.spec.class_in(c.target),
                     label: c.spec.label,
-                    class: c.target.class,
                     paths: c.spec.paths,
                     measure,
                 });
@@ -437,6 +443,11 @@ fn execute(plan: &CleanPlan, trash: &Trash, busy: &Busy) -> CleanReport {
             .get(target.id)
             .and_then(|specs| specs.iter().find(|s| s.paths == item.paths));
         match listed {
+            // An item planned as safe (Quick clean, auto clean) that now needs a review
+            // stays.
+            Some(spec) if spec.class_in(target) > item.class => {
+                report.refused.push(refuse(CleanRefusal::NowReview));
+            }
             Some(spec) => ready.push((item, target, spec.clone())),
             None => report.refused.push(refuse(CleanRefusal::NotListed)),
         }
@@ -509,7 +520,7 @@ fn vet(
     busy: &Busy,
     home_dev: Option<u64>,
 ) -> Result<(), CleanRefusal> {
-    if target.class == Class::Elsewhere {
+    if spec.class_in(target) == Class::Elsewhere {
         return Err(CleanRefusal::Elsewhere);
     }
     if let Some(why) = &spec.keep {

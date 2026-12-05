@@ -327,6 +327,7 @@ mod tests {
             label: "x".into(),
             class,
             keep: keep.map(str::to_owned),
+            note: None,
             measure: Measure {
                 bytes,
                 frees: bytes,
