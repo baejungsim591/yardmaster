@@ -219,11 +219,19 @@ fn parse_status(out: &str) -> (bool, bool) {
 /// takes longer than [`GIT_TIMEOUT`]; no other process is touched here.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
+    // A repository's own config could name a program for `core.fsmonitor` (run by
+    // `git status`); turn it off, and ignore any GIT_* override from our environment
+    // (the same hardening as `yardmaster-space`'s `check-ignore`).
     cmd.arg("-C")
         .arg(dir)
+        .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_CEILING_DIRECTORIES")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
