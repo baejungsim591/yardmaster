@@ -10,7 +10,7 @@ use serde::Serialize;
 use yardmaster_core::config::{AppSettings, AutoClean};
 use yardmaster_space::history::{self, Point, Span};
 use yardmaster_space::{
-    Class, CleanPlan, CleanReport, Disk, Group, Item, ItemState, RestoreReport, SpaceReport,
+    Class, CleanPlan, CleanReport, Disk, Group, Item, ItemState, Pick, RestoreReport, SpaceReport,
     Target, TargetReport, TrashBatch,
 };
 
@@ -75,6 +75,9 @@ pub struct TargetRow {
     pub meta: String,
     /// Bytes relative to the largest target, 0 to 1.
     pub share: f64,
+    /// The program of its owner's own cleanup command (`xcrun`, `pnpm`), for a `via`
+    /// tag; `None` when the target has no such command.
+    pub via: Option<String>,
 }
 
 /// The biggest safe win, with its reason.
@@ -118,6 +121,8 @@ pub struct Suggestion {
     pub action: String,
     /// `3.1 GB safe to remove`, `12.4 GB · changed 3 months ago`, …
     pub headline: String,
+    /// What happens when the target goes, from the catalog (`When it goes: …` in the UI).
+    pub after: String,
     /// Why, from the catalog.
     pub why: String,
 }
@@ -190,6 +195,8 @@ pub struct SpacePayload {
     pub trash_note: Option<String>,
     /// One sentence.
     pub summary: String,
+    /// What Yardmaster has moved to the Trash over time.
+    pub freed: Freed,
     /// The Quick clean button's text.
     pub quick_clean: Option<String>,
     /// The target with the most safe bytes.
@@ -460,6 +467,12 @@ fn target_row(t: &TargetReport, largest: u64, now_ms: u64) -> TargetRow {
         items: t.items.len(),
         meta: parts.join(" · "),
         share,
+        via: t
+            .handoff
+            .as_ref()
+            .and_then(|h| h.command)
+            .and_then(|c| c.split_whitespace().next())
+            .map(str::to_owned),
     }
 }
 
@@ -506,10 +519,28 @@ pub fn disk_view(d: &Disk) -> DiskView {
 fn trash_note(trash_bytes: u64) -> Option<String> {
     (trash_bytes > 0).then(|| {
         format!(
-            "{} moved to the Trash comes free once the Trash is emptied.",
+            "{} moved by Yardmaster is still in the Trash; emptying it frees the space.",
             size_label(trash_bytes)
         )
     })
+}
+
+/// The overview's sentence: what is safe to free, and what more the review items
+/// would add if the user agrees to them.
+fn headline(safe: u64, review: u64) -> String {
+    match (safe > 0, review > 0) {
+        (true, true) => format!(
+            "You can safely free {}, and {} more if you agree to the review items.",
+            size_label(safe),
+            size_label(review)
+        ),
+        (true, false) => format!("You can safely free {}.", size_label(safe)),
+        (false, true) => format!(
+            "Nothing is safe to clean right now; {} more could go if you agree to the review items.",
+            size_label(review)
+        ),
+        (false, false) => "Nothing is safe to clean right now.".to_owned(),
+    }
 }
 
 /// The overview: disk, totals, the best first step, and every group.
@@ -538,13 +569,8 @@ pub fn overview(
     let safe_label = size_label(safe);
     let summary = if report.targets.is_empty() {
         "Nothing Yardmaster knows about was found on this disk.".to_owned()
-    } else if safe > 0 {
-        format!(
-            "Quick clean moves {safe_label} of caches and build data to the Trash. \
-             Emptying the Trash frees the space."
-        )
     } else {
-        "Nothing is safe to clean right now.".to_owned()
+        headline(safe, review)
     };
 
     let mut best: Option<(&TargetReport, u64)> = None;
@@ -581,6 +607,7 @@ pub fn overview(
         trash_label: size_label(trash_bytes),
         trash_note: trash_note(trash_bytes),
         summary,
+        freed: freed(&[], now_ms),
         start_here,
         suggestions,
         drill,
@@ -705,6 +732,7 @@ fn suggestions(report: &SpaceReport, largest: u64, now_ms: u64) -> Vec<Suggestio
             action: "clean".to_owned(),
             headline: format!("{} safe to remove", size_label(b)),
             why: t.after.to_owned(),
+            after: t.after.to_owned(),
         })
         .collect();
     out.extend(review.iter().map(|&(t, b)| {
@@ -717,6 +745,7 @@ fn suggestions(report: &SpaceReport, largest: u64, now_ms: u64) -> Vec<Suggestio
             action: "review".to_owned(),
             headline,
             why: t.about.to_owned(),
+            after: t.after.to_owned(),
         }
     }));
     out.extend(owner.iter().map(|t| {
@@ -731,6 +760,7 @@ fn suggestions(report: &SpaceReport, largest: u64, now_ms: u64) -> Vec<Suggestio
                 .handoff
                 .as_ref()
                 .map_or_else(|| t.after.to_owned(), |h| h.how.to_owned()),
+            after: t.after.to_owned(),
         }
     }));
     // Leftover safe wins fill the rest.
@@ -739,6 +769,7 @@ fn suggestions(report: &SpaceReport, largest: u64, now_ms: u64) -> Vec<Suggestio
         action: "clean".to_owned(),
         headline: format!("{} safe to remove", size_label(b)),
         why: t.after.to_owned(),
+        after: t.after.to_owned(),
     }));
     out.truncate(SUGGESTION_CAP);
     out
@@ -1260,6 +1291,423 @@ pub fn restore_result(report: &RestoreReport) -> ReclaimResult {
     ReclaimResult { result, message }
 }
 
+/// What Yardmaster has moved to the Trash over time, from the journal.
+#[derive(Debug, Clone, Serialize)]
+pub struct Freed {
+    /// Bytes moved, ever, not counting what was put back.
+    pub total: u64,
+    /// The part of `total` moved in the current calendar year (UTC).
+    pub this_year: u64,
+    /// `Freed so far 84.0 GB · 31.0 GB this year`, or `Freed so far: none yet`.
+    pub line: String,
+}
+
+/// Day number of a Unix time in ms, for `history::civil`.
+fn day_number(ms: u64) -> i64 {
+    i64::try_from(ms / DAY_MS).unwrap_or(0)
+}
+
+/// Totals of the Trash journal: every item Yardmaster moved (dev data and agent data)
+/// that was not put back, ever and in the calendar year of `now_ms`.
+#[must_use]
+pub fn freed(batches: &[TrashBatch], now_ms: u64) -> Freed {
+    let year = history::civil(day_number(now_ms)).0;
+    let mut total = 0_u64;
+    let mut this_year = 0_u64;
+    for b in batches {
+        let bytes: u64 = b
+            .items
+            .iter()
+            .filter(|i| !matches!(i.state, ItemState::Restored { .. }))
+            .map(|i| i.bytes)
+            .sum();
+        total = total.saturating_add(bytes);
+        if history::civil(day_number(b.at_ms)).0 == year {
+            this_year = this_year.saturating_add(bytes);
+        }
+    }
+    let line = if total == 0 {
+        "Freed so far: none yet".to_owned()
+    } else if this_year == 0 {
+        format!("Freed so far {} · none this year", size_label(total))
+    } else {
+        format!(
+            "Freed so far {} · {} this year",
+            size_label(total),
+            size_label(this_year)
+        )
+    };
+    Freed {
+        total,
+        this_year,
+        line,
+    }
+}
+
+/// A finished clean: the sentence, and the honest accounting under it.
+#[derive(Debug, Clone, Serialize)]
+pub struct CleanOutcome {
+    /// Result and sentence, as every other clean or restore.
+    #[serde(flatten)]
+    pub result: ReclaimResult,
+    /// `Moved 4.2 GB · free space +0.0 GB until you empty the Trash`; `None` when
+    /// nothing moved.
+    pub accounting: Option<String>,
+}
+
+/// `+0.0 GB` below what one decimal of a gigabyte can show, else a signed size.
+fn free_change_label(delta: i128) -> String {
+    const NEAR_ZERO: u128 = 32 * 1024 * 1024; // 0.03 GB: one decimal of a GB shows 0.0
+    if delta.unsigned_abs() < NEAR_ZERO {
+        "+0.0 GB".to_owned()
+    } else {
+        delta_label(delta)
+    }
+}
+
+/// The honest line under a clean: bytes moved, and the free space actually measured
+/// before and after. Moved data stays in the Trash and keeps its room until the
+/// Trash is emptied, so the change is usually near zero.
+#[must_use]
+pub fn clean_accounting(
+    moved: u64,
+    free_before: Option<u64>,
+    free_after: Option<u64>,
+) -> Option<String> {
+    if moved == 0 {
+        return None;
+    }
+    let size = size_label(moved);
+    let (Some(before), Some(after)) = (free_before, free_after) else {
+        return Some(format!("Moved {size} · free space is not measured"));
+    };
+    let delta = i128::from(after) - i128::from(before);
+    let tail = if delta < i128::from(moved) / 2 {
+        " until you empty the Trash"
+    } else {
+        ""
+    };
+    Some(format!(
+        "Moved {size} · free space {}{tail}",
+        free_change_label(delta)
+    ))
+}
+
+/// A clean's sentence with the measured free-space change (`None` disks stay unmeasured).
+#[must_use]
+pub fn clean_outcome(
+    report: &CleanReport,
+    free_before: Option<u64>,
+    free_after: Option<u64>,
+) -> CleanOutcome {
+    CleanOutcome {
+        result: clean_result(report),
+        accounting: clean_accounting(report.bytes, free_before, free_after),
+    }
+}
+
+/// Picks listed at most in one make-room plan.
+const MAKE_ROOM_CAP: usize = 400;
+
+/// One item a make-room plan would move.
+#[derive(Debug, Clone, Serialize)]
+pub struct MakeRoomPick {
+    /// The target's id (the pick's `target`).
+    pub target: String,
+    /// The item's main path (the pick's `path`).
+    pub path: String,
+    /// The item's name.
+    pub label: String,
+    /// `safe` or `review`.
+    pub class: String,
+    /// `Safe to remove` or `Review first`.
+    pub class_label: String,
+    /// Needs the user's review.
+    pub review: bool,
+    /// Counted in the totals (the user has not left it out).
+    pub ticked: bool,
+    /// Bytes on disk.
+    pub bytes: u64,
+    /// `1.2 GB`.
+    pub size: String,
+    /// Bytes it frees once the Trash is emptied.
+    pub frees: u64,
+    /// `changed 3 months ago`; empty when unknown.
+    pub age: String,
+    /// Why it is what it is, from the catalog.
+    pub note: Option<String>,
+}
+
+/// The picks of one target.
+#[derive(Debug, Clone, Serialize)]
+pub struct MakeRoomTarget {
+    /// The target's id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Group slug, for the icon.
+    pub group: String,
+    /// What its picks free: `3.4 GB`.
+    pub size: String,
+    /// Any of its picks needs a review.
+    pub review: bool,
+    /// The picks, safe ones first.
+    pub picks: Vec<MakeRoomPick>,
+}
+
+/// A plan to reach a free-space goal, safest items first.
+#[derive(Debug, Clone, Serialize)]
+pub struct MakeRoom {
+    /// The free space asked for, bytes.
+    pub goal: u64,
+    /// `50.0 GB`.
+    pub goal_label: String,
+    /// Free now, bytes.
+    pub free_now: u64,
+    /// `71.0 GB`.
+    pub free_now_label: String,
+    /// What the ticked picks free once the Trash is emptied, bytes.
+    pub picked: u64,
+    /// `picked` as text.
+    pub picked_label: String,
+    /// `free_now + picked`, bytes.
+    pub free_after: u64,
+    /// `free_after` as text.
+    pub free_after_label: String,
+    /// The ticked picks reach the goal.
+    pub fits: bool,
+    /// `Fits` or `Short by 12.0 GB`.
+    pub verdict: String,
+    /// One or two sentences.
+    pub summary: String,
+    /// Ticked picks.
+    pub count: usize,
+    /// Ticked picks that need a review.
+    pub review_count: usize,
+    /// Free now against the larger of goal and free after, 0 to 1.
+    pub free_now_share: f64,
+    /// The ticked picks on the same scale.
+    pub picked_share: f64,
+    /// Where the goal sits on the same scale.
+    pub goal_share: f64,
+    /// That moved data keeps its room until the Trash is emptied.
+    pub note: String,
+    /// The picks by target, safest target first.
+    pub targets: Vec<MakeRoomTarget>,
+}
+
+/// A candidate for "make room": its target, the item, and the item's main path.
+type RoomEntry<'a> = (&'a TargetReport, &'a Item, String);
+
+/// Movable safe items (largest first) and review items (oldest first) of a report.
+/// Kept items, items freeing nothing, and clean-up-elsewhere items are left out.
+fn room_candidates(report: &SpaceReport) -> (Vec<RoomEntry<'_>>, Vec<RoomEntry<'_>>) {
+    let mut safe: Vec<(&TargetReport, &Item, String)> = Vec::new();
+    let mut review: Vec<(&TargetReport, &Item, String)> = Vec::new();
+    for t in &report.targets {
+        for i in &t.items {
+            let Some(main) = i.paths.first() else {
+                continue;
+            };
+            if i.keep.is_some() || i.measure.frees == 0 {
+                continue;
+            }
+            let entry = (t, i, main.to_string_lossy().into_owned());
+            match i.class {
+                Class::Safe => safe.push(entry),
+                Class::Review => review.push(entry),
+                Class::Elsewhere => {}
+            }
+        }
+    }
+    safe.sort_by(|a, b| {
+        b.1.measure
+            .frees
+            .cmp(&a.1.measure.frees)
+            .then_with(|| a.0.id.cmp(b.0.id))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    review.sort_by(|a, b| {
+        let age = |i: &Item| i.measure.newest_ms.unwrap_or(u64::MAX);
+        age(a.1)
+            .cmp(&age(b.1))
+            .then_with(|| b.1.measure.frees.cmp(&a.1.measure.frees))
+            .then_with(|| a.0.id.cmp(b.0.id))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    (safe, review)
+}
+
+/// What `room_summary` words.
+struct RoomFacts {
+    need: u64,
+    free_now: u64,
+    goal: u64,
+    free_after: u64,
+    picked: u64,
+    count: usize,
+    review_count: usize,
+    listed: bool,
+    all_ticked: bool,
+}
+
+/// One or two sentences about a make-room plan.
+fn room_summary(f: &RoomFacts) -> String {
+    let fits = f.free_after >= f.goal;
+    if f.need == 0 {
+        format!(
+            "You already have {} free, which is the {} you asked for. Nothing needs to move.",
+            size_label(f.free_now),
+            size_label(f.goal)
+        )
+    } else if !f.listed {
+        "Nothing here can move to make room: no safe or review items were measured.".to_owned()
+    } else if fits {
+        let mut text = format!(
+            "{} would free {}, which leaves {} free once the Trash is emptied.",
+            plural(f.count, "item", "items"),
+            size_label(f.picked),
+            size_label(f.free_after)
+        );
+        if f.review_count > 0 {
+            let _ = write!(
+                text,
+                " {} of them {} your review first.",
+                f.review_count,
+                if f.review_count == 1 { "needs" } else { "need" }
+            );
+        }
+        text
+    } else if f.all_ticked {
+        format!(
+            "Every safe item and every item worth a review together reach {}. \
+             The rest of the disk is not something Yardmaster can clean.",
+            size_label(f.free_after)
+        )
+    } else {
+        format!(
+            "These picks reach {} free once the Trash is emptied.",
+            size_label(f.free_after)
+        )
+    }
+}
+
+/// Plans how to free space up to `goal` bytes free, from the cached report, safest first:
+/// every movable safe item, largest first, until the goal is met; only then review
+/// items, oldest first (an item of unknown age last). Items kept, cleaned up
+/// elsewhere, or freeing nothing are never picked. The plan does not depend on
+/// `unticked`: those items stay listed but are left out of the totals, so the user can
+/// see what dropping one costs. Nothing here moves anything; the picks go to the clean
+/// preview.
+#[must_use]
+pub fn make_room(
+    report: &SpaceReport,
+    free_now: u64,
+    goal: u64,
+    unticked: &[Pick],
+    now_ms: u64,
+) -> MakeRoom {
+    let (safe, review) = room_candidates(report);
+
+    let need = goal.saturating_sub(free_now);
+    let mut reached = 0_u64;
+    let mut targets: Vec<MakeRoomTarget> = Vec::new();
+    let mut frees_by_target: Vec<u64> = Vec::new();
+    let (mut picked, mut count, mut review_count, mut listed) = (0_u64, 0_usize, 0_usize, 0_usize);
+    for (t, i, path) in safe.into_iter().chain(review) {
+        if reached >= need || listed >= MAKE_ROOM_CAP {
+            break;
+        }
+        reached = reached.saturating_add(i.measure.frees);
+        listed += 1;
+        let is_review = i.class == Class::Review;
+        let ticked = !unticked
+            .iter()
+            .any(|u| u.target == t.id && u.path.to_string_lossy() == path);
+        if ticked {
+            picked = picked.saturating_add(i.measure.frees);
+            count += 1;
+            review_count += usize::from(is_review);
+        }
+        let pick = MakeRoomPick {
+            target: t.id.to_owned(),
+            path,
+            label: i.label.clone(),
+            class: class_slug(i.class).to_owned(),
+            class_label: i.class.label().to_owned(),
+            review: is_review,
+            ticked,
+            bytes: i.measure.bytes,
+            size: size_label(i.measure.bytes),
+            frees: i.measure.frees,
+            age: changed_text(i.measure.newest_ms, now_ms).unwrap_or_default(),
+            note: i.note.clone(),
+        };
+        let at = if let Some(at) = targets.iter().position(|g| g.id == t.id) {
+            at
+        } else {
+            targets.push(MakeRoomTarget {
+                id: t.id.to_owned(),
+                name: t.name.to_owned(),
+                group: group_slug(t.group).to_owned(),
+                size: String::new(),
+                review: false,
+                picks: Vec::new(),
+            });
+            frees_by_target.push(0);
+            targets.len() - 1
+        };
+        frees_by_target[at] = frees_by_target[at].saturating_add(i.measure.frees);
+        targets[at].review |= is_review;
+        targets[at].picks.push(pick);
+    }
+    for (group, frees) in targets.iter_mut().zip(frees_by_target) {
+        group.size = size_label(frees);
+    }
+    // Safe-only targets first, then by what they free.
+    targets.sort_by_key(|g| g.review);
+
+    let free_after = free_now.saturating_add(picked);
+    let fits = free_after >= goal;
+    let verdict = if fits {
+        "Fits".to_owned()
+    } else {
+        format!("Short by {}", size_label(goal - free_after))
+    };
+    let summary = room_summary(&RoomFacts {
+        need,
+        free_now,
+        goal,
+        free_after,
+        picked,
+        count,
+        review_count,
+        listed: !targets.is_empty(),
+        all_ticked: unticked.is_empty(),
+    });
+    let scale = goal.max(free_after).max(1);
+    MakeRoom {
+        goal,
+        goal_label: size_label(goal),
+        free_now,
+        free_now_label: size_label(free_now),
+        picked,
+        picked_label: size_label(picked),
+        free_after,
+        free_after_label: size_label(free_after),
+        fits,
+        verdict,
+        summary,
+        count,
+        review_count,
+        free_now_share: ratio(free_now, scale),
+        picked_share: ratio(picked, scale),
+        goal_share: ratio(goal, scale),
+        note: "Moved items stay in the Trash and keep their room until you empty it.".to_owned(),
+        targets,
+    }
+}
+
 /// One bar of the growth chart: bytes per class on the newest measured day of its
 /// days.
 #[derive(Debug, Clone, Serialize)]
@@ -1766,13 +2214,12 @@ mod tests {
         assert_eq!(p.trash_label, "5.0 GB");
         assert_eq!(
             p.trash_note.as_deref(),
-            Some("5.0 GB moved to the Trash comes free once the Trash is emptied.")
+            Some("5.0 GB moved by Yardmaster is still in the Trash; emptying it frees the space.")
         );
         assert!(overview(&sample(), 0, false, NOW).trash_note.is_none());
         assert_eq!(
             p.summary,
-            "Quick clean moves 7.0 GB of caches and build data to the Trash. \
-             Emptying the Trash frees the space."
+            "You can safely free 7.0 GB, and 10.0 GB more if you agree to the review items."
         );
         assert_eq!(p.quick_clean.as_deref(), Some("Quick clean · 7.0 GB"));
         assert_eq!(p.measured, "Measured 4 minutes ago · 2.1 s");
@@ -1807,7 +2254,10 @@ mod tests {
             vec![item("pixel", Class::Review, GB)],
         )]);
         let p = overview(&r, 0, false, NOW);
-        assert_eq!(p.summary, "Nothing is safe to clean right now.");
+        assert_eq!(
+            p.summary,
+            "Nothing is safe to clean right now; 1.0 GB more could go if you agree to the review items."
+        );
         assert!(p.quick_clean.is_none());
         assert!(p.start_here.is_none());
 
@@ -2120,6 +2570,319 @@ mod tests {
         assert_eq!(d.items.len(), 500);
         assert_eq!(d.more, 3);
         assert_eq!(d.movable, 503);
+    }
+
+    #[test]
+    fn headline_covers_every_combination() {
+        assert_eq!(headline(GB, 0), "You can safely free 1.0 GB.");
+        assert_eq!(
+            headline(0, 2 * GB),
+            "Nothing is safe to clean right now; 2.0 GB more could go if you agree to the review items."
+        );
+        assert_eq!(headline(0, 0), "Nothing is safe to clean right now.");
+        let nothing = report(vec![target(
+            "elsewhere",
+            Group::Xcode,
+            Class::Elsewhere,
+            vec![item("sim", Class::Elsewhere, GB)],
+        )]);
+        assert_eq!(
+            overview(&nothing, 0, false, NOW).summary,
+            "Nothing is safe to clean right now."
+        );
+    }
+
+    #[test]
+    fn target_rows_name_the_owner_program() {
+        let mut t = target(
+            "simulator-devices",
+            Group::Xcode,
+            Class::Elsewhere,
+            vec![item("iPhone", Class::Elsewhere, GB)],
+        );
+        t.handoff = Some(Handoff {
+            command: Some("xcrun simctl delete unavailable"),
+            app: Some("Xcode"),
+            how: "Run it.",
+        });
+        assert_eq!(target_row(&t, GB, NOW).via.as_deref(), Some("xcrun"));
+        t.handoff = Some(Handoff {
+            command: None,
+            app: Some("Android Studio"),
+            how: "Use the SDK manager.",
+        });
+        assert!(target_row(&t, GB, NOW).via.is_none());
+    }
+
+    fn pick(target: &str, label: &str) -> Pick {
+        Pick {
+            target: target.to_owned(),
+            path: PathBuf::from(format!("/home/u/cache/{label}")),
+        }
+    }
+
+    /// Safe items of 3, 1, and 2 GB; review items of 10 GB (changed 5 days ago) and
+    /// 6 GB (changed 200 days ago); a kept safe item and an elsewhere item.
+    fn room_report() -> SpaceReport {
+        let mut old = item("old", Class::Review, 6 * GB);
+        old.measure.newest_ms = Some(NOW - 200 * DAY_MS);
+        let mut recent = item("recent", Class::Review, 10 * GB);
+        recent.measure.newest_ms = Some(NOW - 5 * DAY_MS);
+        let mut kept = item("kept", Class::Safe, 50 * GB);
+        kept.keep = Some("In use".to_owned());
+        report(vec![
+            target(
+                "caches",
+                Group::PackageCaches,
+                Class::Safe,
+                vec![
+                    item("small", Class::Safe, GB),
+                    item("big", Class::Safe, 3 * GB),
+                    item("mid", Class::Safe, 2 * GB),
+                    kept,
+                ],
+            ),
+            target("avd", Group::Android, Class::Review, vec![recent, old]),
+            target(
+                "sims",
+                Group::Xcode,
+                Class::Elsewhere,
+                vec![item("iphone", Class::Elsewhere, 40 * GB)],
+            ),
+        ])
+    }
+
+    fn labels(plan: &MakeRoom) -> Vec<(&str, bool)> {
+        plan.targets
+            .iter()
+            .flat_map(|t| &t.picks)
+            .map(|p| (p.label.as_str(), p.review))
+            .collect()
+    }
+
+    #[test]
+    fn make_room_takes_safe_items_largest_first_until_the_goal() {
+        // 10 GB free, wants 14: big (3) then mid (2) is enough.
+        let plan = make_room(&room_report(), 10 * GB, 14 * GB, &[], NOW);
+        assert_eq!(labels(&plan), [("big", false), ("mid", false)]);
+        assert!(plan.fits);
+        assert_eq!(plan.verdict, "Fits");
+        assert_eq!(plan.picked, 5 * GB);
+        assert_eq!(plan.free_after, 15 * GB);
+        assert_eq!(plan.review_count, 0);
+        assert_eq!(plan.count, 2);
+        assert_eq!(plan.free_after_label, "15.0 GB");
+        assert!(
+            plan.summary.contains("2 items would free 5.0 GB"),
+            "{}",
+            plan.summary
+        );
+    }
+
+    #[test]
+    fn make_room_adds_review_items_oldest_first_only_when_short() {
+        // Safe items give 6 GB; 12 GB free, wants 25: needs 13, so 7 GB more from
+        // review items, oldest (6 GB, 200 days) first, then the recent one (10 GB).
+        let plan = make_room(&room_report(), 12 * GB, 25 * GB, &[], NOW);
+        assert_eq!(
+            labels(&plan),
+            [
+                ("big", false),
+                ("mid", false),
+                ("small", false),
+                ("old", true),
+                ("recent", true)
+            ]
+        );
+        assert!(plan.fits);
+        assert_eq!(plan.review_count, 2);
+        assert!(plan.summary.contains("2 of them need your review first"));
+        // Safe-only targets come first.
+        assert_eq!(plan.targets[0].id, "caches");
+        assert!(!plan.targets[0].review);
+        assert!(plan.targets[1].review);
+        assert_eq!(plan.targets[1].size, "16.0 GB");
+        // Exactly what the safe items give needs no review item; one byte more takes
+        // only the oldest.
+        let plan = make_room(&room_report(), 12 * GB, 18 * GB, &[], NOW);
+        assert_eq!(plan.review_count, 0);
+        let plan = make_room(&room_report(), 12 * GB, 18 * GB + 1, &[], NOW);
+        assert_eq!(plan.review_count, 1);
+        assert!(labels(&plan).contains(&("old", true)));
+        assert!(!labels(&plan).contains(&("recent", true)));
+    }
+
+    #[test]
+    fn make_room_never_picks_kept_or_elsewhere_items_and_reports_a_shortfall() {
+        let plan = make_room(&room_report(), GB, 500 * GB, &[], NOW);
+        let all = labels(&plan);
+        assert!(
+            !all.iter().any(|(l, _)| *l == "kept" || *l == "iphone"),
+            "{all:?}"
+        );
+        assert_eq!(all.len(), 5);
+        assert!(!plan.fits);
+        // 1 + 22 GB of picks reach 23 GB free of 500.
+        assert_eq!(plan.free_after, 23 * GB);
+        assert_eq!(plan.verdict, "Short by 477.0 GB");
+        assert!(plan
+            .summary
+            .starts_with("Every safe item and every item worth a review"));
+        assert!((plan.goal_share - 1.0).abs() < 1e-9);
+        assert!(plan.free_now_share + plan.picked_share < 1.0);
+    }
+
+    #[test]
+    fn make_room_goal_already_met_picks_nothing() {
+        let plan = make_room(&room_report(), 60 * GB, 50 * GB, &[], NOW);
+        assert!(plan.targets.is_empty());
+        assert!(plan.fits);
+        assert_eq!(plan.free_after, 60 * GB);
+        assert!(plan.summary.starts_with("You already have 60.0 GB free"));
+    }
+
+    #[test]
+    fn make_room_unticked_items_stay_listed_but_leave_the_totals() {
+        let plan = make_room(
+            &room_report(),
+            10 * GB,
+            14 * GB,
+            &[pick("caches", "big")],
+            NOW,
+        );
+        assert_eq!(labels(&plan).len(), 2, "the plan itself does not change");
+        let big = &plan.targets[0].picks[0];
+        assert_eq!(big.label, "big");
+        assert!(!big.ticked);
+        assert_eq!(plan.picked, 2 * GB);
+        assert_eq!(plan.count, 1);
+        assert!(!plan.fits);
+        assert_eq!(plan.verdict, "Short by 2.0 GB");
+        assert!(plan.summary.starts_with("These picks reach 12.0 GB"));
+    }
+
+    #[test]
+    fn make_room_without_candidates_says_so() {
+        let r = report(vec![target(
+            "sims",
+            Group::Xcode,
+            Class::Elsewhere,
+            vec![item("iphone", Class::Elsewhere, GB)],
+        )]);
+        let plan = make_room(&r, GB, 5 * GB, &[], NOW);
+        assert!(plan.targets.is_empty());
+        assert!(!plan.fits);
+        assert!(plan.summary.starts_with("Nothing here can move"));
+    }
+
+    #[test]
+    fn freed_counts_everything_moved_except_what_came_back() {
+        // NOW is mid January 2027: 30 days back is last December.
+        let last_year = TrashBatch {
+            id: "a".to_owned(),
+            at_ms: NOW - 30 * DAY_MS,
+            bytes_in_trash: 0,
+            items: vec![trashed(0, "npm", ItemState::Gone)],
+        };
+        let this_year = TrashBatch {
+            id: "b".to_owned(),
+            at_ms: NOW - 2 * DAY_MS,
+            bytes_in_trash: GB,
+            items: vec![
+                trashed(0, "npm", ItemState::InTrash),
+                trashed(1, "agent:claude", ItemState::Gone),
+                trashed(
+                    2,
+                    "npm",
+                    ItemState::Restored {
+                        at_ms: NOW - DAY_MS,
+                    },
+                ),
+            ],
+        };
+        let f = freed(&[last_year, this_year], NOW);
+        assert_eq!(f.total, 3 * GB);
+        assert_eq!(f.this_year, 2 * GB);
+        assert_eq!(f.line, "Freed so far 3.0 GB · 2.0 GB this year");
+
+        let empty = freed(&[], NOW);
+        assert_eq!(empty.total, 0);
+        assert_eq!(empty.line, "Freed so far: none yet");
+
+        let old_only = TrashBatch {
+            id: "c".to_owned(),
+            at_ms: NOW - 400 * DAY_MS,
+            bytes_in_trash: 0,
+            items: vec![trashed(0, "npm", ItemState::Gone)],
+        };
+        assert_eq!(
+            freed(&[old_only], NOW).line,
+            "Freed so far 1.0 GB · none this year"
+        );
+        assert_eq!(
+            overview(&sample(), 0, false, NOW).freed.line,
+            "Freed so far: none yet"
+        );
+    }
+
+    #[test]
+    fn clean_accounting_tells_the_truth_about_free_space() {
+        // Moved 4.2 GB, free space did not change: the Trash holds it.
+        let moved = 4 * GB + GB / 5;
+        assert_eq!(
+            clean_accounting(moved, Some(50 * GB), Some(50 * GB)).as_deref(),
+            Some("Moved 4.2 GB · free space +0.0 GB until you empty the Trash")
+        );
+        // A little noise from other writes still reads as nothing.
+        assert_eq!(
+            clean_accounting(moved, Some(50 * GB), Some(50 * GB - 10_000_000)).as_deref(),
+            Some("Moved 4.2 GB · free space +0.0 GB until you empty the Trash")
+        );
+        // The volume really gave it back (the Trash is on another volume, say).
+        assert_eq!(
+            clean_accounting(2 * GB, Some(10 * GB), Some(12 * GB)).as_deref(),
+            Some("Moved 2.0 GB · free space +2.0 GB")
+        );
+        assert_eq!(
+            clean_accounting(2 * GB, Some(10 * GB), Some(8 * GB)).as_deref(),
+            Some("Moved 2.0 GB · free space \u{2212}2.0 GB until you empty the Trash")
+        );
+        assert_eq!(
+            clean_accounting(GB, None, Some(GB)).as_deref(),
+            Some("Moved 1.0 GB · free space is not measured")
+        );
+        assert!(clean_accounting(0, Some(GB), Some(GB)).is_none());
+    }
+
+    #[test]
+    fn clean_outcome_carries_the_sentence_and_the_accounting() {
+        let out = clean_outcome(
+            &CleanReport {
+                moved: cleaned(2),
+                bytes: 2 * GB,
+                ..CleanReport::default()
+            },
+            Some(9 * GB),
+            Some(9 * GB),
+        );
+        assert_eq!(out.result.result, "done");
+        assert_eq!(
+            out.accounting.as_deref(),
+            Some("Moved 2.0 GB · free space +0.0 GB until you empty the Trash")
+        );
+        let json = serde_json::to_value(&out).expect("json");
+        assert_eq!(json["result"], "done", "the result is flattened");
+        assert!(json["accounting"].is_string());
+        assert!(clean_outcome(&CleanReport::default(), None, None)
+            .accounting
+            .is_none());
+    }
+
+    #[test]
+    fn suggestions_carry_what_happens_when_the_target_goes() {
+        let p = overview(&sample(), 0, false, NOW);
+        assert!(!p.suggestions.is_empty());
+        assert!(p.suggestions.iter().all(|s| s.after == "It comes back."));
     }
 
     fn trashed(item: u32, what: &str, state: ItemState) -> TrashedItem {
