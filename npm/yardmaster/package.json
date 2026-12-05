@@ -1,0 +1,43 @@
+{
+  "name": "yardmaster",
+  "version": "0.0.0",
+  "description": "Mission control for the AI coding agents on your machine: the yardmaster CLI and the yardmaster-mcp MCP server, as prebuilt binaries.",
+  "license": "MIT",
+  "author": "Baris Tanriverdi",
+  "homepage": "https://getyardmaster.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bartan34/yardmaster.git",
+    "directory": "npm/yardmaster"
+  },
+  "bugs": {
+    "url": "https://github.com/bartan34/yardmaster/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "ports",
+    "developer-tools"
+  ],
+  "bin": {
+    "yardmaster": "bin/yardmaster.js",
+    "yardmaster-mcp": "bin/yardmaster-mcp.js"
+  },
+  "files": [
+    "bin",
+    "lib"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "yardmaster-darwin-arm64": "0.0.0",
+    "yardmaster-darwin-x64": "0.0.0",
+    "yardmaster-linux-arm64": "0.0.0",
+    "yardmaster-linux-x64": "0.0.0",
+    "yardmaster-win32-x64": "0.0.0"
+  }
+}
