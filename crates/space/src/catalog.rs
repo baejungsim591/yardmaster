@@ -150,6 +150,8 @@ fn version_items(dir: &Path, keep: impl Fn(&str) -> bool, why: &str) -> Vec<Item
                 paths: vec![path],
                 label: name,
                 keep: kept,
+                class: None,
+                note: None,
             }
         })
         .collect()
@@ -545,6 +547,8 @@ fn avds(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
                 paths,
                 label: stem.replace('_', " "),
                 keep: None,
+                class: None,
+                note: None,
             })
         })
         .collect()
@@ -593,6 +597,8 @@ fn ide_system_items(dir: &Path, prefixes: &[&str]) -> Vec<ItemSpec> {
                 paths,
                 label: name,
                 keep: None,
+                class: None,
+                note: None,
             });
         }
     }

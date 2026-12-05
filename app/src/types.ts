@@ -2263,6 +2263,8 @@ export interface ItemRow {
   class: SpaceClass;
   class_label: string;
   keep: string | null;
+  /** Why it is what it is, one short phrase (`Older than iOS 18.2`). */
+  note: string | null;
   movable: boolean;
   bytes: number;
   size: string;

@@ -234,6 +234,8 @@ pub struct ItemRow {
     pub class_label: String,
     /// Why it is never offered.
     pub keep: Option<String>,
+    /// Why it is what it is, one short phrase (`Older than iOS 18.2`).
+    pub note: Option<String>,
     /// Can be picked.
     pub movable: bool,
     /// Bytes on disk.
@@ -862,6 +864,7 @@ fn item_row(target: &str, item: &Item, now_ms: u64) -> ItemRow {
         class: class_slug(item.class).to_owned(),
         class_label: item.class.label().to_owned(),
         keep: item.keep.clone(),
+        note: item.note.clone(),
         movable: item.class != Class::Elsewhere && item.keep.is_none(),
         bytes: item.measure.bytes,
         size: size_label(item.measure.bytes),
@@ -1685,6 +1688,7 @@ mod tests {
             label: label.to_owned(),
             class,
             keep: None,
+            note: None,
             measure: measure(bytes, Some(0)),
         }
     }
