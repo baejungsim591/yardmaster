@@ -265,6 +265,8 @@ export interface AppSettings {
   reclaim_agent_folders: boolean;
   /** Extra folders to look for project build output in (absolute paths). Default []. */
   reclaim_roots: string[];
+  /** Folders Reclaim never offers (`~/code/keep`). */
+  reclaim_exclude: string[];
   /** Offer old installers and archives in Downloads. Default false (macOS asks for access to Downloads). */
   reclaim_downloads: boolean;
   /** When Reclaim measures in the background. Default `daily`. */
