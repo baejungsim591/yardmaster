@@ -133,9 +133,23 @@ pub struct ItemSpec {
     pub label: String,
     /// Set when this item is never offered, with the reason ("The default toolchain").
     pub keep: Option<String>,
+    /// A stricter class than the target's for this one item (the newest device
+    /// support folder of a safe target is `Review`). An item is never looser than its
+    /// target: see [`ItemSpec::class_in`].
+    pub class: Option<Class>,
+    /// Why this item is what it is, one short phrase for its row ("Older than iOS
+    /// 18.2", "Comes back with `pnpm install`").
+    pub note: Option<String>,
 }
 
 impl ItemSpec {
+    /// The item's class inside `target`: the stricter of the target's class and its
+    /// own (`Safe` < `Review` < `Elsewhere`).
+    #[must_use]
+    pub fn class_in(&self, target: &Target) -> Class {
+        self.class.map_or(target.class, |c| c.max(target.class))
+    }
+
     /// An item of one path.
     #[must_use]
     pub fn one(path: PathBuf, label: impl Into<String>) -> Self {
@@ -143,6 +157,8 @@ impl ItemSpec {
             paths: vec![path],
             label: label.into(),
             keep: None,
+            class: None,
+            note: None,
         }
     }
 }
@@ -245,6 +261,9 @@ pub struct Item {
     pub class: Class,
     /// Set when the item is never offered, with the reason.
     pub keep: Option<String>,
+    /// Why this item is what it is, one short phrase for its row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Its sizes.
     pub measure: Measure,
 }

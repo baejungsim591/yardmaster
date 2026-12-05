@@ -302,6 +302,7 @@ const config: Config = {
     reclaim_growth_gb: 5,
     reclaim_agent_folders: true,
     reclaim_roots: [],
+    reclaim_exclude: [],
     reclaim_downloads: false,
     reclaim_scan: "daily",
     show_hidden: false,
@@ -2924,6 +2925,7 @@ interface MockSpaceItem {
   path: string;
   class: SpaceClass;
   keep: string | null;
+  note?: string | null;
   bytes: number;
   frees: number;
   days: number;
@@ -3643,6 +3645,7 @@ function spaceItemRow(i: MockSpaceItem): ItemRow {
     class: i.class,
     class_label: SPACE_CLASS_LABEL[i.class],
     keep: i.keep,
+    note: i.note ?? null,
     movable: isMovable(i),
     bytes: i.bytes,
     size: spaceSize(i.bytes),
