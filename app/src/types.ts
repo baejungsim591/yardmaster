@@ -199,7 +199,7 @@ export type TrayIcon = "mark" | "dot";
 export type TrayCount = "off" | "all" | "dev";
 
 /** What a menu-bar slot shows (`yardmaster_core::MenuModule`). */
-export type MenuModule = "mark" | "agents" | "ports" | "dev_ports" | "tokens" | "claude_limit" | "codex_limit";
+export type MenuModule = "mark" | "agents" | "ports" | "dev_ports" | "tokens" | "claude_limit" | "codex_limit" | "disk";
 /** How a slot draws its value; bars and ring apply to limits only (`SlotStyle`). */
 export type SlotStyle = "text" | "stacked" | "bars" | "ring";
 export interface MenuSlot {

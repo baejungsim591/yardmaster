@@ -251,6 +251,12 @@ interface Backend {
   trashList(): Promise<TrashPayload>;
   /** Put a batch back, or one item of it (`item` is its index). */
   restoreTrash(batch: string, item: number | null): Promise<ReclaimResult>;
+  /** The quiet line about the last auto clean (`Auto clean moved 1.1 GB on Monday`), only when it moved something in the last 7 days. */
+  popoverDiskNote(): Promise<string | null>;
+  /** Open the main window on Reclaim, on this target's page (the overview when unknown). */
+  openReclaimTarget(target: string | null): Promise<void>;
+  /** Show the Trash in the file manager. Yardmaster never empties it. */
+  revealTrash(): Promise<void>;
   /** Yardmaster's own MCP server: the command, each installed agent's state, and its tools. */
   getMcpOverview(): Promise<McpOverview>;
   /** Dry run of adding Yardmaster's server to agents (every one without it when empty); nothing changes until `applyWrite`. */
@@ -382,6 +388,9 @@ const tauriBackend: Backend = {
   onReclaimMeasured: (handler) => listen<null>(EVENTS.reclaimMeasured, () => handler()),
   trashList: () => invoke<TrashPayload>("trash_list"),
   restoreTrash: (batch, item) => invoke<ReclaimResult>("restore_trash", { batch, item }),
+  popoverDiskNote: () => invoke<string | null>("popover_disk_note"),
+  openReclaimTarget: (target) => invoke<void>("open_reclaim_target", { target }),
+  revealTrash: () => invoke<void>("reveal_trash"),
   getMcpOverview: () => invoke<McpOverview>("get_mcp_overview"),
   planMcpConnect: (to) => invoke<WritePreview>("plan_mcp_connect", { to }),
   planMcpDisconnect: (to) => invoke<WritePreview>("plan_mcp_disconnect", { to }),
@@ -486,6 +495,9 @@ export const {
   onReclaimMeasured,
   trashList,
   restoreTrash,
+  popoverDiskNote,
+  openReclaimTarget,
+  revealTrash,
   getMcpOverview,
   planMcpConnect,
   planMcpDisconnect,

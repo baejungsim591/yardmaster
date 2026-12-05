@@ -121,6 +121,8 @@ pub struct Readings {
     pub claude: Option<Vec<u8>>,
     /// Codex's, the same way.
     pub codex: Option<Vec<u8>>,
+    /// Free bytes on the home volume; `None` until read (or when the OS reports none).
+    pub free_bytes: Option<u64>,
 }
 
 impl Readings {
@@ -228,7 +230,34 @@ fn content(module: MenuModule, r: &Readings) -> Option<Content> {
         },
         MenuModule::ClaudeLimit => limit("CC", &r.claude),
         MenuModule::CodexLimit => limit("CX", &r.codex),
+        MenuModule::Disk => Content {
+            label: "DISK",
+            short: "FREE",
+            value: r.free_bytes.map_or_else(|| "–".to_owned(), free_text),
+            reserve: 4,
+            windows: Vec::new(),
+        },
     })
+}
+
+/// Free space in at most four characters, decimal like the rest of the app: `980M`,
+/// `9.5G`, `212G`, `1.2T`.
+fn free_text(bytes: u64) -> String {
+    const G: u64 = 1_000_000_000;
+    // Disk sizes stay far below 2^52, so f64 holds them exactly enough.
+    #[allow(clippy::cast_precision_loss)]
+    let (v, unit) = if bytes >= 999 * G + G / 2 {
+        (bytes as f64 / (1_000.0 * G as f64), "T")
+    } else if bytes >= G - G / 2_000 {
+        (bytes as f64 / G as f64, "G")
+    } else {
+        (bytes as f64 / 1_000_000.0, "M")
+    };
+    if v < 9.95 {
+        format!("{v:.1}{unit}")
+    } else {
+        format!("{v:.0}{unit}")
+    }
 }
 
 /// At most four characters: `980`, `12k`, `1.2M`, `235M`.
@@ -676,6 +705,37 @@ mod tests {
                 assert!((w % 2.0).abs() < f32::EPSILON, "{module:?} {style:?}: {w}");
             }
         }
+    }
+
+    #[test]
+    fn free_space_fits_four_characters() {
+        let cases = [
+            (0, "0.0M"),
+            (980_000_000, "980M"),
+            (999_700_000, "1.0G"),
+            (9_500_000_000, "9.5G"),
+            (212_400_000_000, "212G"),
+            (999_700_000_000, "1.0T"),
+            (1_240_000_000_000, "1.2T"),
+        ];
+        for (n, want) in cases {
+            assert_eq!(free_text(n), want, "{n}");
+            assert!(free_text(n).chars().count() <= 4);
+        }
+    }
+
+    #[test]
+    fn the_disk_slot_reads_free_space_or_a_dash() {
+        let slots = [MenuSlot::new(MenuModule::Disk, SlotStyle::Text)];
+        let none = Readings::default();
+        assert_eq!(text_line(&slots, &none), "FREE –");
+        let some = Readings {
+            free_bytes: Some(212_400_000_000),
+            ..Readings::default()
+        };
+        assert_eq!(text_line(&slots, &some), "FREE 212G");
+        let c = content(MenuModule::Disk, &some).expect("content");
+        assert_eq!((c.label, c.value.as_str()), ("DISK", "212G"));
     }
 
     #[test]

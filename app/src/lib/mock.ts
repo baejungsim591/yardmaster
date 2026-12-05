@@ -2816,6 +2816,8 @@ function mockMenuBar(requested: MenuSlot[]): MenuBarPreview {
         return limit("CC", [13, 82]);
       case "codex_limit":
         return limit("CX", [62, 8]);
+      case "disk":
+        return { label: "DISK", short: "FREE", value: "76G", reserve: 4, windows: [] };
     }
   };
   const adv = (n: number, px: number) => n * px * 0.6;
@@ -4203,6 +4205,17 @@ export const mockBackend = {
       spaceItems = [...spaceItems, i.item];
     }
     return later({ result: "done", message: `Put back ${plural(picked.length, "item", "items")} (${spaceSize(sumBytes(picked.map((i) => i.item)))}).` }, 600);
+  },
+  popoverDiskNote(): Promise<string | null> {
+    return later("Auto clean moved 1.1 GB on Monday", 80);
+  },
+  openReclaimTarget(target: string | null): Promise<void> {
+    console.info("[mock] open Reclaim on", target ?? "the overview");
+    return Promise.resolve();
+  },
+  revealTrash(): Promise<void> {
+    console.info("[mock] show the Trash in Finder");
+    return Promise.resolve();
   },
   searchSessions(query: string): Promise<SearchPayload> {
     const q = query.trim().toLowerCase();

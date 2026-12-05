@@ -23,7 +23,7 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 use yardmaster_agents::{AgentLimits, LiveStatus};
-use yardmaster_core::AppSettings;
+use yardmaster_core::{AppSettings, MenuModule};
 
 use crate::agents_view::AgentsPayload;
 use crate::menubar::{self, Frame, Readings};
@@ -175,6 +175,33 @@ fn frame_for(settings: &AppSettings, readings: Readings, attention: bool) -> Fra
     }
 }
 
+/// How long a free-space reading is reused: the volume table is cheap to read but not
+/// worth reading on every poll tick.
+const DISK_READ_EVERY: Duration = Duration::from_secs(60);
+
+/// Free bytes on the home volume, read at most once a minute (the last reading, even a
+/// failed one, is reused in between). Only asked for while a Disk slot is on the bar.
+fn home_free_bytes() -> Option<u64> {
+    static LAST: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, free)) = *last {
+        if at.elapsed() < DISK_READ_EVERY {
+            return free;
+        }
+    }
+    let free = yardmaster_agents::paths::home()
+        .and_then(|home| yardmaster_space::disk::disk_for(&home))
+        .map(|d| d.available);
+    *last = Some((Instant::now(), free));
+    free
+}
+
+/// Free space under `low_gb` gigabytes (GiB, as the low-space notice counts) is a hot
+/// reading: the mark gets its attention badge, like a plan limit near its end.
+fn disk_hot(free: Option<u64>, low_gb: u16) -> bool {
+    free.is_some_and(|f| f < u64::from(low_gb) * (1 << 30))
+}
+
 /// The numbers the menu-bar slots show, from one tick's rows and sessions plus the
 /// shared limit readings and token count.
 fn readings_from(rows: &[PortRow], agents: &AgentsPayload, shared: Option<&Shared>) -> Readings {
@@ -187,6 +214,16 @@ fn readings_from(rows: &[PortRow], agents: &AgentsPayload, shared: Option<&Share
         ..Readings::default()
     };
     if let Some(shared) = shared {
+        if cfg!(target_os = "macos")
+            && shared
+                .config()
+                .app
+                .menu_bar()
+                .iter()
+                .any(|s| s.module == MenuModule::Disk)
+        {
+            readings.free_bytes = home_free_bytes();
+        }
         readings.set_limits(
             &shared.quota(),
             &shared.config().app.limits_windows_hidden,
@@ -566,8 +603,17 @@ pub fn refresh(
         &settings.limits_hidden,
     );
     sync_menu(app, &state, agents, &limits);
+    let disk_low = settings
+        .menu_bar()
+        .iter()
+        .any(|s| s.module == MenuModule::Disk)
+        && disk_hot(readings.free_bytes, settings.low_space_gb);
     let attention = settings.tray_attention
-        && (view::needs_attention(rows) || agents.waiting > 0 || agents.sweepable > 0 || quota_hot);
+        && (view::needs_attention(rows)
+            || agents.waiting > 0
+            || agents.sweepable > 0
+            || quota_hot
+            || disk_low);
     let want = frame_for(settings, readings, attention);
     let redraw = {
         let mut drawn = state.drawn.lock().unwrap_or_else(PoisonError::into_inner);
@@ -821,6 +867,15 @@ mod tests {
     #![allow(clippy::float_cmp)]
 
     use super::*;
+
+    #[test]
+    fn free_space_under_the_limit_is_hot() {
+        const GIB: u64 = 1 << 30;
+        assert!(!disk_hot(None, 15));
+        assert!(disk_hot(Some(15 * GIB - 1), 15));
+        assert!(!disk_hot(Some(15 * GIB), 15));
+        assert!(!disk_hot(Some(212 * GIB), 15));
+    }
 
     const WORK: Box2 = Box2 {
         x: 0.0,
