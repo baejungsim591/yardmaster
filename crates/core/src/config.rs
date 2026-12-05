@@ -279,8 +279,12 @@ pub enum AutoClean {
     /// Never; Quick clean is a click.
     #[default]
     Off,
+    /// Once a day.
+    Daily,
     /// Once a week.
     Weekly,
+    /// Once a month (30 days).
+    Monthly,
     /// When free space falls under `AppSettings::low_space_gb`, at most once a day.
     LowSpace,
 }
@@ -1151,6 +1155,13 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.app.auto_clean, AutoClean::LowSpace);
         assert_eq!(cfg.app.auto_clean_targets, ["npm"]);
+        for (text, mode) in [("daily", AutoClean::Daily), ("monthly", AutoClean::Monthly)] {
+            let cfg: Config =
+                serde_json::from_str(&format!(r#"{{"app":{{"auto_clean":"{text}"}}}}"#)).unwrap();
+            assert_eq!(cfg.app.auto_clean, mode);
+            let back = serde_json::to_string(&cfg).unwrap();
+            assert!(back.contains(&format!(r#""auto_clean":"{text}""#)));
+        }
         assert_eq!(cfg.app.clamped().low_space_gb, 1);
         let text = serde_json::to_string(&Config::default()).unwrap();
         assert!(text.contains(r#""auto_clean":"off""#));

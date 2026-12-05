@@ -1563,23 +1563,94 @@ pub struct AutoTarget {
     pub ticked: bool,
 }
 
-/// Auto clean for Settings: the last run, the next, and the targets to tick.
+/// One target of the pending preview.
+#[derive(Debug, Clone, Serialize)]
+pub struct AutoPreviewTarget {
+    /// Target id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// What the next run would move from it: `1.2 GB`.
+    pub size: String,
+}
+
+/// What the first run found instead of moving it: the plan the next run executes.
+#[derive(Debug, Clone, Serialize)]
+pub struct AutoPreview {
+    /// `Next run moves about 3.1 GB`.
+    pub summary: String,
+    /// Per target, biggest first.
+    pub targets: Vec<AutoPreviewTarget>,
+}
+
+/// A target auto clean skips because the user put one of its items back.
+#[derive(Debug, Clone, Serialize)]
+pub struct AutoSkipped {
+    /// Target id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+}
+
+/// Auto clean for Settings: the last run, the next, the preview, what is skipped, and
+/// the targets to tick.
 #[derive(Debug, Clone, Serialize)]
 pub struct AutoCleanStatus {
     /// `Last ran 3 days ago: moved 12 items (2.1 GB) to the Trash.`
     pub last: Option<String>,
     /// `Next run in about 4 days.`; `None` while off.
     pub next: Option<String>,
+    /// The preview the next run follows; `None` while off or when it held nothing.
+    pub preview: Option<AutoPreview>,
+    /// Targets auto clean skips after a restore, in the order it learned them.
+    pub skipped: Vec<AutoSkipped>,
     /// Every safe target in the catalog, in list order.
     pub targets: Vec<AutoTarget>,
 }
 
-/// Auto clean's status from the settings, the last run on record, the catalog, the
-/// last scan, and the free bytes now.
+/// `Next run in about 4 days.` for `left_ms` to go.
+fn next_run_in(left_ms: u64) -> String {
+    match left_ms / 3_600_000 {
+        0 => "Next run in a few minutes.".to_owned(),
+        h @ 1..=47 => format!(
+            "Next run in about {}.",
+            plural(usize::try_from(h).unwrap_or(usize::MAX), "hour", "hours")
+        ),
+        h => format!(
+            "Next run in about {}.",
+            plural(usize::try_from(h / 24).unwrap_or(usize::MAX), "day", "days")
+        ),
+    }
+}
+
+/// Auto clean's status from the settings, the last run on record, the schedule state
+/// on disk, the catalog, the last scan, and the free bytes now.
 #[must_use]
 pub fn auto_status(
     settings: &AppSettings,
     last: Option<&AutoRun>,
+    targets: &[Target],
+    report: Option<&SpaceReport>,
+    free: Option<u64>,
+    now_ms: u64,
+) -> AutoCleanStatus {
+    auto_status_with(
+        settings,
+        last,
+        &crate::reclaim_schedule::current_state(),
+        targets,
+        report,
+        free,
+        now_ms,
+    )
+}
+
+/// [`auto_status`] with the schedule `state` given.
+#[must_use]
+pub fn auto_status_with(
+    settings: &AppSettings,
+    last: Option<&AutoRun>,
+    state: &crate::reclaim_schedule::AutoState,
     targets: &[Target],
     report: Option<&SpaceReport>,
     free: Option<u64>,
@@ -1604,28 +1675,34 @@ pub fn auto_status(
     let ticked = |id: &str| settings.auto_clean_targets.iter().any(|t| t == id);
     let any_ticked = targets
         .iter()
-        .any(|t| t.class == Class::Safe && ticked(t.id));
+        .any(|t| t.class == Class::Safe && ticked(t.id) && !state.skipped.iter().any(|s| s == t.id));
+    let off = settings.auto_clean == AutoClean::Off;
+    // The last run or preview starts the interval; else the moment it was turned on.
+    let from = last
+        .map(|r| r.at_ms)
+        .max(state.preview.as_ref().map(|p| p.at_ms))
+        .or(state.armed_ms);
     let next = match settings.auto_clean {
         AutoClean::Off => None,
         _ if !any_ticked => Some("Tick at least one cache below.".to_owned()),
-        AutoClean::Weekly => Some(match last {
-            None => "First run a week after it was turned on.".to_owned(),
-            Some(run) => {
-                let due = run.at_ms.saturating_add(crate::reclaim_schedule::WEEK_MS);
-                let left = due.saturating_sub(now_ms);
-                match left / 3_600_000 {
-                    0 => "Next run in a few minutes.".to_owned(),
-                    h @ 1..=47 => format!(
-                        "Next run in about {}.",
-                        plural(usize::try_from(h).unwrap_or(usize::MAX), "hour", "hours")
-                    ),
-                    h => format!(
-                        "Next run in about {}.",
-                        plural(usize::try_from(h / 24).unwrap_or(usize::MAX), "day", "days")
-                    ),
-                }
-            }
-        }),
+        mode @ (AutoClean::Daily | AutoClean::Weekly | AutoClean::Monthly) => {
+            let gap = match mode {
+                AutoClean::Daily => crate::reclaim_schedule::DAY_MS,
+                AutoClean::Weekly => crate::reclaim_schedule::WEEK_MS,
+                _ => crate::reclaim_schedule::MONTH_MS,
+            };
+            Some(match from {
+                None => format!(
+                    "First run {} after it was turned on.",
+                    match mode {
+                        AutoClean::Daily => "a day",
+                        AutoClean::Weekly => "a week",
+                        _ => "a month",
+                    }
+                ),
+                Some(at) => next_run_in(at.saturating_add(gap).saturating_sub(now_ms)),
+            })
+        }
         AutoClean::LowSpace => {
             let limit = format!("{} GB", settings.low_space_gb);
             Some(match free {
@@ -1643,9 +1720,38 @@ pub fn auto_status(
             .filter(|t| t.total.bytes > 0)
             .map(|t| size_label(t.total.bytes))
     };
+    let preview = state
+        .preview
+        .as_ref()
+        .filter(|p| !off && p.items > 0)
+        .map(|p| AutoPreview {
+            summary: format!("Next run moves about {}", size_label(p.bytes)),
+            targets: p
+                .targets
+                .iter()
+                .map(|t| AutoPreviewTarget {
+                    id: t.id.clone(),
+                    name: t.name.clone(),
+                    size: size_label(t.bytes),
+                })
+                .collect(),
+        });
+    let skipped = state
+        .skipped
+        .iter()
+        .map(|id| AutoSkipped {
+            id: id.clone(),
+            name: targets
+                .iter()
+                .find(|t| t.id == id)
+                .map_or_else(|| id.clone(), |t| t.name.to_owned()),
+        })
+        .collect();
     AutoCleanStatus {
         last: last_text,
         next,
+        preview,
+        skipped,
         targets: targets
             .iter()
             .filter(|t| t.class == Class::Safe)

@@ -5,10 +5,18 @@
 //! - checks free space on the home volume and, when it falls under
 //!   `AppSettings::low_space_gb`, sends one notice (again only after it rose 2 GB above
 //!   the limit), when the user allows it (off by default); a click opens Reclaim;
-//! - runs auto clean when it is on and due (`Weekly`: a week after the last run, or a
-//!   week after the mode was turned on when there is no run yet; `LowSpace`: free space
-//!   under the limit, no run in the last day, and the last run's Trash batch emptied,
-//!   because everything goes to the Trash and free space only rises once it is emptied).
+//! - runs auto clean when it is on and due (`Daily` / `Weekly` / `Monthly`: one interval
+//!   after the last run, or after the mode was turned on when there is no run yet; a
+//!   machine that was asleep or closed runs once when it is back, never a burst;
+//!   `LowSpace`: free space under the limit, no run in the last day, and the last run's
+//!   Trash batch emptied, because everything goes to the Trash and free space only rises
+//!   once it is emptied). The first due run after it was turned on, or after a new target
+//!   was ticked, moves nothing: it builds the plan, keeps it as a preview in the
+//!   schedule state (`auto-armed.json`: counts and sizes), and sends one notice; the next
+//!   due run moves for real. The batch ids of auto runs are kept in that state; when
+//!   the user puts an item of one back from the Trash, its target is skipped from then
+//!   on until "Include again" (the tick reads the journal; the ticked list is never
+//!   edited).
 //!   Auto clean is a Quick clean of the safe targets the user ticked:
 //!   `plan_clean_with_threads` with `Selection::Safe` (two walker threads), then
 //!   `clean_safely`, the same dry run and checks as a click, so
@@ -43,7 +51,8 @@ use tauri::{AppHandle, Emitter};
 use yardmaster_core::config::{AppSettings, AutoClean, ReclaimScan};
 use yardmaster_space::history::{History, Point};
 use yardmaster_space::{
-    catalog, clean_safely, plan_clean_with_threads, Cleaned, Env, Selection, SpaceReport, Trash,
+    catalog, clean_safely, plan_clean_with_threads, CleanItem, Cleaned, Env, Selection,
+    SpaceReport, Trash,
 };
 
 use crate::poller::{self, now_ms, Notice, Shared};
@@ -53,9 +62,12 @@ use crate::space_cache::SpaceCache;
 
 /// Event sent after auto clean moved something; Reclaim reloads.
 pub const EVENT_CHANGED: &str = "reclaim://changed";
+/// A day, ms.
+pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// A week, ms.
 pub const WEEK_MS: u64 = 7 * DAY_MS;
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// A month (30 days), ms.
+pub const MONTH_MS: u64 = 30 * DAY_MS;
 const GB: u64 = 1 << 30;
 /// Free space must rise this far above the limit before the low-space notice re-arms.
 const REARM_BYTES: u64 = 2 * GB;
@@ -91,22 +103,72 @@ pub struct AutoRun {
     pub batch: Option<String>,
 }
 
-/// When Weekly was turned on with no run on record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Armed {
-    armed_ms: u64,
+/// One target in a pending preview: catalog id, name, and the bytes it would move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewTarget {
+    /// Catalog id.
+    pub id: String,
+    /// Catalog name.
+    pub name: String,
+    /// Bytes the next run would move from it.
+    pub bytes: u64,
 }
 
-fn load_armed(state: &Path) -> Option<u64> {
-    let text = fs::read_to_string(state.join(ARMED_FILE)).ok()?;
-    serde_json::from_str::<Armed>(&text)
+/// What the first run did instead of moving: the plan it built. Counts, sizes, and
+/// catalog names only, never a path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preview {
+    /// When the preview was made, Unix ms.
+    pub at_ms: u64,
+    /// Items the plan holds.
+    pub items: usize,
+    /// Bytes the plan holds.
+    pub bytes: u64,
+    /// Per target, biggest first.
+    pub targets: Vec<PreviewTarget>,
+}
+
+/// The schedule's own state, in `auto-armed.json` beside the last-run record (the file
+/// started as the armed time of Weekly, so older files hold only `armed_ms`). Never a
+/// path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoState {
+    /// When an interval mode was turned on with no run on record.
+    pub armed_ms: Option<u64>,
+    /// The targets (sorted) a preview or a real run already covered. A target missing
+    /// from it makes the next due run a preview first. `None`: nothing covered yet.
+    pub confirmed: Option<Vec<String>>,
+    /// The preview waiting for the next run.
+    pub preview: Option<Preview>,
+    /// Trash batches auto clean moved, newest last (at most [`MAX_BATCHES`]), so a
+    /// restore from one of them can be told from a restore of a click's batch.
+    pub batches: Vec<String>,
+    /// Targets auto clean skips because the user put one of their items back.
+    pub skipped: Vec<String>,
+}
+
+/// Auto batches remembered.
+const MAX_BATCHES: usize = 50;
+
+/// The schedule state in `state`; empty when the file is missing or unreadable.
+#[must_use]
+pub fn load_state(state: &Path) -> AutoState {
+    fs::read_to_string(state.join(ARMED_FILE))
         .ok()
-        .map(|a| a.armed_ms)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
-fn save_armed(state: &Path, armed_ms: u64) -> io::Result<()> {
+/// The schedule state from the default location.
+#[must_use]
+pub fn current_state() -> AutoState {
+    state_dir().map(|s| load_state(&s)).unwrap_or_default()
+}
+
+fn save_state(state: &Path, auto: &AutoState) -> io::Result<()> {
     fs::create_dir_all(state)?;
-    let text = serde_json::to_string(&Armed { armed_ms }).map_err(io::Error::other)?;
+    let text = serde_json::to_string(auto).map_err(io::Error::other)?;
     let tmp = state.join(format!(".{ARMED_FILE}.{}.tmp", std::process::id()));
     fs::write(&tmp, text)?;
     fs::rename(&tmp, state.join(ARMED_FILE)).inspect_err(|_| {
@@ -114,10 +176,110 @@ fn save_armed(state: &Path, armed_ms: u64) -> io::Result<()> {
     })
 }
 
-/// Forget the armed time (Yardmaster's own state file), so turning Weekly on again
-/// starts a new week.
-fn clear_armed(state: &Path) {
-    let _ = fs::remove_file(state.join(ARMED_FILE));
+/// Write `auto` when it differs from `saved` (what this tick loaded), then remember it as
+/// saved. An "Include again" click can land while the tick runs: a target that left the
+/// file's skip list meanwhile stays out of it.
+fn persist(state: &Path, saved: &mut AutoState, auto: &AutoState) {
+    if auto == saved {
+        return;
+    }
+    let on_disk = load_state(state);
+    let mut out = auto.clone();
+    out.skipped
+        .retain(|t| on_disk.skipped.contains(t) || !saved.skipped.contains(t));
+    if let Err(e) = save_state(state, &out) {
+        eprintln!("yardmaster: auto clean state: {e}");
+        return;
+    }
+    *saved = out;
+}
+
+/// The ticked targets minus the skipped ones, sorted and without repeats: what a run
+/// may touch.
+fn effective_targets(settings: &AppSettings, auto: &AutoState) -> Vec<String> {
+    let mut ids: Vec<String> = settings
+        .auto_clean_targets
+        .iter()
+        .filter(|t| !auto.skipped.contains(t))
+        .cloned()
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Whether the next due run is a preview: some target in `effective` was never covered.
+fn needs_preview(auto: &AutoState, effective: &[String]) -> bool {
+    match &auto.confirmed {
+        None => true,
+        Some(done) => effective.iter().any(|t| !done.contains(t)),
+    }
+}
+
+/// Add every target that has an item put back from an auto batch to `auto.skipped`;
+/// whether anything was added.
+fn back_off(auto: &mut AutoState, batches: &[yardmaster_space::TrashBatch]) -> bool {
+    let mut added = false;
+    for batch in batches.iter().filter(|b| auto.batches.contains(&b.id)) {
+        for item in &batch.items {
+            let restored = matches!(item.state, yardmaster_space::ItemState::Restored { .. });
+            if restored && !auto.skipped.contains(&item.what) {
+                auto.skipped.push(item.what.clone());
+                added = true;
+            }
+        }
+    }
+    added
+}
+
+/// Clear `id` from the skip list ("Include again"); it takes a preview again before
+/// moving. Returns whether it was skipped.
+///
+/// # Errors
+///
+/// Returns a message when the state cannot be written.
+pub fn include_again_in(state: &Path, id: &str) -> Result<bool, String> {
+    let mut auto = load_state(state);
+    let before = auto.skipped.len();
+    auto.skipped.retain(|t| t != id);
+    if auto.skipped.len() == before {
+        return Ok(false);
+    }
+    save_state(state, &auto).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Settings → Reclaim → "Include again": auto clean stops skipping target `id`.
+///
+/// # Errors
+///
+/// Returns a message when no state folder is known or it cannot be written.
+#[tauri::command]
+pub fn auto_clean_include(id: String) -> Result<(), String> {
+    let state = state_dir().ok_or_else(|| "No data folder is known.".to_owned())?;
+    include_again_in(&state, &id).map(|_| ())
+}
+
+/// The preview of the plan's `items`, per target biggest first.
+fn summarize(items: &[CleanItem], at_ms: u64) -> Preview {
+    let mut targets: Vec<PreviewTarget> = Vec::new();
+    for item in items {
+        match targets.iter_mut().find(|t| t.id == item.target) {
+            Some(t) => t.bytes += item.measure.bytes,
+            None => targets.push(PreviewTarget {
+                id: item.target.clone(),
+                name: item.target_name.clone(),
+                bytes: item.measure.bytes,
+            }),
+        }
+    }
+    targets.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
+    Preview {
+        at_ms,
+        items: items.len(),
+        bytes: targets.iter().map(|t| t.bytes).sum(),
+        targets,
+    }
 }
 
 /// The Reclaim state folder, `data_dir()/reclaim`.
@@ -235,22 +397,37 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
     }
 
     let last_run = load_last(&state);
-    let last = last_run.as_ref().map(|r| r.at_ms).max(memory.attempted);
-    let armed = if settings.auto_clean == AutoClean::Weekly {
-        match (last, load_armed(&state)) {
-            (None, None) => {
-                // Turned on just now: the first run comes a week from here.
-                if let Err(e) = save_armed(&state, now_ms()) {
-                    eprintln!("yardmaster: auto clean armed time: {e}");
-                }
-                Some(now_ms())
-            }
-            (_, armed) => armed,
-        }
+    let mut auto = load_state(&state);
+    let mut before = auto.clone();
+    let effective = effective_targets(&settings, &auto);
+    if settings.auto_clean == AutoClean::Off {
+        // Turning it on again starts over: a new interval and a new preview.
+        auto.armed_ms = None;
+        auto.confirmed = None;
+        auto.preview = None;
     } else {
-        clear_armed(&state);
-        None
-    };
+        if !auto.batches.is_empty() {
+            if let Some(trash) = Trash::default_location() {
+                back_off(&mut auto, &trash.batches().0);
+            }
+        }
+        if last_run.is_some() && auto.confirmed.is_none() {
+            // A run from before previews existed already covered what is ticked.
+            auto.confirmed = Some(effective.clone());
+        }
+    }
+    let last = last_run
+        .as_ref()
+        .map(|r| r.at_ms)
+        .max(auto.preview.as_ref().map(|p| p.at_ms))
+        .max(memory.attempted);
+    if interval_ms(settings.auto_clean).is_none() {
+        auto.armed_ms = None;
+    } else if last.is_none() && auto.armed_ms.is_none() {
+        // Turned on just now: the first run comes one interval from here.
+        auto.armed_ms = Some(now_ms());
+    }
+    let armed = auto.armed_ms;
     let trash_pending = settings.auto_clean == AutoClean::LowSpace
         && last_run
             .as_ref()
@@ -258,12 +435,44 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
             .is_some_and(|id| {
                 Trash::default_location().is_some_and(|t| batch_in_trash(&t.batches().0, id))
             });
-    if auto_due(&settings, last, armed, free, limit, trash_pending, now_ms()) {
+    let due = auto_due(
+        DueInput {
+            mode: settings.auto_clean,
+            has_targets: !effective.is_empty(),
+            last_ms: last,
+            armed_ms: armed,
+            free,
+            limit,
+            trash_pending,
+        },
+        now_ms(),
+    );
+    if due && needs_preview(&auto, &effective) {
         memory.attempted = Some(now_ms());
-        if let Some((run, moved)) = auto_clean(&settings, &env) {
+        let preview = auto_preview(&effective, &env);
+        if preview.items > 0 {
+            reclaim_notify::send(
+                app,
+                &reclaim_notify::auto_preview_notice(preview.bytes, preview.targets.len()),
+                crate::dashboard::reclaim_request(None, &[]),
+            );
+        }
+        auto.preview = Some(preview);
+        auto.confirmed = Some(effective.clone());
+    } else if due {
+        memory.attempted = Some(now_ms());
+        if let Some((run, moved)) = auto_clean(&effective, &env) {
             if let Err(e) = save_last(&state, &run) {
                 eprintln!("yardmaster: auto clean record: {e}");
             }
+            auto.preview = None;
+            auto.confirmed = Some(effective.clone());
+            if let Some(batch) = &run.batch {
+                auto.batches.push(batch.clone());
+                let extra = auto.batches.len().saturating_sub(MAX_BATCHES);
+                auto.batches.drain(..extra);
+            }
+            persist(&state, &mut before, &auto);
             if run.moved > 0 {
                 cache.patch(&moved, yardmaster_space::disk::disk_for(&env.home).as_ref());
                 poller::notify(app, &auto_notice(&run));
@@ -274,6 +483,7 @@ fn tick(app: &AppHandle, shared: &Shared, cache: &SpaceCache, memory: &mut Memor
             }
         }
     }
+    persist(&state, &mut before, &auto);
 
     if scan_due(
         settings.reclaim_scan,
@@ -386,47 +596,82 @@ fn low_space(notified: bool, free: u64, limit: u64, enabled: bool) -> (bool, boo
     }
 }
 
-/// Whether auto clean should run at `now_ms`: never while off or with nothing ticked;
-/// weekly a week after the last run, or after `armed_ms` (when Weekly was turned on)
-/// when there is no run yet, never with neither; on low space when free space is under
+/// How often an interval mode runs, ms; `None` for `Off` and `LowSpace`. A month is 30
+/// days.
+fn interval_ms(mode: AutoClean) -> Option<u64> {
+    match mode {
+        AutoClean::Daily => Some(DAY_MS),
+        AutoClean::Weekly => Some(WEEK_MS),
+        AutoClean::Monthly => Some(MONTH_MS),
+        AutoClean::Off | AutoClean::LowSpace => None,
+    }
+}
+
+/// What [`auto_due`] decides from.
+#[derive(Debug, Clone, Copy)]
+struct DueInput {
+    mode: AutoClean,
+    /// Something is ticked and not skipped.
+    has_targets: bool,
+    /// The last run or preview (or attempt), Unix ms.
+    last_ms: Option<u64>,
+    /// When an interval mode was turned on with no run yet.
+    armed_ms: Option<u64>,
+    /// Free bytes on the home volume.
+    free: Option<u64>,
+    /// The low-space limit, bytes.
+    limit: u64,
+    /// The last run's Trash batch still holds bytes.
+    trash_pending: bool,
+}
+
+/// Whether auto clean should run at `now_ms`: never while off or with nothing to move;
+/// daily, weekly, and monthly one interval after the last run (or preview), or after
+/// `armed_ms` (when the mode was turned on) when there is none yet, never with neither.
+/// A machine that slept through several intervals is due once: the run it makes starts
+/// the next interval, so there is no burst. On low space when free space is under
 /// `limit`, the last run is a day old, and its Trash batch is no longer in the Trash
 /// (`trash_pending`: space only comes free once the Trash is emptied, so cleaning again
 /// would only move what was rebuilt meanwhile). A time in the future (the clock moved
 /// back) counts as long ago.
-fn auto_due(
-    settings: &AppSettings,
-    last_ms: Option<u64>,
-    armed_ms: Option<u64>,
-    free: Option<u64>,
-    limit: u64,
-    trash_pending: bool,
-    now_ms: u64,
-) -> bool {
-    if settings.auto_clean_targets.is_empty() {
+fn auto_due(input: DueInput, now_ms: u64) -> bool {
+    if !input.has_targets {
         return false;
     }
     let since = |from: Option<u64>, gap: u64| from.is_none_or(|l| l > now_ms || now_ms - l >= gap);
-    match settings.auto_clean {
-        AutoClean::Off => false,
-        AutoClean::Weekly => {
-            let from = last_ms.or(armed_ms);
-            from.is_some() && since(from, WEEK_MS)
+    match (input.mode, interval_ms(input.mode)) {
+        (_, Some(gap)) => {
+            let from = input.last_ms.or(input.armed_ms);
+            from.is_some() && since(from, gap)
         }
-        AutoClean::LowSpace => {
-            free.is_some_and(|f| f < limit) && since(last_ms, DAY_MS) && !trash_pending
+        (AutoClean::LowSpace, None) => {
+            input.free.is_some_and(|f| f < input.limit)
+                && since(input.last_ms, DAY_MS)
+                && !input.trash_pending
         }
+        _ => false,
     }
+}
+
+/// The plan of the ticked safe `targets`, the same dry run a real run starts with.
+fn auto_plan(targets: &[String], env: &Env) -> yardmaster_space::CleanPlan {
+    let selection = Selection::Safe {
+        targets: Some(targets.to_vec()),
+    };
+    plan_clean_with_threads(&catalog(env), env, &selection, BACKGROUND_THREADS)
+}
+
+/// The first run: the plan a real run would execute, kept as a preview and not moved.
+fn auto_preview(targets: &[String], env: &Env) -> Preview {
+    let plan = auto_plan(targets, env);
+    summarize(plan.items(), now_ms())
 }
 
 /// One auto clean: the dry run of the ticked safe targets, then the move, checked
 /// item by item like a click, with the items that moved. `None` when no Trash is known.
-fn auto_clean(settings: &AppSettings, env: &Env) -> Option<(AutoRun, Vec<Cleaned>)> {
+fn auto_clean(targets: &[String], env: &Env) -> Option<(AutoRun, Vec<Cleaned>)> {
     let trash = Trash::default_location()?;
-    let targets = catalog(env);
-    let selection = Selection::Safe {
-        targets: Some(settings.auto_clean_targets.clone()),
-    };
-    let plan = plan_clean_with_threads(&targets, env, &selection, BACKGROUND_THREADS);
+    let plan = auto_plan(targets, env);
     let at_ms = now_ms();
     if plan.items().is_empty() {
         let run = AutoRun {
@@ -527,105 +772,360 @@ mod tests {
         );
     }
 
-    /// `auto_due` with the common defaults: no armed time, Trash empty.
-    fn due(s: &AppSettings, last: Option<u64>, free: Option<u64>, limit: u64, now: u64) -> bool {
-        auto_due(s, last, None, free, limit, false, now)
+    /// A `DueInput` with the common defaults: something ticked, no armed time, plenty of
+    /// space, Trash empty.
+    fn input(mode: AutoClean, last: Option<u64>) -> DueInput {
+        DueInput {
+            mode,
+            has_targets: true,
+            last_ms: last,
+            armed_ms: None,
+            free: Some(100 * GB),
+            limit: GB,
+            trash_pending: false,
+        }
     }
 
     #[test]
-    fn auto_clean_never_runs_while_off_or_with_nothing_ticked() {
+    fn auto_clean_never_runs_while_off_or_with_nothing_to_move() {
         let now = 100 * WEEK_MS;
-        let off = settings(AutoClean::Off, &["npm"]);
-        let weekly = settings(AutoClean::Weekly, &[]);
-        let low = settings(AutoClean::LowSpace, &[]);
-        assert!(!due(&off, None, Some(0), GB, now));
-        assert!(!due(&weekly, Some(0), Some(0), GB, now));
-        assert!(!due(&low, None, Some(0), GB, now));
-    }
-
-    #[test]
-    fn weekly_runs_a_week_after_the_last_run() {
-        let s = settings(AutoClean::Weekly, &["npm"]);
-        let last = 100 * WEEK_MS;
-        assert!(!due(&s, Some(last), None, GB, last + WEEK_MS - 1));
-        assert!(due(&s, Some(last), None, GB, last + WEEK_MS));
-        assert!(
-            due(&s, Some(last), None, GB, last - DAY_MS),
-            "clock moved back"
-        );
-    }
-
-    #[test]
-    fn weekly_with_no_record_waits_a_week_from_when_it_was_armed() {
-        let s = settings(AutoClean::Weekly, &["npm"]);
-        let armed = 100 * WEEK_MS;
-        let go = |armed, now| auto_due(&s, None, armed, None, GB, false, now);
-        assert!(!go(None, armed), "nothing to count from: not at once");
-        assert!(
-            !go(Some(armed), armed + 5 * 60_000),
-            "minutes after turning on"
-        );
-        assert!(!go(Some(armed), armed + WEEK_MS - 1));
-        assert!(go(Some(armed), armed + WEEK_MS));
-        // A real run wins over the armed time.
+        let low = DueInput {
+            free: Some(0),
+            ..input(AutoClean::LowSpace, None)
+        };
+        assert!(!auto_due(input(AutoClean::Off, Some(0)), now));
+        for mode in [AutoClean::Daily, AutoClean::Weekly, AutoClean::Monthly] {
+            let none = DueInput {
+                has_targets: false,
+                ..input(mode, Some(0))
+            };
+            assert!(!auto_due(none, now), "{mode:?}");
+        }
         assert!(!auto_due(
-            &s,
-            Some(armed + WEEK_MS),
-            Some(armed),
-            None,
-            GB,
-            false,
-            armed + WEEK_MS + DAY_MS
+            DueInput {
+                has_targets: false,
+                ..low
+            },
+            now
         ));
+        assert!(auto_due(low, now));
     }
 
     #[test]
-    fn the_armed_time_round_trips_and_clears() {
-        let state = std::env::temp_dir().join(format!("ym-armed-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&state);
-        assert_eq!(load_armed(&state), None);
-        save_armed(&state, 77).unwrap();
-        assert_eq!(load_armed(&state), Some(77));
-        clear_armed(&state);
-        assert_eq!(load_armed(&state), None);
-        fs::remove_dir_all(&state).unwrap();
+    fn each_interval_runs_one_interval_after_the_last_run() {
+        let last = 100 * WEEK_MS;
+        for (mode, gap) in [
+            (AutoClean::Daily, DAY_MS),
+            (AutoClean::Weekly, WEEK_MS),
+            (AutoClean::Monthly, 30 * DAY_MS),
+        ] {
+            assert_eq!(interval_ms(mode), Some(gap));
+            let s = input(mode, Some(last));
+            assert!(!auto_due(s, last + gap - 1), "{mode:?} just before");
+            assert!(auto_due(s, last + gap), "{mode:?} on time");
+            assert!(auto_due(s, last - DAY_MS), "{mode:?}: clock moved back");
+        }
+        assert_eq!(interval_ms(AutoClean::Off), None);
+        assert_eq!(interval_ms(AutoClean::LowSpace), None);
+    }
+
+    #[test]
+    fn a_missed_run_is_made_up_once_and_never_as_a_burst() {
+        // The machine slept through five weeks: due once, then the run it makes
+        // starts the next interval.
+        let last = 100 * WEEK_MS;
+        let back = last + 5 * WEEK_MS + 3 * DAY_MS;
+        assert!(auto_due(input(AutoClean::Weekly, Some(last)), back));
+        // The worker records the attempt at `back`; the next tick is not due.
+        assert!(!auto_due(
+            input(AutoClean::Weekly, Some(back)),
+            back + 5 * 60_000
+        ));
+        assert!(!auto_due(
+            input(AutoClean::Weekly, Some(back)),
+            back + WEEK_MS - 1
+        ));
+        assert!(auto_due(
+            input(AutoClean::Weekly, Some(back)),
+            back + WEEK_MS
+        ));
+        let daily = last + 40 * DAY_MS;
+        assert!(auto_due(input(AutoClean::Daily, Some(last)), daily));
+        assert!(!auto_due(input(AutoClean::Daily, Some(daily)), daily + 1));
+    }
+
+    #[test]
+    fn an_interval_with_no_record_waits_one_interval_from_when_it_was_armed() {
+        let armed = 100 * WEEK_MS;
+        for (mode, gap) in [
+            (AutoClean::Daily, DAY_MS),
+            (AutoClean::Weekly, WEEK_MS),
+            (AutoClean::Monthly, MONTH_MS),
+        ] {
+            let go = |armed, now| {
+                auto_due(
+                    DueInput {
+                        armed_ms: armed,
+                        ..input(mode, None)
+                    },
+                    now,
+                )
+            };
+            assert!(!go(None, armed), "nothing to count from: not at once");
+            assert!(!go(Some(armed), armed + 5 * 60_000), "minutes after on");
+            assert!(!go(Some(armed), armed + gap - 1));
+            assert!(go(Some(armed), armed + gap));
+        }
+        // A real run wins over the armed time.
+        let s = DueInput {
+            armed_ms: Some(armed),
+            ..input(AutoClean::Weekly, Some(armed + WEEK_MS))
+        };
+        assert!(!auto_due(s, armed + WEEK_MS + DAY_MS));
     }
 
     #[test]
     fn low_space_runs_under_the_limit_at_most_once_a_day() {
-        let s = settings(AutoClean::LowSpace, &["npm"]);
         let now = 100 * WEEK_MS;
-        let limit = 15 * GB;
-        assert!(!due(&s, None, Some(20 * GB), limit, now), "enough space");
-        assert!(!due(&s, None, None, limit, now), "free space unknown");
-        assert!(due(&s, None, Some(10 * GB), limit, now));
-        assert!(!due(&s, Some(now - DAY_MS + 1), Some(10 * GB), limit, now));
-        assert!(due(&s, Some(now - DAY_MS), Some(10 * GB), limit, now));
+        let s = |last, free| DueInput {
+            free,
+            limit: 15 * GB,
+            ..input(AutoClean::LowSpace, last)
+        };
+        assert!(!auto_due(s(None, Some(20 * GB)), now), "enough space");
+        assert!(!auto_due(s(None, None), now), "free space unknown");
+        assert!(auto_due(s(None, Some(10 * GB)), now));
+        assert!(!auto_due(s(Some(now - DAY_MS + 1), Some(10 * GB)), now));
+        assert!(auto_due(s(Some(now - DAY_MS), Some(10 * GB)), now));
     }
 
     #[test]
     fn low_space_waits_while_the_last_batch_is_still_in_the_trash() {
-        let s = settings(AutoClean::LowSpace, &["npm"]);
         let now = 100 * WEEK_MS;
-        let low = Some(10 * GB);
-        assert!(!auto_due(
-            &s,
-            Some(now - 3 * DAY_MS),
-            None,
-            low,
-            15 * GB,
-            true,
-            now
-        ));
-        assert!(auto_due(
-            &s,
-            Some(now - 3 * DAY_MS),
-            None,
-            low,
-            15 * GB,
-            false,
-            now
-        ));
+        let s = |trash_pending| DueInput {
+            free: Some(10 * GB),
+            limit: 15 * GB,
+            trash_pending,
+            ..input(AutoClean::LowSpace, Some(now - 3 * DAY_MS))
+        };
+        assert!(!auto_due(s(true), now));
+        assert!(auto_due(s(false), now));
+    }
+
+    #[test]
+    fn the_first_due_run_is_a_preview_and_a_new_target_needs_one_too() {
+        let none = AutoState::default();
+        let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(needs_preview(&none, &ids(&["npm"])), "nothing covered yet");
+        let done = AutoState {
+            confirmed: Some(ids(&["go", "npm"])),
+            ..AutoState::default()
+        };
+        assert!(!needs_preview(&done, &ids(&["go", "npm"])));
+        assert!(!needs_preview(&done, &ids(&["npm"])), "unticking is fine");
+        assert!(needs_preview(&done, &ids(&["go", "npm", "xcode"])));
+    }
+
+    #[test]
+    fn a_preview_adds_up_plan_items_per_target_biggest_first() {
+        let item = |target: &str, name: &str, bytes| CleanItem {
+            target: target.to_owned(),
+            target_name: name.to_owned(),
+            label: "x".to_owned(),
+            class: yardmaster_space::Class::Safe,
+            paths: vec![PathBuf::from("/h/x")],
+            measure: yardmaster_space::Measure {
+                bytes,
+                frees: bytes,
+                ..yardmaster_space::Measure::default()
+            },
+        };
+        let p = summarize(
+            &[
+                item("npm", "npm cache", GB),
+                item("xcode", "Xcode DerivedData", 2 * GB),
+                item("npm", "npm cache", GB / 2),
+            ],
+            9,
+        );
+        assert_eq!((p.at_ms, p.items, p.bytes), (9, 3, 3 * GB + GB / 2));
+        let got: Vec<(&str, u64)> = p.targets.iter().map(|t| (t.id.as_str(), t.bytes)).collect();
+        assert_eq!(got, [("xcode", 2 * GB), ("npm", GB + GB / 2)]);
+        assert_eq!(summarize(&[], 1).items, 0);
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("/h/x"), "no paths in the state");
+    }
+
+    fn batch(id: &str, items: &[(&str, bool)]) -> yardmaster_space::TrashBatch {
+        yardmaster_space::TrashBatch {
+            id: id.to_owned(),
+            at_ms: 1,
+            bytes_in_trash: 1,
+            items: items
+                .iter()
+                .enumerate()
+                .map(|(n, (what, restored))| yardmaster_space::TrashedItem {
+                    batch: id.to_owned(),
+                    item: u32::try_from(n).unwrap(),
+                    what: (*what).to_owned(),
+                    label: (*what).to_owned(),
+                    bytes: 1,
+                    paths: Vec::new(),
+                    state: if *restored {
+                        yardmaster_space::ItemState::Restored { at_ms: 5 }
+                    } else {
+                        yardmaster_space::ItemState::InTrash
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn putting_an_item_back_from_an_auto_batch_skips_its_target() {
+        let mut auto = AutoState {
+            batches: vec!["1-1-0".to_owned()],
+            ..AutoState::default()
+        };
+        let batches = [
+            batch("1-1-0", &[("npm-cache", true), ("go-build-cache", false)]),
+            // A click's batch (not an auto one): restoring from it changes nothing.
+            batch("2-2-0", &[("cargo-registry", true)]),
+        ];
+        assert!(back_off(&mut auto, &batches));
+        assert_eq!(auto.skipped, ["npm-cache"]);
+        assert!(!back_off(&mut auto, &batches), "nothing new the second time");
+        // The ticked list is left alone; the run's targets drop the skipped one.
+        let s = settings(AutoClean::Daily, &["go-build-cache", "npm-cache"]);
+        assert_eq!(effective_targets(&s, &auto), ["go-build-cache"]);
+        assert_eq!(s.auto_clean_targets.len(), 2);
+    }
+
+    #[test]
+    fn include_again_clears_one_target_and_keeps_the_rest() {
+        let state = std::env::temp_dir().join(format!("ym-include-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        let auto = AutoState {
+            skipped: vec!["npm-cache".to_owned(), "go-build-cache".to_owned()],
+            batches: vec!["1-1-0".to_owned()],
+            ..AutoState::default()
+        };
+        save_state(&state, &auto).unwrap();
+        assert_eq!(include_again_in(&state, "npm-cache"), Ok(true));
+        assert_eq!(include_again_in(&state, "npm-cache"), Ok(false));
+        let got = load_state(&state);
+        assert_eq!(got.skipped, ["go-build-cache"]);
+        assert_eq!(got.batches, ["1-1-0"]);
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn an_include_again_click_during_a_tick_is_not_overwritten() {
+        let state = std::env::temp_dir().join(format!("ym-persist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        let loaded = AutoState {
+            skipped: vec!["npm-cache".to_owned()],
+            ..AutoState::default()
+        };
+        save_state(&state, &loaded).unwrap();
+        // The tick loaded the skip list, then the user clicked Include again ...
+        assert_eq!(include_again_in(&state, "npm-cache"), Ok(true));
+        // ... and the tick adds a preview (and a new skip) and saves.
+        let mut saved = loaded.clone();
+        let mut next = loaded;
+        next.skipped.push("go-build-cache".to_owned());
+        next.preview = Some(Preview::default());
+        persist(&state, &mut saved, &next);
+        let got = load_state(&state);
+        assert_eq!(got.skipped, ["go-build-cache"]);
+        assert!(got.preview.is_some());
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn the_status_names_every_cadence_the_preview_and_what_is_skipped() {
+        let env = Env::new(Path::new("/nonexistent-home"), yardmaster_space::Os::Mac, &[]);
+        let targets = catalog(&env);
+        assert!(targets.iter().any(|t| t.id == "npm-cache"));
+        let status = |mode, state: &AutoState, last: Option<&AutoRun>, now| {
+            let mut s = settings(mode, &["npm-cache"]);
+            s.low_space_gb = 15;
+            crate::space_view::auto_status_with(&s, last, state, &targets, None, None, now)
+        };
+        let fresh = AutoState::default();
+        let now = 100 * MONTH_MS;
+        assert_eq!(status(AutoClean::Off, &fresh, None, now).next, None);
+        for (mode, text) in [
+            (AutoClean::Daily, "First run a day after it was turned on."),
+            (AutoClean::Weekly, "First run a week after it was turned on."),
+            (AutoClean::Monthly, "First run a month after it was turned on."),
+        ] {
+            assert_eq!(status(mode, &fresh, None, now).next.as_deref(), Some(text));
+        }
+        let run = AutoRun {
+            at_ms: now - 2 * DAY_MS,
+            ..AutoRun::default()
+        };
+        let next = |mode| status(mode, &fresh, Some(&run), now).next.unwrap();
+        assert_eq!(next(AutoClean::Daily), "Next run in a few minutes.");
+        assert_eq!(next(AutoClean::Weekly), "Next run in about 5 days.");
+        assert_eq!(next(AutoClean::Monthly), "Next run in about 28 days.");
+        assert!(next(AutoClean::LowSpace).contains("15 GB"));
+
+        let pending = AutoState {
+            preview: Some(Preview {
+                at_ms: now - DAY_MS,
+                items: 2,
+                bytes: 3 * GB + GB / 10,
+                targets: vec![PreviewTarget {
+                    id: "npm-cache".to_owned(),
+                    name: "npm cache".to_owned(),
+                    bytes: 3 * GB + GB / 10,
+                }],
+            }),
+            skipped: vec!["go-build-cache".to_owned()],
+            ..AutoState::default()
+        };
+        let got = status(AutoClean::Weekly, &pending, None, now);
+        let preview = got.preview.expect("a pending preview");
+        assert_eq!(preview.summary, "Next run moves about 3.1 GB");
+        assert_eq!(preview.targets[0].size, "3.1 GB");
+        assert_eq!(got.next.as_deref(), Some("Next run in about 6 days."));
+        assert_eq!(got.skipped.len(), 1);
+        assert_eq!(got.skipped[0].id, "go-build-cache");
+        assert_ne!(got.skipped[0].name, "go-build-cache", "the catalog name");
+        assert!(status(AutoClean::Off, &pending, None, now).preview.is_none());
+    }
+
+    #[test]
+    fn the_state_reads_the_old_armed_file_and_round_trips() {
+        let state = std::env::temp_dir().join(format!("ym-armed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        assert_eq!(load_state(&state), AutoState::default());
+        fs::create_dir_all(&state).unwrap();
+        fs::write(state.join(ARMED_FILE), r#"{"armed_ms":77}"#).unwrap();
+        let old = load_state(&state);
+        assert_eq!(old.armed_ms, Some(77));
+        assert_eq!(old.confirmed, None);
+        let full = AutoState {
+            armed_ms: Some(1),
+            confirmed: Some(vec!["npm-cache".to_owned()]),
+            preview: Some(Preview {
+                at_ms: 2,
+                items: 3,
+                bytes: 4,
+                targets: vec![PreviewTarget {
+                    id: "npm-cache".to_owned(),
+                    name: "npm cache".to_owned(),
+                    bytes: 4,
+                }],
+            }),
+            batches: vec!["1-2-3".to_owned()],
+            skipped: vec!["go-build-cache".to_owned()],
+        };
+        save_state(&state, &full).unwrap();
+        assert_eq!(load_state(&state), full);
+        fs::remove_dir_all(&state).unwrap();
     }
 
     #[test]
