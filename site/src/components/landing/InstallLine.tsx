@@ -1,6 +1,6 @@
 import { useId, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
-import { siApple, siGithub, siHomebrew, siLinux, siRust } from "simple-icons";
-import { INSTALL, LINKS, RELEASE_ASSETS, type InstallId } from "../../content";
+import { siApple, siGithub, siHomebrew, siLinux, siNpm, siRust } from "simple-icons";
+import { COMING_SOON, INSTALL, RELEASED, RELEASE_ASSETS, type InstallId } from "../../content";
 import { CopyButton } from "../ui";
 
 /* The chosen install method, shared by every install line on the page and kept in
@@ -59,6 +59,7 @@ const ICONS: Record<InstallId, string> = {
   brew: siHomebrew.path,
   app: siApple.path,
   cargo: siRust.path,
+  npm: siNpm.path,
   releases: siGithub.path,
 };
 
@@ -88,10 +89,26 @@ export function CommandLine({ command }: { command: string }) {
   );
 }
 
-/** Method tabs with their marks (Homebrew, App, Cargo, Releases), then the command
+/** Method tabs with their marks (Homebrew, npm, App, Cargo, Releases), then the command
  * with Copy and one line on what it installs. Releases lists the downloads per
- * platform instead. Keyboard: arrows, Home, End move between methods. */
+ * platform instead. Keyboard: arrows, Home, End move between methods. While
+ * RELEASED is false it shows the coming-soon note instead (no command would work). */
 export function InstallLine({ className = "" }: { className?: string }) {
+  if (!RELEASED) {
+    return (
+      <div className={`install ${className}`}>
+        <div className="install-panel">
+          <p className="install-note">
+            <b>{COMING_SOON.title}</b> {COMING_SOON.body}
+          </p>
+        </div>
+      </div>
+    );
+  }
+  return <InstallTabs className={className} />;
+}
+
+function InstallTabs({ className }: { className: string }) {
   const id = useId();
   const selected = useSyncExternalStore(subscribe, getSnapshot, () => DEFAULT);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -145,17 +162,19 @@ export function InstallLine({ className = "" }: { className?: string }) {
           <CommandLine command={option.command} />
         ) : (
           <ul className="assets">
-            {RELEASE_ASSETS.map((a) => (
-              <li key={a.os}>
-                <a href={LINKS.releases}>
-                  <Glyph path={OS_ICONS[a.os]} />
-                  <span>
-                    <b>{a.os}</b>
-                    <small>{a.files}</small>
-                  </span>
-                </a>
-              </li>
-            ))}
+            {RELEASE_ASSETS.flatMap((a) =>
+              a.files.map((f) => (
+                <li key={f.url}>
+                  <a href={f.url}>
+                    <Glyph path={OS_ICONS[a.os]} />
+                    <span>
+                      <b>{a.os}</b>
+                      <small>{f.label}</small>
+                    </span>
+                  </a>
+                </li>
+              )),
+            )}
           </ul>
         )}
         <p className="install-note">{option.note}</p>

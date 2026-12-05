@@ -1,6 +1,6 @@
-import { CLOSING, LINKS } from "../content";
+import { CLOSING, COMING_SOON, LINKS, RELEASED } from "../content";
 import { InstallLine } from "../components/landing/InstallLine";
-import { Button, GitHubIcon } from "../components/ui";
+import { DownloadActions } from "../components/landing/DownloadActions";
 
 export function Closing() {
   return (
@@ -11,19 +11,11 @@ export function Closing() {
         </h2>
         <div>
           <InstallLine />
-          <div className="actions">
-            <Button tone="ink" href={LINKS.releases}>
-              Download app
-            </Button>
-            <Button href={LINKS.github}>
-              <GitHubIcon />
-              View on GitHub
-            </Button>
-          </div>
+          <DownloadActions />
           <p className="closing-note">
-            {CLOSING.note}{" "}
-            <a className="link" href={LINKS.install}>
-              {CLOSING.noteLink}
+            {RELEASED ? CLOSING.note : COMING_SOON.closingNote}{" "}
+            <a className="link" href={RELEASED ? LINKS.firstLaunch : LINKS.safety}>
+              {RELEASED ? CLOSING.noteLink : COMING_SOON.closingLink}
             </a>
             .
           </p>

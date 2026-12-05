@@ -629,7 +629,7 @@ figcaption {
 }
 .assets {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
   list-style: none;
   margin: 0 0 4px;
@@ -1551,6 +1551,11 @@ section {
 }
 .closing .actions {
   margin-top: 14px;
+}
+.dl-others {
+  margin: 12px 0 0;
+  font-size: 14px;
+  color: var(--ink-3);
 }
 .closing-note {
   margin-top: 16px;

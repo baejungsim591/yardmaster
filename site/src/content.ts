@@ -4,12 +4,49 @@
 
 export const GITHUB = "https://github.com/bartan34/yardmaster";
 
+/**
+ * The one switch for downloads. While false, the landing page and the install docs say
+ * the first release is coming and show no Download button, no brew / npm / cargo
+ * commands, and no Releases link. Set it to true when the first release is published
+ * (the assets and package names below must exist by then).
+ */
+export const RELEASED = false;
+
+const LATEST = `${GITHUB}/releases/latest/download`;
+
+/** Stable direct links to the latest release's assets (they exist once RELEASED is true). */
+export const DOWNLOADS = {
+  macos: { os: "macOS", label: "DMG, Apple Silicon and Intel", url: `${LATEST}/Yardmaster-macOS-universal.dmg` },
+  windows: { os: "Windows", label: "Installer", url: `${LATEST}/Yardmaster-Windows-x64-setup.exe` },
+  linuxAppImage: { os: "Linux", label: "AppImage, x86_64", url: `${LATEST}/Yardmaster-Linux-x86_64.AppImage` },
+  linuxDeb: { os: "Linux", label: "deb, amd64", url: `${LATEST}/Yardmaster-Linux-amd64.deb` },
+} as const;
+
+export type DownloadOs = "macOS" | "Windows" | "Linux";
+
+/** The file the primary Download button gets for each system. */
+export const PRIMARY_DOWNLOAD: Record<DownloadOs, (typeof DOWNLOADS)[keyof typeof DOWNLOADS]> = {
+  macOS: DOWNLOADS.macos,
+  Windows: DOWNLOADS.windows,
+  Linux: DOWNLOADS.linuxAppImage,
+};
+
+/** Shown instead of the install box and the Download button while RELEASED is false. */
+export const COMING_SOON = {
+  title: "First release coming soon.",
+  body: "There is nothing to download yet. The install commands and downloads appear here when it is published.",
+  cta: "Read the docs",
+  closingNote: "The first release is not published yet.",
+  closingLink: "See what Yardmaster will and will not do",
+};
+
 export const LINKS = {
   docs: "/docs/",
   github: GITHUB,
   changelog: `${GITHUB}/blob/main/CHANGELOG.md`,
   releases: `${GITHUB}/releases`,
   install: "/docs/getting-started/install/",
+  firstLaunch: "/docs/getting-started/install/#unsigned-builds",
   mcpDocs: "/docs/reference/mcp/",
   safety: "/docs/safety/",
   architecture: `${GITHUB}/blob/main/docs/architecture.md`,
@@ -40,7 +77,7 @@ export const HERO = {
 
 /* ---------- install ---------- */
 
-export type InstallId = "brew" | "app" | "cargo" | "releases";
+export type InstallId = "brew" | "npm" | "app" | "cargo" | "releases";
 
 export interface InstallOption {
   id: InstallId;
@@ -59,6 +96,12 @@ export const INSTALL: InstallOption[] = [
     note: "The CLI and the MCP server, on macOS and Linux.",
   },
   {
+    id: "npm",
+    label: "npm",
+    command: "npm install -g yardmaster",
+    note: "The CLI and the MCP server with prebuilt binaries, on macOS, Windows, and Linux. MCP clients can also run `npx -y yardmaster-mcp`.",
+  },
+  {
     id: "app",
     label: "App",
     command: "brew install --cask bartan34/tap/yardmaster-app",
@@ -73,15 +116,15 @@ export const INSTALL: InstallOption[] = [
   {
     id: "releases",
     label: "Releases",
-    note: "Builds are not signed yet. macOS asks you to right-click the app and choose Open once.",
+    note: "Builds are not signed yet. On first launch, macOS asks you to allow the app under Privacy & Security, and Windows shows a SmartScreen warning.",
   },
 ];
 
-/** What each release carries, per platform (README "Downloads from Releases"). */
+/** The downloads listed under the Releases tab, per platform. */
 export const RELEASE_ASSETS = [
-  { os: "macOS", files: "DMG · Apple Silicon and Intel" },
-  { os: "Windows", files: "Installer" },
-  { os: "Linux", files: "deb · AppImage" },
+  { os: "macOS", files: [DOWNLOADS.macos] },
+  { os: "Windows", files: [DOWNLOADS.windows] },
+  { os: "Linux", files: [DOWNLOADS.linuxAppImage, DOWNLOADS.linuxDeb] },
 ] as const;
 
 /* ---------- works with ---------- */
@@ -524,6 +567,6 @@ export interface Contributor {
 
 export const CLOSING = {
   title: "See what your agents are up to.",
-  note: "Pre-release. Builds are not signed yet, so macOS warns on first launch.",
+  note: "Pre-release. Builds are not signed yet, so macOS and Windows warn on first launch.",
   noteLink: "How to open it",
 };

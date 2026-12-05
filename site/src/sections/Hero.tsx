@@ -1,8 +1,8 @@
-import { HERO, LINKS } from "../content";
+import { HERO } from "../content";
 import { Composite } from "../components/landing/Composite";
 import { InstallLine } from "../components/landing/InstallLine";
 import { Platforms } from "../components/landing/Platforms";
-import { Button, GitHubIcon } from "../components/ui";
+import { DownloadActions } from "../components/landing/DownloadActions";
 
 /**
  * Headline and lede, the app beside them (desktop) or right under them (narrow
@@ -23,15 +23,7 @@ export function Hero() {
 
         <div className="hero-rest">
           <InstallLine />
-          <div className="actions">
-            <Button tone="ink" href={LINKS.releases}>
-              Download app
-            </Button>
-            <Button href={LINKS.github}>
-              <GitHubIcon />
-              View on GitHub
-            </Button>
-          </div>
+          <DownloadActions />
           <Platforms />
           <ul className="facts" aria-label="Facts">
             {HERO.facts.map((f) => (
