@@ -820,8 +820,9 @@ const MODULES: Record<MenuModule, { name: string; hint: string; styles: SlotStyl
   tokens: { name: "Tokens today", hint: "Every agent since midnight, recounted every 5 minutes", styles: ["text", "stacked"] },
   ports: { name: "Ports", hint: "Everything listening", styles: ["text", "stacked"] },
   dev_ports: { name: "Dev servers", hint: "Ports of dev servers only", styles: ["text", "stacked"] },
+  disk: { name: "Disk free", hint: "Free space on the home volume; the mark gets its dot under the low-space limit", styles: ["text", "stacked"] },
 };
-const MODULE_ORDER: MenuModule[] = ["mark", "agents", "claude_limit", "codex_limit", "tokens", "ports", "dev_ports"];
+const MODULE_ORDER: MenuModule[] = ["mark", "agents", "claude_limit", "codex_limit", "tokens", "ports", "dev_ports", "disk"];
 const STYLE_NAMES: Record<SlotStyle, string> = { text: "Text", stacked: "Stacked", bars: "Bars", ring: "Ring" };
 const STYLE_TITLES: Record<SlotStyle, string> = {
   text: "One line: CC 13%",

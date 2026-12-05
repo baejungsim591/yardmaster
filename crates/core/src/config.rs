@@ -136,6 +136,8 @@ pub enum MenuModule {
     ClaudeLimit,
     /// Codex's plan limit (from its session files).
     CodexLimit,
+    /// Free space on the home volume. In no default slot set.
+    Disk,
 }
 
 /// How a slot draws its value. `Bars` and `Ring` apply to limits only; other modules
@@ -1109,6 +1111,21 @@ mod tests {
         let back: Config =
             serde_json::from_str(&serde_json::to_string(&cfg).expect("json")).expect("parse");
         assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn the_disk_module_round_trips_and_is_in_no_default_set() {
+        let json = r#"{"app":{"menu_bar":[{"module":"disk","style":"text"}]}}"#;
+        let cfg: Config = serde_json::from_str(json).expect("parse");
+        assert_eq!(
+            cfg.app.menu_bar(),
+            [MenuSlot::new(MenuModule::Disk, SlotStyle::Text)]
+        );
+        let back: Config =
+            serde_json::from_str(&serde_json::to_string(&cfg).expect("json")).expect("parse");
+        assert_eq!(back, cfg);
+        let default = AppSettings::default().menu_bar();
+        assert!(default.iter().all(|s| s.module != MenuModule::Disk));
     }
 
     #[test]
