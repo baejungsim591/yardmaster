@@ -3,6 +3,9 @@
 // `ipc.ts` only imports it when `import.meta.env.DEV` and Tauri internals are absent.
 
 import type {
+  Freed,
+  MakeRoom,
+  MakeRoomTarget,
   AppVersion,
   ActivityRequest,
   CommandRunRow,
@@ -3226,7 +3229,7 @@ let spaceItems: MockSpaceItem[] = [
     ["Quartz-lvnfrkabdwxjzsyetcmhqpgouki", 80, 31],
     ["Relay-mwogslcbexyktatfudnirhqzvjp", 50, 44],
     ["Signal-nxphtmdcfyzlubugvejosiarwkq", 20, 72],
-  ]),
+  ], { note: "Comes back with the next build" }),
   ...spaceItemsOf("xcode-archives", "/Users/me/Library/Developer/Xcode/Archives", [
     ["2026-09-14/Atlas 14.09.26, 10.12", 1100, 81],
     ["2026-06-02/Harbor 02.06.26, 16.40", 860, 185],
@@ -3236,7 +3239,11 @@ let spaceItems: MockSpaceItem[] = [
     ["iPhone16,1 18.2 (22C152)", 2300, 40],
     ["iPhone15,2 17.5 (21F79)", 1200, 190],
     ["iPad13,4 17.2 (21C62)", 600, 260],
-  ]),
+  ]).map((i) =>
+    i.label.includes("18.2")
+      ? { ...i, class: "review" as const, note: "The newest iOS version you connected" }
+      : { ...i, note: "Older than iOS 18.2" },
+  ),
   ...spaceItemsOf("simulator-devices", "/Users/me/Library/Developer/CoreSimulator/Devices", [
     ["iPhone 16 Pro (iOS 18.2)", 9200, 2],
     ["iPhone 15 (iOS 17.5)", 7400, 20],
@@ -3257,7 +3264,7 @@ let spaceItems: MockSpaceItem[] = [
     ["transforms-4", 350, 4],
     ["build-cache-1", 190, 9],
   ]),
-  ...spaceItemsOf("npm-cache", "/Users/me/.npm", [["_cacache", 1840, 1]]),
+  ...spaceItemsOf("npm-cache", "/Users/me/.npm", [["_cacache", 1840, 1]], { note: "Comes back with npm install" }),
   ...spaceItemsOf("pnpm-store", "/Users/me/Library/pnpm/store", [["v10", 6550, 0]]),
   ...spaceItemsOf("go-build-cache", "/Users/me/Library/Caches", [["go-build", 2350, 2]]),
   ...spaceItemsOf("cargo-registry", "/Users/me/.cargo/registry", [
@@ -3282,7 +3289,14 @@ let spaceItems: MockSpaceItem[] = [
     ["yardmaster-site/node_modules", 1946, 60],
     ["old-api/target", 1229, 75],
     ["scratch/.venv", 300, 120],
-  ]),
+  ]).map((i) => ({
+    ...i,
+    note: i.label.endsWith("node_modules")
+      ? "Comes back with pnpm install"
+      : i.label.endsWith("target")
+        ? "Comes back with cargo build"
+        : "Comes back with pip install",
+  })),
   ...spaceItemsOf("project-output-recent", "/Users/me/code", [
     ["yardmaster/target", 5325, 0],
     ["storefront/apps/web/node_modules", 922, 1],
@@ -3387,6 +3401,7 @@ function spaceTargetRow(t: MockSpaceTarget, largest: number): TargetRow {
     items: items.length,
     meta: meta.join(" · "),
     share: largest === 0 ? 0 : bytes / largest,
+    via: t.handoff?.command?.split(/\s+/)[0] ?? null,
   };
 }
 
@@ -3481,6 +3496,99 @@ function autoCleanStatusPayload(): AutoCleanStatus {
   return { last: null, next, targets };
 }
 
+/** Moves older than the fixture's Trash batch, since emptied (mirrors `space_view::freed`). */
+const MOCK_FREED_OLDER = 80.2 * GIB;
+const MOCK_FREED_OLDER_THIS_YEAR = 27.1 * GIB;
+
+function mockFreed(): Freed {
+  const now = mockTrash.reduce((n, b) => n + sumBytes(b.items.filter((i) => i.state !== "restored").map((i) => i.item)), 0);
+  const total = Math.round(MOCK_FREED_OLDER + now);
+  const thisYear = Math.round(MOCK_FREED_OLDER_THIS_YEAR + now);
+  return { total, this_year: thisYear, line: `Freed so far ${spaceSize(total)} · ${spaceSize(thisYear)} this year` };
+}
+
+/** Mirrors `space_view::make_room`: safe items largest first, then review items oldest first, until the goal. */
+function mockMakeRoom(goalBytes: number, unticked: { target: string; path: string }[]): MakeRoom {
+  const freeNow = MOCK_DISK.available;
+  const cand = spaceItems.filter((i) => i.keep === null && i.frees > 0 && i.class !== "elsewhere");
+  const safe = cand.filter((i) => i.class === "safe").sort((a, b) => b.frees - a.frees);
+  const review = cand.filter((i) => i.class === "review").sort((a, b) => b.days - a.days || b.frees - a.frees);
+  const need = Math.max(0, goalBytes - freeNow);
+  const chosen: MockSpaceItem[] = [];
+  let reached = 0;
+  for (const i of [...safe, ...review]) {
+    if (reached >= need) break;
+    chosen.push(i);
+    reached += i.frees;
+  }
+  const isTicked = (i: MockSpaceItem) => !unticked.some((u) => u.target === i.target && u.path === i.path);
+  const on = chosen.filter(isTicked);
+  const picked = on.reduce((n, i) => n + i.frees, 0);
+  const afterBytes = freeNow + picked;
+  const fits = afterBytes >= goalBytes;
+  const reviewCount = on.filter((i) => i.class === "review").length;
+  const targets: MakeRoomTarget[] = [];
+  for (const i of chosen) {
+    const t = spaceTargets.find((x) => x.id === i.target);
+    if (!t) continue;
+    let g = targets.find((x) => x.id === t.id);
+    if (!g) {
+      g = { id: t.id, name: t.name, group: t.group, size: "", review: false, picks: [] };
+      targets.push(g);
+    }
+    g.review = g.review || i.class === "review";
+    g.picks.push({
+      target: i.target,
+      path: i.path,
+      label: i.label,
+      class: i.class,
+      class_label: SPACE_CLASS_LABEL[i.class],
+      review: i.class === "review",
+      ticked: isTicked(i),
+      bytes: i.bytes,
+      size: spaceSize(i.bytes),
+      frees: i.frees,
+      age: changedText(i.days),
+      note: i.note ?? null,
+    });
+  }
+  for (const g of targets) g.size = spaceSize(g.picks.reduce((n, p) => n + p.frees, 0));
+  targets.sort((a, b) => Number(a.review) - Number(b.review));
+  const summary =
+    need === 0
+      ? `You already have ${spaceSize(freeNow)} free, which is the ${spaceSize(goalBytes)} you asked for. Nothing needs to move.`
+      : targets.length === 0
+        ? "Nothing here can move to make room: no safe or review items were measured."
+        : fits
+          ? `${plural(on.length, "item", "items")} would free ${spaceSize(picked)}, which leaves ${spaceSize(afterBytes)} free once the Trash is emptied.${
+              reviewCount > 0 ? ` ${reviewCount} of them ${reviewCount === 1 ? "needs" : "need"} your review first.` : ""
+            }`
+          : unticked.length === 0
+            ? `Every safe item and every item worth a review together reach ${spaceSize(afterBytes)}. The rest of the disk is not something Yardmaster can clean.`
+            : `These picks reach ${spaceSize(afterBytes)} free once the Trash is emptied.`;
+  const scale = Math.max(goalBytes, afterBytes, 1);
+  return {
+    goal: goalBytes,
+    goal_label: spaceSize(goalBytes),
+    free_now: freeNow,
+    free_now_label: spaceSize(freeNow),
+    picked,
+    picked_label: spaceSize(picked),
+    free_after: afterBytes,
+    free_after_label: spaceSize(afterBytes),
+    fits,
+    verdict: fits ? "Fits" : `Short by ${spaceSize(goalBytes - afterBytes)}`,
+    summary,
+    count: on.length,
+    review_count: reviewCount,
+    free_now_share: freeNow / scale,
+    picked_share: picked / scale,
+    goal_share: goalBytes / scale,
+    note: "Moved items stay in the Trash and keep their room until you empty it.",
+    targets,
+  };
+}
+
 function spaceOverviewPayload(rescanned: boolean): SpacePayload {
   const live = spaceTargets.filter((t) => spaceItems.some((i) => i.target === t.id));
   const largest = Math.max(0, ...live.map((t) => sumBytes(spaceItems.filter((i) => i.target === t.id))));
@@ -3536,13 +3644,18 @@ function spaceOverviewPayload(rescanned: boolean): SpacePayload {
     elsewhere_label: spaceSize(elsewhere),
     total_label: spaceSize(total),
     trash_label: spaceSize(trash),
-    trash_note: trash > 0 ? `${spaceSize(trash)} moved to the Trash comes free once the Trash is emptied.` : null,
+    trash_note: trash > 0 ? `${spaceSize(trash)} moved by Yardmaster is still in the Trash; emptying it frees the space.` : null,
     summary:
       rows.length === 0
         ? "Nothing Yardmaster knows about was found on this disk."
-        : safe > 0
-          ? `Quick clean moves ${safeLabel} of caches and build data to the Trash. Emptying the Trash frees the space.`
-          : "Nothing is safe to clean right now.",
+        : safe > 0 && review > 0
+          ? `You can safely free ${safeLabel}, and ${spaceSize(review)} more if you agree to the review items.`
+          : safe > 0
+            ? `You can safely free ${safeLabel}.`
+            : review > 0
+              ? `Nothing is safe to clean right now; ${spaceSize(review)} more could go if you agree to the review items.`
+              : "Nothing is safe to clean right now.",
+    freed: mockFreed(),
     quick_clean: safe > 0 ? `Quick clean · ${safeLabel}` : null,
     start_here: best ? { target: best, why: spaceTargets.find((t) => t.id === best.id)?.after ?? "" } : null,
     suggestions: mockSuggestions(rows),
@@ -3573,6 +3686,7 @@ function mockSuggestions(rows: TargetRow[]): Suggestion[] {
     action: "clean",
     headline: `${spaceSize(r.safe_bytes)} safe to remove`,
     why: byId(r.id)?.after ?? "",
+    after: byId(r.id)?.after ?? "",
   });
   return [
     ...safe.slice(0, 5).map(clean),
@@ -3581,12 +3695,14 @@ function mockSuggestions(rows: TargetRow[]): Suggestion[] {
       action: "review",
       headline: `${spaceSize(bytes)} · ${changedText(days)}`,
       why: byId(r.id)?.about ?? "",
+      after: byId(r.id)?.after ?? "",
     })),
     ...owner.map((r): Suggestion => ({
       target: r,
       action: "elsewhere",
       headline: `${r.size} · its owner's command cleans it`,
       why: byId(r.id)?.handoff?.how ?? "",
+      after: byId(r.id)?.after ?? "",
     })),
     ...safe.slice(5).map(clean),
   ].slice(0, 8);
@@ -4120,11 +4236,18 @@ export const mockBackend = {
   previewClean(selection: CleanSelection): Promise<CleanPreview> {
     return later(spacePreview(selection), 300);
   },
+  spaceSizeLabel(bytes: number): Promise<string> {
+    return Promise.resolve(spaceSize(bytes));
+  },
+  spaceMakeRoom(goalBytes: number, unticked: { target: string; path: string }[]): Promise<MakeRoom> {
+    if (goalBytes <= 0) return Promise.reject(new Error("Type how much free space you need."));
+    return later(mockMakeRoom(goalBytes, unticked), 250);
+  },
   runClean(planId: number): Promise<ReclaimResult> {
     if (!pendingClean || pendingClean.id !== planId) return Promise.reject(new Error("that preview is out of date; review again"));
     const { items, refused } = pendingClean;
     pendingClean = null;
-    if (items.length === 0) return later({ result: "nothing", message: "Nothing to move." }, 300);
+    if (items.length === 0) return later({ result: "nothing", message: "Nothing to move.", accounting: null }, 300);
     spaceItems = spaceItems.filter((i) => !items.includes(i));
     const at = Date.now();
     mockTrash = [
@@ -4132,7 +4255,8 @@ export const mockBackend = {
       ...mockTrash,
     ];
     const message = `Moved ${plural(items.length, "item", "items")} (${spaceSize(sumBytes(items))}) to the Trash.${refused.length ? ` ${refused.length} left in place.` : ""}`;
-    return later({ result: refused.length ? "partial" : "done", message }, 900);
+    const accounting = `Moved ${spaceSize(sumBytes(items))} · free space +0.0 GB until you empty the Trash`;
+    return later({ result: refused.length ? "partial" : "done", message, accounting }, 900);
   },
   previewOwnerCommand(target: string): Promise<OwnerPreview> {
     if (!OWNER_TARGETS.includes(target)) return Promise.reject(new Error("Yardmaster does not run that command; copy it instead"));
