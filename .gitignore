@@ -23,3 +23,10 @@ notes/
 # Local env
 .env
 .env.*
+
+# Local Claude settings, keys, and certificates
+/.claude/settings.local.json
+*.p12
+*.pem
+*.p8
+/secrets/

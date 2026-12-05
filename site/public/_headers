@@ -1,6 +1,22 @@
+# Security headers for every page. Scripts and styles stay same-origin; 'unsafe-inline'
+# covers Astro's and Starlight's inline bootstraps (their hashes change on every
+# upgrade), 'wasm-unsafe-eval' is Pagefind search. Contributor avatars come from GitHub.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; media-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Frame-Options: DENY
+  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=(), serial=(), hid=(), bluetooth=(), midi=(), browsing-topics=()
+  Cross-Origin-Opener-Policy: same-origin
+  ! Access-Control-Allow-Origin
+
 /_astro/*
   Cache-Control: public, max-age=31536000, immutable
+
 # Captures keep their file names across releases, so browsers must ask again (a 304
 # when nothing changed) instead of showing last release's picture for a week.
 /shots/*
   Cache-Control: public, max-age=0, must-revalidate
+
+# The pages.dev copy of the site stays out of search results.
+https://:project.pages.dev/*
+  X-Robots-Tag: noindex
