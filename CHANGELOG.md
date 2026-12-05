@@ -147,6 +147,19 @@ All notable changes to this project are documented here. The format follows
   and a worktree moves only when git has all of its work (nothing uncommitted or
   untracked, `HEAD` on a branch or tag).
 
+### Packaging
+
+- **More ways to install.** Homebrew (`brew install bartan34/tap/yardmaster` for the
+  CLI and MCP server, `brew install --cask bartan34/tap/yardmaster-app` for the app),
+  npm (`npm i -g yardmaster`; `npx -y yardmaster-mcp` starts the MCP server, with
+  prebuilt binaries for macOS, Linux (glibc 2.35+), and Windows and no install script),
+  crates.io (`cargo install yardmaster-cli`), and a Scoop manifest on each release.
+- **Stable download links.** Every release also carries
+  `Yardmaster-macOS-universal.dmg`, `Yardmaster-Windows-x64-setup.exe`,
+  `Yardmaster-Linux-x86_64.AppImage`, and `Yardmaster-Linux-amd64.deb`, so
+  `releases/latest/download/<name>` always points at the newest build, plus a
+  `SHA256SUMS` file.
+
 ### Changed
 
 - **Charts and limits get colour.** Usage shows each tool's limits as rings coloured by

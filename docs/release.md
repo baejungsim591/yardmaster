@@ -1,35 +1,213 @@
 # Releasing
 
-Everything below is driven by `.github/workflows/release.yml`; the maintainer's manual
-part is bumping versions, tagging, and publishing the draft.
+`.github/workflows/release.yml` does the work in two halves:
 
-## 1. Bump and tag
+1. **Build.** Pushing a `vX.Y.Z` tag builds the CLI and MCP server for five targets and
+   the tray app for three OSes, and puts everything on a **draft** GitHub Release:
+   versioned files, stable-name copies of the app installers, `SHA256SUMS`, and the
+   rendered Homebrew, Scoop, and winget files.
+2. **Publish.** When you publish that draft, the same workflow runs again and publishes
+   to npm, the Homebrew tap, and crates.io, each only if its secret exists.
+
+Nothing reaches a registry or the tap before you have looked at the draft and published
+it, and the tap only changes once the downloads it points at are public.
+
+| Channel | Users run | Made by | Needs |
+|---|---|---|---|
+| Direct downloads | `https://github.com/bartan34/yardmaster/releases/latest/download/<name>` | `app`, `attach` | public repo |
+| Homebrew | `brew install bartan34/tap/yardmaster`, `brew install --cask bartan34/tap/yardmaster-app` | `homebrew-tap` | `bartan34/homebrew-tap`, `TAP_GITHUB_TOKEN` |
+| npm | `npm i -g yardmaster`, `npx -y yardmaster-mcp` | `npm` | `NPM_TOKEN`, public repo (provenance) |
+| crates.io | `cargo install yardmaster-cli yardmaster-mcp` | `crates` | `CARGO_REGISTRY_TOKEN` (optional) |
+| Scoop | `scoop install https://github.com/bartan34/yardmaster/releases/latest/download/yardmaster.json` | `attach` (manifest only) | nothing; a bucket is optional |
+| winget | `winget install BarisTanriverdi.Yardmaster` | `attach` (manifests only) | a pull request to `microsoft/winget-pkgs` by hand |
+
+Stable download names, on every release next to Tauri's versioned files:
+`Yardmaster-macOS-universal.dmg`, `Yardmaster-Windows-x64-setup.exe`,
+`Yardmaster-Linux-x86_64.AppImage`, `Yardmaster-Linux-amd64.deb`. `latest/download`
+skips pre-releases.
+
+## 1. One-time setup
+
+- [ ] **Make the repository public** (Settings > General > Danger Zone > Change
+      visibility). Homebrew, Scoop, winget, and the `latest/download` links fetch release
+      files without credentials; npm refuses provenance for a private repository; and
+      the `ubuntu-22.04-arm` runner (Linux arm64 CLI) is free only for public
+      repositories. On a private repository the Linux arm64 job may wait for a runner that never comes.
+- [ ] **Create the tap**, named exactly `homebrew-tap` so `bartan34/tap` resolves:
+      `gh repo create bartan34/homebrew-tap --public --add-readme --description "Homebrew tap for Yardmaster"`.
+      The first published release creates `Formula/` and `Casks/` in it.
+- [ ] **`TAP_GITHUB_TOKEN`**: a fine-grained personal access token
+      (github.com/settings/personal-access-tokens/new). Resource owner `bartan34`;
+      Repository access "Only select repositories" with `bartan34/homebrew-tap` alone;
+      Repository permissions: Contents "Read and write" (Metadata "Read" is added by
+      itself), nothing else. Pick an expiry and note it. Then
+      `gh secret set TAP_GITHUB_TOKEN --repo bartan34/yardmaster` and paste it.
+- [ ] **`NPM_TOKEN`**: on npmjs.com (account with two-factor authentication), Access
+      Tokens > Generate New Token > Granular Access Token. Packages and scopes: "Read
+      and write", "All packages" (the seven package names do not exist yet, so they
+      cannot be selected one by one); no organization access. If npm offers "Bypass
+      two-factor authentication" for the token, turn it on: a token that asks for a
+      one-time code cannot publish from CI. npm limits write tokens to 90 days, so renew
+      it before each release that is further out. Then
+      `gh secret set NPM_TOKEN --repo bartan34/yardmaster`.
+      After the first publish you can narrow a new token to the seven packages
+      (`yardmaster`, `yardmaster-mcp`, `yardmaster-darwin-arm64`, `yardmaster-darwin-x64`,
+      `yardmaster-linux-x64`, `yardmaster-linux-arm64`, `yardmaster-win32-x64`).
+- [ ] **`CARGO_REGISTRY_TOKEN`** (optional; without it the crates job is skipped): on
+      crates.io (signed in with GitHub, e-mail verified), Account Settings > API Tokens >
+      New Token, scopes `publish-new` and `publish-update`, crate pattern `yardmaster-*`,
+      an expiry. Then `gh secret set CARGO_REGISTRY_TOKEN --repo bartan34/yardmaster`.
+      The crates are `yardmaster-core`, `yardmaster-space`, `yardmaster-agents`,
+      `yardmaster-mcp`, `yardmaster-cli` (the app crate is `publish = false`; the name
+      `yardmaster` on crates.io belongs to someone else).
+- [ ] **Apple signing secrets** (optional, section 6). Without them the app is signed
+      ad hoc and the cask's caveat explains the one-time "Open Anyway".
+- [ ] **Windows signing** is not wired up. The NSIS installer is unsigned, so
+      SmartScreen shows "Windows protected your PC" (More info > Run anyway) until it is.
+- [ ] Rulesets for `main` and `v*` tags, as in "Who can deploy and release" below.
+
+`GITHUB_TOKEN` is provided by Actions; the workflow asks for `contents: write` only in
+the jobs that create or upload to the draft, and `id-token: write` only in `npm`.
+
+## 2. Dry run
+
+Run it before the first release and after any change to the workflow, `npm/`, or
+`packaging/`: Actions > Release > Run workflow, branch `main`, "Dry run" checked (the
+default). It builds everything and keeps it as workflow artifacts for 14 days:
+
+| Artifact | Contents |
+|---|---|
+| `cli-<target>` (5) | `yardmaster-v0.0.0-dev-<target>.tar.gz` / `.zip` and `.sha256` |
+| `app-macOS`, `app-Linux`, `app-Windows` | the four installers under their stable names |
+| `release-files` | everything `attach` would upload: CLI archives, `SHA256SUMS`, `yardmaster.rb`, `yardmaster-app.rb`, `yardmaster.json`, `winget-manifests.zip`, rendered with real checksums |
+| `npm-packages` | the seven `.tgz` files, after the launcher tests, a run of the packed launcher with the real Linux binary, and an MCP `initialize` handshake |
+
+A dry run creates no release and no tag and publishes nothing. Artifacts carry
+`0.0.0-dev`, never a branch name. A manual run with "Dry run" unchecked is refused
+unless it was started from a `vX.Y.Z` tag, where it redoes that tag's draft.
+
+Locally:
 
 ```bash
-scripts/bump-version.sh 0.2.0        # Cargo.toml, app crate, tauri.conf.json, package.json
-# update CHANGELOG.md: move Unreleased into a 0.2.0 section with today's date
-git commit -am "chore: release v0.2.0"
-git tag v0.2.0
-git push && git push --tags
+node --test npm/test/launcher.test.mjs      # launcher + package builder
+# render the Homebrew, Scoop, and winget files with fake checksums
+fake=$(printf '%064d' 0)
+SHA_MAC_ARM=$fake SHA_MAC_INTEL=$fake SHA_LINUX_ARM=$fake SHA_LINUX_INTEL=$fake \
+SHA_WIN_X64=$fake SHA_DMG=$fake SHA_SETUP_EXE=$fake packaging/render.sh 0.0.0 "$TMPDIR/render"
+cargo package -p yardmaster-core -p yardmaster-space -p yardmaster-agents -p yardmaster-mcp -p yardmaster-cli
+cargo publish --dry-run -p yardmaster-core
 ```
 
-The workflow builds:
+## 3. Cut the release
 
-| Job | Output |
+```bash
+scripts/bump-version.sh 0.2.0     # Cargo.toml (+ the crates' exact pins), app crate, tauri.conf.json, app/package.json, Cargo.lock
+# CHANGELOG.md: move Unreleased into a 0.2.0 section with today's date
+git commit -am "chore: release v0.2.0"
+git push
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The npm packages keep `0.0.0` in git; `npm/scripts/build-packages.mjs` stamps the tag's
+version into all seven when it builds them, so they cannot drift. The `plan` job stops
+the run if the tag does not match `Cargo.toml`, the app crate, and `tauri.conf.json`.
+
+What runs on the tag:
+
+| Job | Does |
 |---|---|
-| `cli` × 5 targets | `yardmaster-vX.Y.Z-<target>.tar.gz` (`.zip` on Windows) with `yardmaster`, `yardmaster-mcp`, LICENSE, README, plus a `.sha256` |
-| `app` × 3 OSes | macOS universal `.dmg` + `.app.tar.gz`, Windows `.exe` (NSIS, per-user; WiX rejects pre-release tags), Linux `.deb` + `.AppImage` |
-| `publish` | attaches the CLI archives and rendered `yardmaster.rb` / `yardmaster-app.rb` to the same draft release |
+| `plan` | release or dry run, version from the tag, version check |
+| `draft` | creates the draft release `vX.Y.Z` (reuses its own draft on a rerun; refuses if the release is already published) |
+| `cli` × 5 | `yardmaster-vX.Y.Z-<target>.tar.gz` (`.zip` on Windows) with `yardmaster`, `yardmaster-mcp`, LICENSE, README, plus `.sha256`. macOS arm64/x64, Linux x64/arm64 (built on Ubuntu 22.04: glibc 2.35+), Windows x64 |
+| `app` × 3 | tauri-action uploads the versioned bundles (macOS universal `.dmg` + `.app.tar.gz`, Windows NSIS `.exe` (per-user; WiX rejects pre-release versions), Linux `.deb`, `.rpm`, `.AppImage`); then the stable-name copies |
+| `attach` | verifies the CLI checksums, downloads the stable installers back from the draft, writes `SHA256SUMS`, renders `yardmaster.rb`, `yardmaster-app.rb` (DMG checksum filled in), `yardmaster.json` (Scoop), `winget-manifests.zip`, and uploads them all |
+| `npm-pack` | builds and checks the npm packages as in the dry run (artifact only; publishing comes later) |
 
-Everything lands on a **draft** GitHub Release named after the tag. Review the assets,
-paste the changelog section into the body, then publish. A tag containing `-` (e.g.
-`v0.2.0-beta.1`) is marked pre-release.
+A tag with `-` (`v0.2.0-rc.1`) makes a pre-release.
 
-## 2. macOS signing and notarization (optional, recommended before launch)
+## 4. Review and publish the draft
 
-Unsigned builds work but Gatekeeper shows "unidentified developer"; users must
-right-click → Open. To sign and notarize, add these repository secrets. The workflow
-skips signing when they are absent.
+1. Open the draft under Releases. Check the asset list (five CLI archives and their
+   `.sha256`, the versioned and the stable-name installers, `SHA256SUMS`, the two `.rb`
+   files, `yardmaster.json`, `winget-manifests.zip`). Install the DMG or the installer
+   for your OS once.
+2. Paste the CHANGELOG section into the body.
+3. Publish it yourself, in the web UI or with `gh release edit vX.Y.Z --draft=false`.
+   (A release published by the workflow's own token would not start the publish half.)
+
+Publishing starts these jobs:
+
+| Job | Does | Skipped when |
+|---|---|---|
+| `publish-plan` | reads the tag, notes which secrets exist (as true/false only) | never |
+| `npm` | downloads the CLI archives from the release, verifies their checksums, builds the seven packages, publishes the five platform packages, then `yardmaster`, then `yardmaster-mcp`, with `--provenance`; dist-tag `latest`, or `next` for a pre-release | no `NPM_TOKEN` |
+| `homebrew-tap` | downloads `yardmaster.rb` and `yardmaster-app.rb` from the release, checks every URL in them downloads, commits them to `Formula/` and `Casks/` in `bartan34/homebrew-tap`, pushes | no `TAP_GITHUB_TOKEN`, or a pre-release |
+| `crates` | `cargo publish` for core, space, agents, mcp, cli, in that order | no `CARGO_REGISTRY_TOKEN` |
+
+Every job can be rerun ("Re-run failed jobs"): versions already on npm or crates.io are
+skipped, and the tap commit is skipped when nothing changed. A secret added later can be
+used by rerunning the whole publish run.
+
+## 5. Verify each channel
+
+```bash
+# Direct downloads (expect HTTP 200 after the redirect)
+for f in Yardmaster-macOS-universal.dmg Yardmaster-Windows-x64-setup.exe \
+         Yardmaster-Linux-x86_64.AppImage Yardmaster-Linux-amd64.deb; do
+  curl -fsSLI -o /dev/null -w "%{http_code} $f\n" \
+    "https://github.com/bartan34/yardmaster/releases/latest/download/$f"
+done
+
+# Homebrew
+brew update
+brew install bartan34/tap/yardmaster && yardmaster --version && brew test yardmaster
+brew install --cask bartan34/tap/yardmaster-app
+
+# npm (a fresh npx cache picks up the new version)
+npx -y yardmaster@X.Y.Z --version
+npx -y yardmaster-mcp --version
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' \
+  | npx -y yardmaster-mcp          # expect a reply with "serverInfo"
+
+# crates.io
+cargo install yardmaster-cli@X.Y.Z yardmaster-mcp@X.Y.Z
+
+# Scoop (Windows)
+scoop install https://github.com/bartan34/yardmaster/releases/download/vX.Y.Z/yardmaster.json
+yardmaster --version
+```
+
+On a Mac, the first launch of the app from the cask or the DMG needs System Settings >
+Privacy & Security > "Open Anyway" until the app is notarized; the cask says so in its
+caveat and does not remove the quarantine flag.
+
+## 6. Scoop and winget (by hand)
+
+Nothing is published to Scoop or winget automatically.
+
+- **Scoop**: every release carries `yardmaster.json`, a manifest for the Windows CLI zip
+  (`yardmaster.exe`, `yardmaster-mcp.exe`), so `scoop install <its URL>` works without a
+  bucket. For `scoop bucket add`, create a repository such as `bartan34/scoop-bucket`
+  with the file at `bucket/yardmaster.json`; its `checkver` and `autoupdate` let Scoop's
+  tooling update it from later releases.
+- **winget**: download `winget-manifests.zip` from a stable release and unzip it to a
+  folder. On Windows, `winget validate --manifest <folder>` and
+  `winget install --manifest <folder>` (needs `winget settings --enable LocalManifestFiles`
+  as administrator). Then fork `microsoft/winget-pkgs`, put the three files in
+  `manifests/b/BarisTanriverdi/Yardmaster/X.Y.Z/`, and open a pull request; or run
+  `wingetcreate submit <folder>` with a GitHub token. The first submission is reviewed
+  by the winget moderators; later versions can use
+  `wingetcreate update BarisTanriverdi.Yardmaster --version X.Y.Z --urls https://github.com/bartan34/yardmaster/releases/download/vX.Y.Z/Yardmaster-Windows-x64-setup.exe --submit`.
+  Submit stable versions only.
+
+The templates live in `packaging/` and are rendered by `packaging/render.sh`.
+
+## 7. macOS signing and notarization (optional, recommended before launch)
+
+Unsigned builds work but Gatekeeper blocks the first launch until the user clicks "Open
+Anyway" in System Settings > Privacy & Security. To sign and notarize, add these
+repository secrets. The workflow skips signing when they are absent.
 
 | Secret | Value |
 |---|---|
@@ -56,40 +234,20 @@ override the config, so check the first unsigned release run's signing step.
 
 Requirements: an Apple Developer Program membership and a Developer ID Application
 certificate created in Xcode or the developer portal. Tauri handles hardened runtime,
-the notarization upload, and stapling. Windows Authenticode signing is not wired up;
-SmartScreen warnings are expected until it is.
+the notarization upload, and stapling. Once the app is notarized, drop the cask's
+caveat (`packaging/homebrew/yardmaster-app.rb.tmpl`).
 
-## 3. Homebrew
-
-The tap lives in a separate repository, `bartan34/homebrew-tap`, with
-`Formula/yardmaster.rb` (CLI + MCP server) and `Casks/yardmaster-app.rb` (tray app).
-
-After publishing a release:
-
-1. Download `yardmaster.rb` from the release assets into the tap's `Formula/`. Its
-   checksums were filled in by the workflow.
-2. Download `yardmaster-app.rb`, compute `shasum -a 256 Yardmaster_X.Y.Z_universal.dmg`, put it
-   in the `sha256` line, and copy into `Casks/`.
-3. Commit and push the tap. Users then run:
-
-```bash
-brew tap bartan34/tap
-brew install yardmaster             # CLI + MCP server
-brew install --cask yardmaster-app  # tray app
-```
-
-Once the project is renamed, update the class/cask names in `packaging/homebrew/`.
-
-## 4. Other install paths
+## 8. Other install paths
 
 - `cargo install --git https://github.com/bartan34/yardmaster yardmaster-cli yardmaster-mcp`
-  works today; crates.io publishing waits for the final name.
+  builds from the repository without crates.io.
 - Linux: the `.deb` installs to `/usr/bin/yardmaster-app`; the AppImage is self-contained.
   A tray icon requires an AppIndicator-capable desktop (GNOME needs the AppIndicator
-  extension).
+  extension). The Linux CLI binaries (archives, Homebrew, npm) need glibc 2.35 or newer;
+  musl (Alpine) is not supported.
 - Windows: the NSIS installer is per-user and needs no admin rights.
 
-## 5. Recording the README GIF
+## 9. Recording the README GIF
 
 `docs/demo.gif` is recorded from the real UI with fixture data, so it needs no screen
 recording and shows no one's machine:
@@ -105,14 +263,12 @@ The README embeds it as `![Yardmaster demo](docs/demo.gif)`. A screen recording 
 tray popover (QuickTime or `cmd+shift+5`, then `gifski --fps 15 --width 800`) is still
 the way to show the popover itself.
 
-## 6. Checklist before the first public release
+## 10. Checklist before the first public release
 
-- [ ] Final project name chosen; rename crates, binary, identifier `dev.yardmaster.app`,
-      Homebrew templates, `repository` URLs.
+- [ ] One-time setup (section 1) done; a dry run (section 2) is green.
 - [ ] LICENSE holder name spelled as intended.
 - [ ] `CHANGELOG.md` has a dated section.
-- [ ] Apple secrets configured (or accept the Gatekeeper warning for v0.x).
-- [ ] Tap repository created.
+- [ ] Apple secrets configured, or the Gatekeeper caveat accepted for v0.x.
 - [ ] README GIF recorded.
 
 ## Website
@@ -174,7 +330,9 @@ When `PNPM_VERSION` or `.node-version` changes, update the two variables in step
 - **Preview URLs** (`*.pages.dev`) are built for branches of this repository, so only
   people with write access create them. They never change getyardmaster.app.
 - **App and CLI releases** start from a `v*` tag, so only people who can push tags
-  release.
+  release. npm, the Homebrew tap, and crates.io are published only when someone with
+  write access publishes the draft, and their tokens are repository secrets that pull
+  request runs never receive.
 - **The Cloudflare account** can deploy and roll back from the dashboard: keep its
   members to the maintainer.
 
