@@ -1,9 +1,13 @@
 [package]
 name = "yardmaster-mcp"
-version = "0.1.0"
+version.workspace = true
 description = "MCP server that lets AI coding agents see and safely stop local dev servers"
 edition.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["mcp", "mcp-server", "ai-agents", "claude-code", "ports"]
+categories = ["development-tools", "command-line-utilities"]
 license.workspace = true
 repository.workspace = true
 

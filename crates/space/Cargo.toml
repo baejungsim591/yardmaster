@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["disk-usage", "cache", "cleanup", "trash", "developer-tools"]
+categories = ["development-tools", "filesystem"]
 
 [dependencies]
 yardmaster-core = { workspace = true }
