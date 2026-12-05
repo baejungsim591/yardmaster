@@ -96,11 +96,65 @@ pub struct VendorFetchStatus {
     pub gemini_cli_setup: Option<CliSetup>,
 }
 
-/// Wakes the worker: `true` for a user's Refresh.
+/// Which vendor a Refresh is for: a card's own button asks only its vendor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vendor {
+    /// Cursor's plan usage (and its token counts).
+    Cursor,
+    /// Gemini's quota (app, agy, web).
+    Gemini,
+    /// ChatGPT's reset credits for Codex.
+    CodexResets,
+}
+
+impl Vendor {
+    /// The vendor a limits card's agent id stands for (`cursor`, `gemini-cli`,
+    /// `antigravity`, `codex`); `None` for any other id.
+    #[must_use]
+    pub fn of_agent(id: &str) -> Option<Self> {
+        match id {
+            "cursor" => Some(Self::Cursor),
+            "gemini-cli" | "gemini" | "antigravity" => Some(Self::Gemini),
+            "codex" => Some(Self::CodexResets),
+            _ => None,
+        }
+    }
+}
+
+/// A pending wake per vendor: `Some(true)` for a user's Refresh, `Some(false)` for any
+/// other wake (a settings change, opening the app).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Wake {
+    cursor: Option<bool>,
+    gemini: Option<bool>,
+    resets: Option<bool>,
+}
+
+impl Wake {
+    fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+
+    fn add(&mut self, vendor: Option<Vendor>, user_action: bool) {
+        let mark = |slot: &mut Option<bool>| *slot = Some(slot.unwrap_or(false) || user_action);
+        match vendor {
+            Some(Vendor::Cursor) => mark(&mut self.cursor),
+            Some(Vendor::Gemini) => mark(&mut self.gemini),
+            Some(Vendor::CodexResets) => mark(&mut self.resets),
+            None => {
+                mark(&mut self.cursor);
+                mark(&mut self.gemini);
+                mark(&mut self.resets);
+            }
+        }
+    }
+}
+
+/// Wakes the worker, for every vendor or for one.
 #[derive(Debug, Default)]
 pub struct VendorFetch {
     status: Mutex<VendorFetchStatus>,
-    wake: Mutex<Option<bool>>,
+    wake: Mutex<Wake>,
     signal: Condvar,
 }
 
@@ -115,8 +169,14 @@ impl VendorFetch {
 
     /// Fetch whatever is turned on now; `user_action` marks a click.
     pub fn request(&self, user_action: bool) {
+        self.request_for(None, user_action);
+    }
+
+    /// Fetch `vendor` (every vendor when `None`) if it is turned on; `user_action`
+    /// marks a click.
+    pub fn request_for(&self, vendor: Option<Vendor>, user_action: bool) {
         let mut wake = self.wake.lock().unwrap_or_else(PoisonError::into_inner);
-        *wake = Some(wake.unwrap_or(false) || user_action);
+        wake.add(vendor, user_action);
         self.signal.notify_one();
     }
 
@@ -124,17 +184,17 @@ impl VendorFetch {
     /// had clicked Refresh, so the "On click" read happens while they are looking.
     pub fn request_if_waiting(&self) {
         if self.status().cursor.needs_click {
-            self.request(true);
+            self.request_for(Some(Vendor::Cursor), true);
         }
     }
 
-    fn wait(&self, timeout: Duration) -> Option<bool> {
+    fn wait(&self, timeout: Duration) -> Wake {
         let wake = self.wake.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut wake, _) = self
             .signal
-            .wait_timeout_while(wake, timeout, |w| w.is_none())
+            .wait_timeout_while(wake, timeout, |w| w.is_empty())
             .unwrap_or_else(PoisonError::into_inner);
-        wake.take()
+        std::mem::take(&mut *wake)
     }
 
     fn update(&self, f: impl FnOnce(&mut VendorFetchStatus)) {
@@ -504,7 +564,7 @@ fn run(shared: &Shared) {
             },
         );
         let wake = if force_cursor || force_resets || force_gemini != GeminiAsk::default() {
-            None
+            Wake::default()
         } else {
             fetch.wait(TICK)
         };
@@ -513,7 +573,7 @@ fn run(shared: &Shared) {
             continue;
         };
         if app.cursor_limits_source != CursorLimitsSource::Off
-            && (force_cursor || wake.is_some() || due(last_cursor, interval, CURSOR_FLOOR))
+            && (force_cursor || wake.cursor.is_some() || due(last_cursor, interval, CURSOR_FLOOR))
         {
             last_cursor = Some(Instant::now());
             fetch_cursor(
@@ -526,7 +586,7 @@ fn run(shared: &Shared) {
                     now_ms: now_ms(),
                     keychain: app.keychain_access,
                     // Picking the source in Settings is a click too.
-                    user_action: force_cursor || wake == Some(true),
+                    user_action: force_cursor || wake.cursor == Some(true),
                 },
             );
         }
@@ -536,11 +596,11 @@ fn run(shared: &Shared) {
             &data_dir,
             antigravity.as_deref().map(hub_dir).as_deref(),
             agy.as_deref(),
-            wake,
+            wake.gemini,
             force_gemini,
         );
         if app.codex_resets
-            && (force_resets || wake.is_some() || due(last_resets, interval, RESETS_FLOOR))
+            && (force_resets || wake.resets.is_some() || due(last_resets, interval, RESETS_FLOOR))
         {
             last_resets = Some(Instant::now());
             fetch_resets(shared, &mut resets, codex_root.as_deref(), &data_dir);
@@ -625,7 +685,35 @@ mod tests {
         let f = VendorFetch::default();
         f.request(false);
         f.request(true);
-        assert_eq!(f.wait(Duration::from_millis(1)), Some(true));
-        assert_eq!(f.wait(Duration::from_millis(1)), None);
+        let all = Wake {
+            cursor: Some(true),
+            gemini: Some(true),
+            resets: Some(true),
+        };
+        assert_eq!(f.wait(Duration::from_millis(1)), all);
+        assert!(f.wait(Duration::from_millis(1)).is_empty());
+    }
+
+    /// A card's Refresh asks only its own vendor; a click stays a click only there.
+    #[test]
+    fn a_card_refresh_wakes_only_its_vendor() {
+        let f = VendorFetch::default();
+        f.request_for(Some(Vendor::Cursor), true);
+        let w = f.wait(Duration::from_millis(1));
+        assert_eq!(w.cursor, Some(true));
+        assert_eq!(w.gemini, None);
+        assert_eq!(w.resets, None);
+        f.request_for(Some(Vendor::Gemini), false);
+        f.request_for(Some(Vendor::Cursor), true);
+        let w = f.wait(Duration::from_millis(1));
+        assert_eq!(
+            (w.cursor, w.gemini, w.resets),
+            (Some(true), Some(false), None)
+        );
+        assert_eq!(Vendor::of_agent("antigravity"), Some(Vendor::Gemini));
+        assert_eq!(Vendor::of_agent("gemini-cli"), Some(Vendor::Gemini));
+        assert_eq!(Vendor::of_agent("cursor"), Some(Vendor::Cursor));
+        assert_eq!(Vendor::of_agent("codex"), Some(Vendor::CodexResets));
+        assert_eq!(Vendor::of_agent("claude-code"), None);
     }
 }

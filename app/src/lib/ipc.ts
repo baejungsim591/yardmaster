@@ -176,8 +176,8 @@ interface Backend {
   setClaudeSessionKey(key: string | null): Promise<void>;
   /** What the Cursor and Codex reset-credits fetches last did and can use. */
   vendorLimitsStatus(): Promise<VendorFetchStatus>;
-  /** Ask cursor.com and chatgpt.com now (whichever Settings turn on); results arrive through the limits event. */
-  refreshVendorLimits(): Promise<void>;
+  /** Ask cursor.com, Gemini, and chatgpt.com now (whichever Settings turn on), or only `agent`'s vendor (a card's own Refresh: `cursor`, `gemini-cli`, `codex`); results arrive through the limits event. */
+  refreshVendorLimits(agent?: string): Promise<void>;
   /** Save (or with null remove) a cursor.com session cookie. Rejects with a message on a bad cookie; never returns it. */
   setCursorCookie(cookie: string | null): Promise<void>;
   setGeminiCookie(cookie: string | null): Promise<void>;
@@ -363,7 +363,7 @@ const tauriBackend: Backend = {
   refreshClaudeLimits: () => invoke<void>("refresh_claude_limits"),
   setClaudeSessionKey: (key) => invoke<void>("set_claude_session_key", { key }),
   vendorLimitsStatus: () => invoke<VendorFetchStatus>("vendor_limits_status"),
-  refreshVendorLimits: () => invoke<void>("refresh_vendor_limits"),
+  refreshVendorLimits: (agent) => invoke<void>("refresh_vendor_limits", { agent: agent ?? null }),
   setCursorCookie: (cookie) => invoke<void>("set_cursor_cookie", { cookie }),
   setGeminiCookie: (cookie) => invoke<void>("set_gemini_cookie", { cookie }),
   planStatusline: (undo) => invoke<WritePreview>("plan_statusline", { undo }),

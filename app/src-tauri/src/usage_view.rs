@@ -1186,9 +1186,12 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
                     label = format!("{label} · {scope}");
                 }
                 let (shown, fill) = if display.left {
-                    (format!("{:.0}% left", 100.0 - used), 100 - percent)
+                    (
+                        format!("{} left", percent_text(100.0 - used)),
+                        100 - percent,
+                    )
                 } else {
-                    (format!("{used:.0}% used"), percent)
+                    (format!("{} used", percent_text(used)), percent)
                 };
                 Meter {
                     key: window_key(w),
@@ -1213,6 +1216,18 @@ fn limits(agent: &Agent, r: &RateLimits, now_ms: u64, display: Display) -> Limit
                 }
             })
             .collect(),
+    }
+}
+
+/// A share in 0–100 as a whole percentage, except that a little use is never shown as
+/// none and a little left never as all: `0%`, `<1%`, `37%`, `>99%`, `100%`.
+fn percent_text(p: f64) -> String {
+    if p > 0.0 && p < 0.5 {
+        "<1%".to_owned()
+    } else if (99.5..100.0).contains(&p) {
+        ">99%".to_owned()
+    } else {
+        format!("{p:.0}%")
     }
 }
 
@@ -2047,6 +2062,16 @@ mod tests {
             resets_at_ms: None,
             scope: scope.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn little_use_is_never_shown_as_none() {
+        assert_eq!(percent_text(0.0), "0%");
+        assert_eq!(percent_text(0.25), "<1%");
+        assert_eq!(percent_text(0.6), "1%");
+        assert_eq!(percent_text(37.4), "37%");
+        assert_eq!(percent_text(99.75), ">99%");
+        assert_eq!(percent_text(100.0), "100%");
     }
 
     #[test]

@@ -839,11 +839,16 @@ pub fn vendor_limits_status(shared: SharedState<'_>) -> crate::vendor_fetch::Ven
     shared.vendor_fetch().status()
 }
 
-/// Ask cursor.com and chatgpt.com now, for whichever Settings turn on. Returns at
-/// once; the result comes with the next limits event.
+/// Ask cursor.com, Gemini, and chatgpt.com now, for whichever Settings turn on; only
+/// `agent`'s vendor when given (a card's own Refresh: `cursor`, `gemini-cli`,
+/// `antigravity`, `codex`). Returns at once; the result comes with the next limits
+/// event.
 #[tauri::command]
-pub fn refresh_vendor_limits(shared: SharedState<'_>) {
-    shared.vendor_fetch().request(true);
+pub fn refresh_vendor_limits(shared: SharedState<'_>, agent: Option<String>) {
+    let vendor = agent
+        .as_deref()
+        .and_then(crate::vendor_fetch::Vendor::of_agent);
+    shared.vendor_fetch().request_for(vendor, true);
 }
 
 /// Save a pasted cursor.com cookie for Cursor's Cookie source, or remove it with

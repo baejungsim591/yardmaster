@@ -153,7 +153,7 @@ function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: n
   };
   const refreshSide = () => {
     setError(null);
-    refreshVendorLimits().catch((e: unknown) => setError(String(e)));
+    refreshVendorLimits(agent).catch((e: unknown) => setError(String(e)));
   };
   // "Read sign-in" only while there is nothing to show: once any source has read the
   // limits, a click is an ordinary refresh.

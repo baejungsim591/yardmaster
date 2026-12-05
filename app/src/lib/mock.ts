@@ -4758,7 +4758,7 @@ export const mockBackend = {
   vendorLimitsStatus(): Promise<VendorFetchStatus> {
     return later(mockVendorStatus(), 80);
   },
-  refreshVendorLimits(): Promise<void> {
+  refreshVendorLimits(_agent?: string): Promise<void> {
     setTimeout(() => pushLimits?.(limitsFixture()), 600);
     return later(undefined, 40);
   },

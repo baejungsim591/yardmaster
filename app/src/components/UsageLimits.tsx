@@ -119,7 +119,7 @@ function LimitsCard({ limits, settings, style }: { limits: Limits; settings: App
       {limits.stale && <p className="mt-2 text-fine text-ink-3">{limits.stale}</p>}
       {limits.gemini_setup && (
         <div className="mt-2">
-          <GeminiConnect setup={limits.gemini_setup} onCheck={() => void refreshVendorLimits().catch(() => undefined)} />
+          <GeminiConnect setup={limits.gemini_setup} onCheck={() => void refreshVendorLimits("gemini-cli").catch(() => undefined)} />
         </div>
       )}
     </section>
