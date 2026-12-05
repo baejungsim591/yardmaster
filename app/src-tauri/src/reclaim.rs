@@ -225,6 +225,15 @@ pub fn preview(
 
 /// The line under an item's title.
 fn item_detail(item: &PruneItem) -> String {
+    let base = kind_detail(item);
+    match item.finished {
+        Some(true) => format!("{base} · merged, nothing left to push"),
+        Some(false) => format!("{base} · not merged into main yet; check first"),
+        None => base,
+    }
+}
+
+fn kind_detail(item: &PruneItem) -> String {
     let agent = item.agent.label();
     let project = item.cwd.as_deref().map(|c| project_label(Some(c)));
     match (item.kind, project) {
@@ -495,6 +504,14 @@ mod tests {
             paths: Vec::new(),
             finished: None,
         };
+        let mut wt = item(ItemKind::Worktree, Some("feature"), Some("/w/app"));
+        wt.finished = Some(true);
+        assert_eq!(
+            item_detail(&wt),
+            "Claude Code · worktree · app · merged, nothing left to push"
+        );
+        wt.finished = Some(false);
+        assert!(item_detail(&wt).ends_with("not merged into main yet; check first"));
         let mcp = item(ItemKind::McpLogs, None, Some("/w/app"));
         assert_eq!(item_title(&mcp), "app/mcp-logs-github");
         assert_eq!(item_detail(&mcp), "Claude Code · MCP logs · app");

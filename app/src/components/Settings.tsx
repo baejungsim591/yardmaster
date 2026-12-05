@@ -1322,7 +1322,7 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
           )}
         </div>
       )}
-      {status?.skipped.map((s) => (
+      {settings.auto_clean !== "off" && status?.skipped.map((s) => (
         <p key={s.id} className="flex items-center gap-2 px-0.5 text-fine text-ink-3">
           <span className="min-w-0 flex-1">Skipped: you put back {s.name} from the Trash</span>
           <button
