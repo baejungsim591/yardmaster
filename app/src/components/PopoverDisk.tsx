@@ -1,5 +1,6 @@
 import type { SpacePayload } from "../types";
 import { classFill } from "../views/ReclaimClean";
+import { afterQuickClean, LOW_FREE_SHARE } from "./diskMath";
 
 /** One-line summary for a collapsed section: "71.2 GB free · 12 GB safe to clean", or the measured total when there is no disk, or "—". */
 export function diskSummary(space: SpacePayload | null): string {
@@ -34,6 +35,7 @@ export function PopoverDisk({ space }: { space: SpacePayload | null }) {
   const other = Math.max(0, used - safe);
   const pct = (bytes: number) => (bytes > 0 ? Math.max(2, Math.min(100, (bytes / total) * 100)) : 0);
   const usedPct = Math.round((used / total) * 100);
+  const after = afterQuickClean(space);
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -45,12 +47,18 @@ export function PopoverDisk({ space }: { space: SpacePayload | null }) {
         <span className="text-fine text-ink-3">of {disk.total_label}</span>
       </div>
       <span
-        className="flex h-2 overflow-hidden rounded-full bg-track"
+        className="relative flex h-2 overflow-hidden rounded-full bg-track"
         role="img"
         aria-label={`${usedPct}% used, ${space.safe_label} of it safe to clean, ${disk.free} free`}
       >
         <span className={`block h-full ${disk.low ? "bg-accent" : "bg-ink-3"}`} style={{ width: `${pct(other)}%` }} />
         <span className={`block h-full ${classFill("safe")}`} style={{ width: `${pct(safe)}%` }} />
+        <span
+          aria-hidden
+          title="15% free: what macOS wants to install updates"
+          className="absolute inset-y-0 w-[1.5px] bg-ink-2"
+          style={{ left: `${(1 - LOW_FREE_SHARE) * 100}%` }}
+        />
       </span>
       <div className="flex flex-wrap items-center gap-x-3 text-fine text-ink-3">
         <span className="tnum flex items-center gap-1">
@@ -60,6 +68,7 @@ export function PopoverDisk({ space }: { space: SpacePayload | null }) {
         </span>
         {disk.low && <span className="text-accent-ink">Running low</span>}
       </div>
+      {after && <span className="tnum text-fine leading-snug text-ink-2">{after}</span>}
       {space.trash_note && <span className="text-fine leading-snug text-ink-3">{space.trash_note}</span>}
     </div>
   );

@@ -27,6 +27,7 @@ pub mod mcp_view;
 pub mod menubar;
 pub mod openers;
 pub mod poller;
+pub mod popover_disk;
 pub mod reclaim;
 pub mod reclaim_notify;
 pub mod reclaim_schedule;
@@ -190,6 +191,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::preview_owner_command,
         commands::run_owner_command,
         commands::trash_list,
+        popover_disk::popover_disk_note,
+        popover_disk::open_reclaim_target,
+        popover_disk::reveal_trash,
         commands::restore_trash,
         commands::get_archive,
         commands::restore_archive,
