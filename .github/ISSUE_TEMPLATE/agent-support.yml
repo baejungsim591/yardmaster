@@ -2,6 +2,11 @@ name: Agent support request
 description: Ask for support for another AI coding agent.
 labels: ["agent-support", "needs-triage"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Yardmaster reads the files an agent keeps on disk, so the most useful thing you can add is where those files are
+        and what they look like. Check the [supported agents](https://getyardmaster.app/docs/concepts/supported-agents/) page first.
   - type: input
     id: name
     attributes:
@@ -12,6 +17,14 @@ body:
     id: version
     attributes:
       label: Version you use
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating systems the agent runs on
+      multiple: true
+      options: [macOS, Windows, Linux]
     validations:
       required: true
   - type: textarea
@@ -29,16 +42,27 @@ body:
       options: ["Yes", "No", "Not sure"]
     validations:
       required: true
+  - type: input
+    id: process
+    attributes:
+      label: Process name
+      description: The executable name you see in the process list, so its ports can be attributed to it.
+      placeholder: "agent-cli"
   - type: textarea
     id: shapes
     attributes:
       label: Sample file shapes
       description: Hand-written examples with fake values. Never paste a real transcript or config.
       render: json
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you like to work on it?
+      options: ["No", "Yes, with guidance", "Yes"]
   - type: checkboxes
     id: safe
     attributes:
       label: Privacy
       options:
-        - label: Everything above uses fake values. I pasted no real transcripts, tokens or private paths.
+        - label: Everything above uses fake values. I pasted no real transcripts, tokens, or private paths.
           required: true
