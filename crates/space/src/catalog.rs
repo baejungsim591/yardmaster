@@ -1904,8 +1904,10 @@ mod tests {
                 let chosen = matches!(t.group, Group::Projects | Group::Downloads);
                 assert!(chosen || !t.paths.is_empty(), "{} has no folder", t.id);
                 for p in &t.paths {
+                    // Rooted, not `is_absolute`: the fake homes are Unix paths, which
+                    // have no drive letter when the test runs on Windows.
                     assert!(
-                        p.is_absolute() || env.os == Os::Windows,
+                        p.has_root() || env.os == Os::Windows,
                         "{}: {}",
                         t.id,
                         p.display()

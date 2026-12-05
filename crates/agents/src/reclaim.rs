@@ -127,14 +127,24 @@ mod tests {
     use super::*;
     use yardmaster_space::Os;
 
+    /// An absolute path on this system: `/a/b` on Unix, `C:/a/b` on Windows.
+    fn abs(path: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{path}"))
+        } else {
+            PathBuf::from(path)
+        }
+    }
+
     #[test]
     fn typed_folders_expand_against_home() {
-        let home = Path::new("/Users/me");
+        let home = abs("/Users/me");
+        let home = home.as_path();
         assert_eq!(expand(home, " ~/code "), Some(home.join("code")));
         assert_eq!(expand(home, "~"), Some(home.to_path_buf()));
         assert_eq!(
-            expand(home, "/Volumes/src"),
-            Some(PathBuf::from("/Volumes/src"))
+            expand(home, &abs("/Volumes/src").display().to_string()),
+            Some(abs("/Volumes/src"))
         );
         assert_eq!(expand(home, "code"), None);
         assert_eq!(expand(home, ""), None);
@@ -142,7 +152,7 @@ mod tests {
 
     #[test]
     fn settings_become_roots_and_downloads() {
-        let env = Env::new("/Users/me", Os::Mac, &[]);
+        let env = Env::new(abs("/Users/me"), Os::Mac, &[]);
         let app = AppSettings {
             reclaim_roots: vec!["~/code".into(), "~".into(), "rel".into()],
             reclaim_downloads: true,
@@ -151,17 +161,11 @@ mod tests {
         let got = with_settings(
             env,
             &app,
-            vec![
-                PathBuf::from("/Users/me/code/site"),
-                PathBuf::from("/Users/me/work/api"),
-            ],
+            vec![abs("/Users/me/code/site"), abs("/Users/me/work/api")],
         );
         assert_eq!(
             got.project_roots(),
-            [
-                PathBuf::from("/Users/me/code"),
-                PathBuf::from("/Users/me/work/api")
-            ]
+            [abs("/Users/me/code"), abs("/Users/me/work/api")]
         );
         assert!(got.downloads());
     }
@@ -184,7 +188,9 @@ mod tests {
         assert!(check_root(&home, "~")
             .unwrap_err()
             .contains("whole home folder"));
-        assert!(check_root(&home, "/")
+        // The top of home's drive: `/` on Unix, `C:\` on Windows.
+        let top = home.ancestors().last().unwrap().display().to_string();
+        assert!(check_root(&home, &top)
             .unwrap_err()
             .contains("holds your home folder"));
         assert!(check_root(&home, "code").unwrap_err().contains("full path"));

@@ -615,7 +615,10 @@ mod tests {
     fn rels(found: &[Output], root: &Path) -> Vec<String> {
         found
             .iter()
-            .map(|o| o.path.strip_prefix(root).unwrap().display().to_string())
+            .map(|o| {
+                let rel = o.path.strip_prefix(root).unwrap();
+                rel.to_string_lossy().replace('\\', "/")
+            })
             .collect()
     }
 
@@ -783,7 +786,22 @@ mod tests {
 
     fn set_age(path: &Path, days: u64) {
         let when = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
-        fs::File::open(path).unwrap().set_modified(when).unwrap();
+        set_mtime(path, when);
+    }
+
+    /// Sets a file's or folder's modified time. Windows needs a handle that may write
+    /// attributes, and opens a folder only with backup semantics.
+    fn set_mtime(path: &Path, when: SystemTime) {
+        let mut options = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+            options.access_mode(0x100).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        options.open(path).unwrap().set_modified(when).unwrap();
     }
 
     /// Dates `path` and everything below it `days` back.
@@ -876,30 +894,33 @@ mod tests {
         assert_eq!(age_of(None, now), Age::Recent);
     }
 
+    /// An absolute path on this system: `/a/b` on Unix, `C:/a/b` on Windows.
+    fn abs(path: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{path}"))
+        } else {
+            PathBuf::from(path)
+        }
+    }
+
     #[test]
     fn roots_refuse_home_and_above_and_fold_nested_ones() {
-        let home = PathBuf::from("/Users/me");
+        let home = abs("/Users/me");
         let got = roots(
             &home,
             [
-                PathBuf::from("/"),
-                PathBuf::from("/Users"),
-                PathBuf::from("/Users/me"),
+                abs("/"),
+                abs("/Users"),
+                abs("/Users/me"),
                 PathBuf::from("relative/x"),
-                PathBuf::from("/Users/me/code"),
-                PathBuf::from("/Users/me/code/app"),
-                PathBuf::from("/Users/me/code/../etc"),
-                PathBuf::from("/Volumes/src/x"),
-                PathBuf::from("/Users/me/code"),
+                abs("/Users/me/code"),
+                abs("/Users/me/code/app"),
+                abs("/Users/me/code/../etc"),
+                abs("/Volumes/src/x"),
+                abs("/Users/me/code"),
             ],
         );
-        assert_eq!(
-            got,
-            [
-                PathBuf::from("/Users/me/code"),
-                PathBuf::from("/Volumes/src/x")
-            ]
-        );
+        assert_eq!(got, [abs("/Users/me/code"), abs("/Volumes/src/x")]);
     }
 
     #[test]

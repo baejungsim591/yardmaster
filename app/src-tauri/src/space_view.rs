@@ -2361,7 +2361,19 @@ mod tests {
         fs::write(cache.join("a"), "aaaa").expect("write");
         let hour_ago = SystemTime::now() - Duration::from_secs(3600);
         for p in [cache.join("a"), cache.clone()] {
-            fs::File::open(&p)
+            // Windows sets times only through a handle that may write attributes, and
+            // opens a folder only with backup semantics.
+            let mut options = fs::OpenOptions::new();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+                options.access_mode(0x100).custom_flags(0x0200_0000);
+            }
+            #[cfg(not(windows))]
+            options.read(true);
+            options
+                .open(&p)
                 .expect("open")
                 .set_modified(hour_ago)
                 .expect("age");
