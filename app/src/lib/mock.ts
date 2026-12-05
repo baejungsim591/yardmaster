@@ -2924,6 +2924,7 @@ interface MockSpaceItem {
   path: string;
   class: SpaceClass;
   keep: string | null;
+  note?: string | null;
   bytes: number;
   frees: number;
   days: number;
@@ -3643,6 +3644,7 @@ function spaceItemRow(i: MockSpaceItem): ItemRow {
     class: i.class,
     class_label: SPACE_CLASS_LABEL[i.class],
     keep: i.keep,
+    note: i.note ?? null,
     movable: isMovable(i),
     bytes: i.bytes,
     size: spaceSize(i.bytes),
