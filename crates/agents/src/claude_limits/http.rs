@@ -59,6 +59,12 @@ pub(crate) trait Http {
     fn post_local(&self, _request: &LocalPost<'_>) -> Result<Response, String> {
         Err("local requests are not supported here".to_owned())
     }
+
+    /// The processes listening on TCP `port` on this machine, so a caller can check a
+    /// local server is the one it expects before sending it a token. Empty when unknown.
+    fn local_listeners(&self, _port: u16) -> Vec<u32> {
+        Vec::new()
+    }
 }
 
 /// The system's `curl`.
@@ -75,6 +81,10 @@ impl Http for Curl {
         let program = curl_path().ok_or_else(|| "curl is not installed".to_owned())?;
         let config = local_config_text(request)?;
         run(&program, &config, request.timeout)
+    }
+
+    fn local_listeners(&self, port: u16) -> Vec<u32> {
+        yardmaster_core::Discovery::tcp_listener_pids(port).unwrap_or_default()
     }
 }
 

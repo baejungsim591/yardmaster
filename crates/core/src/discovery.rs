@@ -42,6 +42,33 @@ impl Discovery {
         }
     }
 
+    /// The processes listening on TCP `port` on this machine, from the OS socket table.
+    /// Used to check that a local server is the process a file says it is before
+    /// anything is sent to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedPlatform`] where socket enumeration is not supported
+    /// and [`Error::Discovery`] when the OS refuses the socket table.
+    pub fn tcp_listener_pids(port: u16) -> Result<Vec<u32>> {
+        if !listeners::IS_OS_SUPPORTED {
+            return Err(Error::UnsupportedPlatform);
+        }
+        let raw = listeners::get_all().map_err(|e| Error::Discovery(e.to_string()))?;
+        let mut pids: Vec<u32> = raw
+            .into_iter()
+            .filter(|l| {
+                l.protocol == listeners::Protocol::TCP
+                    && l.state == listeners::SocketState::Listen
+                    && l.socket.port() == port
+            })
+            .map(|l| l.process.pid)
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        Ok(pids)
+    }
+
     /// Take a snapshot of every TCP listener and bound UDP socket on the machine.
     ///
     /// # Errors

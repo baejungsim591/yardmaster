@@ -385,6 +385,9 @@ fn merge(
 /// What the hub file says: where the agent server listens and its CSRF token. The
 /// token is never printed.
 struct Hub {
+    /// The app's process. A port is asked only while this process listens on it, so a
+    /// stale file never sends the token to whatever took the port since.
+    pid: u32,
     http_port: Option<u16>,
     https_port: Option<u16>,
     csrf: String,
@@ -409,8 +412,8 @@ fn hub_files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The newest hub file in `dir`, read and checked: at least one port in 1–65535 and a
-/// token of 8–256 letters, digits, `-`, and `_`.
+/// The newest hub file in `dir`, read and checked: a pid, at least one port in 1–65535,
+/// and a token of 8–256 letters, digits, `-`, and `_`.
 fn read_hub(dir: &Path) -> Result<Hub, String> {
     let newest = hub_files(dir)
         .into_iter()
@@ -445,7 +448,14 @@ fn read_hub(dir: &Path) -> Result<Hub, String> {
         })
         .ok_or_else(unreadable)?
         .to_owned();
+    let pid = v
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|p| *p > 0)
+        .ok_or_else(unreadable)?;
     let hub = Hub {
+        pid,
         http_port: port("httpPort"),
         https_port: port("httpsPort"),
         csrf,
@@ -463,6 +473,11 @@ fn fetch_local(http: &dyn Http, hub: &Hub) -> Result<Answer, String> {
     let mut last_error = NOT_RUNNING.to_owned();
     for (port, tls) in endpoints {
         let Some(port) = port else { continue };
+        // Only the app's own process gets the token. A port it no longer holds means
+        // the file is stale: the app is closed, which is not an error.
+        if !http.local_listeners(port).contains(&hub.pid) {
+            continue;
+        }
         let ask = |method: &str, body: &'static str, timeout: Duration| {
             let path = format!("{SERVICE}{method}");
             http.post_local(&LocalPost {
@@ -952,7 +967,7 @@ pub fn gemini_limits(data_dir: &Path) -> Option<RateLimits> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use super::*;
 
@@ -966,6 +981,8 @@ mod tests {
         gets: RefCell<Vec<Response>>,
         posts: RefCell<Vec<Result<Response, String>>>,
         seen: RefCell<Vec<Seen>>,
+        /// The pid listening on every local port; the test hub's 4242 when unset.
+        listener: Cell<Option<u32>>,
     }
 
     impl Http for FakeHttp {
@@ -994,6 +1011,10 @@ mod tests {
                 return Err("Couldn't connect to server".to_owned());
             }
             answers.remove(0)
+        }
+
+        fn local_listeners(&self, _port: u16) -> Vec<u32> {
+            vec![self.listener.get().unwrap_or(4242)]
         }
     }
 
@@ -1236,6 +1257,39 @@ mod tests {
         std::fs::write(daemon.join("hub_x.json"), "{}").unwrap();
         std::fs::write(daemon.join("other.json"), "{}").unwrap();
         assert_eq!(hub_files(&daemon).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_hub_file_never_sends_the_token_to_another_process() {
+        let dir = temp("stale-hub");
+        hub(&dir, 51902);
+        let http = FakeHttp::default();
+        // The app quit and something else now listens on its ports.
+        http.listener.set(Some(999));
+        http.posts.borrow_mut().push(Ok(ok(SUMMARY)));
+        let req = GeminiRequest {
+            local: true,
+            web: false,
+            data_dir: dir.clone(),
+            hub_dir: Some(hub_dir(&dir)),
+            now_ms: NOW,
+            cli: false,
+            agy: None,
+        };
+        let report = GeminiLimitsFetcher::new().fetch_with(&http, &NoAgy, &req);
+        assert!(http.seen.borrow().is_empty(), "nothing is sent");
+        // A closed app is a normal state, not an error.
+        assert_eq!(report.local_error, None);
+        assert!(report.reading.is_none());
+        // A hub file without a pid is not trusted at all.
+        let daemon = hub_dir(&dir);
+        std::fs::write(
+            daemon.join("hub_51902.json"),
+            r#"{"httpPort":51902,"csrfToken":"0123456789abcdef"}"#,
+        )
+        .unwrap();
+        assert!(read_hub(&daemon).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
