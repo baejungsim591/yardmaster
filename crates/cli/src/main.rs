@@ -602,9 +602,23 @@ fn parse_cli() -> Cli {
     Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|e| e.exit())
 }
 
+/// The stack the commands run on. Windows gives the main thread 1 MiB, which clap's
+/// parser and the larger commands overflow in a debug build; this is what Linux gives.
+const STACK: usize = 8 * 1024 * 1024;
+
 fn main() -> ExitCode {
     ui::exit_quietly_on_closed_pipe();
-    match run() {
+    let result = match std::thread::Builder::new()
+        .name("yardmaster".into())
+        .stack_size(STACK)
+        .spawn(run)
+    {
+        Ok(worker) => worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(error) => Err(error.into()),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         // A reader that went away (`yardmaster config | head`) is not a failure.
         Err(error) if ui::is_broken_pipe(&error) => ExitCode::SUCCESS,
