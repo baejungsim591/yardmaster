@@ -56,8 +56,9 @@ drill down, with the fix for the user to apply; get_limits shows plan limits lef
 disk_footprint shows what dev data fills the disk (read-only; the user cleans in the app); \
 search_history finds how something was done in an earlier session. kill_port stops a process gracefully (SIGTERM, \
 wait, verify); pass force=true only if the graceful attempt reported still_running. It \
-refuses databases, Docker, editors, OS services, other users' processes, and servers that a \
-different, still-running agent session started; in those cases ask the user instead.";
+refuses databases, Docker, editors, OS services, other users' processes, apps that are not a dev \
+server unless an agent started them, and servers that a different, still-running agent session \
+started; in those cases ask the user instead.";
 
 /// The MCP server. Cheap to clone; the discovery engine is shared.
 #[derive(Clone)]
@@ -859,8 +860,9 @@ impl YardmasterServer {
         description = "Stop the process listening on a TCP port. Graceful by default: SIGTERM, \
                        wait, verify the port is free. Pass force=true only after a call reported \
                        still_running. Refuses databases, Docker, editors, OS services, other \
-                       users' processes, and servers started by a different agent session that \
-                       is still running.",
+                       users' processes, apps that are not a dev server unless an agent started \
+                       them, and servers started by a different agent session that is still \
+                       running.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

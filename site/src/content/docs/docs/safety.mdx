@@ -75,8 +75,9 @@ Forcing is always a separate, explicit step:
 
     Pass `"force": true` only after a graceful attempt reported `still_running`. The MCP
     server is stricter than the app and CLI: it refuses protected processes with no
-    override, and it refuses a server that a different, still-running agent session
-    started. In both cases it tells the agent to ask you.
+    override, it refuses a server that a different, still-running agent session
+    started, and it refuses anything that is not a dev server unless an agent started
+    it. In each case it tells the agent to ask you.
   </TabItem>
 </Tabs>
 

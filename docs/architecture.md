@@ -541,8 +541,11 @@ Agent policy (`policy.rs`, pure and unit-tested) runs before the core's own refu
 3. **Other live agent sessions are off limits.** At startup the server attributes its own
    process (`Discovery::self_owner`), which is the calling agent's session when launched by
    Claude Code, Codex, etc. A target owned by a different session that is still alive is
-   refused; the agent's own servers, ended sessions, editor terminals, and unowned
-   processes are allowed. The core still refuses other users and system PIDs.
+   refused; the agent's own servers, ended sessions, and editor terminals are allowed.
+   The core still refuses other users and system PIDs.
+4. **Only dev servers.** A process no agent started is stopped only when it is a dev
+   server (`Category::Dev`: a project folder or a dev runtime). Anything else, such as a
+   music app or a sync client that listens on a port, is refused with "ask the user".
 
 Refusals are structured results, not JSON-RPC errors, so agents can read `detail` and act.
 `tests/stdio.rs` spawns the real binary, performs the handshake, lists tools, and calls

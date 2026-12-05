@@ -2,12 +2,15 @@
 //!
 //! Agents get the strict path: protected processes are refused with no override, and a
 //! server that another *live* agent session started is refused too, so two agents on one
-//! machine never fight over the same port by killing each other's work. A server the
-//! calling agent started itself, one whose session has ended, or one with no known owner
-//! is fair game (the core still applies its own refusals: other users, system PIDs).
+//! machine never fight over the same port by killing each other's work. Anything that is
+//! not a dev server (no project, no dev runtime) and that no agent started is refused as
+//! well, so an agent cannot stop the user's other apps that happen to listen on a port.
+//! A dev server the calling agent started itself, one whose session has ended, or one with
+//! no known owner is fair game (the core still applies its own refusals: other users,
+//! system PIDs).
 
 use serde::{Deserialize, Serialize};
-use yardmaster_core::{kill, AgentOwner, Confidence, PortEntry};
+use yardmaster_core::{kill, AgentOwner, Category, Confidence, PortEntry};
 
 /// Why `kill_port` will not proceed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +20,11 @@ pub enum Refusal {
     Protected {
         /// Matched substring.
         matched: String,
+    },
+    /// Not a dev server and not started by an agent: one of the user's own apps.
+    NotDevServer {
+        /// Process name.
+        process: String,
     },
     /// Another agent session is still running and owns this process.
     OtherAgentSession {
@@ -34,6 +42,10 @@ impl Refusal {
         match self {
             Self::Protected { matched } => format!(
                 "'{matched}' is a protected process (database, Docker, editor, or OS service); \
+                 ask the user to stop it"
+            ),
+            Self::NotDevServer { process } => format!(
+                "'{process}' is not a dev server and no agent started it; \
                  ask the user to stop it"
             ),
             Self::OtherAgentSession { agent, session_id } => {
@@ -60,7 +72,14 @@ pub fn check(
     if let Some(matched) = kill::protected_match(target, extra_protected) {
         return Some(Refusal::Protected { matched });
     }
-    let owner = target.agent.as_ref()?;
+    let Some(owner) = target.agent.as_ref() else {
+        if target.classification.category == Category::Dev {
+            return None;
+        }
+        return Some(Refusal::NotDevServer {
+            process: target.process_name.clone(),
+        });
+    };
     if owner.confidence != Confidence::Agent || owner.session_alive != Some(true) {
         return None;
     }
@@ -165,6 +184,22 @@ mod tests {
         assert_eq!(check(&terminal, None, &[]), None);
 
         assert_eq!(check(&entry("node"), None, &[]), None);
+    }
+
+    #[test]
+    fn an_app_that_is_not_a_dev_server_is_refused_unless_an_agent_started_it() {
+        let mut app = entry("Spotify");
+        app.classification.category = Category::Other;
+        assert!(matches!(
+            check(&app, None, &[]),
+            Some(Refusal::NotDevServer { .. })
+        ));
+
+        // Started by the calling agent (or an ended session): its own work, allowed.
+        app.agent = Some(owner(7, true));
+        assert_eq!(check(&app, Some(&owner(7, true)), &[]), None);
+        app.agent = Some(owner(7, false));
+        assert_eq!(check(&app, None, &[]), None);
     }
 
     #[test]

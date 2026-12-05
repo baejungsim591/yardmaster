@@ -120,7 +120,8 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   `git` that times out): it is ended with `Child::kill`, never by pid.
   Every client is graceful-only unless the caller explicitly asks to force (CLI
   `--force`, app second click, MCP `force: true`); the MCP server additionally refuses protected processes (no override) and
-  servers owned by another live agent session (`crates/mcp/src/policy.rs`).
+  servers owned by another live agent session, and anything that is not a dev server
+  unless an agent started it (`crates/mcp/src/policy.rs`).
 - **Deletion invariant:** Yardmaster never hard-deletes anything a user or a tool made.
   Every removal is a move into the system Trash through `yardmaster-space::trash` (the
   only mover: std renames into `~/.Trash` on macOS (home volume only), the

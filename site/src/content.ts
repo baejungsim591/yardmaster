@@ -483,7 +483,7 @@ export const MCP_TOOLS: McpTool[] = [
   { name: "whois", summary: "Everything known about one port, and a verdict for an agent that wants it: bind, reuse, stop a leftover, or use another port.", args: ["port"] },
   { name: "get_free_port", summary: "A free port, checked by binding it. With a folder, the same port for that folder every run.", args: ["from?", "to?", "stable_for?"] },
   { name: "wait_for_port", summary: "Waits until a port is listening, or free, after starting or stopping a server.", args: ["port", "timeout_ms?", "until_free?"] },
-  { name: "kill_port", summary: "Stops what listens on a port: SIGTERM, a wait, a check. Refuses databases, editors, OS services, and servers another live agent session started.", args: ["port", "force?", "grace_ms?"], acts: true },
+  { name: "kill_port", summary: "Stops what listens on a port: SIGTERM, a wait, a check. Refuses databases, editors, OS services, apps that are not dev servers, and servers another live agent session started.", args: ["port", "force?", "grace_ms?"], acts: true },
   { name: "my_footprint", summary: "What the calling session holds: processes, memory, ports, and what earlier sessions left in the same project.", args: [] },
   { name: "disk_footprint", summary: "What fills the disk, by group and target, each marked safe, review, or cleaned elsewhere. It never cleans.", args: ["group?", "top?"] },
   { name: "get_usage", summary: "Tokens per day, agent, project, and model, read from the files agents keep. No prices.", args: ["days?", "agent?", "project?"] },
