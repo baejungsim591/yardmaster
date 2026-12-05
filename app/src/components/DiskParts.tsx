@@ -48,10 +48,8 @@ export function GrowthStrip({ growth }: { growth: GrowthPayload | null }) {
   const rows = fastestGrowing(growth.fastest);
   return (
     <section aria-label="What grew" className="flex flex-col gap-1 px-1.5">
-      <div className="flex items-baseline justify-between gap-2">
-        <h3 className="text-meta font-semibold text-ink">What grew</h3>
-        <span className="text-fine text-ink-3">last 7 days</span>
-      </div>
+      {/* No span label here: the bars cover 7 days, the deltas the payload's span, which the summary line names. */}
+      <h3 className="text-meta font-semibold text-ink">What grew</h3>
       <div className="flex items-stretch gap-3">
         <div
           role="img"
