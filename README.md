@@ -149,7 +149,8 @@ npx -y yardmaster-mcp                                     # run the MCP server w
 | Linux (deb) | [Yardmaster-Linux-amd64.deb](https://github.com/bartan34/yardmaster/releases/latest/download/Yardmaster-Linux-amd64.deb) |
 
 CLI and MCP archives for each platform are on the [Releases](https://github.com/bartan34/yardmaster/releases) page.
-Until builds are signed, macOS asks you to right-click the app and choose Open once.
+Until builds are signed, open the app once on macOS, then allow it under System Settings >
+Privacy & Security (Open Anyway). On Windows, choose More info > Run anyway.
 More in the [install guide](https://getyardmaster.app/docs/getting-started/install/).
 
 **From source with cargo**
