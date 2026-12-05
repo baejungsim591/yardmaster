@@ -39,6 +39,7 @@ pub fn catalog(env: &Env) -> Vec<Target> {
     containers(env, &mut out);
     projects(env, &mut out);
     downloads(env, &mut out);
+    app_caches(env, &mut out);
     out
 }
 
@@ -240,6 +241,65 @@ fn device_support_label(path: &Path) -> String {
     format!("{platform} {}", file_name(path))
 }
 
+/// The leading dotted number of a name (`17.2 (21C62) arm64e` → `[17, 2]`, trailing
+/// zeros dropped so `18` and `18.0` compare equal); `None` when it does not start with
+/// one.
+fn leading_version(name: &str) -> Option<Vec<u32>> {
+    let lead: String = name
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let mut parts: Vec<u32> = lead
+        .trim_matches('.')
+        .split('.')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    while parts.len() > 1 && parts.last() == Some(&0) {
+        parts.pop();
+    }
+    Some(parts)
+}
+
+/// The leading `17.2` of `17.2 (21C62) arm64e`, as written.
+fn leading_version_text(name: &str) -> &str {
+    let end = name
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(name.len());
+    name[..end].trim_end_matches('.')
+}
+
+/// One item per OS version folder of a `<platform> DeviceSupport` folder. The newest
+/// version folder is for review (the next device you plug in needs it), older ones
+/// say which version is newer.
+fn device_support(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
+    let name = file_name(dir);
+    let platform = name.strip_suffix(" DeviceSupport").unwrap_or(&name);
+    let folders = child_dirs(dir);
+    let newest = folders
+        .iter()
+        .filter_map(|p| leading_version(&file_name(p)).map(|v| (v, file_name(p))))
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    folders
+        .into_iter()
+        .map(|path| {
+            let folder = file_name(&path);
+            let mut spec = ItemSpec::one(path.clone(), device_support_label(&path));
+            if let (Some((top, top_name)), Some(v)) = (&newest, leading_version(&folder)) {
+                if &v == top {
+                    spec.class = Some(Class::Review);
+                    spec.note = Some(format!("Newest {platform} here"));
+                } else {
+                    spec.note = Some(format!(
+                        "Older than {platform} {}",
+                        leading_version_text(top_name)
+                    ));
+                }
+            }
+            spec
+        })
+        .collect()
+}
+
 fn xcode_data(env: &Env, out: &mut Vec<Target>) {
     if env.os != Os::Mac {
         return;
@@ -284,10 +344,7 @@ fn xcode_data(env: &Env, out: &mut Vec<Target>) {
              Vision Pro you connected, one folder per OS version.",
             "Xcode copies the symbols from a device again the next time it connects, which \
              takes a few minutes.",
-            Unit::Children {
-                only: any_child,
-                label: device_support_label,
-            },
+            Unit::Custom(device_support),
             vec![
                 xcode.join("iOS DeviceSupport"),
                 xcode.join("watchOS DeviceSupport"),
@@ -576,33 +633,68 @@ const IDE_REBUILT: &[&str] = &[
 /// `prefixes` and ends in a version (`AndroidStudio2024.2`, `IntelliJIdea2024.1`):
 /// its [`IDE_REBUILT`] sub-folders that are there, moved together. Other folders there
 /// (JetBrains Toolbox on Windows, Chrome under `Google`) are never items.
+///
+/// Per product (`WebStorm`, `AndroidStudio`) the newest version is for review and says
+/// so; older ones say which version is newer.
 fn ide_system_items(dir: &Path, prefixes: &[&str]) -> Vec<ItemSpec> {
-    let mut out = Vec::new();
+    // (product, version, item)
+    let mut found: Vec<(String, Vec<u32>, ItemSpec)> = Vec::new();
     for version in child_dirs(dir) {
         let name = file_name(&version);
         let known = prefixes.iter().any(|p| name.starts_with(p));
-        let versioned = name
+        let tail = name
             .rsplit(|c: char| !(c.is_ascii_digit() || c == '.'))
             .next()
-            .is_some_and(|v| v.len() >= 4 && v.starts_with(|c: char| c.is_ascii_digit()));
-        if !known || !versioned {
+            .filter(|v| v.len() >= 4 && v.starts_with(|c: char| c.is_ascii_digit()))
+            .unwrap_or("");
+        if !known || tail.is_empty() {
             continue;
         }
         let paths: Vec<PathBuf> = IDE_REBUILT
             .iter()
             .filter_map(|sub| real_subdir(&version, sub))
             .collect();
-        if !paths.is_empty() {
-            out.push(ItemSpec {
+        if paths.is_empty() {
+            continue;
+        }
+        let product = name[..name.len() - tail.len()].to_owned();
+        let number = leading_version(tail).unwrap_or_default();
+        found.push((
+            product,
+            number,
+            ItemSpec {
                 paths,
                 label: name,
                 keep: None,
                 class: None,
                 note: None,
-            });
-        }
+            },
+        ));
     }
-    out
+    let newest: Vec<(String, Vec<u32>, String)> = found
+        .iter()
+        .map(|(product, v, spec)| (product.clone(), v.clone(), spec.label.clone()))
+        .collect();
+    found
+        .into_iter()
+        .map(|(product, v, mut spec)| {
+            let top = newest
+                .iter()
+                .filter(|(p, _, _)| *p == product)
+                .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.2.cmp(&a.2)));
+            match top {
+                Some((_, tv, _)) if *tv == v => {
+                    spec.class = Some(Class::Review);
+                    spec.note = Some(format!("Newest {product}; re-indexes on next open"));
+                }
+                Some((_, _, top_name)) => {
+                    spec.note = Some(format!("Older than {top_name}"));
+                }
+                None => {}
+            }
+            spec
+        })
+        .collect()
 }
 
 fn android_studio_items(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
@@ -1412,6 +1504,33 @@ fn editor_target(
     }
 }
 
+/// Cursor's chat database in `globalStorage`: `state.vscdb` with its `-wal` and `-shm`
+/// files, one item (shown and handed off, never moved).
+fn cursor_state_items(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
+    let regular = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    let db = dir.join("state.vscdb");
+    if !regular(&db) {
+        return Vec::new();
+    }
+    let mut paths = vec![db];
+    for ext in ["state.vscdb-wal", "state.vscdb-shm"] {
+        let side = dir.join(ext);
+        if regular(&side) {
+            paths.push(side);
+        }
+    }
+    vec![ItemSpec {
+        paths,
+        label: "Chats and editor state".to_owned(),
+        keep: None,
+        class: None,
+        note: None,
+    }]
+}
+
+/// The data folders of the editors that have their own targets above.
+const EDITOR_FOLDERS: &[&str] = &["Code", "Code - Insiders", "Cursor", "Windsurf", "VSCodium"];
+
 fn editors(env: &Env, out: &mut Vec<Target>) {
     out.push(editor_target(
         env,
@@ -1441,6 +1560,28 @@ fn editors(env: &Env, out: &mut Vec<Target>) {
         "Windsurf",
         &["Windsurf", "Windsurf Helper"],
     ));
+    out.push(Target {
+        class: Class::Elsewhere,
+        owners: &["Cursor", "Cursor Helper"],
+        handoff: Some(Handoff {
+            command: None,
+            app: Some("Cursor"),
+            how: "In Cursor, delete chats you no longer need from its chat history; the \
+                  database shrinks after that. Yardmaster never touches this file: it holds \
+                  your chats and settings.",
+        }),
+        ..base(
+            "cursor-state-db",
+            Group::Editors,
+            "Cursor chat database",
+            "Cursor keeps its agent chats and editor state in one database. It can grow to \
+             tens or hundreds of GB.",
+            "Deleting chats in Cursor frees the space; the chats are gone. Moving the file \
+             yourself would also lose your Cursor settings.",
+            Unit::Custom(cursor_state_items),
+            vec![env.app_support().join("Cursor/User/globalStorage")],
+        )
+    });
     if env.os == Os::Mac {
         out.push(Target {
             owners: &["Code", "Cursor", "Windsurf"],
@@ -1736,6 +1877,135 @@ fn projects(env: &Env, out: &mut Vec<Target>) {
     });
 }
 
+// ---------------------------------------------------------------------------------
+// Other apps' caches
+// ---------------------------------------------------------------------------------
+
+/// `<DARWIN_USER_CACHE_DIR>` (`/private/var/folders/xx/yyyy/C`), derived from `TMPDIR`
+/// (`/var/folders/xx/yyyy/T/`) without asking the system. `None` when `TMPDIR` is not
+/// of that shape. `/var` is a link to `/private/var`, so the folder is resolved when it
+/// exists: a path with a linked folder in it is never moved.
+fn darwin_cache_dir(env: &Env) -> Option<PathBuf> {
+    let tmp = PathBuf::from(env.var("TMPDIR")?);
+    let names: Vec<String> = tmp
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let n = names.len();
+    if n < 4 || names[n - 1] != "T" || names[n - 4] != "folders" {
+        return None;
+    }
+    let cache = tmp.parent()?.join("C");
+    Some(fs::canonicalize(&cache).unwrap_or(cache))
+}
+
+/// A regular file that is not hidden.
+fn visible_file(path: &Path) -> bool {
+    any_child(path) && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// Cache folders at the top of a Chromium or Electron app's data folder, and its
+/// crash report folders. Cookies, `Local Storage`, `IndexedDB`, and `Service Worker`
+/// are never listed.
+const CHROMIUM_CACHES: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "Crashpad/completed",
+    "Crashpad/pending",
+];
+
+/// The data folders of Chromium-based apps directly inside `root`: each has a
+/// `Local State` file, which a Chromium profile root always has. The editors with their
+/// own targets are left out.
+fn chromium_app_folders(root: &Path) -> Vec<PathBuf> {
+    child_dirs(root)
+        .into_iter()
+        .filter(|p| !EDITOR_FOLDERS.contains(&file_name(p).as_str()))
+        .filter(|p| fs::symlink_metadata(p.join("Local State")).is_ok_and(|m| m.is_file()))
+        .collect()
+}
+
+/// One item for an app's data folder: its [`CHROMIUM_CACHES`] that are there.
+fn chromium_app_items(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
+    if !fs::symlink_metadata(dir.join("Local State")).is_ok_and(|m| m.is_file()) {
+        return Vec::new();
+    }
+    let paths: Vec<PathBuf> = CHROMIUM_CACHES
+        .iter()
+        .filter_map(|rel| real_subdir(dir, rel))
+        .collect();
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    vec![ItemSpec {
+        paths,
+        label: file_name(dir),
+        keep: None,
+        class: None,
+        note: None,
+    }]
+}
+
+fn app_caches(env: &Env, out: &mut Vec<Target>) {
+    if env.os == Os::Mac {
+        out.push(base(
+            "wallpaper-cache",
+            Group::AppCaches,
+            "Wallpaper cache",
+            "Images macOS keeps for your desktop wallpaper. Apps that change the wallpaper \
+             often can let it grow to tens of GB.",
+            "macOS creates again what it needs; the wallpaper may take a moment longer to \
+             draw once.",
+            children(),
+            darwin_cache_dir(env)
+                .map(|c| c.join("com.apple.wallpaper.caches"))
+                .into_iter()
+                .collect(),
+        ));
+        out.push(Target {
+            class: Class::Review,
+            ..base(
+                "wallpaper-aerials",
+                Group::AppCaches,
+                "Aerial wallpaper videos",
+                "The aerial wallpapers and screen savers macOS downloaded, one video each.",
+                "An aerial wallpaper or screen saver downloads again when you choose it.",
+                children_where(visible_file),
+                vec![
+                    env.home_join("Library/Application Support/com.apple.wallpaper/aerials/videos")
+                ],
+            )
+        });
+        out.push(Target {
+            class: Class::Review,
+            ..base(
+                "crash-reports",
+                Group::AppCaches,
+                "Crash reports",
+                "Crash and hang reports macOS kept for apps and system processes.",
+                "You lose the report, nothing else. Apps and macOS are not affected.",
+                children_where(visible_file),
+                vec![env.home_join("Library/Logs/DiagnosticReports")],
+            )
+        });
+    }
+    out.push(base(
+        "electron-app-caches",
+        Group::AppCaches,
+        "Electron and Chromium app caches",
+        "Web, code, and graphics caches and crash reports of apps built on Electron or \
+         Chromium (chat, notes, and design apps), one item per app. Logins, cookies, and \
+         local data are never touched.",
+        "Each app rebuilds these on its next start, which can be a little slower once. \
+         Logins and local data stay.",
+        Unit::Custom(chromium_app_items),
+        chromium_app_folders(&env.app_support()),
+    ));
+}
+
 /// File endings of installers and archives offered in Downloads.
 const INSTALLER_ENDINGS: &[&str] = &[
     ".dmg",
@@ -1907,7 +2177,10 @@ mod tests {
                     t.id
                 );
                 // Only the folders the user chose may be none.
-                let chosen = matches!(t.group, Group::Projects | Group::Downloads);
+                // The wallpaper cache needs `TMPDIR`, and the Chromium apps are found
+                // on disk, so a made-up machine has none.
+                let chosen = matches!(t.group, Group::Projects | Group::Downloads)
+                    || matches!(t.id, "wallpaper-cache" | "electron-app-caches");
                 assert!(chosen || !t.paths.is_empty(), "{} has no folder", t.id);
                 for p in &t.paths {
                     // Rooted, not `is_absolute`: the fake homes are Unix paths, which
@@ -2022,6 +2295,11 @@ mod tests {
     fn safe_and_review_paths_stay_inside_home() {
         for env in all_oses() {
             for t in catalog(&env).iter().filter(|t| t.class != Class::Elsewhere) {
+                // macOS keeps the wallpaper cache in its per-user cache folder, outside
+                // home (`/private/var/folders/..`).
+                if t.id == "wallpaper-cache" {
+                    continue;
+                }
                 for p in &t.paths {
                     assert!(
                         p.starts_with(&env.home),
@@ -2523,6 +2801,11 @@ mod tests {
                 .collect();
             for (a, pa) in &all {
                 for (b, pb) in &all {
+                    // The chat database is a file in Cursor's data folder; the cache
+                    // target lists only cache folders there, never `globalStorage`.
+                    if (*a, *b) == ("cursor-state-db", "cursor-caches") {
+                        continue;
+                    }
                     if a != b {
                         assert!(
                             !pa.starts_with(pb),
@@ -2753,5 +3036,400 @@ mod tests {
                 .expect("target");
             assert_eq!(t.class, Class::Review);
         }
+    }
+
+    fn names(specs: &[ItemSpec]) -> Vec<(String, Option<Class>, Option<String>)> {
+        let mut v: Vec<_> = specs
+            .iter()
+            .map(|i| (i.label.clone(), i.class, i.note.clone()))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn newest_device_support_is_reviewed() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let env = Env::new(tmp.path(), Os::Mac, &[]);
+        let xcode = tmp.path().join("Library/Developer/Xcode");
+        for d in [
+            "17.2 (21C62) arm64e",
+            "18.0 (22A3354)",
+            "18.2 (22C152)",
+            "9.3 (13E233)",
+        ] {
+            mkdir(&xcode.join("iOS DeviceSupport").join(d));
+        }
+        mkdir(&xcode.join("watchOS DeviceSupport/10.1 (21S77)"));
+        mkdir(&xcode.join("tvOS DeviceSupport/Unknown build"));
+        touch(&xcode.join("iOS DeviceSupport/.DS_Store"));
+        let got = names(&items(&env, "xcode-device-support"));
+        let want = |label: &str, class: Option<Class>, note: Option<&str>| {
+            (label.to_owned(), class, note.map(str::to_owned))
+        };
+        assert_eq!(
+            got,
+            vec![
+                want("iOS 17.2 (21C62) arm64e", None, Some("Older than iOS 18.2")),
+                want("iOS 18.0 (22A3354)", None, Some("Older than iOS 18.2")),
+                want(
+                    "iOS 18.2 (22C152)",
+                    Some(Class::Review),
+                    Some("Newest iOS here")
+                ),
+                want("iOS 9.3 (13E233)", None, Some("Older than iOS 18.2")),
+                want("tvOS Unknown build", None, None),
+                want(
+                    "watchOS 10.1 (21S77)",
+                    Some(Class::Review),
+                    Some("Newest watchOS here")
+                ),
+            ]
+        );
+        let target = catalog(&env)
+            .into_iter()
+            .find(|t| t.id == "xcode-device-support")
+            .expect("target");
+        assert_eq!(target.class, Class::Safe);
+        // A review item is stricter than its safe target; the others stay safe.
+        for spec in items(&env, "xcode-device-support") {
+            let want = if spec
+                .note
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Newest"))
+            {
+                Class::Review
+            } else {
+                Class::Safe
+            };
+            assert_eq!(spec.class_in(&target), want, "{}", spec.label);
+        }
+    }
+
+    #[test]
+    fn version_parsing_orders_numbers_not_text() {
+        assert_eq!(leading_version("17.2 (21C62) arm64e"), Some(vec![17, 2]));
+        assert_eq!(leading_version("18.0 (22A3354)"), Some(vec![18]));
+        assert_eq!(leading_version("18 (x)"), Some(vec![18]));
+        assert!(leading_version("9.3") < leading_version("17.2"));
+        assert_eq!(leading_version("Unknown"), None);
+        assert_eq!(leading_version(""), None);
+        assert_eq!(leading_version_text("17.2 (21C62) arm64e"), "17.2");
+    }
+
+    #[test]
+    fn newest_ide_version_is_reviewed_per_product() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let env = Env::new(tmp.path(), Os::Mac, &[]);
+        let jb = env.cache_dir().join("JetBrains");
+        for v in [
+            "WebStorm2024.3",
+            "WebStorm2025.2",
+            "WebStorm2025.10",
+            "PyCharm2025.1",
+        ] {
+            ide_tree(&jb, v);
+        }
+        let google = env.cache_dir().join("Google");
+        ide_tree(&google, "AndroidStudio2024.1");
+        ide_tree(&google, "AndroidStudio2024.2");
+        let got = names(&items(&env, "jetbrains-caches"));
+        let review = Some(Class::Review);
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "PyCharm2025.1".to_owned(),
+                    review,
+                    Some("Newest PyCharm; re-indexes on next open".to_owned())
+                ),
+                (
+                    "WebStorm2024.3".to_owned(),
+                    None,
+                    Some("Older than WebStorm2025.10".to_owned())
+                ),
+                (
+                    "WebStorm2025.10".to_owned(),
+                    review,
+                    Some("Newest WebStorm; re-indexes on next open".to_owned())
+                ),
+                (
+                    "WebStorm2025.2".to_owned(),
+                    None,
+                    Some("Older than WebStorm2025.10".to_owned())
+                ),
+            ]
+        );
+        let got = names(&items(&env, "android-studio-caches"));
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "AndroidStudio2024.1".to_owned(),
+                    None,
+                    Some("Older than AndroidStudio2024.2".to_owned())
+                ),
+                (
+                    "AndroidStudio2024.2".to_owned(),
+                    review,
+                    Some("Newest AndroidStudio; re-indexes on next open".to_owned())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn wallpaper_cache_comes_from_tmpdir() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let base = tmp.path().join("var/folders/xx/yyyy");
+        let cache = base.join("C/com.apple.wallpaper.caches");
+        touch(&cache.join("thumb"));
+        let tmpdir = format!("{}/T/", base.display());
+        let env = Env::new(tmp.path(), Os::Mac, &[("TMPDIR", tmpdir.as_str())]);
+        let want = fs::canonicalize(base.join("C"))
+            .expect("exists")
+            .join("com.apple.wallpaper.caches");
+        assert_eq!(paths_of(&env, "wallpaper-cache"), [want]);
+        let t = catalog(&env)
+            .into_iter()
+            .find(|t| t.id == "wallpaper-cache")
+            .expect("target");
+        assert_eq!(t.class, Class::Safe);
+        assert!(t.owners.is_empty());
+        assert_eq!(t.group, Group::AppCaches);
+
+        // A TMPDIR of another shape, or none, gives no folder; other systems have no target.
+        for vars in [
+            &[("TMPDIR", "/tmp/")][..],
+            &[("TMPDIR", "/var/folders/xx/T/")],
+            &[],
+        ] {
+            let env = Env::new(tmp.path(), Os::Mac, vars);
+            assert!(paths_of(&env, "wallpaper-cache").is_empty(), "{vars:?}");
+        }
+        for os in [Os::Linux, Os::Windows] {
+            let env = Env::new(tmp.path(), os, &[("TMPDIR", tmpdir.as_str())]);
+            assert!(catalog(&env).iter().all(|t| t.id != "wallpaper-cache"));
+        }
+        // Not yet created: the path is still derived (the scan skips it).
+        let env = Env::new(
+            "/nonexistent-home",
+            Os::Mac,
+            &[("TMPDIR", "/var/folders/xx/yyyy/T/")],
+        );
+        assert_eq!(
+            paths_of(&env, "wallpaper-cache"),
+            [PathBuf::from(
+                "/var/folders/xx/yyyy/C/com.apple.wallpaper.caches"
+            )]
+        );
+    }
+
+    #[test]
+    fn aerials_and_crash_reports_list_files() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let env = Env::new(tmp.path(), Os::Mac, &[]);
+        let videos = tmp
+            .path()
+            .join("Library/Application Support/com.apple.wallpaper/aerials/videos");
+        touch(&videos.join("A.mov"));
+        touch(&videos.join("B.mov"));
+        touch(&videos.join(".hidden"));
+        let reports = tmp.path().join("Library/Logs/DiagnosticReports");
+        touch(&reports.join("App-2026.ips"));
+        touch(&reports.join("Retired/Old.ips"));
+        for id in ["wallpaper-aerials", "crash-reports"] {
+            let t = catalog(&env).into_iter().find(|t| t.id == id).expect(id);
+            assert_eq!(t.class, Class::Review, "{id}");
+            assert_eq!(t.group, Group::AppCaches);
+            let Unit::Children { only, .. } = t.unit else {
+                panic!("{id}: children")
+            };
+            let mut got: Vec<String> = fs::read_dir(&t.paths[0])
+                .expect("read")
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| only(p))
+                .map(|p| file_name(&p))
+                .collect();
+            got.sort();
+            let want: &[&str] = if id == "crash-reports" {
+                &["App-2026.ips"]
+            } else {
+                &["A.mov", "B.mov"]
+            };
+            assert_eq!(got, want, "{id}");
+        }
+        let linux = Env::new(tmp.path(), Os::Linux, &[]);
+        assert!(catalog(&linux)
+            .iter()
+            .all(|t| !matches!(t.id, "wallpaper-aerials" | "crash-reports")));
+    }
+
+    #[test]
+    fn chromium_apps_give_only_their_caches() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let env = Env::new(tmp.path(), Os::Linux, &[]);
+        let cfg = tmp.path().join(".config");
+        // A Chromium app with caches and data that must stay.
+        let slack = cfg.join("Slack");
+        touch(&slack.join("Local State"));
+        for d in [
+            "Cache",
+            "Code Cache",
+            "GPUCache",
+            "DawnGraphiteCache",
+            "DawnWebGPUCache",
+            "Crashpad/completed",
+            "Crashpad/pending",
+            "Crashpad/attachments",
+            "Service Worker/CacheStorage",
+            "IndexedDB",
+            "Local Storage",
+        ] {
+            touch(&slack.join(d).join("x"));
+        }
+        touch(&slack.join("Cookies"));
+        // No `Local State`: not a Chromium app.
+        touch(&cfg.join("notchromium/Cache/x"));
+        // `Local State` but no caches yet.
+        touch(&cfg.join("Fresh/Local State"));
+        // An editor with its own target.
+        touch(&cfg.join("Code/Local State"));
+        touch(&cfg.join("Code/Cache/x"));
+        touch(&cfg.join("Cursor/Local State"));
+        // `Local State` as a folder is not the proof.
+        mkdir(&cfg.join("Odd/Local State"));
+        mkdir(&cfg.join("Odd/Cache"));
+
+        let t = catalog(&env)
+            .into_iter()
+            .find(|t| t.id == "electron-app-caches")
+            .expect("target");
+        assert_eq!(t.class, Class::Safe);
+        assert_eq!(t.group, Group::AppCaches);
+        let mut roots: Vec<String> = t.paths.iter().map(|p| file_name(p)).collect();
+        roots.sort();
+        assert_eq!(roots, ["Fresh", "Slack"]);
+
+        let got = items(&env, "electron-app-caches");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].label, "Slack");
+        let mut subs: Vec<String> = got[0]
+            .paths
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&slack)
+                    .expect("inside")
+                    .display()
+                    .to_string()
+                    .replace('\\', "/")
+            })
+            .collect();
+        subs.sort();
+        assert_eq!(
+            subs,
+            [
+                "Cache",
+                "Code Cache",
+                "Crashpad/completed",
+                "Crashpad/pending",
+                "DawnGraphiteCache",
+                "DawnWebGPUCache",
+                "GPUCache",
+            ]
+        );
+        // No editor folder is counted twice.
+        let editors: Vec<PathBuf> = catalog(&env)
+            .iter()
+            .filter(|t| t.group == Group::Editors)
+            .flat_map(|t| t.paths.clone())
+            .collect();
+        for root in &t.paths {
+            assert!(!editors.contains(root), "{}", root.display());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chromium_caches_are_never_followed_through_links() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let outside = tempfile::tempdir().expect("outside");
+        let env = Env::new(tmp.path(), Os::Linux, &[]);
+        let app = tmp.path().join(".config/App");
+        touch(&app.join("Local State"));
+        std::os::unix::fs::symlink(outside.path(), app.join("Cache")).expect("symlink");
+        mkdir(&app.join("Crashpad"));
+        std::os::unix::fs::symlink(outside.path(), app.join("Crashpad/completed"))
+            .expect("symlink");
+        assert!(items(&env, "electron-app-caches").is_empty());
+        // A linked app folder is no root.
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join(".config/Linked"))
+            .expect("symlink");
+        touch(&outside.path().join("Local State"));
+        assert!(paths_of(&env, "electron-app-caches")
+            .iter()
+            .all(|p| file_name(p) != "Linked"));
+    }
+
+    #[test]
+    fn chromium_app_folders_per_os() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let mac = Env::new(tmp.path(), Os::Mac, &[]);
+        touch(
+            &tmp.path()
+                .join("Library/Application Support/Notion/Local State"),
+        );
+        assert_eq!(
+            paths_of(&mac, "electron-app-caches"),
+            [tmp.path().join("Library/Application Support/Notion")]
+        );
+        let xdg = Env::new(tmp.path(), Os::Linux, &[("XDG_CONFIG_HOME", "~/cfg")]);
+        touch(&tmp.path().join("cfg/Discord/Local State"));
+        assert_eq!(
+            paths_of(&xdg, "electron-app-caches"),
+            [tmp.path().join("cfg/Discord")]
+        );
+        let win = Env::new(tmp.path(), Os::Windows, &[("APPDATA", "~/Roaming")]);
+        touch(&tmp.path().join("Roaming/Figma/Local State"));
+        assert_eq!(
+            paths_of(&win, "electron-app-caches"),
+            [tmp.path().join("Roaming/Figma")]
+        );
+    }
+
+    #[test]
+    fn cursor_chat_database_is_handed_off() {
+        for os in [Os::Mac, Os::Linux, Os::Windows] {
+            let tmp = tempfile::tempdir().expect("tmp");
+            let env = Env::new(tmp.path(), os, &[]);
+            let t = catalog(&env)
+                .into_iter()
+                .find(|t| t.id == "cursor-state-db")
+                .expect("target");
+            assert_eq!(t.class, Class::Elsewhere);
+            assert_eq!(t.group, Group::Editors);
+            let h = t.handoff.expect("handoff");
+            assert_eq!(h.app, Some("Cursor"));
+            assert_eq!(h.command, None);
+            assert!(h.how.contains("never touches"));
+            let gs = env.app_support().join("Cursor/User/globalStorage");
+            assert_eq!(t.paths, std::slice::from_ref(&gs));
+            touch(&gs.join("state.vscdb"));
+            touch(&gs.join("state.vscdb-wal"));
+            touch(&gs.join("state.vscdb-shm"));
+            touch(&gs.join("state.vscdb.backup"));
+            touch(&gs.join("storage.json"));
+            let got = items(&env, "cursor-state-db");
+            assert_eq!(got.len(), 1, "{os:?}");
+            let mut files: Vec<String> = got[0].paths.iter().map(|p| file_name(p)).collect();
+            files.sort();
+            assert_eq!(files, ["state.vscdb", "state.vscdb-shm", "state.vscdb-wal"]);
+        }
+        // No database: no item.
+        let tmp = tempfile::tempdir().expect("tmp");
+        let env = Env::new(tmp.path(), Os::Linux, &[]);
+        mkdir(&env.app_support().join("Cursor/User/globalStorage"));
+        assert!(items(&env, "cursor-state-db").is_empty());
     }
 }
