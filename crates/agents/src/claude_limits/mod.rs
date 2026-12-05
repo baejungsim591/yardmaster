@@ -615,7 +615,7 @@ pub fn save_session_key(data_dir: &Path, input: Option<&str>) -> crate::Result<(
     let dir = path
         .parent()
         .ok_or_else(|| io(std::io::Error::other("no folder")))?;
-    std::fs::create_dir_all(dir).map_err(io)?;
+    private_dir(dir).map_err(io)?;
     let tmp = dir.join(format!(".claude-session-key.{}.tmp", std::process::id()));
     write_private(&tmp, key.as_bytes()).map_err(io)?;
     std::fs::rename(&tmp, &path).map_err(|e| {
@@ -624,17 +624,36 @@ pub fn save_session_key(data_dir: &Path, input: Option<&str>) -> crate::Result<(
     })
 }
 
+/// Write `bytes` to a new file at `path` readable by this user only. A file (or a
+/// symlink) left at `path` is removed first and the new one is created exclusively,
+/// so the write never reuses another file's permissions or follows a link.
 #[cfg(unix)]
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
     let mut f = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)?;
     f.write_all(bytes)
+}
+
+/// Create `dir` (and parents) and, on Unix, make it readable by this user only, so
+/// the names of the secret files inside are not listed to other users.
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]

@@ -837,7 +837,7 @@ pub fn save_cookie(data_dir: &Path, input: Option<&str>) -> crate::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io(std::io::Error::other("no folder")))?;
-    std::fs::create_dir_all(dir).map_err(io)?;
+    crate::claude_limits::private_dir(dir).map_err(io)?;
     let tmp = dir.join(format!(".gemini-cookie.{}.tmp", std::process::id()));
     crate::claude_limits::write_private(&tmp, cookie.as_bytes()).map_err(io)?;
     std::fs::rename(&tmp, &path).map_err(|e| {
