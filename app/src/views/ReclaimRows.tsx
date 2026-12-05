@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/icons";
-import { SkeletonRows } from "../components/ui";
+import { Badge, SkeletonRows } from "../components/ui";
 import { spaceTarget } from "../lib/ipc";
 import type { ItemRow, TargetDetail, TargetRow } from "../types";
 import { classFill, ClassTag } from "./ReclaimClean";
@@ -47,6 +47,7 @@ export function TargetLine({
                 {t.name}
               </span>
               <ClassTag cls={t.class} label={t.class_label} />
+              {t.via && <ViaTag via={t.via} />}
             </span>
             <span className="block truncate text-fine text-ink-3" title={t.meta}>
               {t.meta}
@@ -121,12 +122,26 @@ function ItemLine({ item }: { item: ItemRow }) {
         <span className="min-w-0 flex-1 truncate text-fine text-ink-2" title={item.detail}>
           {item.label}
         </span>
+        {item.note && (
+          <span className="min-w-0 max-w-[45%] shrink truncate text-fine text-ink-3" title={item.note}>
+            {item.note}
+          </span>
+        )}
         {item.keep && <span className="shrink-0 text-fine text-accent-ink">{item.keep}</span>}
         <span className="shrink-0 text-fine text-ink-3">{item.age}</span>
         <span className="tnum w-14 shrink-0 text-right font-mono text-fine text-ink">{item.size}</span>
       </div>
       {item.paths.length > 1 && <Paths paths={item.paths} />}
     </li>
+  );
+}
+
+/** `via xcrun`: the owner's own command cleans this target, so Yardmaster hands it off. */
+export function ViaTag({ via }: { via: string }) {
+  return (
+    <Badge tone="ghost" mono title={`Cleaned with ${via}, the owner's own command`}>
+      via {via}
+    </Badge>
   );
 }
 

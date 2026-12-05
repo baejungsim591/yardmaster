@@ -2,14 +2,16 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { GroupIcon } from "../components/groups";
 import { Icon } from "../components/icons";
 import { Button, IconButton, SectionLabel, Segmented, StatCard } from "../components/ui";
-import type { DrillRow, GroupView, ReclaimResult, SpacePayload, Suggestion } from "../types";
+import type { DrillRow, GroupView, ReclaimResult, SpaceClass, SpacePayload, Suggestion, TargetRow } from "../types";
 import { classFill, CleanSheet, ResultNote } from "./ReclaimClean";
+import { ReclaimMakeRoom } from "./ReclaimMakeRoom";
 import { TargetLine } from "./ReclaimRows";
 import type { ReclaimPage } from "./ReclaimView";
 import { ReclaimGrowth, ReclaimMap } from "./ReclaimGrowth";
 import { ViewHeader } from "./ViewHeader";
 
 type Order = "group" | "size";
+type ClassFilter = "all" | SpaceClass;
 type DrillKind = "free" | "safe" | "review";
 /** Where a clean preview is open: Quick clean, or one target's safe items from a suggestion or a drill row. */
 type Sheet = { kind: "quick" } | { kind: "one"; id: string; from: "suggest" | "drill" } | null;
@@ -27,6 +29,8 @@ export function ReclaimOverview({
   onPage: (page: ReclaimPage) => void;
 }) {
   const [order, setOrder] = useState<Order>("group");
+  const [cls, setCls] = useState<ClassFilter>("all");
+  const [query, setQuery] = useState("");
   const [sheet, setSheet] = useState<Sheet>(null);
   const [drill, setDrill] = useState<DrillKind | null>(null);
   const [result, setResult] = useState<ReclaimResult | null>(null);
@@ -47,7 +51,13 @@ export function ReclaimOverview({
   const toggleDrill = (k: DrillKind) => setDrill(drill === k ? null : k);
 
   const all = space.groups.flatMap((g) => g.targets);
-  const bySize = [...all].sort((a, b) => b.bytes - a.bytes);
+  const needle = query.trim().toLowerCase();
+  const shows = (t: TargetRow) => (cls === "all" || t.class === cls) && (needle === "" || t.name.toLowerCase().includes(needle));
+  const count = (c: ClassFilter) => all.filter((t) => c === "all" || t.class === c).length;
+  const shownGroups = space.groups
+    .map((g) => ({ ...g, targets: g.targets.filter(shows) }))
+    .filter((g) => g.targets.length > 0);
+  const bySize = all.filter(shows).sort((a, b) => b.bytes - a.bytes);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -77,7 +87,8 @@ export function ReclaimOverview({
 
         <DiskBar space={space} />
         <p className={`pt-2 text-body text-ink-2 [text-wrap:pretty] ${space.trash_note ? "" : "pb-3"}`}>{space.summary}</p>
-        {space.trash_note && <p className="pt-0.5 pb-3 text-meta text-ink-3 [text-wrap:pretty]">{space.trash_note}</p>}
+        {space.trash_note && <p className="pt-0.5 text-meta text-ink-3 [text-wrap:pretty]">{space.trash_note}</p>}
+        <p className="tnum pt-0.5 pb-3 text-meta text-ink-3">{space.freed.line}</p>
 
         <div className="grid grid-cols-4 gap-2">
           <StatCard
@@ -130,6 +141,8 @@ export function ReclaimOverview({
           />
         )}
 
+        <ReclaimMakeRoom onDone={done} />
+
         <Suggestions space={space} onOpen={open} onClean={(id) => cleanOne(id, "suggest")} active={sheet?.kind === "one" && sheet.from === "suggest" ? sheet.id : null}>
           {sheetFor("suggest")}
         </Suggestions>
@@ -152,8 +165,31 @@ export function ReclaimOverview({
         >
           Everything
         </SectionLabel>
-        {order === "group" ? (
-          space.groups.map((g) => <GroupBlock key={g.id} g={g} version={space.measured_at_ms} onOpen={open} onGroup={openGroup} />)
+        <div className="flex items-center gap-2 pb-1">
+          <Segmented
+            label="Show"
+            value={cls}
+            options={[
+              { value: "all", label: `All ${count("all")}` },
+              { value: "safe", label: `Safe ${count("safe")}` },
+              { value: "review", label: `Review ${count("review")}` },
+              { value: "elsewhere", label: `Elsewhere ${count("elsewhere")}` },
+            ]}
+            onChange={(v) => setCls(v)}
+          />
+          <input
+            type="search"
+            aria-label="Filter places by name"
+            placeholder="Filter by name"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="h-7 min-w-0 flex-1 rounded-control bg-wash px-2 text-meta text-ink outline-none placeholder:text-ink-3 focus-visible:ring-1 focus-visible:ring-accent/60"
+          />
+        </div>
+        {shownGroups.length === 0 ? (
+          <p className="py-2 text-meta text-ink-3">No place matches this filter.</p>
+        ) : order === "group" ? (
+          shownGroups.map((g) => <GroupBlock key={g.id} g={g} version={space.measured_at_ms} onOpen={open} onGroup={openGroup} />)
         ) : (
           <ul className="flex flex-col">
             {bySize.map((t) => (
@@ -314,9 +350,19 @@ function SuggestionCard({
       <span className="tnum truncate font-mono text-meta text-ink" title={s.headline}>
         {s.headline}
       </span>
-      <p className="line-clamp-2 flex-1 text-fine text-ink-3 [text-wrap:pretty]" title={s.why}>
-        {s.why}
-      </p>
+      <div className="flex flex-1 flex-col gap-0.5 text-fine text-ink-3 [text-wrap:pretty]">
+        {s.action !== "clean" && (
+          <p className="line-clamp-2" title={s.why}>
+            {s.why}
+          </p>
+        )}
+        {s.after && (
+          <p className="line-clamp-2" title={s.after}>
+            <span className="text-ink-2">When it goes: </span>
+            {s.after}
+          </p>
+        )}
+      </div>
       <div className="flex items-center gap-1.5 pt-0.5">
         {s.action === "clean" ? (
           <>
