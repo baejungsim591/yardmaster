@@ -132,10 +132,11 @@ pub fn scan(targets: &[Target], env: &Env, options: &ScanOptions) -> SpaceReport
             let mut items: Vec<Item> = specs
                 .into_iter()
                 .map(|spec| Item {
+                    class: spec.class_in(target),
                     paths: spec.paths,
                     label: spec.label,
-                    class: target.class,
                     keep: spec.keep,
+                    note: spec.note,
                     measure: measures.next().unwrap_or_default(),
                 })
                 .collect();

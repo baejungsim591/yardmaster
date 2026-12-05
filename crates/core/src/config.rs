@@ -496,6 +496,10 @@ pub struct AppSettings {
     /// More folders to look for project build output in (absolute, `~` allowed). The
     /// home folder itself and folders above it are ignored.
     pub reclaim_roots: Vec<String>,
+    /// Folders Reclaim never offers (absolute, `~` allowed): an item inside one, or
+    /// one that holds one, is kept with the reason "You excluded this folder", in scans,
+    /// Quick clean, auto clean, and the CLI alike.
+    pub reclaim_exclude: Vec<String>,
     /// Offer installers and archives in Downloads that are 30 days old; off by default.
     pub reclaim_downloads: bool,
     /// When Reclaim measures in the background; daily by default.
@@ -651,6 +655,7 @@ impl Default for AppSettings {
             reclaim_growth_gb: DEFAULT_RECLAIM_GROWTH_GB,
             reclaim_agent_folders: true,
             reclaim_roots: Vec::new(),
+            reclaim_exclude: Vec::new(),
             reclaim_downloads: false,
             reclaim_scan: ReclaimScan::Daily,
             show_hidden: false,
