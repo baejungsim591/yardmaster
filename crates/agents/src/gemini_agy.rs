@@ -16,6 +16,7 @@
 //! - Nothing is written to agy's files by Yardmaster; agy keeps its own sign-in and
 //!   logs under `~/.gemini/antigravity-cli`.
 
+#[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,12 +24,14 @@ use std::time::Duration;
 /// How long one `agy` run may take before it is stopped.
 pub const TIMEOUT: Duration = Duration::from_secs(90);
 /// The most output kept from one run.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner reads output
 const MAX_OUTPUT: usize = 1024 * 1024;
 
 /// What `agy` answered, or why there is nothing to parse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AgyOutcome {
     /// Its standard output (JSON when it worked).
+    #[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner and tests build it
     Output(Vec<u8>),
     /// It could not be started, timed out, or the platform has no stub for `open`.
     Failed(String),
