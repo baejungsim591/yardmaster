@@ -140,6 +140,10 @@ pub struct ItemSpec {
     /// Why this item is what it is, one short phrase for its row ("Older than iOS
     /// 18.2", "Comes back with `pnpm install`").
     pub note: Option<String>,
+    /// A process name that means this one item's own app is running (an Electron app's
+    /// folder name, `Slack`), matched like [`Target::owners`]; while it runs, the item
+    /// does not move.
+    pub owner: Option<String>,
 }
 
 impl ItemSpec {
@@ -159,6 +163,7 @@ impl ItemSpec {
             keep: None,
             class: None,
             note: None,
+            owner: None,
         }
     }
 }

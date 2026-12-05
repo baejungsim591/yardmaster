@@ -550,7 +550,8 @@ fn vet(
     if !busy.known() {
         return Err(CleanRefusal::ProcessesUnknown);
     }
-    if let Some(p) = busy.owner(target.owners) {
+    let item_owner = spec.owner.as_deref().and_then(|o| busy.owner(&[o]));
+    if let Some(p) = busy.owner(target.owners).or(item_owner) {
         return Err(CleanRefusal::OwnerRunning {
             pid: p.pid,
             name: p.name.clone(),
@@ -1064,5 +1065,46 @@ mod tests {
             quick.refused()[0].reason,
             CleanRefusal::Kept { .. }
         ));
+    }
+
+    #[test]
+    fn an_item_whose_own_app_runs_stays() {
+        fn owned(root: &Path, _env: &Env) -> Vec<ItemSpec> {
+            ["1.0", "2.0"]
+                .iter()
+                .map(|v| {
+                    let mut spec = ItemSpec::one(root.join(v), *v);
+                    spec.owner = Some(format!("App{v}"));
+                    spec
+                })
+                .collect()
+        }
+        let mut w = world();
+        w.targets[1].unit = Unit::Custom(owned);
+        w.targets[1].owners = &[];
+        let one_runs = Busy::from_processes(
+            vec![Proc {
+                script: None,
+                pid: 4,
+                name: "app1.0".into(),
+                exe: None,
+                cwd: None,
+            }],
+            crate::scan::now_ms(),
+        );
+        let all = Selection::Target {
+            id: "versions".into(),
+        };
+        let plan = plan_test(&w.targets, &w.env, &all, &one_runs);
+        assert_eq!(plan.items().len(), 1);
+        assert_eq!(plan.items()[0].label, "2.0");
+        assert!(matches!(
+            plan.refused()[0].reason,
+            CleanRefusal::OwnerRunning { pid: 4, .. }
+        ));
+        assert_eq!(
+            plan_test(&w.targets, &w.env, &all, &quiet()).items().len(),
+            2
+        );
     }
 }

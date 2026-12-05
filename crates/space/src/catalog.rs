@@ -153,6 +153,7 @@ fn version_items(dir: &Path, keep: impl Fn(&str) -> bool, why: &str) -> Vec<Item
                 keep: kept,
                 class: None,
                 note: None,
+                owner: None,
             }
         })
         .collect()
@@ -602,6 +603,7 @@ fn avds(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
                 keep: None,
                 class: None,
                 note: None,
+                owner: None,
             })
         })
         .collect()
@@ -664,6 +666,7 @@ fn ide_system_items(dir: &Path, prefixes: &[&str]) -> Vec<ItemSpec> {
                 keep: None,
                 class: None,
                 note: None,
+                owner: None,
             },
         ));
     }
@@ -1521,6 +1524,7 @@ fn cursor_state_items(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
         keep: None,
         class: None,
         note: None,
+        owner: None,
     }]
 }
 
@@ -1942,6 +1946,7 @@ fn chromium_app_items(dir: &Path, _env: &Env) -> Vec<ItemSpec> {
         keep: None,
         class: None,
         note: None,
+        owner: Some(file_name(dir)),
     }]
 }
 
