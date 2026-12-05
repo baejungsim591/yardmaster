@@ -8,6 +8,9 @@
 //!   `reclaim_growth_gb` above yesterday's in the recorded history. At most once a day,
 //!   naming the target that grew most.
 //! - **Low space** (`notify_low_space`): decided in `reclaim_schedule`, sent here.
+//! - **Auto clean is ready**: the preview run of auto clean (it moved nothing; the next
+//!   due run does), built by [`auto_preview_notice`], sent from `reclaim_schedule`. Auto
+//!   clean is itself opt-in, so it has no switch of its own.
 //!
 //! Nothing here scans or walks the disk: the worker hands over the cached report (only
 //! while it still matches the disk) and the history file the scans already write. What
@@ -281,6 +284,24 @@ pub fn growth_notice(growth: &Growth, name: Option<&str>) -> (Notice, Option<Str
                 body: "Open Reclaim to see what grew.".to_owned(),
             },
             None,
+        ),
+    }
+}
+
+/// The notice for auto clean's preview run (the first due run moves nothing): the size
+/// and the number of places (targets) it would move from, nothing else.
+#[must_use]
+pub fn auto_preview_notice(bytes: u64, places: usize) -> Notice {
+    Notice {
+        title: "Auto clean is ready".to_owned(),
+        body: format!(
+            "It would move {} from {}. It runs next time; open Reclaim to review.",
+            size_label(bytes),
+            if places == 1 {
+                "1 place".to_owned()
+            } else {
+                format!("{places} places")
+            }
         ),
     }
 }
@@ -622,6 +643,17 @@ mod tests {
         for text in [&n.title, &n.body] {
             assert!(!text.contains('/') && !text.contains('~'));
         }
+    }
+
+    #[test]
+    fn the_auto_preview_notice_carries_a_size_and_a_count_only() {
+        let n = auto_preview_notice(3 * GB + GB / 10, 4);
+        assert_eq!(n.title, "Auto clean is ready");
+        assert_eq!(
+            n.body,
+            "It would move 3.1 GB from 4 places. It runs next time; open Reclaim to review."
+        );
+        assert!(auto_preview_notice(GB, 1).body.contains("from 1 place."));
     }
 
     #[test]

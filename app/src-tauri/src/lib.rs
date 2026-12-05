@@ -186,6 +186,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::space_size_label,
         commands::space_growth,
         commands::auto_clean_status,
+        reclaim_schedule::auto_clean_include,
         commands::check_reclaim_root,
         commands::preview_clean,
         commands::run_clean,
