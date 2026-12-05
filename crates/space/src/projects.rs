@@ -5,8 +5,9 @@
 //! A folder counts as build output only when a marker file next to it names it
 //! (`Cargo.toml` → `target`, `package.json` → `node_modules`, …; the marker table is
 //! adapted from kondo, tbillington/kondo, MIT) and, inside a git repository, git
-//! ignores it (`git check-ignore`, read-only). A folder git tracks, or one in a
-//! repository git cannot read, is never offered.
+//! ignores it (`git check-ignore`, read-only) and tracks no file inside it (`git
+//! ls-files`: a file added with `git add -f` to an ignored folder is someone's work). A
+//! folder git tracks, or one in a repository git cannot read, is never offered.
 //!
 //! Projects split in two by their last activity (the newest change anywhere in the
 //! project's own files, other than build output and dependency trees, and its
@@ -203,7 +204,11 @@ fn discovered(root: &Path, now_ms: u64) -> (Vec<Output>, u64) {
         threads
     };
     let mut outputs = find_with(root, Some(recent_from(now_ms)), threads);
-    keep_ignored(&mut outputs, &|repo, rel| check_ignore(repo, rel), threads);
+    keep_ignored(
+        &mut outputs,
+        &|repo, rel| ignored_untracked(repo, rel),
+        threads,
+    );
     SESSION.with(|s| {
         if let Some(s) = s.borrow_mut().as_mut() {
             s.roots.insert(
@@ -512,18 +517,75 @@ fn slashed(rel: &Path) -> String {
         .join("/")
 }
 
-/// `git check-ignore` in `repo` for `rels`: the ones git ignores. Read-only; no
-/// optional locks, no prompt, the file-system monitor off (a repository's own config
-/// could name a program for it), our own child ended after [`GIT_TIMEOUT`].
+/// The paths among `rels` (relative to `repo`) that git ignores and that hold no file
+/// git tracks: [`check_ignore`], then one [`tracked_inside`] over what it named. `None`
+/// when either git run fails, so that repository's outputs are all dropped.
+fn ignored_untracked(repo: &Path, rels: &[String]) -> Option<Vec<String>> {
+    let ignored = check_ignore(repo, rels)?;
+    if ignored.is_empty() {
+        return Some(ignored);
+    }
+    let tracked = tracked_inside(repo, &ignored)?;
+    Some(without_tracked(ignored, &tracked))
+}
+
+/// `ignored` minus every path that is, or holds, one of `tracked` (all `/`-separated
+/// and relative to the repository).
+fn without_tracked(ignored: Vec<String>, tracked: &[String]) -> Vec<String> {
+    ignored
+        .into_iter()
+        .filter(|dir| {
+            let dir = dir.trim_end_matches('/');
+            !tracked.iter().any(|t| {
+                t == dir
+                    || t.strip_prefix(dir)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        })
+        .collect()
+}
+
+/// `git check-ignore` in `repo` for `rels`: the ones git ignores. Read-only.
 fn check_ignore(repo: &Path, rels: &[String]) -> Option<Vec<String>> {
     if rels.is_empty() {
         return Some(Vec::new());
     }
+    // 0: some are ignored; 1: none is; anything else is an error.
+    match git_read(repo, &["check-ignore", "--"], rels)? {
+        (0, text) => Some(text.lines().map(str::to_owned).collect()),
+        (1, _) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// `git ls-files` in `repo` for `rels`: every tracked file inside them, `/`-separated.
+/// Read-only; `-z` so no name is quoted.
+fn tracked_inside(repo: &Path, rels: &[String]) -> Option<Vec<String>> {
+    if rels.is_empty() {
+        return Some(Vec::new());
+    }
+    match git_read(repo, &["ls-files", "-z", "--"], rels)? {
+        (0, text) => Some(
+            text.split('\0')
+                .filter(|t| !t.is_empty())
+                .map(|t| t.replace('\\', "/"))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Runs a read-only git command in `repo` with `args` then `paths`, and returns its exit
+/// code and standard output. No optional locks, no prompt, the file-system monitor off
+/// (a repository's own config could name a program for it), our own child ended after
+/// [`GIT_TIMEOUT`]. `None` when git could not be started, was ended, or died by signal.
+fn git_read(repo: &Path, args: &[&str], paths: &[String]) -> Option<(i32, String)> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(repo)
-        .args(["-c", "core.fsmonitor=false", "check-ignore", "--"])
-        .args(rels)
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .args(paths)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         // Asked about `repo` only, whatever the app was started with.
@@ -557,12 +619,7 @@ fn check_ignore(repo: &Path, rels: &[String]) -> Option<Vec<String>> {
         }
     };
     let text = reader.join().ok()?;
-    // 0: some are ignored; 1: none is; anything else is an error.
-    match status.code() {
-        Some(0) => Some(text.lines().map(str::to_owned).collect()),
-        Some(1) => Some(Vec::new()),
-        _ => None,
-    }
+    Some((status.code()?, text))
 }
 
 fn now_ms() -> u64 {
@@ -782,6 +839,60 @@ mod tests {
         let got = check_ignore(&repo, &["node_modules".into(), ".next".into()]);
         assert_eq!(got, Some(vec!["node_modules".to_owned()]));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_ignored_folder_with_a_tracked_file_stays() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let root = tmp("tracked");
+        let repo = root.join("r");
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        fs::write(repo.join(".gitignore"), "vendor/\nnode_modules/\n").unwrap();
+        touch(&repo.join("composer.json"));
+        touch(&repo.join("vendor/patched/lib.php"));
+        touch(&repo.join("node_modules/x"));
+        assert!(git(&["add", "-f", "vendor/patched/lib.php"]));
+        let rels = vec!["vendor".to_owned(), "node_modules".to_owned()];
+        // Current git already leaves a folder with tracked files out of `check-ignore`;
+        // `ls-files` is the explicit second check that does not rely on that.
+        assert_eq!(
+            tracked_inside(&repo, &rels),
+            Some(vec!["vendor/patched/lib.php".to_owned()])
+        );
+        assert_eq!(
+            ignored_untracked(&repo, &rels),
+            Some(vec!["node_modules".to_owned()])
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tracked_files_drop_the_folders_that_hold_them() {
+        let ignored = vec![
+            "vendor".to_owned(),
+            "app/build".to_owned(),
+            "venv".to_owned(),
+        ];
+        let tracked = vec!["vendor/a/b.php".to_owned(), "app/build-tools/x".to_owned()];
+        assert_eq!(
+            without_tracked(ignored, &tracked),
+            ["app/build".to_owned(), "venv".to_owned()]
+        );
     }
 
     fn set_age(path: &Path, days: u64) {
