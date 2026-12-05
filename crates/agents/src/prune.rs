@@ -2041,7 +2041,7 @@ mod tests {
             ..Guard::default()
         };
         let plan = build_plan(&roots, &scan.sessions, Vec::new(), &all(), &now);
-        assert!(plan.is_empty());
+        assert!(plan.is_empty(), "{plan:?}");
         assert!(plan
             .refused()
             .iter()
@@ -2061,8 +2061,8 @@ mod tests {
         assert_eq!(plan.refused().len(), 1);
         let mut live = later();
         live.unknown.push((Agent::ClaudeCode, None));
-        assert!(build_plan(&roots, &scan.sessions, Vec::new(), &all(), &live).is_empty());
-
+        let found = build_plan(&roots, &scan.sessions, Vec::new(), &all(), &live);
+        assert!(found.is_empty(), "{found:?}");
         // A path outside the vendor directory, however it got into the list.
         let mut forged = scan.sessions.clone();
         forged[0].paths.push(tmp.0.join("elsewhere.txt"));
@@ -2090,7 +2090,7 @@ mod tests {
             ..Roots::default()
         };
         let plan = build_plan(&roots, &scan.sessions, Vec::new(), &all(), &later());
-        assert!(plan.is_empty());
+        assert!(plan.is_empty(), "{plan:?}");
         assert!(matches!(
             plan.refused()[0].reason,
             PruneRefusal::Link { .. }
@@ -2389,7 +2389,7 @@ mod tests {
         // Forged: the right shape under the wrong folder.
         found[0].root = Some(tmp.0.clone());
         let plan = build_plan(&roots, &[], found, &scope(true, false), &later_with(&roots));
-        assert!(plan.is_empty());
+        assert!(plan.is_empty(), "{plan:?}");
         assert!(matches!(
             plan.refused()[0].reason,
             PruneRefusal::NotSessionData { .. }

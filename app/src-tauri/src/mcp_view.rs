@@ -393,7 +393,11 @@ mod tests {
         assert!(rows[0].enabled);
         assert!(!rows[1].enabled && rows[1].destructive);
         set_tool(&mut settings, &known, "kill_port", true).unwrap();
-        assert!(settings.disabled_tools.is_empty());
+        assert!(
+            settings.disabled_tools.is_empty(),
+            "{:?}",
+            settings.disabled_tools
+        );
         let err = set_tool(&mut settings, &known, "nope", false).unwrap_err();
         assert!(err.contains("nope"), "{err}");
         assert!(

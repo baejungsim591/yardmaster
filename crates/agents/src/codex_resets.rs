@@ -401,7 +401,7 @@ mod tests {
         )
         .unwrap();
         assert!(f.fetch_with(&http, &dir, &dir, NOW).error.is_some());
-        assert!(http.seen.borrow().is_empty());
+        assert!(http.seen.borrow().is_empty(), "{:?}", http.seen.borrow());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

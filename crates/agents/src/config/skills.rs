@@ -927,9 +927,9 @@ mod tests {
         let roots = ConfigRoots::under(&dir);
         let mut inv = Inventory::default();
         read(&roots, std::slice::from_ref(&project), &mut inv);
-        assert!(inv.skill_hosts.is_empty());
+        assert!(inv.skill_hosts.is_empty(), "{:?}", inv.skill_hosts);
         let a = inv.skills.iter().find(|s| s.name == "a").unwrap();
-        assert!(a.installs.is_empty());
+        assert!(a.installs.is_empty(), "{:?}", a.installs);
         assert!(
             inv.skills.iter().all(|s| s.name != "b"),
             "a project's .agents/skills is only read on behalf of OpenCode"

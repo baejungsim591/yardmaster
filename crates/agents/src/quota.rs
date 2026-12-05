@@ -640,7 +640,8 @@ mod tests {
         let mut rec = Announced::default();
         let r = Some(10 * DAY_MS);
         let now = DAY_MS;
-        assert!(count(&mut rec, 50.0, r, now).is_empty());
+        let found = count(&mut rec, 50.0, r, now);
+        assert!(found.is_empty(), "{found:?}");
         let got = count(&mut rec, 83.0, r, now);
         assert_eq!((got.len(), got[0].threshold), (1, 80));
         assert_eq!(got[0].title, "Codex weekly limit at 83 %");
@@ -652,7 +653,8 @@ mod tests {
         let got = count(&mut rec, 91.0, r, now);
         assert_eq!((got.len(), got[0].threshold), (1, 90));
         for used in [89.0, 95.0, 100.0, 91.0] {
-            assert!(count(&mut rec, used, r, now).is_empty());
+            let found = count(&mut rec, used, r, now);
+            assert!(found.is_empty(), "{found:?}");
         }
         // Jumping over both reports the higher one only.
         let got = count(&mut Announced::default(), 97.0, r, now);
@@ -670,7 +672,8 @@ mod tests {
             let got = count(&mut rec, 86.0, Some(base + jitter), now + jitter);
             assert!(got.is_empty(), "{jitter}: {got:?}");
         }
-        assert!(count(&mut rec, 86.0, None, now).is_empty());
+        let found = count(&mut rec, 86.0, None, now);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -685,7 +688,8 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].threshold, 90);
         assert_eq!(got[0].title, "Claude Code Fable weekly limit at 92 %");
-        assert!(rec.update("Claude Code", &b, now, true, false).is_empty());
+        let found = rec.update("Claude Code", &b, now, true, false);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -697,10 +701,12 @@ mod tests {
         let next = Some(now + 7 * DAY_MS);
         assert_eq!(count(&mut rec, 85.0, next, now + 2_000).len(), 1);
         // Use fell well under: reset even with the same reset time.
-        assert!(count(&mut rec, 10.0, next, now + 3_000).is_empty());
+        let found = count(&mut rec, 10.0, next, now + 3_000);
+        assert!(found.is_empty(), "{found:?}");
         assert_eq!(count(&mut rec, 82.0, next, now + 4_000).len(), 1);
         // A stale reading past its reset time announces nothing.
-        assert!(count(&mut Announced::default(), 95.0, Some(now - 1), now).is_empty());
+        let found = count(&mut Announced::default(), 95.0, Some(now - 1), now);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -717,7 +723,8 @@ mod tests {
         let quiet = |rec: &mut Announced, used, now| {
             rec.update("Codex", &one(vec![win(used, r, None)]), now, true, true)
         };
-        assert!(quiet(&mut again, 86.0, now + 5).is_empty());
+        let found = quiet(&mut again, 86.0, now + 5);
+        assert!(found.is_empty(), "{found:?}");
         // What it newly crosses since is still announced.
         assert_eq!(quiet(&mut again, 91.0, now + 9).len(), 1);
         let names: Vec<_> = std::fs::read_dir(dir.join("limits"))
@@ -734,11 +741,15 @@ mod tests {
         let now = DAY_MS;
         let mut rec = Announced::default();
         let w = one(vec![win(85.0, r, None)]);
-        assert!(rec.update("Codex", &w, now, true, true).is_empty());
-        assert!(count(&mut rec, 86.0, r, now).is_empty());
+        let found = rec.update("Codex", &w, now, true, true);
+        assert!(found.is_empty(), "{found:?}");
+        let found = count(&mut rec, 86.0, r, now);
+        assert!(found.is_empty(), "{found:?}");
         let mut off = Announced::default();
-        assert!(off.update("Codex", &w, now, false, false).is_empty());
-        assert!(count(&mut off, 86.0, r, now).is_empty());
+        let found = off.update("Codex", &w, now, false, false);
+        assert!(found.is_empty(), "{found:?}");
+        let found = count(&mut off, 86.0, r, now);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

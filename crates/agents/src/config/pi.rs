@@ -84,7 +84,10 @@ mod tests {
         let roots = ConfigRoots::under(&home);
         let mut inv = Inventory::default();
         read(&roots, &[], &mut inv);
-        assert!(inv.mcp.is_empty() && inv.sources.is_empty());
+        assert!(
+            inv.mcp.is_empty() && inv.sources.is_empty(),
+            "expected nothing"
+        );
         fs::create_dir_all(home.join(".pi/agent")).unwrap();
         fs::write(home.join(".pi/agent/mcp.json"), "{ nope").unwrap();
         read(&roots, &[], &mut inv);

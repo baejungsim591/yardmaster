@@ -594,7 +594,8 @@ fn skill_problems_from_fixture() {
     assert_eq!(invalid[0].project.as_deref(), Some(project.as_path()));
     assert!(invalid[0].message.contains("bad-skill"));
     assert!(invalid[0].message.ends_with("(and 2 more)"));
-    assert!(finding(&inv, FindingCode::SkillTooLong).is_empty());
+    let found = finding(&inv, FindingCode::SkillTooLong);
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]

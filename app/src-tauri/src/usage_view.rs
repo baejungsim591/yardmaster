@@ -1416,7 +1416,7 @@ mod tests {
         assert_eq!(names, ["Claude Code", "Codex", "Gemini"]);
         assert_eq!(all[0].windows[0].used, "13% used");
         assert!(all[0].missing.is_none());
-        assert!(all[1].windows.is_empty());
+        assert!(all[1].windows.is_empty(), "{:?}", all[1].windows);
         assert!(all[1]
             .missing
             .as_deref()
@@ -1564,7 +1564,8 @@ mod tests {
         };
         let sources = [("Gemini app", &stale)];
         // agy read the quota at 200, after the app's failed check at 100.
-        assert!(gemini_errors(&sources, Some(200)).is_empty());
+        let found = gemini_errors(&sources, Some(200));
+        assert!(found.is_empty(), "{found:?}");
         // No reading, or a reading older than the check: the error stays.
         assert_eq!(gemini_errors(&sources, None).len(), 1);
         assert_eq!(gemini_errors(&sources, Some(100)).len(), 1);
@@ -1574,7 +1575,8 @@ mod tests {
             enabled: false,
             ..stale
         };
-        assert!(gemini_errors(&[("Gemini app", &off)], None).is_empty());
+        let found = gemini_errors(&[("Gemini app", &off)], None);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1849,7 +1851,7 @@ mod tests {
             &[],
             Display::default(),
         );
-        assert!(today.bars.is_empty());
+        assert!(today.bars.is_empty(), "{:?}", today.bars);
         assert_eq!(today.summary, "tokens in 2 sessions · today");
 
         let all = payload(
@@ -1888,7 +1890,10 @@ mod tests {
             .collect();
         assert_eq!(kinds, [("fresh", 3_000), ("cache", 1_000)]);
         // An empty day has no parts; a used day has one per agent and both kinds.
-        assert!(p.bars[0].agents.is_empty() && p.bars[0].kinds.is_empty());
+        assert!(
+            p.bars[0].agents.is_empty() && p.bars[0].kinds.is_empty(),
+            "expected nothing"
+        );
         assert_eq!(p.bars[1].agents[0].value, "3.0k");
         assert_eq!(p.bars[1].kinds[1].tokens, 1_000);
         // Agent rows get their dot; sessions carry their agent too.
@@ -2112,7 +2117,11 @@ mod tests {
         assert_eq!(rows[0].hidden_windows[0].key, "10080:Fable");
         assert_eq!(rows[0].hidden_windows[0].label, "Weekly · Fable");
         assert_eq!(meter_keys(&rows[1]), ["300:Gemini models"]);
-        assert!(rows[1].hidden_windows.is_empty());
+        assert!(
+            rows[1].hidden_windows.is_empty(),
+            "{:?}",
+            rows[1].hidden_windows
+        );
     }
 
     #[test]

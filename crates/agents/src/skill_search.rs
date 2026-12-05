@@ -285,7 +285,7 @@ mod tests {
         assert!(got.is_empty(), "{got:?}");
         let got = search_with(&http, " a ").unwrap();
         assert!(got.is_empty(), "{got:?}");
-        assert!(http.seen.borrow().is_empty());
+        assert!(http.seen.borrow().is_empty(), "{:?}", http.seen.borrow());
     }
 
     #[test]

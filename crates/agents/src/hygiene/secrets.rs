@@ -1590,7 +1590,7 @@ mod tests {
             &loc,
             &mut hits,
         );
-        assert!(hits.is_empty());
+        assert!(hits.is_empty(), "{} hits", hits.len());
     }
 
     #[test]

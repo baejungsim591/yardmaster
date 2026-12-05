@@ -1818,7 +1818,7 @@ mod tests {
         assert_eq!(p.measured, "Measuring…");
         assert!(p.scanning);
         assert!(p.disk.expect("disk").low);
-        assert!(p.groups.is_empty());
+        assert!(p.groups.is_empty(), "{:?}", p.groups);
     }
 
     #[test]
@@ -2407,7 +2407,7 @@ mod tests {
         };
 
         let none = growth(&[], Span::Month, today, &[], None);
-        assert!(none.bars.is_empty());
+        assert!(none.bars.is_empty(), "{:?}", none.bars);
         assert_eq!(none.slots, 30);
         assert_eq!(
             none.starts.as_deref(),

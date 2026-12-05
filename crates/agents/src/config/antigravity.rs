@@ -131,7 +131,10 @@ mod tests {
         let roots = ConfigRoots::under(&home);
         let mut inv = Inventory::default();
         read(&roots, &[], &mut inv);
-        assert!(inv.mcp.is_empty() && inv.sources.is_empty());
+        assert!(
+            inv.mcp.is_empty() && inv.sources.is_empty(),
+            "expected nothing"
+        );
         fs::create_dir_all(home.join(".gemini/antigravity")).unwrap();
         fs::write(home.join(".gemini/antigravity/mcp_config.json"), "{ nope").unwrap();
         read(&roots, &[], &mut inv);

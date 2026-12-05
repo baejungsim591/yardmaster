@@ -1143,7 +1143,7 @@ mod tests {
         assert!(err.contains("missing"), "{err}");
         assert!(avd.join("disk.img").is_file());
         assert!(ini.is_file());
-        assert!(batch.is_empty());
+        assert!(batch.is_empty(), "{batch:?}");
         let found = trash.batches().0;
         assert!(found.is_empty(), "{found:?}");
     }

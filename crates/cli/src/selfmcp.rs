@@ -268,7 +268,7 @@ mod tests {
         let known = vec!["kill_port".to_owned(), "list_ports".to_owned()];
         let mut mcp = yardmaster_core::McpSettings::default();
         assert!(switch_tools(&mut mcp, &known, &[], &["nope".into()]).is_err());
-        assert!(mcp.disabled_tools.is_empty());
+        assert!(mcp.disabled_tools.is_empty(), "{:?}", mcp.disabled_tools);
         assert!(switch_tools(&mut mcp, &known, &[], &["kill_port".into()]).unwrap());
         assert!(!mcp.enabled("kill_port"));
         assert!(!switch_tools(&mut mcp, &known, &[], &["kill_port".into()]).unwrap());

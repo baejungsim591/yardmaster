@@ -1012,7 +1012,10 @@ mod tests {
     #[test]
     fn limits_layout_defaults_to_empty_and_round_trips() {
         let old: AppSettings = serde_json::from_str("{}").expect("parse");
-        assert!(old.limits_order.is_empty() && old.limits_hidden.is_empty());
+        assert!(
+            old.limits_order.is_empty() && old.limits_hidden.is_empty(),
+            "expected nothing"
+        );
         let app = AppSettings {
             limits_order: vec!["cursor".into(), "codex".into()],
             limits_hidden: vec!["gemini-cli".into()],
@@ -1257,7 +1260,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.set_label(Protocol::Tcp, 1, Some("x"));
         assert!(cfg.set_label(Protocol::Tcp, 1, Some("   ")));
-        assert!(cfg.labels.is_empty());
+        assert!(cfg.labels.is_empty(), "{:?}", cfg.labels);
         assert!(!cfg.set_label(Protocol::Tcp, 1, None));
     }
 

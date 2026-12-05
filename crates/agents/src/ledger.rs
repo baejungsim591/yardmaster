@@ -607,7 +607,7 @@ mod tests {
         let merged = ledger.apply(Vec::new());
         let s = &merged[0];
         assert!(is_recorded_only(s));
-        assert!(s.paths.is_empty());
+        assert!(s.paths.is_empty(), "{:?}", s.paths);
         assert!(s.store.is_none());
         assert_eq!(s.bytes, 0);
         assert!(s.title.is_none() && s.first_prompt.is_none());
@@ -623,7 +623,7 @@ mod tests {
     fn sessions_without_tokens_are_not_recorded() {
         let mut ledger = Ledger::default();
         assert!(!ledger.record(&[session(Agent::Cursor, "u", Vec::new())], 1));
-        assert!(ledger.sessions.is_empty());
+        assert!(ledger.sessions.is_empty(), "{:?}", ledger.sessions);
     }
 
     #[test]

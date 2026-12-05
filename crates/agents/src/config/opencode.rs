@@ -322,8 +322,10 @@ mod tests {
         }));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "servers");
-        assert!(servers(&json!({ "mcp": [] })).is_empty());
-        assert!(servers(&json!({})).is_empty());
+        let found = servers(&json!({ "mcp": [] }));
+        assert!(found.is_empty(), "{found:?}");
+        let found = servers(&json!({}));
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

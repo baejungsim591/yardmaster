@@ -783,7 +783,7 @@ mod tests {
 
         let mut none = Vec::new();
         skill_problems(&skill_with(Vec::new(), Vec::new()), &mut none);
-        assert!(none.is_empty());
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[test]

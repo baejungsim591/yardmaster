@@ -592,7 +592,8 @@ mod tests {
         let mut table = ProcessTable::collect_all(&mut system);
         assert!(table.get(me).is_some());
         assert!(table.iter().count() > 1);
-        assert!(table.get(me).expect("own facts").markers.is_empty());
+        let found = &table.get(me).expect("own facts").markers;
+        assert!(found.is_empty(), "{found:?}");
         table.load_markers(&mut system, &[me]);
     }
 

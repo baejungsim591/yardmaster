@@ -421,7 +421,8 @@ mod tests {
         let mut b = entry(3000, 1, (10 << 20) + 4096);
         a.cpu_percent = 0.0;
         b.cpu_percent = 12.5;
-        assert!(diff(&[row(&a, &cfg())], &[row(&b, &cfg())]).is_empty());
+        let found = diff(&[row(&a, &cfg())], &[row(&b, &cfg())]);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
