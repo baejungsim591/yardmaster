@@ -240,7 +240,9 @@ It stays where it is when:
 
 - the owner app is running (Xcode, Android Studio, an editor);
 - a process is working inside it;
-- it was written in the last 10 minutes;
+- it was written in the last 10 minutes (for an item you picked by hand, the app offers
+  **Move anyway…**: it warns how long ago it was written and asks once more; Quick clean,
+  auto clean, and the CLI never move it);
 - it is a link, sits on another volume, or is something Yardmaster keeps on purpose
   (such as the default toolchain);
 - it is project build output that no marker file names, or that git does not ignore

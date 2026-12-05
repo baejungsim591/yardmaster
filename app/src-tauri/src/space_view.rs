@@ -4,14 +4,14 @@
 //! frontend only draws (`app/src/types.ts` mirrors these shapes).
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use yardmaster_core::config::{AppSettings, AutoClean};
 use yardmaster_space::history::{self, Point, Span};
 use yardmaster_space::{
-    Class, CleanPlan, CleanReport, Disk, Group, Item, ItemState, Pick, RestoreReport, SpaceReport,
-    Target, TargetReport, TrashBatch,
+    Class, CleanPlan, CleanRefusal, CleanRefused, CleanReport, Disk, Group, Item, ItemState, Pick,
+    RestoreReport, SpaceReport, Target, TargetReport, TrashBatch,
 };
 
 use yardmaster_agents::owner::{OwnerCommand, OwnerOutcome, OwnerPlan, OwnerStatus};
@@ -295,6 +295,8 @@ pub struct CleanRow {
     pub class_label: String,
     /// `1.2 GB`.
     pub size: String,
+    /// The user confirmed it although it was written in the last ten minutes.
+    pub recent_ok: bool,
 }
 
 /// One item the plan leaves in place.
@@ -308,6 +310,20 @@ pub struct RefusedRow {
     pub reason: String,
     /// `1.2 GB`.
     pub size: String,
+    /// Set when the user may still move it by confirming (a recent write in a clean
+    /// picked by hand); sent back to `preview_clean` in `recent_ok`.
+    pub confirm: Option<RecentConfirm>,
+}
+
+/// What the page needs to ask before moving an item written in the last ten minutes.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentConfirm {
+    /// The target id.
+    pub target: String,
+    /// The item's main path as the plan has it (not shortened).
+    pub path: PathBuf,
+    /// `Written 3 minutes ago. Whatever wrote it may still be using it.`
+    pub warning: String,
 }
 
 /// A clean dry run.
@@ -995,6 +1011,7 @@ pub fn clean_preview(
                 detail: detail_text(&i.paths, home),
                 class_label: i.class.label().to_owned(),
                 size: size_label(i.measure.bytes),
+                recent_ok: i.recent_ok,
             })
             .collect(),
         more: items.len().saturating_sub(PREVIEW_CAP),
@@ -1006,6 +1023,7 @@ pub fn clean_preview(
                 label: r.label.clone(),
                 reason: r.reason.label().to_owned(),
                 size: size_label(r.bytes),
+                confirm: recent_confirm(r, plan.planned_at_ms()),
             })
             .collect(),
         refused_more: refused.len().saturating_sub(PREVIEW_CAP),
@@ -1015,6 +1033,39 @@ pub fn clean_preview(
             tilde(trash_dir, home)
         },
         note: "Moved to the Trash, not deleted. Emptying the Trash frees the space.".to_owned(),
+    }
+}
+
+/// The question for a refusal the user may overrule, `None` for every other.
+fn recent_confirm(r: &CleanRefused, now_ms: u64) -> Option<RecentConfirm> {
+    let CleanRefusal::RecentlyWritten { modified_ms } = r.reason else {
+        return None;
+    };
+    if !r.confirmable {
+        return None;
+    }
+    Some(RecentConfirm {
+        target: r.target.clone(),
+        path: r.paths.first()?.clone(),
+        warning: format!(
+            "{}. Whatever wrote it may still be using it.",
+            written_ago(modified_ms, now_ms)
+        ),
+    })
+}
+
+/// `Written 3 minutes ago`, `Written less than a minute ago`.
+fn written_ago(modified_ms: u64, now_ms: u64) -> String {
+    match now_ms.saturating_sub(modified_ms) / 60_000 {
+        0 => "Written less than a minute ago".to_owned(),
+        m => format!(
+            "Written {} ago",
+            plural(
+                usize::try_from(m).unwrap_or(usize::MAX),
+                "minute",
+                "minutes"
+            )
+        ),
     }
 }
 
@@ -3159,6 +3210,7 @@ mod tests {
             paths: vec![],
             bytes: 1,
             reason: yardmaster_space::CleanRefusal::Gone,
+            confirmable: false,
         };
         let failure = CleanFailure {
             target: "npm".to_owned(),
@@ -3286,6 +3338,41 @@ mod tests {
         let empty = clean_preview(&plan, 8, Path::new(""), None);
         assert_eq!(empty.trash_dir, "");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_a_confirmable_recent_write_asks() {
+        let refused = |reason: CleanRefusal, confirmable: bool| CleanRefused {
+            target: "project-output".to_owned(),
+            target_name: "Recent projects".to_owned(),
+            label: "portkit/target".to_owned(),
+            paths: vec![PathBuf::from("/home/u/portkit/target")],
+            bytes: 1,
+            reason,
+            confirmable,
+        };
+        let now = 10 * 60_000;
+        let recent = |at: u64| CleanRefusal::RecentlyWritten { modified_ms: at };
+
+        let ask = recent_confirm(&refused(recent(now - 3 * 60_000 - 5), true), now).unwrap();
+        assert_eq!(ask.target, "project-output");
+        assert_eq!(ask.path, PathBuf::from("/home/u/portkit/target"));
+        assert_eq!(
+            ask.warning,
+            "Written 3 minutes ago. Whatever wrote it may still be using it."
+        );
+        let just = recent_confirm(&refused(recent(now + 5), true), now).unwrap();
+        assert!(just.warning.starts_with("Written less than a minute ago."));
+        let one = recent_confirm(&refused(recent(now - 60_000), true), now).unwrap();
+        assert!(one.warning.starts_with("Written 1 minute ago."));
+
+        // Quick clean and auto clean, and every other reason: no question.
+        assert!(recent_confirm(&refused(recent(now), false), now).is_none());
+        let in_use = CleanRefusal::InUse {
+            pid: 1,
+            name: "cargo".to_owned(),
+        };
+        assert!(recent_confirm(&refused(in_use, true), now).is_none());
     }
 
     #[test]

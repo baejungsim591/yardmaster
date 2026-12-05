@@ -61,6 +61,7 @@ import type {
   OwnerPreview,
   OwnerResult,
   CleanSelection,
+  SpacePick,
   GroupView,
   Drill,
   DrillRow,
@@ -3028,6 +3029,8 @@ interface MockSpaceItem {
   frees: number;
   days: number;
   paths: number;
+  /** Written in the last ten minutes: a clean refuses it unless the user confirms it by hand. */
+  recent?: boolean;
 }
 
 interface MockSpaceTarget {
@@ -3395,7 +3398,7 @@ let spaceItems: MockSpaceItem[] = [
   ...spaceItemsOf("project-output-recent", "/Users/me/code", [
     ["yardmaster/target", 5325, 0],
     ["storefront/apps/web/node_modules", 922, 1],
-  ]),
+  ]).map((i) => (i.label === "yardmaster/target" ? { ...i, recent: true } : i)),
   ...spaceItemsOf("lm-studio-models", "/Users/me/.lmstudio/models", [
     ["lmstudio-community/Qwen3-14B-GGUF", 9300, 60],
     ["lmstudio-community/Llama-3.1-8B-GGUF", 5350, 150],
@@ -3906,7 +3909,7 @@ function spaceTargetDetail(id: string): TargetDetail {
   };
 }
 
-function spacePreview(selection: CleanSelection): CleanPreview {
+function spacePreview(selection: CleanSelection, recentOk: SpacePick[]): CleanPreview {
   const targetOf = (i: MockSpaceItem) => spaceTargets.find((t) => t.id === i.target);
   const candidates = spaceItems.filter((i) => {
     const t = targetOf(i);
@@ -3917,13 +3920,21 @@ function spacePreview(selection: CleanSelection): CleanPreview {
     if (selection.kind === "target") return t.id === selection.id;
     return selection.items.some((p) => p.target === i.target && p.path === i.path);
   });
+  // As `plan_clean_confirmed`: only a clean picked by hand takes a confirmation.
+  const byHand = selection.kind !== "safe";
+  const confirmed = (i: MockSpaceItem) => byHand && recentOk.some((p) => p.target === i.target && p.path === i.path);
   const moving: MockSpaceItem[] = [];
-  const refused: { item: MockSpaceItem; reason: string }[] = [];
+  const recentOkItems = new Set<MockSpaceItem>();
+  const refused: { item: MockSpaceItem; reason: string; confirmable?: boolean }[] = [];
   for (const i of candidates) {
     if (i.class === "elsewhere") refused.push({ item: i, reason: "cleaned up by its owner" });
     else if (i.keep !== null) refused.push({ item: i, reason: "kept" });
     else if (targetOf(i)?.owner) refused.push({ item: i, reason: "its app is running" });
-    else moving.push(i);
+    else if (i.recent && !confirmed(i)) refused.push({ item: i, reason: "written in the last 10 minutes", confirmable: byHand });
+    else {
+      if (i.recent) recentOkItems.add(i);
+      moving.push(i);
+    }
   }
   moving.sort((a, b) => b.bytes - a.bytes);
   const bytes = sumBytes(moving);
@@ -3941,6 +3952,7 @@ function spacePreview(selection: CleanSelection): CleanPreview {
       detail: spaceItemRow(i).detail,
       class_label: SPACE_CLASS_LABEL[i.class],
       size: spaceSize(i.bytes),
+      recent_ok: recentOkItems.has(i),
     })),
     more: Math.max(0, moving.length - 50),
     refused: refused.slice(0, 50).map((r) => ({
@@ -3948,6 +3960,13 @@ function spacePreview(selection: CleanSelection): CleanPreview {
       label: r.item.label,
       reason: r.reason,
       size: spaceSize(r.item.bytes),
+      confirm: r.confirmable
+        ? {
+            target: r.item.target,
+            path: r.item.path,
+            warning: "Written 4 minutes ago. Whatever wrote it may still be using it.",
+          }
+        : null,
     })),
     refused_more: Math.max(0, refused.length - 50),
     trash_dir: MOCK_BIN,
@@ -4401,8 +4420,8 @@ export const mockBackend = {
       return Promise.reject(e);
     }
   },
-  previewClean(selection: CleanSelection): Promise<CleanPreview> {
-    return later(spacePreview(selection), 300);
+  previewClean(selection: CleanSelection, recentOk: SpacePick[] = []): Promise<CleanPreview> {
+    return later(spacePreview(selection, recentOk), 300);
   },
   spaceSizeLabel(bytes: number): Promise<string> {
     return Promise.resolve(spaceSize(bytes));

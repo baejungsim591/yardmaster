@@ -2360,6 +2360,17 @@ export interface CleanRow {
   detail: string;
   class_label: string;
   size: string;
+  /** The user confirmed it although it was written in the last ten minutes. */
+  recent_ok: boolean;
+}
+
+/** Mirrors `space_view::RecentConfirm`: the question before moving something written in the last ten minutes. */
+export interface RecentConfirm {
+  target: string;
+  /** The main path as the plan has it; sent back in `recent_ok`. */
+  path: string;
+  /** `Written 3 minutes ago. Whatever wrote it may still be using it.` */
+  warning: string;
 }
 
 /** Mirrors `space_view::RefusedRow`: one item a clean leaves in place. */
@@ -2368,6 +2379,8 @@ export interface RefusedRow {
   label: string;
   reason: string;
   size: string;
+  /** Set only when the user may still move it by confirming (a recent write, picked by hand). */
+  confirm: RecentConfirm | null;
 }
 
 /** Mirrors `space_view::CleanPreview`: a clean dry run. */
@@ -2477,11 +2490,17 @@ export interface TrashPayload {
   notes: string[];
 }
 
+/** Mirrors `yardmaster_space::Pick`: one item, named by its target and its main path. */
+export interface SpacePick {
+  target: string;
+  path: string;
+}
+
 /** What a clean takes: the safe targets (all, or the listed ones), one target, or picked items. */
 export type CleanSelection =
   | { kind: "safe"; targets: string[] | null }
   | { kind: "target"; id: string }
-  | { kind: "items"; items: { target: string; path: string }[] };
+  | { kind: "items"; items: SpacePick[] };
 
 /** Mirrors `yardmaster_space::history::Span`. */
 export type GrowthSpan = "30d" | "90d" | "1y";
