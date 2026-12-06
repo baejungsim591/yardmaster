@@ -1,4 +1,4 @@
-import { LINKS } from "../content";
+import { AFFILIATION, LINKS } from "../content";
 
 export function Footer() {
   return (
@@ -13,6 +13,7 @@ export function Footer() {
           <a href={LINKS.editThisPage}>Edit this page on GitHub</a>
         </nav>
         <small>© Yardmaster contributors</small>
+        <p className="affiliation">{AFFILIATION}</p>
       </div>
     </footer>
   );

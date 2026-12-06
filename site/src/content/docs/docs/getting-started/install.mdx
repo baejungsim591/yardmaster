@@ -27,12 +27,21 @@ brew install --cask bartan34/tap/yardmaster-app      # tray app (macOS)
 Use the full names as shown: Homebrew 7 installs from a third-party tap only when you name
 it, and refuses short names after a plain `brew tap`.
 
+## Scoop (Windows)
+
+```powershell
+scoop install https://github.com/bartan34/yardmaster/releases/latest/download/yardmaster.json
+```
+
+This installs the CLI and the MCP server (`yardmaster.exe`, `yardmaster-mcp.exe`) from
+the latest release's archive and checks its hash.
+
 ## npm (macOS, Windows, and Linux)
 
 {!NPM_PUBLISHED && (
   <Aside type="note" title="Not on npm yet">
-    The npm packages are not published yet. Use Homebrew, the CLI archive from the
-    Releases page (Windows included), or cargo for now.
+    The npm packages are not published yet. Use Homebrew, Scoop on Windows, the CLI
+    archive from the Releases page, or cargo for now.
   </Aside>
 )}
 
@@ -76,14 +85,16 @@ Builds are not signed yet, so your system warns on first launch:
   Yardmaster lives in the menu bar and has no Dock icon.
 - **Windows.** SmartScreen shows a warning until Authenticode signing is set up. Choose
   **More info**, then **Run anyway**. With Smart App Control on, Windows blocks unsigned
-  apps and offers no way to allow one; use the CLI archive from the Releases page or wait for a signed build.
+  programs, the CLI included, and offers no way to allow one. Yardmaster runs there once
+  builds are signed.
 - **Linux.** Install the `deb` with `sudo apt install ./Yardmaster-Linux-amd64.deb`, or
   make the AppImage executable (`chmod +x Yardmaster-Linux-x86_64.AppImage`) and run it.
   The AppImage needs FUSE 2 (`sudo apt install libfuse2`, on Ubuntu 24.04 `libfuse2t64`).
   The tray icon needs a desktop with AppIndicator support; on GNOME, the AppIndicator
   extension.
 
-The CLI and MCP server from Homebrew, the release archives, or cargo are not affected by any of this.
+The CLI and MCP server from Homebrew, Scoop, the release archives, or cargo do not go
+through Gatekeeper or SmartScreen. Smart App Control is the exception above.
 
 ## From source with cargo
 

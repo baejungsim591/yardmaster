@@ -1668,6 +1668,14 @@ section {
   font: 450 12.5px/1.5 var(--mono);
   color: var(--ink-3);
 }
+.foot .affiliation {
+  flex-basis: 100%;
+  margin: 0;
+  max-width: 72ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
 
 /* ---------- responsive ---------- */
 

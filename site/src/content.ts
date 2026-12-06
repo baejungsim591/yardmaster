@@ -47,6 +47,10 @@ export const COMING_SOON = {
   closingLink: "See what Yardmaster will and will not do",
 };
 
+/** Footer line: Yardmaster is independent of the vendors it names. */
+export const AFFILIATION =
+  "Yardmaster is an independent project, not affiliated with or endorsed by Anthropic, OpenAI, Google, Cursor, or any other vendor named here. Product names and logos belong to their owners.";
+
 export const LINKS = {
   docs: "/docs/",
   github: GITHUB,
@@ -69,7 +73,7 @@ export const LINKS = {
 /* ---------- hero ---------- */
 
 export const HERO = {
-  status: "Open source · Pre-release",
+  status: "Open source · v0.1",
   title: "Mission control for the AI coding agents on your machine.",
   lede: "Yardmaster shows which AI coding agents are running, which one is waiting for you, and the ports, tokens, and disk each of them uses.",
   facts: ["MIT", "No telemetry", "No account", "Cleans into the Trash"],
@@ -117,7 +121,7 @@ export const HERO = {
 
 /* ---------- install ---------- */
 
-export type InstallId = "brew" | "npm" | "app" | "cargo" | "releases";
+export type InstallId = "brew" | "npm" | "scoop" | "app" | "cargo" | "releases";
 
 export interface InstallOption {
   id: InstallId;
@@ -140,6 +144,12 @@ const ALL_INSTALL: InstallOption[] = [
     label: "npm",
     command: "npm install -g yardmaster",
     note: "The CLI and the MCP server with prebuilt binaries, on macOS, Windows, and Linux. MCP clients can also run `npx -y yardmaster-mcp`.",
+  },
+  {
+    id: "scoop",
+    label: "Scoop",
+    command: "scoop install https://github.com/bartan34/yardmaster/releases/latest/download/yardmaster.json",
+    note: "The CLI and the MCP server, on Windows.",
   },
   {
     id: "app",
@@ -609,6 +619,6 @@ export interface Contributor {
 
 export const CLOSING = {
   title: "See what your agents are up to.",
-  note: "Pre-release. Builds are not signed yet, so macOS and Windows warn on first launch.",
+  note: "Builds are not signed yet, so macOS and Windows warn on first launch.",
   noteLink: "How to open it",
 };

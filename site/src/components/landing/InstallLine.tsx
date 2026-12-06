@@ -55,16 +55,17 @@ function choose(id: InstallId) {
   listeners.forEach((l) => l());
 }
 
+/** Plain four-pane window glyph; simple-icons carries no Windows mark. */
+const WINDOWS_PATH = "M2.5 2.5h9v9h-9zM12.5 2.5h9v9h-9zM2.5 12.5h9v9h-9zM12.5 12.5h9v9h-9z";
+
 const ICONS: Record<InstallId, string> = {
   brew: siHomebrew.path,
   app: siApple.path,
   cargo: siRust.path,
   npm: siNpm.path,
+  scoop: WINDOWS_PATH,
   releases: siGithub.path,
 };
-
-/** Plain four-pane window glyph; simple-icons carries no Windows mark. */
-const WINDOWS_PATH = "M2.5 2.5h9v9h-9zM12.5 2.5h9v9h-9zM2.5 12.5h9v9h-9zM12.5 12.5h9v9h-9z";
 const OS_ICONS: Record<string, string> = {
   macOS: siApple.path,
   Windows: WINDOWS_PATH,
