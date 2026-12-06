@@ -252,8 +252,7 @@ Yardmaster adapts ideas and tables from MIT and Apache-2.0 projects, credited in
 code comments where they are used: [CodexBar](https://github.com/steipete/CodexBar)
 (plan limit sources), portman, PortNanny, chrisstampar/ports, WhatThePort, PortPilot,
 runhq, portiye, fkill, kondo, portless, and am-i-vibing (port discovery, project and agent
-detection, redaction, safe stop, and build-output cleanup). Their copyright and license
-notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+detection, redaction, safe stop, and build-output cleanup).
 
 Yardmaster is an independent project, not affiliated with or endorsed by Anthropic,
 OpenAI, Google, Cursor, or any other vendor named here. Product names and logos belong to
