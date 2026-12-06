@@ -158,11 +158,16 @@ mod tests {
 
     #[test]
     fn settings_become_roots_and_downloads() {
-        let env = Env::new(abs("/Users/me"), Os::Mac, &[]);
+        let home = abs("/Users/me");
+        let env = Env::new(home.clone(), Os::Mac, &[]);
         let app = AppSettings {
             reclaim_roots: vec!["~/code".into(), "~".into(), "rel".into()],
             reclaim_downloads: true,
-            reclaim_exclude: vec!["~/code/keep".into(), "~".into(), "/Volumes/x".into()],
+            reclaim_exclude: vec![
+                "~/code/keep".into(),
+                "~".into(),
+                abs("/Volumes/x").display().to_string(),
+            ],
             ..AppSettings::default()
         };
         let got = with_settings(
@@ -175,13 +180,9 @@ mod tests {
             [abs("/Users/me/code"), abs("/Users/me/work/api")]
         );
         assert!(got.downloads());
-        assert_eq!(
-            got.excluded(),
-            [
-                PathBuf::from("/Users/me/code/keep"),
-                PathBuf::from("/Volumes/x")
-            ]
-        );
+        // `~/code/keep` joins onto home the way `expand` does (`C:/Users/me\\code/keep` on
+        // Windows), so compare against the same join.
+        assert_eq!(got.excluded(), [home.join("code/keep"), abs("/Volumes/x")]);
     }
 
     #[test]

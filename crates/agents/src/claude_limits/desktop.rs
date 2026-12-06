@@ -22,7 +22,7 @@ const DOMAIN_HASH_LEN: usize = 32;
 /// Delta in milliseconds between Windows/Chromium epoch (1601-01-01) and Unix epoch (1970-01-01).
 const CHROMIUM_EPOCH_DIFF_MS: i64 = 11_644_473_600_000;
 const MAX_ENCRYPTED: usize = 8192;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const MAX_PASSWORD: usize = 8192;
 
 struct CookieRow {
