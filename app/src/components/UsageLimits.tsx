@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { t, useT } from "../i18n";
-import { refreshVendorLimits, updateSettings } from "../lib/ipc";
+import { refreshClaudeLimits, refreshVendorLimits, updateSettings } from "../lib/ipc";
 import {
   BarMenu,
   CardMenu,
@@ -13,7 +13,7 @@ import {
   useLimitsLayout,
 } from "./LimitsOrder";
 import { LimitGauge } from "./LimitGauge";
-import { GeminiConnect } from "./LimitsPanel";
+import { ClaudeSignIn, GeminiConnect } from "./LimitsPanel";
 import { Icon } from "./icons";
 import { SectionLabel, Segmented, VendorDot, type SegmentOption } from "./ui";
 import type { AppSettings, LimitStyle, UsageLimits as Limits } from "../types";
@@ -124,6 +124,11 @@ function LimitsCard({ limits, settings, style }: { limits: Limits; settings: App
       {limits.gemini_setup && (
         <div className="mt-2">
           <GeminiConnect setup={limits.gemini_setup} onCheck={() => void refreshVendorLimits("gemini-cli").catch(() => undefined)} />
+        </div>
+      )}
+      {limits.fetch?.setup && (
+        <div className="mt-2">
+          <ClaudeSignIn setup={limits.fetch.setup} onCheck={() => void refreshClaudeLimits().catch(() => undefined)} />
         </div>
       )}
     </section>

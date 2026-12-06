@@ -343,7 +343,8 @@ export function GeminiConnect({ setup, onCheck }: { setup: GeminiSetup; onCheck:
  * Calm sign-in guide for Claude Code when OAuth tokens were cleared (signed out) or no
  * sign-in was found, shown in place of a red error wall.
  */
-function ClaudeSignIn({ setup, onCheck }: { setup: ClaudeSetup; onCheck: () => void }) {
+export function ClaudeSignIn({ setup, onCheck }: { setup: ClaudeSetup; onCheck: () => void }) {
+  const { t } = useT();
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -361,30 +362,30 @@ function ClaudeSignIn({ setup, onCheck }: { setup: ClaudeSetup; onCheck: () => v
     <div className="flex flex-col gap-1.5">
       <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">
         {setup === "signed_out"
-          ? "Claude Code\u2019s sign-in expired or was signed out. Sign in again to refresh your plan limits."
-          : "Claude Code holds no Claude sign-in here. Sign in, or set your CLAUDE_CONFIG_DIR folder in Settings \u2192 Limits."}
+          ? t("usage.claude.signedOutNote")
+          : t("usage.claude.noSignInNote")}
       </p>
       <div>
         <Button size="sm" onClick={() => setOpen((o) => !o)}>
-          Sign in
+          {t("usage.claude.signIn")}
         </Button>
       </div>
       {open && (
         <ol className="flex flex-col gap-1.5 rounded-control bg-wash px-2.5 py-2 text-meta leading-snug text-ink-2">
           <li className="flex flex-col gap-1">
-            <span>1. Open Terminal and run this.</span>
+            <span>{t("usage.claude.step1Terminal")}</span>
             <span className="flex items-center justify-between gap-2">
               <span className="min-w-0 break-all font-mono text-fine text-ink">{command}</span>
-              <Button size="sm" variant="tint" onClick={copy} title="Copy the command">
-                {copied ? "Copied" : "Copy"}
+              <Button size="sm" variant="tint" onClick={copy} title={t("usage.claude.copyCommand")}>
+                {copied ? t("usage.claude.copied") : t("usage.claude.copy")}
               </Button>
             </span>
           </li>
-          <li>2. Finish signing in with your Claude account in the browser.</li>
+          <li>{t("usage.claude.step2SignIn")}</li>
           <li className="flex items-center gap-2">
-            <span>3.</span>
+            <span>{t("usage.claude.step3")}</span>
             <Button size="sm" variant="tint" onClick={onCheck}>
-              Check again
+              {t("usage.claude.checkAgain")}
             </Button>
           </li>
         </ol>
