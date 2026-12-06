@@ -65,8 +65,18 @@ const contributors = await readContributors();
       content="Mission control for the AI coding agents on your machine. Live sessions, ports, disk, tokens. Open source, no telemetry, no account."
     />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="/shots/og-dark.png" />
+    <meta property="og:url" content="https://getyardmaster.app/" />
+    <meta property="og:image" content="https://getyardmaster.app/shots/og-dark.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Yardmaster: local mission control for AI coding agents on macOS, Windows, and Linux" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Yardmaster" />
+    <meta
+      name="twitter:description"
+      content="Mission control for the AI coding agents on your machine. Live sessions, ports, disk, tokens. Open source, MIT, no telemetry."
+    />
+    <meta name="twitter:image" content="https://getyardmaster.app/shots/og-dark.png" />
   </head>
   <body>
     <div id="root"><Landing client:load contributors={contributors} /></div>

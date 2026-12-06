@@ -1,0 +1,61 @@
+# Yardmaster
+
+> Local mission control for the AI coding agents on your machine. See which agents are running, what ports and processes they hold, how many tokens they used, what credentials landed in local transcripts, and what dev data can safely move to the Trash. Open source (MIT), local only, no telemetry, no accounts.
+
+Yardmaster is written in Rust (`unsafe_code = "forbid"`) and ships from one 6-crate workspace as a cross-platform Tauri 2 tray app (menu-bar popover and main window for macOS, Windows, and Linux), a scriptable CLI (`yardmaster`, with `--json` on every command), and a 16-tool stdio MCP server (`yardmaster-mcp`). It reads the files AI coding agents already keep on disk and polls OS socket tables directly.
+
+## Supported agents
+
+Full local support across 9 coding agents (varying by what each agent writes to disk):
+- Claude Code (history, usage, live in Now, reclaim, config, MCP copy)
+- Codex (history, usage, live in Now, reclaim, config, MCP copy)
+- Gemini CLI (history, usage, live in Now, reclaim, config, MCP copy)
+- OpenCode (history, usage, live in Now, config, MCP copy; `opencode.db` opened read-only and skipped by Reclaim)
+- Cursor (history, live `cursor-agent`, reclaim, config)
+- Antigravity (history, usage, MCP config)
+- Pi (history, usage, live in Now, reclaim, config, MCP copy)
+- Qwen Code (history, usage, live in Now, reclaim, config, MCP copy)
+- Kimi Code (history, usage, live in Now, config)
+
+Process-signature port and process attribution (without sessions) also covers Copilot CLI, Aider, Windsurf, Zed, and others.
+
+## Features
+
+- **Now and ports**: Live agent sessions (working, waiting for you, idle), git worktree and branch, processes, and listening ports. `yardmaster whois <port>` returns a bind verdict (`bind`, `reuse`, `stop_then_retry`, `use_another_port`). Stopping a server runs through one kill engine with a protected-process list (databases, Docker, editors, OS services), PID identity re-check, graceful SIGTERM, wait, and verify; SIGKILL needs a second explicit step.
+- **Usage and limits**: Tokens per day, project, model, and provider (no guessed dollar prices). Plan limits for Claude Code (read by default with Claude Code's own sign-in; switchable to "Status line only" via `yardmaster limits relay`), Codex, Cursor, and Gemini (opt-in).
+- **Reclaim**: Scans ~60 developer storage targets (Xcode DerivedData and simulators, Android AVDs, package caches, editor caches, local models, idle git-ignored project builds, old installers, and agent transcripts/worktrees). Shows a dry-run preview first and moves items to the system Trash with a restore journal (`yardmaster trash restore`). Refuses live sessions, running owner apps, and recent writes. Two optional owner commands in the app (`xcrun simctl delete unavailable` and `pnpm store prune`) run after a preview and second click and skip the Trash.
+- **Hygiene**: Local credential scanner across agent transcripts and config files. Outputs kind, key name, fingerprint, and masked preview only; raw secret values never leave the scanner. Includes risky-command inspection and per-session audit.
+- **Config**: Inventories MCP servers (live health checks via `yardmaster mcp check`, cross-agent copy via each vendor's own `mcp add` CLI while refusing servers with env vars or credentials), shared skills (`~/.agents/skills` linking, GitHub search/install with full `SKILL.md` preview), and rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` drift detection and backup-backed fixes).
+- **History**: Cross-agent full-text search with masked snippets, Markdown export, and exact resume commands.
+
+## MCP server (`yardmaster-mcp`)
+
+Run without installing globally via `npx -y yardmaster-mcp`, or register with `claude mcp add yardmaster -- yardmaster-mcp` / `codex mcp add yardmaster -- yardmaster-mcp`.
+
+16 tools: `list_ports`, `whois`, `get_free_port`, `wait_for_port`, `kill_port`, `my_footprint`, `get_usage`, `get_limits`, `get_config`, `audit_session`, `check_secrets`, `check_rules`, `check_skills`, `doctor`, `search_history`, and `disk_footprint`.
+
+The MCP server makes no network calls and has no file-write, config-write, or delete tools. `kill_port` refuses protected processes, other users' processes, and servers started by a different live agent session, and can be disabled with `yardmaster mcp tools --disable kill_port`.
+
+## Install
+
+- Homebrew (macOS and Linux): `brew install bartan34/tap/yardmaster` and `brew install --cask bartan34/tap/yardmaster-app`
+- npm (prebuilt binaries, no install script): `npm install -g yardmaster` or `npx -y yardmaster-mcp`
+- Cargo (from source): `cargo install --git https://github.com/bartan34/yardmaster yardmaster-cli yardmaster-mcp`
+- Direct installers (macOS universal DMG, Windows x64 setup exe, Linux AppImage and deb): https://github.com/bartan34/yardmaster/releases
+
+## Documentation
+
+- [Website](https://getyardmaster.app/): Product overview and install guide
+- [Documentation home](https://getyardmaster.app/docs/): Getting started and architecture overview
+- [Install guide](https://getyardmaster.app/docs/getting-started/install/): Package managers, direct downloads, and unsigned build instructions
+- [Now and ports](https://getyardmaster.app/docs/features/now/): Live sessions, port ownership, and safe stop
+- [Usage and limits](https://getyardmaster.app/docs/features/usage/): Token breakdowns and plan-limit sources
+- [Reclaim](https://getyardmaster.app/docs/features/reclaim/): Safe developer disk cleanup and Trash restore
+- [Hygiene](https://getyardmaster.app/docs/features/hygiene/): Masked secret scanning and session audit
+- [Config](https://getyardmaster.app/docs/features/config/): MCP servers, skills, and rule drift
+- [History](https://getyardmaster.app/docs/features/history/): Cross-agent search and export
+- [CLI reference](https://getyardmaster.app/docs/reference/cli/): Complete command and `--json` reference
+- [MCP reference](https://getyardmaster.app/docs/reference/mcp/): All 16 MCP tools and schemas
+- [Supported agents](https://getyardmaster.app/docs/concepts/supported-agents/): Per-agent capability matrix
+- [Safety and privacy](https://getyardmaster.app/docs/safety/): Guardrails, kill engine, Trash policy, and network boundaries
+- [GitHub repository](https://github.com/bartan34/yardmaster): MIT-licensed source code and issue tracker
