@@ -10,7 +10,7 @@ export const GITHUB = "https://github.com/bartan34/yardmaster";
  * commands, and no Releases link. Set it to true when the first release is published
  * (the assets and package names below must exist by then).
  */
-export const RELEASED = false;
+export const RELEASED = true;
 
 const LATEST = `${GITHUB}/releases/latest/download`;
 
