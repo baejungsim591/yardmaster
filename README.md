@@ -92,7 +92,7 @@ turn it on.
 
 > **Unsigned builds.** v0.1 is not yet signed by Apple or Microsoft, so your system asks
 > you to confirm the app's first launch ([how](#install)). The CLI and MCP server installed
-> with Homebrew, npm, or cargo are not affected.
+> with Homebrew, the release archives, or cargo are not affected.
 
 ## Features
 
@@ -132,13 +132,6 @@ brew install bartan34/tap/yardmaster                      # CLI + MCP server
 brew install --cask bartan34/tap/yardmaster-app           # tray app (macOS)
 ```
 
-**npm** (prebuilt binaries)
-
-```bash
-npm install -g yardmaster                                 # CLI + MCP server
-npx -y yardmaster-mcp                                     # run the MCP server without installing
-```
-
 **Direct downloads** (latest release)
 
 | Tray app | File |
@@ -152,7 +145,7 @@ CLI and MCP archives for each platform are on the [Releases](https://github.com/
 Until builds are signed, open the app once on macOS, click Done, then allow it under
 System Settings > Privacy & Security (Open Anyway), once per version. On Windows, choose
 More info > Run anyway (with Smart App Control on, Windows blocks unsigned apps; use the
-CLI from npm instead). On Linux, `sudo apt install ./Yardmaster-Linux-amd64.deb`, or
+CLI archive from Releases instead). On Linux, `sudo apt install ./Yardmaster-Linux-amd64.deb`, or
 `chmod +x` the AppImage (it needs FUSE 2: `libfuse2`, on Ubuntu 24.04 `libfuse2t64`).
 More in the [install guide](https://getyardmaster.app/docs/getting-started/install/).
 
@@ -196,12 +189,6 @@ Other clients, with the binary installed:
 
 ```json
 { "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
-```
-
-Or without installing anything, through npm:
-
-```json
-{ "mcpServers": { "yardmaster": { "command": "npx", "args": ["-y", "yardmaster-mcp"] } } }
 ```
 
 It has 16 tools: `list_ports`, `whois`, `get_free_port`, `kill_port`, `wait_for_port`,

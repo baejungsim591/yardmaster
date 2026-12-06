@@ -1,10 +1,10 @@
 ---
 title: Install
-description: Install the Yardmaster app, CLI, and MCP server with Homebrew, npm, a release download, or cargo.
+description: Install the Yardmaster app, CLI, and MCP server with Homebrew, a release download, or cargo.
 ---
 
-import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
-import { RELEASED } from '../../../../content.ts';
+import { Tabs, TabItem, Aside, Code } from '@astrojs/starlight/components';
+import { RELEASED, NPM_PUBLISHED } from '../../../../content.ts';
 
 {!RELEASED && (
   <Aside type="caution" title="First release coming soon">
@@ -29,15 +29,20 @@ it, and refuses short names after a plain `brew tap`.
 
 ## npm (macOS, Windows, and Linux)
 
-```bash
-npm install -g yardmaster       # CLI + MCP server, prebuilt binaries
-```
+{!NPM_PUBLISHED && (
+  <Aside type="note" title="Not on npm yet">
+    The npm packages are not published yet. Use Homebrew, the CLI archive from the
+    Releases page (Windows included), or cargo for now.
+  </Aside>
+)}
 
-MCP clients can run the server without installing it:
-
-```bash
-npx -y yardmaster-mcp
-```
+{NPM_PUBLISHED && (
+  <>
+    <Code lang="bash" code="npm install -g yardmaster       # CLI + MCP server, prebuilt binaries" />
+    <p>MCP clients can run the server without installing it:</p>
+    <Code lang="bash" code="npx -y yardmaster-mcp" />
+  </>
+)}
 
 ## Download the app
 
@@ -71,14 +76,14 @@ Builds are not signed yet, so your system warns on first launch:
   Yardmaster lives in the menu bar and has no Dock icon.
 - **Windows.** SmartScreen shows a warning until Authenticode signing is set up. Choose
   **More info**, then **Run anyway**. With Smart App Control on, Windows blocks unsigned
-  apps and offers no way to allow one; use the CLI from npm or wait for a signed build.
+  apps and offers no way to allow one; use the CLI archive from the Releases page or wait for a signed build.
 - **Linux.** Install the `deb` with `sudo apt install ./Yardmaster-Linux-amd64.deb`, or
   make the AppImage executable (`chmod +x Yardmaster-Linux-x86_64.AppImage`) and run it.
   The AppImage needs FUSE 2 (`sudo apt install libfuse2`, on Ubuntu 24.04 `libfuse2t64`).
   The tray icon needs a desktop with AppIndicator support; on GNOME, the AppIndicator
   extension.
 
-The CLI and MCP server from Homebrew, npm, or cargo are not affected by any of this.
+The CLI and MCP server from Homebrew, the release archives, or cargo are not affected by any of this.
 
 ## From source with cargo
 
@@ -118,17 +123,13 @@ configuration, install skills, or edit rules.
     { "mcpServers": { "yardmaster": { "command": "yardmaster-mcp" } } }
     ```
   </TabItem>
-  <TabItem label="Without installing (npx)">
-    ```bash
-    claude mcp add yardmaster -- npx -y yardmaster-mcp
-    ```
-
-    ```json
-    { "mcpServers": { "yardmaster": { "command": "npx", "args": ["-y", "yardmaster-mcp"] } } }
-    ```
-
-    The first start downloads the prebuilt binary, so it needs network access once.
-  </TabItem>
+  {NPM_PUBLISHED && (
+    <TabItem label="Without installing (npx)">
+      <Code lang="bash" code="claude mcp add yardmaster -- npx -y yardmaster-mcp" />
+      <Code lang="json" code={'{ "mcpServers": { "yardmaster": { "command": "npx", "args": ["-y", "yardmaster-mcp"] } } }'} />
+      <p>The first start downloads the prebuilt binary, so it needs network access once.</p>
+    </TabItem>
+  )}
 </Tabs>
 
 The tools are listed in the [MCP reference](/docs/reference/mcp/).

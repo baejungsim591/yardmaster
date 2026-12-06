@@ -12,6 +12,13 @@ export const GITHUB = "https://github.com/bartan34/yardmaster";
  */
 export const RELEASED = true;
 
+/**
+ * Whether the npm packages (`yardmaster`, `yardmaster-mcp`) are on npm. While false, the
+ * landing page and the install docs leave out npm and npx. Set it to true once
+ * `npm view yardmaster version` answers, and put npm back in `public/llms.txt`.
+ */
+export const NPM_PUBLISHED = false;
+
 const LATEST = `${GITHUB}/releases/latest/download`;
 
 /** Stable direct links to the latest release's assets (they exist once RELEASED is true). */
@@ -121,7 +128,7 @@ export interface InstallOption {
   note: string;
 }
 
-export const INSTALL: InstallOption[] = [
+const ALL_INSTALL: InstallOption[] = [
   {
     id: "brew",
     label: "Homebrew",
@@ -152,6 +159,8 @@ export const INSTALL: InstallOption[] = [
     note: "Builds are not signed yet. On first launch, macOS asks you to allow the app under Privacy & Security, and Windows shows a SmartScreen warning.",
   },
 ];
+
+export const INSTALL: InstallOption[] = ALL_INSTALL.filter((o) => NPM_PUBLISHED || o.id !== "npm");
 
 /** The downloads listed under the Releases tab, per platform. */
 export const RELEASE_ASSETS = [

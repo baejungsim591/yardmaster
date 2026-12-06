@@ -3,10 +3,11 @@ title: First five minutes
 description: "See your ports, see your agent sessions, and connect the MCP server."
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Code } from '@astrojs/starlight/components';
 import UiPath from '../../../../components/docs/UiPath.astro';
 import Shot from '../../../../components/docs/Shot.astro';
 import SafetyNote from '../../../../components/docs/SafetyNote.astro';
+import { NPM_PUBLISHED } from '../../../../content.ts';
 
 You have [installed](/docs/getting-started/install/) Yardmaster. This path takes you
 through six checks, each a few seconds long. Nothing here changes your machine: every
@@ -116,11 +117,11 @@ Give your agents the same view. The server reads and cannot change configuration
     codex mcp add yardmaster -- yardmaster-mcp
     ```
   </TabItem>
-  <TabItem label="Without installing (npx)">
-    ```sh
-    claude mcp add yardmaster -- npx -y yardmaster-mcp
-    ```
-  </TabItem>
+  {NPM_PUBLISHED && (
+    <TabItem label="Without installing (npx)">
+      <Code lang="sh" code="claude mcp add yardmaster -- npx -y yardmaster-mcp" />
+    </TabItem>
+  )}
 </Tabs>
 
 Start a new session and ask: "Use yardmaster to tell me which ports are in use and who
