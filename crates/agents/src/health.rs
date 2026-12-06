@@ -1116,6 +1116,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A stdio transport that runs `script` through `/bin/sh` instead of executing the
+    /// file itself: on Linux, executing a file another test thread's fork still holds
+    /// open for writing fails with ETXTBSY ("Text file busy"); reading it never does.
+    #[cfg(unix)]
+    fn sh(script: &Path) -> Transport {
+        Transport::Stdio {
+            command: "/bin/sh".to_owned(),
+            args: vec![script.to_string_lossy().into_owned()],
+        }
+    }
+
     #[cfg(unix)]
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -1152,13 +1163,7 @@ done
             ),
         )
         .unwrap();
-        let srv = server(
-            Transport::Stdio {
-                command: program.to_string_lossy().into_owned(),
-                args: Vec::new(),
-            },
-            &source,
-        );
+        let srv = server(sh(&program), &source);
         let r = check_server(&srv, &CheckOptions::new(&dir));
         assert_eq!(r.outcome, HealthOutcome::Ok, "{r:?}");
         assert_eq!(r.server_name.as_deref(), Some("fk"));
@@ -1181,16 +1186,7 @@ done
             r#"{ "mcpServers": { "srv": { "command": "x", "env": { "FAKE_SECRET": "very-secret-1" } } } }"#,
         )
         .unwrap();
-        let stdio = |program: &Path| {
-            server(
-                Transport::Stdio {
-                    command: program.to_string_lossy().into_owned(),
-                    args: Vec::new(),
-                },
-                &source,
-            )
-        };
-        let r = check_server(&stdio(&exits), &CheckOptions::new(&dir));
+        let r = check_server(&server(sh(&exits), &source), &CheckOptions::new(&dir));
         assert_eq!(r.outcome, HealthOutcome::Failed);
         assert!(
             r.detail.contains("exited") && r.detail.contains("boom [env value]"),
@@ -1201,11 +1197,15 @@ done
         let mut quick = CheckOptions::new(&dir);
         quick.deadline = Duration::from_millis(400);
         let started = Instant::now();
-        let r = check_server(&stdio(&silent), &quick);
+        let r = check_server(&server(sh(&silent), &source), &quick);
         assert_eq!(r.outcome, HealthOutcome::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(5));
 
-        let r = check_server(&stdio(&dir.join("absent")), &CheckOptions::new(&dir));
+        let absent = Transport::Stdio {
+            command: dir.join("absent").to_string_lossy().into_owned(),
+            args: Vec::new(),
+        };
+        let r = check_server(&server(absent, &source), &CheckOptions::new(&dir));
         assert_eq!(r.outcome, HealthOutcome::Failed);
         assert!(r.detail.contains("not found"));
         let _ = fs::remove_dir_all(&dir);
