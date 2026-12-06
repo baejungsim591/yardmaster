@@ -257,21 +257,42 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: Frontend dependencies
         working-directory: app
         run: pnpm install --frozen-lockfile
-      - name: Build the bundles (and upload them to the draft release)
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+      # macOS signing + notarization, optional (docs/release.md §7). GitHub passes a missing
+      # secret as an empty string, and Tauri treats an empty APPLE_CERTIFICATE or
+      # APPLE_SIGNING_IDENTITY as set (it imports a 0-byte certificate and fails), so the
+      # variables reach the build only when the certificate exists. Without it,
+      # tauri.conf.json's `signingIdentity: "-"` signs the app ad hoc.
+      - name: Apple signing environment (only when the secrets exist)
+        if: runner.os == 'macOS'
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          # macOS code signing + notarization; all optional (docs/release.md).
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "No Apple certificate: the app is signed ad hoc (signingIdentity \"-\")."
+            exit 0
+          fi
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v}" ] || { echo "::error::$v is missing (set all six Apple secrets or none)"; exit 1; }
+            # One line each: a line break would end the value early in $GITHUB_ENV.
+            case "${!v}" in *$'\n'*|*$'\r'*) echo "::error::$v must be one line (openssl base64 -A for the certificate)"; exit 1 ;; esac
+            printf '%s=%s\n' "$v" "${!v}" >> "$GITHUB_ENV"
+          done
+          echo "Apple certificate found: the app is signed with it and notarized."
+      - name: Build the bundles (and upload them to the draft release)
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         with:
           projectPath: app
           tauriScript: pnpm tauri

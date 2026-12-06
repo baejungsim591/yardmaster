@@ -60,7 +60,7 @@ skips pre-releases.
       The crates are `yardmaster-core`, `yardmaster-space`, `yardmaster-agents`,
       `yardmaster-mcp`, `yardmaster-cli` (the app crate is `publish = false`; the name
       `yardmaster` on crates.io belongs to someone else).
-- [ ] **Apple signing secrets** (optional, section 6). Without them the app is signed
+- [ ] **Apple signing secrets** (optional, section 7). Without them the app is signed
       ad hoc and the cask's caveat explains the one-time "Open Anyway".
 - [ ] **Windows signing** is not wired up. The NSIS installer is unsigned, so
       SmartScreen shows "Windows protected your PC" (More info > Run anyway) until it is.
@@ -207,11 +207,13 @@ The templates live in `packaging/` and are rendered by `packaging/render.sh`.
 
 Unsigned builds work but Gatekeeper blocks the first launch until the user clicks "Open
 Anyway" in System Settings > Privacy & Security. To sign and notarize, add these
-repository secrets. The workflow skips signing when they are absent.
+repository secrets: all six, or none. The release workflow's "Apple signing environment"
+step hands them to the build only when `APPLE_CERTIFICATE` is set and fails when only
+some are.
 
 | Secret | Value |
 |---|---|
-| `APPLE_CERTIFICATE` | base64 of the `Developer ID Application` `.p12` (`base64 -i cert.p12 \| pbcopy`) |
+| `APPLE_CERTIFICATE` | base64 of the `Developer ID Application` `.p12`, on one line (`openssl base64 -A -in cert.p12 \| pbcopy`) |
 | `APPLE_CERTIFICATE_PASSWORD` | the `.p12` password |
 | `APPLE_SIGNING_IDENTITY` | `Developer ID Application: Name (TEAMID)` |
 | `APPLE_ID` | Apple ID email used for notarization |
@@ -228,9 +230,11 @@ across updates. To retest the prompts from scratch, reset only Yardmaster's gran
 `tccutil reset All dev.yardmaster.app` (the bundle id is `identifier` in
 `tauri.conf.json`). Check a bundle with `codesign --verify --strict --verbose=2
 Yardmaster.app` and `codesign -dv Yardmaster.app` (expect `Identifier=dev.yardmaster.app`,
-`Info.plist entries=…`, `Sealed Resources version=2`). Note: GitHub sets an absent
-secret to an empty string and the Tauri CLI lets a set `APPLE_SIGNING_IDENTITY`
-override the config, so check the first unsigned release run's signing step.
+`Info.plist entries=…`, `Sealed Resources version=2`; an unsigned release shows
+`Signature=adhoc` and `flags=0x10002(adhoc,runtime)`). GitHub passes an absent secret as
+an empty string, and Tauri treats an empty `APPLE_CERTIFICATE` or
+`APPLE_SIGNING_IDENTITY` as set, which is why the workflow does not pass them straight
+to the build step.
 
 Requirements: an Apple Developer Program membership and a Developer ID Application
 certificate created in Xcode or the developer portal. Tauri handles hardened runtime,
