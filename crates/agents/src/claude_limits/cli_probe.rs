@@ -64,20 +64,20 @@ pub(crate) fn parse_screen(screen: &str, now_ms: u64) -> Result<RateLimits, Prob
     let lines: Vec<&str> = screen.lines().map(str::trim).collect();
     let norm: Vec<String> = lines.iter().map(|l| normalize(l)).collect();
     let all = norm.join("");
-    if api_billing(&all) {
-        return Err(ProbeError::ApiBilling);
-    }
-    if all.contains("failedtoloadusagedata") {
-        return Err(ProbeError::Other(
-            "Claude Code could not load its usage data.".to_owned(),
-        ));
-    }
     if all.contains("notloggedin")
         || all.contains("pleaserunlogin")
         || all.contains("invalidapikey")
     {
         return Err(ProbeError::NotSignedIn(
             "Claude Code is not signed in. Run `claude` in a terminal and sign in.".to_owned(),
+        ));
+    }
+    if api_billing(&all) {
+        return Err(ProbeError::ApiBilling);
+    }
+    if all.contains("failedtoloadusagedata") {
+        return Err(ProbeError::Other(
+            "Claude Code could not load its usage data.".to_owned(),
         ));
     }
     if all.contains("onlyavailableforsubscription")
@@ -755,6 +755,16 @@ mod tests {
         assert!(screen_complete(screen));
         assert_eq!(parse_screen(screen, 0), Err(ProbeError::ApiBilling));
         assert!(ProbeError::ApiBilling.message().contains("API billing"));
+    }
+
+    #[test]
+    fn signed_out_text_beats_api_billing_header() {
+        let screen =
+            "API Usage Billing\n> /usage\nTotal cost:   $0.0000\nNot logged in · Please run /login";
+        assert!(matches!(
+            parse_screen(screen, 0),
+            Err(ProbeError::NotSignedIn(_))
+        ));
     }
 
     #[test]

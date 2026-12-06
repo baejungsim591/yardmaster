@@ -1304,6 +1304,7 @@ function mockFetchStatus(): ClaudeFetchStatus {
     credentials_file: false,
     keychain: true,
     token_held: true,
+    setup: null,
   };
 }
 
