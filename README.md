@@ -13,7 +13,7 @@ Local-first. No telemetry, no accounts.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/bartan34/yardmaster/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/bartan34/yardmaster/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/bartan34/yardmaster?include_prereleases&style=flat-square&label=release)](https://github.com/bartan34/yardmaster/releases)
-[![License: MIT](https://img.shields.io/github/license/bartan34/yardmaster?style=flat-square)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-informational?style=flat-square)
 ![MCP server](https://img.shields.io/badge/MCP-server-blueviolet?style=flat-square)
 ![Rust](https://img.shields.io/badge/rust-stable-orange?style=flat-square&logo=rust)
