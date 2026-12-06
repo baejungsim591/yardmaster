@@ -19,7 +19,8 @@ Yardmaster reads sensitive files and can stop processes, so these are in scope:
 - A process being stopped without going through the kill engine (protected list, identity re-check, graceful first).
 - A removal that skips the system-Trash mover, or hard-deletes user or vendor files.
 - A write to an agent's configuration outside that agent's own CLI.
-- A network call the user did not turn on.
+- A network call the user did not turn on, other than the documented default (the app's
+  Claude Code limits source starts in Auto; see the [safety page](https://getyardmaster.app/docs/safety/)).
 - The MCP server stopping a process it should refuse, such as a server owned by another live agent session.
 
 Out of scope: problems that need local admin access already, and credentials that agents

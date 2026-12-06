@@ -5,7 +5,7 @@
 //! poll loop picks it up and emits the limits.
 //!
 //! The source order and the on-click Keychain read follow CodexBar (MIT,
-//! steipete/CodexBar), adapted; see `notes/reference-study-codexbar-claude.md`.
+//! https://github.com/steipete/CodexBar), adapted.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;

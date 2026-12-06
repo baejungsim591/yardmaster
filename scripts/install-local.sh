@@ -38,8 +38,8 @@ done
 target=/Applications/Yardmaster.app
 bundle="$root/target/release/bundle/macos/Yardmaster.app"
 commit=$(git rev-parse --short HEAD)
-# notes/ is private and ignored; any other change means the build is not a commit.
-if [[ -n "$(git status --porcelain -- . ':(exclude)notes')" ]]; then
+# Any change to tracked or untracked files means the build is not a commit.
+if [[ -n "$(git status --porcelain)" ]]; then
   build="$commit+local changes"
 else
   build="$commit"
@@ -94,8 +94,9 @@ if ! $app_only; then
 fi
 
 # A line per install, so feedback can name the build it was seen on.
-mkdir -p notes
-printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M')" "$build" >>notes/installed-builds.log
+log_dir="$HOME/Library/Logs/Yardmaster"
+mkdir -p "$log_dir"
+printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M')" "$build" >>"$log_dir/installed-builds.log"
 
 echo "==> Opening Yardmaster"
 open "$target"

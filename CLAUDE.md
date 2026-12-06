@@ -9,26 +9,22 @@ listening on local ports, tells you *which project* owns each port, and lets you
 it safely. It ships as a Rust core crate, a CLI, an MCP server for AI coding agents,
 and a Tauri 2 tray app. MIT licensed, no telemetry, no accounts.
 
-**Pivot in progress (2026-10-02):** the product is becoming "mission control for the
-AI coding agents on your machine": live agent sessions and what they hold (Now), disk
-used by agent data and safe cleanup (Reclaim), a cross-vendor session browser
-(History), then usage (tokens only, no prices), config, and hygiene. Ports become a sub-view of Now. Order
-and scope: `notes/pivot-roadmap.md` (the "Decision 2026-10-02" paragraph wins).
+It has grown into "mission control for the AI coding agents on your machine": live
+agent sessions and what they hold (Now, with ports as a sub-view), disk used by agent
+and dev data with safe cleanup (Reclaim), a cross-vendor session browser (History),
+usage (tokens only, no prices), config, and hygiene.
 
-The name is **Yardmaster** (chosen 2026-10-03, replacing the placeholder `portkit`).
+The name is **Yardmaster** (it replaced the placeholder `portkit`).
 Keep it in as few places as possible (workspace `Cargo.toml`, crate names, binary
 names, `tauri.conf.json`, `APP_NAME`); the only remaining `portkit` is the legacy
 config folder that `Config::load` carries over once.
 
-`docs/architecture.md` describes the code layout and invariants and is the only
-published design doc. Private planning material (market research, v1 scope, weekly
-schedule) lives in `notes/`, which is git-ignored; read it for context, never publish it.
-Before working on project detection, agent attribution, safe kill, polling, or the
-Tauri tray app, read `notes/reference-study-detection.md` and
-`notes/reference-study-kill-and-app.md`: they are code studies of comparable
-open-source tools (cloned under `notes/reference/`) with each borrowed idea marked by
-source repo and license. Adapt only MIT/Apache material, with attribution in a code
-comment; FSL and unlicensed repos are ideas-only.
+`docs/architecture.md` describes the code layout and invariants and is the design
+doc to read first. Ideas from comparable open-source tools are welcome; adapt only
+MIT/Apache material, with attribution (upstream repository and license) in a code
+comment. FSL and unlicensed repositories are ideas-only.
+
+A git-ignored `CLAUDE.local.md`, when present, holds a contributor's own additions.
 
 ## Repository layout
 
@@ -71,8 +67,7 @@ site/         getyardmaster.app: Astro with Starlight. The landing is one React 
                               captures of the real app via site/scripts/shots.mjs.
 docs/         published docs (architecture, design system, release process).
 packaging/    Homebrew formula/cask templates rendered by the release workflow.
-scripts/      bump-version.sh.
-notes/        git-ignored private research and planning.
+scripts/      bump-version.sh, install-local.sh.
 ```
 
 ## Commands
@@ -101,12 +96,11 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
 ## Rules for Claude
 
 - **Commit, never push.** Claude and its subagents may commit verified work
-  (Conventional Commits, the maintainer's own git identity, no Claude co-author trailer),
-  staging only the files they own. Pushing, tagging, merging to `main`, and creating PRs
-  stay with the maintainer.
+  (Conventional Commits), staging only the files they own. Pushing, tagging, merging to
+  `main`, and creating PRs stay with the maintainer.
 - **Do not add dependencies casually.** Every new crate must be justified in the PR
   description / chat: what it does, license (MIT/Apache/BSD only), maintenance status.
-  Avoid `kill-port` (npm, compromised history). Do not copy code from FSL-licensed
+  Do not use the npm `kill-port` package. Do not copy code from FSL-licensed
   `kagehq/port-kill` or the unlicensed `MuqiuPeng/PortManager`; they are references only.
 - **Cross-platform is a requirement, not a nice-to-have.** Any OS-specific code goes
   behind `cfg` with a documented fallback. Do not shell out to `lsof`, `netstat`, or
@@ -332,11 +326,14 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   with a count only, never credential text. Purging or redacting a
   transcript on disk is not implemented and needs its own policy first (transcripts
   are vendor files).
-- **No telemetry, no network calls** except features the user explicitly triggers
-  or chooses in Settings (an MCP health check of a remote server, fetching a skill
-  from GitHub, the Claude Code limits source, Cursor limits, Gemini limits, and Codex reset credits
-  above; later an update check), each
-  documented. "Ask" and "Search" on a port row (`app/src-tauri/src/explain.rs`) send
+- **No telemetry, no network calls** except the documented features above and below:
+  an MCP health check of a remote server, fetching or searching skills on GitHub, and
+  the vendor limits sources (later an update check). All of them start from a click or
+  a Settings choice, with one default: the Claude Code limits source starts in Auto,
+  so the app reads Claude Code's plan limits from Anthropic (and, in Auto only, through
+  Claude Desktop's sign-in) without the user turning it on; "Off (status line only)"
+  stops it. Cursor, Codex reset credits, and Gemini stay off until turned on. Every
+  user-facing privacy claim (README, SECURITY.md, the site) must say so. "Ask" and "Search" on a port row (`app/src-tauri/src/explain.rs`) send
   nothing themselves: on a click they open the default browser at the chosen assistant
   or search engine with the row's description in the URL (command line masked with
   `hygiene::mask_secrets`). A health check starts only on a click or command,
@@ -392,49 +389,8 @@ TypeScript / React (app)
 Commits (for the maintainer): Conventional Commits, e.g. `feat(core): detect git
 branch for cwd`, `fix(cli): handle empty cwd on Windows`.
 
-## Working with subagents
-
-The top-level Claude session is the decision maker: it scopes the task, designs the
-data model and invariants, writes the security-sensitive parts itself (anything that
-touches secrets, `kill`, `prune`, vendor files), reviews what comes back, and runs the
-final build / clippy / test pass. Mechanical, well-specified work goes to subagents on
-a cheaper model (Sonnet) by default; the maintainer does not need to ask for this each
-time. Rules:
-
-- Split by file ownership: no two agents edit the same file at the same time. Tell
-  each agent exactly which files are theirs and which are off limits.
-- Give each agent the exact types and signatures to use, the verification commands
-  (`cargo clippy … -D warnings`, `cargo test`, `cargo fmt`, `pnpm typecheck && pnpm
-  build` for the app), the "never commit" rule, and ask for real output in the report.
-- Scaffold compiling placeholders only to unblock parallel agents, and replace them
-  within the same task; nothing placeholder-shaped is ever left in the tree.
-- Verify the agents' claims before reporting done: run the workspace checks yourself,
-  try the result on real data once, and read the sensitive parts.
-- Disk hygiene (each worktree with its own `target/` costs 1–10 GB):
-  - Give a worktree agent a build folder outside the repo (`CARGO_TARGET_DIR=$TMPDIR/target-<name>`)
-    and the shared `CARGO_HOME=$TMPDIR/cargo-home`. When it is done, it deletes its
-    build folder and says so in its report.
-  - Prefer no worktree when the agents' files do not overlap; file ownership already
-    keeps them apart.
-  - Once a worktree's work is in `main`, the main session saves anything uncommitted as
-    a patch under `notes/` and gives the maintainer the cleanup commands. The sandbox
-    cannot write `.git/worktrees`, so the maintainer runs them:
-    `git worktree remove --force .claude/worktrees/<name>`, `git branch -D worktree-<name>`,
-    `git worktree prune`.
-  - At the end of a multi-agent task, list `.claude/worktrees` and `$TMPDIR/target-*`.
-    Nothing from that task stays behind unless the maintainer asked for it.
-
 ## Workflow expectations
 
-- **v0.2 is gated.** Work on v0.2 ("the yard": tunnels, containers, databases,
-  simulators, dev-disk cleanup; see `notes/yard-expansion-2026-11-09.md`) starts only
-  when the maintainer explicitly says so. When asked for "the next task" without a
-  version, ask first whether they mean v0.1 work (dogfood fixes, release prep) or v0.2;
-  never pick v0.2 on your own, and never delegate v0.2 work to a subagent unasked.
-  Exception (the maintainer, 2026-12-04): dev-disk cleanup ships now as Reclaim v2
-  (`notes/reclaim-v2-plan.md`, phases R0–R8); Claude commits each verified phase to
-  `main` (no trailer, no push). Tunnels, containers, databases, and simulators in Now
-  stay gated.
 - Before implementing, read `docs/architecture.md` and the relevant module.
 - Show a short plan for anything touching more than two files, then implement fully
   (no placeholders, no TODO-driven stubs).

@@ -17,8 +17,9 @@ Thumbs.db
 !.vscode/extensions.json
 *.swp
 
-# Private planning notes (research, schedule) — never published
+# Private planning notes and local Claude instructions — never published
 notes/
+CLAUDE.local.md
 
 # Local env
 .env

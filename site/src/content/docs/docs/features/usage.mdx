@@ -165,7 +165,7 @@ Claude Code is the one source that is **on by default**: the source is **Auto**.
 
 The source is picked in <UiPath path={["Settings", "General", "Limits", "Claude Code source"]} />, or with `yardmaster limits claude --source auto|oauth|cli|web|off` (without `--source` it prints the current choice). The setting is `claude_limits_source`.
 
-- **Auto** (default) tries OAuth, then the CLI, then the web session, and skips a source that cannot work right now.
+- **Auto** (default) tries OAuth, then the CLI, then the web session, and skips a source that cannot work right now. On macOS, when none of them gives a reading, Auto last tries Claude Desktop's own claude.ai sign-in: it reads the `sessionKey` cookie from Claude Desktop's cookie store (the `Claude Safe Storage` key comes from the Keychain under the Keychain access setting below), holds it in memory only, and sends it only to `claude.ai`. A failure there is silent. Pick any source other than Auto to skip this step.
 - **OAuth** asks `api.anthropic.com/api/oauth/usage` with Claude Code's own sign-in. It reads the sign-in from Claude Code's credentials file or, on macOS, from the Keychain through `/usr/bin/security`. The token stays in memory only. Yardmaster never writes, logs, or refreshes it, because a refresh would rotate Claude Code's own token. An expired sign-in asks you to run `claude`. The request goes through the system `curl` with the URL and headers on stdin (never on a command line), `https` only, no redirects. After an HTTP 429 the source waits for the `Retry-After` time (1 to 60 minutes, 5 minutes when none comes). The answer also holds each model's weekly limit and your free resets.
 - **CLI** runs `claude` under `script` in its own folder (`claude-probe` in the data folder) with no tools, `--strict-mcp-config`, and hooks off, types `/usage`, reads the screen, and ends its own child by handle. In the background it runs at most every 15 minutes, and a click always runs it. It has no `script` on Windows, so it is not offered there. It gives less detail than OAuth.
 - **Web** asks claude.ai with a `sessionKey` cookie you paste into **claude.ai session key** (shown for Web and Auto). It is stored in `secrets/claude-session-key` (readable by you alone), sent only to `claude.ai`, never returned to the UI, and never read from a browser's cookie store.
@@ -216,7 +216,7 @@ A failed source keeps its last windows, and a source turned off loses them. All 
 
 Under <UiPath path={["Settings", "General", "Limits"]} /> you can show windows as **Used** or **Left** (`limits_show`), reset times as **Countdown** or **Clock** (`reset_style`), and turn the **Pace line** on or off (`show_pace`), which says whether you use a window faster or slower than its time passes. How limit cards are drawn (rings, bars, or figures) is being reworked, so this page describes the controls without screenshots of the card styles.
 
-<SafetyNote>Every network source is a choice you make in Settings, the secrets you paste are stored for you alone and never shown back, and Yardmaster has no telemetry. [Safety](/docs/safety/) lists the rules.</SafetyNote>
+<SafetyNote>The Claude Code source starts in Auto and asks Anthropic when Claude Code is signed in; every other network source is off until you turn it on. The secrets you paste are stored for you alone and never shown back, and Yardmaster has no telemetry. [Safety](/docs/safety/) lists the rules.</SafetyNote>
 
 ## Next
 

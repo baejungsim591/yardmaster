@@ -66,8 +66,9 @@ section before touching discovery, attribution, or kill code.
 - **No new dependencies without a reason** in the PR description: what it does, its
   license (MIT/Apache/BSD), and maintenance status. No code from FSL or unlicensed
   projects.
-- **No telemetry, no network calls** unless the user triggers them and they are
-  documented as opt-in.
+- **No telemetry, no network calls** unless the user triggers or turns them on, each
+  documented on the safety page. The one default is the app's Claude Code limits
+  source (Auto); a new default-on call needs a very good reason.
 - Secrets never leave the core: only allow-listed environment variable names are read
   from other processes, and command lines are redacted before any client sees them.
 

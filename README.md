@@ -9,7 +9,7 @@
 **Mission control for the AI coding agents on your machine.**
 
 See which agents are running, what they hold, what they used, and what they left on disk.<br>
-Local only. No telemetry, no accounts.
+Local-first. No telemetry, no accounts.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/bartan34/yardmaster/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/bartan34/yardmaster/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/bartan34/yardmaster?include_prereleases&style=flat-square&label=release)](https://github.com/bartan34/yardmaster/releases)

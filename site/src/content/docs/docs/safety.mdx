@@ -202,7 +202,8 @@ A relay you added by hand is never removed.
 
 ## Network calls you can turn on
 
-Yardmaster makes no network call except the ones below. All but the first row are off
+Yardmaster makes no network call except the ones below. The Claude Code limits rows
+run by default (the source starts in `Auto`); every other row is off
 until you choose them in Settings or ask for them with a click or a command. They go through the system `curl`
 with the URL and headers on stdin (never on the command line), `https` only, no redirects.
 After a 429, the source waits before asking again.
@@ -211,6 +212,7 @@ After a 429, the source waits before asking again.
 |---|---|---|---|---|
 | Claude Code limits, OAuth | `api.anthropic.com` | In the app only. A read waits on a click or when you open the popover or window (Keychain access defaults to On open); background reads follow your refresh setting | Claude Code's own sign-in token, held in memory only, never written or logged | On (`Auto`) |
 | Claude Code limits, CLI | none from Yardmaster (it runs `claude`) | At most every 15 minutes in the background; a click always runs it | Nothing from Yardmaster | On (`Auto`) |
+| Claude Code limits, Claude Desktop (macOS) | `claude.ai` | Last step of `Auto` when no other source gave a reading; the Keychain read follows Keychain access | Claude Desktop's own `sessionKey` cookie, held in memory only, never written or logged | Last step of `Auto` |
 | Claude Code limits, Web | `claude.ai` | Background reads follow your refresh setting | The `sessionKey` you pasted | Last step of `Auto`; needs a pasted key |
 | Cursor limits | `cursor.com` | Background reads at most every 5 minutes, never under Manual | A session cookie built from Cursor's own sign-in or one you pasted | Off |
 | Codex reset credits | `chatgpt.com` | Background reads at most every 30 minutes, never under Manual | The access token and account id from Codex's `auth.json` | Off |

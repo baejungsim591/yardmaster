@@ -1,30 +1,12 @@
 # Architecture
 
-Status: week 6 complete (core, CLI, tray app, MCP server, release pipeline); pivot
-phase 0 done (`yardmaster-agents`, main window), phase 1 Now done (live sessions,
-footprint, leftovers, end session, sweep), phase 2a Reclaim done (`prune_safely`,
-archive, restore, purge; since Reclaim v2 R2 prune moves to the system Trash), phase 2b Reclaim done (leftover caches, agent worktrees),
-Reclaim v2 done (R0–R8: `yardmaster-space` catalog, scan, Trash mover, clean plans,
-growth history and auto clean, project build output and Downloads, owner commands in
-the app, `disk_footprint` in the MCP server),
-phase 3 History done (first prompt, full-text search,
-Markdown export, resume with `cd`), phase 4a Usage done (tokens per local day, agent,
-project, model, and session; Codex's and Claude Code's last plan limits; no prices), phase 5a Config
-done (read-only inventory of MCP servers, skills, rule files with drift, hooks,
-permissions, and findings across Claude Code, Codex, Cursor, Gemini CLI, and OpenCode), phase 6a
-Hygiene done (read-only: credentials found in transcripts, tool output, edit
-snapshots, and config files; per-session action audit with risk flags), phase 1c
-Now done (a live session knows its terminal and worktree; one click brings the
-terminal to the front), OpenCode done as a third vendor (sessions from `opencode.db`
-in History, search, export, audit, Usage, and the credential scan; its live sessions'
-state in Now; its config in Config), Gemini CLI done as a fourth vendor (sessions from
-`~/.gemini/tmp/<project>/chats/` in History, search, export, audit, Usage, Reclaim, and
-the credential scan; live state in Now; `gemini mcp add` as a copy target), Cursor (editor
-agent and `cursor-agent`), Antigravity, Pi, Qwen Code, and Kimi Code done as further vendors
-(History, search, export, audit, Usage, the credential scan, Config; live state in Now
-for the CLIs; Reclaim for Cursor, Pi, and Qwen Code; `qwen mcp add` and `pi mcp add` as
-copy targets), usage by model provider (DeepSeek, Kimi, Qwen and other models through
-any agent), and port verdicts and stable per-folder ports done. This document grows as modules land.
+This document describes the code as it is: the crates, each module's responsibility,
+and the invariants every client keeps. Yardmaster covers ports and their owners, live
+agent sessions (Now), agent and dev-disk cleanup through the system Trash (Reclaim),
+a cross-vendor session browser (History), token usage and plan limits (Usage), what each
+agent loads (Config), and credentials and risky actions agents left behind (Hygiene),
+across Claude Code, Codex, Gemini CLI, OpenCode, Cursor, Antigravity, Pi, Qwen Code, and
+Kimi Code. It grows as modules land.
 
 ## Principles
 
@@ -167,9 +149,12 @@ already in the tree through Tauri) for Codex's `config.toml` in `config`, and ru
 (MIT; `bundled`, so SQLite (public domain) is compiled in and every OS reads the same
 way) for OpenCode's `opencode.db`, opened read-only.
 No credentials and no writes to vendor files outside `write`. No network either, except
-two requests the user starts by hand: `health` checking a remote MCP server (the system
-`curl`, no credentials) and `write::install` fetching a skill from GitHub (the system
-`git`). `hygiene` reads the most
+requests the user starts by hand (`health` checking a remote MCP server with the system
+`curl` and no credentials, `write::install` and `write::update` fetching a skill from
+GitHub with the system `git`, `skill_search`) and the vendor limits sources
+(`claude_limits`, `cursor_limits`, `cursor_usage`, `codex_resets`, `gemini_limits`),
+which the app runs. Of those, only the Claude Code limits source is on by default
+(`Auto`); the site's safety page lists every call. `hygiene` reads the most
 sensitive data in the crate (credentials in transcripts) and copies none of it out: a
 hit is a fingerprint, a key name, and a masked preview. Three side effects, each behind one
 module: `stop` (ending sessions, sweeping leftovers) only calls
