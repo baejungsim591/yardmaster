@@ -1,3 +1,5 @@
 [toolchain]
-channel = "stable"
+# Pinned so CI and every machine lint with the same clippy: a new stable can add lints
+# (1.100 added `assert_is_empty`) and turn CI red with no code change. Bump on purpose.
+channel = "1.98.1"
 components = ["rustfmt", "clippy"]

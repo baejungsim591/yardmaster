@@ -165,8 +165,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch; the version is the pin below
         with:
+          toolchain: 1.98.1 # keep in step with rust-toolchain.toml
           targets: ${{ matrix.target }}
       - name: Build
         shell: bash
@@ -248,8 +249,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch; the version is the pin below
         with:
+          toolchain: 1.98.1 # keep in step with rust-toolchain.toml
           targets: ${{ matrix.targets }}
       - name: Tauri system dependencies (Linux)
         if: runner.os == 'Linux'
@@ -609,7 +611,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch; the version is the pin below
+        with:
+          toolchain: 1.98.1 # keep in step with rust-toolchain.toml
       - name: Publish in dependency order
         shell: bash
         env:
