@@ -63,8 +63,18 @@ pub(crate) fn token_ok(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
 }
 
-/// The token in a credentials JSON (`{"claudeAiOauth": {...}}`), when it holds one.
-pub(crate) fn parse(json: &[u8]) -> Option<OAuthToken> {
+/// What looking up Claude Code's OAuth sign-in found: a usable token, an entry whose
+/// tokens were cleared on sign-out or failed refresh, or nothing at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CredentialLookup {
+    Token(OAuthToken),
+    SignedOut,
+    Missing,
+}
+
+/// The token in a credentials JSON (`{"claudeAiOauth": {...}}`), distinguishing an
+/// empty cleared `accessToken` (signed out) from a missing or malformed entry.
+pub(crate) fn parse_lookup(json: &[u8]) -> CredentialLookup {
     #[derive(Deserialize)]
     struct File {
         #[serde(rename = "claudeAiOauth")]
@@ -80,23 +90,42 @@ pub(crate) fn parse(json: &[u8]) -> Option<OAuthToken> {
         subscription_type: Option<String>,
         rate_limit_tier: Option<String>,
     }
-    let file: File = serde_json::from_slice(json).ok()?;
-    let oauth = file.oauth?;
-    let access = oauth.access_token.filter(|t| token_ok(t))?;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked finite, ≥ 0
-    let expires_at_ms = oauth
-        .expires_at
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(|v| v as u64);
-    Some(OAuthToken {
-        access,
-        expires_at_ms,
-        scopes: oauth.scopes,
-        plan: plan_label(
-            oauth.subscription_type.as_deref(),
-            oauth.rate_limit_tier.as_deref(),
-        ),
-    })
+    let Ok(file) = serde_json::from_slice::<File>(json) else {
+        return CredentialLookup::Missing;
+    };
+    let Some(oauth) = file.oauth else {
+        return CredentialLookup::Missing;
+    };
+    match oauth.access_token {
+        Some(access) if token_ok(&access) => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // checked finite, ≥ 0
+            let expires_at_ms = oauth
+                .expires_at
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v as u64);
+            CredentialLookup::Token(OAuthToken {
+                access,
+                expires_at_ms,
+                scopes: oauth.scopes,
+                plan: plan_label(
+                    oauth.subscription_type.as_deref(),
+                    oauth.rate_limit_tier.as_deref(),
+                ),
+            })
+        }
+        Some(access) if access.is_empty() => CredentialLookup::SignedOut,
+        _ => CredentialLookup::Missing,
+    }
+}
+
+/// The token in a credentials JSON (`{"claudeAiOauth": {...}}`), when it holds one.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse(json: &[u8]) -> Option<OAuthToken> {
+    match parse_lookup(json) {
+        CredentialLookup::Token(token) => Some(token),
+        CredentialLookup::SignedOut | CredentialLookup::Missing => None,
+    }
 }
 
 /// `Pro`, `Max 5x`, `Max 20x`, `Team`, `Enterprise`, `Free` from Claude Code's
@@ -117,16 +146,26 @@ pub(crate) fn plan_label(subscription: Option<&str>, tier: Option<&str>) -> Opti
     Some(label.to_owned())
 }
 
-/// The token in `<claude_root>/.credentials.json`, when that file holds one.
-pub(crate) fn from_file(claude_root: &Path) -> Option<OAuthToken> {
+/// Look up the token in `<claude_root>/.credentials.json`.
+pub(crate) fn from_file_lookup(claude_root: &Path) -> CredentialLookup {
     use std::io::Read;
-    let file = std::fs::File::open(claude_root.join(".credentials.json")).ok()?;
+    let Ok(file) = std::fs::File::open(claude_root.join(".credentials.json")) else {
+        return CredentialLookup::Missing;
+    };
     let mut buf = Vec::new();
-    file.take(MAX_FILE + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > MAX_FILE {
-        return None;
+    if file.take(MAX_FILE + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 > MAX_FILE {
+        return CredentialLookup::Missing;
     }
-    parse(&buf)
+    parse_lookup(&buf)
+}
+
+/// The token in `<claude_root>/.credentials.json`, when that file holds one.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn from_file(claude_root: &Path) -> Option<OAuthToken> {
+    match from_file_lookup(claude_root) {
+        CredentialLookup::Token(token) => Some(token),
+        CredentialLookup::SignedOut | CredentialLookup::Missing => None,
+    }
 }
 
 /// True when a credentials file is there to read (no secret is read).
@@ -137,13 +176,14 @@ pub(crate) fn file_exists(claude_root: &Path) -> bool {
 /// The freshest token among the Keychain items Claude Code keeps, reading each with
 /// `/usr/bin/security`. macOS may ask the user first; `wait` is how long to give them.
 #[cfg(target_os = "macos")]
-pub(crate) fn from_keychain(wait: Duration, now_ms: u64) -> Result<Option<OAuthToken>, String> {
+pub(crate) fn from_keychain(wait: Duration, now_ms: u64) -> Result<CredentialLookup, String> {
     let services = keychain_services()?;
     let mut best: Option<OAuthToken> = None;
+    let mut saw_signed_out = false;
     let mut refused = false;
     for service in services {
         match read_keychain_item(&service, wait) {
-            Ok(Some(token)) => {
+            Ok(CredentialLookup::Token(token)) => {
                 if best
                     .as_ref()
                     .is_none_or(|b| rank(&token, now_ms) > rank(b, now_ms))
@@ -151,14 +191,21 @@ pub(crate) fn from_keychain(wait: Duration, now_ms: u64) -> Result<Option<OAuthT
                     best = Some(token);
                 }
             }
-            Ok(None) => {}
+            Ok(CredentialLookup::SignedOut) => saw_signed_out = true,
+            Ok(CredentialLookup::Missing) => {}
             Err(()) => refused = true,
         }
     }
-    if best.is_none() && refused {
+    if let Some(token) = best {
+        return Ok(CredentialLookup::Token(token));
+    }
+    if refused {
         return Err("macOS did not hand over Claude Code's sign-in from the Keychain".to_owned());
     }
-    Ok(best)
+    if saw_signed_out {
+        return Ok(CredentialLookup::SignedOut);
+    }
+    Ok(CredentialLookup::Missing)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -213,17 +260,18 @@ pub(crate) fn service_names(dump: &str) -> Vec<String> {
     names
 }
 
-/// One item's token; `Err` when macOS refused or the read timed out.
+/// One item's credential lookup; `Err` when macOS refused or the read timed out.
 #[cfg(target_os = "macos")]
-fn read_keychain_item(service: &str, wait: Duration) -> Result<Option<OAuthToken>, ()> {
+fn read_keychain_item(service: &str, wait: Duration) -> Result<CredentialLookup, ()> {
     let out = run_security(&["find-generic-password", "-s", service, "-w"], wait)?;
     let text = String::from_utf8_lossy(&out);
     let text = text.trim();
-    if let Some(token) = parse(text.as_bytes()) {
-        return Ok(Some(token));
+    match parse_lookup(text.as_bytes()) {
+        CredentialLookup::Missing => {}
+        found => return Ok(found),
     }
     // `security -w` prints an item that is not plain text as hex.
-    Ok(hex_decode(text).and_then(|bytes| parse(&bytes)))
+    Ok(hex_decode(text).map_or(CredentialLookup::Missing, |bytes| parse_lookup(&bytes)))
 }
 
 /// Run `/usr/bin/security` with `args`, giving macOS `wait` to ask the user; the
@@ -383,5 +431,23 @@ keychain: "/Users/x/Library/Keychains/login.keychain-db"
         assert_eq!(hex_decode("7b7d").unwrap(), b"{}");
         assert!(hex_decode("7b7").is_none());
         assert!(hex_decode("zz").is_none());
+    }
+
+    #[test]
+    fn cleared_tokens_are_reported_as_signed_out() {
+        let cleared = r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"scopes":["user:profile"],"subscriptionType":"team"}}"#;
+        assert_eq!(
+            parse_lookup(cleared.as_bytes()),
+            CredentialLookup::SignedOut
+        );
+        assert_eq!(parse_lookup(b"{}"), CredentialLookup::Missing);
+        let short = json("").replace(TOKEN, "short");
+        assert_eq!(parse_lookup(short.as_bytes()), CredentialLookup::Missing);
+
+        let dir = std::env::temp_dir().join(format!("ym-cred-cleared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".credentials.json"), cleared).unwrap();
+        assert_eq!(from_file_lookup(&dir), CredentialLookup::SignedOut);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

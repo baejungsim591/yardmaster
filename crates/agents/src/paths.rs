@@ -109,6 +109,23 @@ pub fn cursor_user_dir() -> Option<PathBuf> {
     }
 }
 
+/// Claude Desktop's user data folder (`Cookies` / `Network/Cookies` live here):
+/// `~/Library/Application Support/Claude` on macOS, `%APPDATA%\Claude` on Windows,
+/// `$XDG_CONFIG_HOME/Claude` (default `~/.config/Claude`) elsewhere.
+#[must_use]
+pub fn claude_desktop_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        home().map(|h| h.join("Library/Application Support/Claude"))
+    } else if cfg!(windows) {
+        non_empty("APPDATA").map(|d| PathBuf::from(d).join("Claude"))
+    } else {
+        non_empty("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".config")))
+            .map(|d| d.join("Claude"))
+    }
+}
+
 /// Antigravity's data directory: `~/.gemini/antigravity` (inside Gemini CLI's folder,
 /// but not moved by `GEMINI_CLI_HOME`).
 #[must_use]

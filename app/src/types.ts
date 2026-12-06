@@ -1150,6 +1150,9 @@ export interface LimitsAttempt {
   error: string | null;
 }
 
+/** Mirrors `yardmaster_agents::claude_limits::ClaudeSetup`. */
+export type ClaudeSetup = "signed_out" | "no_sign_in";
+
 /** Mirrors `claude_fetch::ClaudeFetchStatus` (command `claude_limits_status`). */
 export interface ClaudeFetchStatus {
   source: LimitsSource;
@@ -1165,6 +1168,8 @@ export interface ClaudeFetchStatus {
   /** The macOS Keychain applies (show the Keychain setting only then). */
   keychain: boolean;
   token_held: boolean;
+  /** Set when no source answered and Claude Code needs the user to sign in. */
+  setup: ClaudeSetup | null;
 }
 
 /** Mirrors `usage_view::Pace`. */

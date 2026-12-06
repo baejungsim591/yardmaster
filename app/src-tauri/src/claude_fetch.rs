@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use yardmaster_agents::claude_limits::{
     claude_command_found, has_credentials_file, has_session_key, Attempt, ClaudeLimitsFetcher,
-    FetchRequest,
+    ClaudeSetup, FetchRequest,
 };
 use yardmaster_agents::LimitSource;
 use yardmaster_core::config::{ClaudeLimitsSource, KeychainAccess};
@@ -49,6 +49,8 @@ pub struct ClaudeFetchStatus {
     pub keychain: bool,
     /// An OAuth token is held in memory (read after a click).
     pub token_held: bool,
+    /// Set when no source answered and Claude Code needs the user to sign in.
+    pub setup: Option<ClaudeSetup>,
 }
 
 /// Wakes the worker: `Some(true)` for a user's Refresh, `Some(false)` after a setting
@@ -148,6 +150,7 @@ fn run(shared: &Shared) {
                 s.error = None;
                 s.attempts.clear();
                 s.needs_click = false;
+                s.setup = None;
             });
             shared.limits_changed();
             continue;
@@ -174,20 +177,22 @@ fn run(shared: &Shared) {
             user_action,
             data_dir,
             claude_root: yardmaster_agents::paths::claude_root(),
+            claude_desktop_dir: yardmaster_agents::paths::claude_desktop_dir(),
             home: yardmaster_agents::paths::home(),
             config_dir_set: std::env::var_os("CLAUDE_CONFIG_DIR").is_some(),
             now_ms: now_ms(),
         });
         fetch.update(|s| {
             s.refreshing = false;
-            // Waiting on the Keychain is not a failure: opening Yardmaster or Refresh
-            // reads it, and the card says so without an error.
-            s.error = if report.needs_click && report.attempts.is_empty() {
-                None
-            } else {
-                report.error()
-            };
+            // Waiting on the Keychain or showing a calm Sign-in guide is not a red failure.
+            s.error =
+                if (report.needs_click && report.attempts.is_empty()) || report.setup.is_some() {
+                    None
+                } else {
+                    report.error()
+                };
             s.needs_click = report.needs_click;
+            s.setup = report.setup;
             s.attempts = report.attempts;
             s.checked_ms = Some(now_ms());
             s.token_held = fetcher.has_token();

@@ -610,7 +610,11 @@ pub fn live_limits(
                 Agent::ClaudeCode => {
                     if let Some(status) = claude {
                         if l.windows.is_empty() {
-                            l.missing = Some(claude_missing(status).to_owned());
+                            l.missing = if status.setup.is_some() && !status.refreshing {
+                                None
+                            } else {
+                                Some(claude_missing(status).to_owned())
+                            };
                         }
                         l.fetch = Some(status.clone());
                     }
@@ -2183,5 +2187,20 @@ mod tests {
         assert_eq!(payload.sessions[0].label, "Transcript deleted");
         let titles: Vec<_> = payload.limits.iter().map(|l| l.title.as_str()).collect();
         assert!(!titles.contains(&"Pi"), "{titles:?}");
+    }
+
+    #[test]
+    fn claude_setup_clears_missing_note_and_carries_setup() {
+        let status = ClaudeFetchStatus {
+            setup: Some(yardmaster_agents::claude_limits::ClaudeSetup::SignedOut),
+            ..ClaudeFetchStatus::default()
+        };
+        let rows = live_limits(&[], &[], 0, Display::default(), Some(&status), None);
+        let claude = rows.iter().find(|l| l.agent == Agent::ClaudeCode).unwrap();
+        assert_eq!(claude.missing, None);
+        assert_eq!(
+            claude.fetch.as_ref().and_then(|f| f.setup),
+            Some(yardmaster_agents::claude_limits::ClaudeSetup::SignedOut)
+        );
     }
 }

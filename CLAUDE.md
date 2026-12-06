@@ -229,6 +229,16 @@ Ubuntu, macOS, and Windows. Anything that fails CI is not done.
   - Web: a claude.ai `sessionKey` the user pastes, stored in
     `data_dir()/secrets/claude-session-key` (0600, atomic), sent only to `claude.ai`,
     never returned to the UI, never read from a browser's cookie store.
+  - Signed-out state & silent Claude Desktop fallback: cleared Keychain / credentials
+    tokens (`accessToken: ""`, `expiresAt: 0`) are recognised as signed out
+    (`ClaudeSetup::SignedOut`), skipping the CLI probe in `Auto` and showing a calm
+    Sign in guide instead of a red error. In `Auto` only, when OAuth, CLI, and any
+    pasted Web key produce no reading, Yardmaster silently tries Claude Desktop's
+    `sessionKey` cookie from its `Cookies` SQLite DB (`Claude Safe Storage` on macOS,
+    under the same `KeychainAccess` policy, derived key held in memory only, never
+    written or logged); every failure (missing file, locked DB, Keychain refusal,
+    decryption mismatch, Cloudflare/HTTP/rate-limit error) is swallowed silently so the
+    user never sees an error from it.
   - Background fetches follow the user's refresh setting. While the relay's reading
     is fresh they still run at most every 15 minutes (the relay has no plan or
     resets). A CLI reading keeps the previous plan, and its resets when under 24 h
