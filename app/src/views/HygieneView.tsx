@@ -19,19 +19,13 @@ import type {
   SecretsRequest,
   SessionRow,
 } from "../types";
+import { useT } from "../i18n";
 import { ViewHeader } from "./ViewHeader";
 
 type Section = "secrets" | "risks" | "audit";
 type AgentChoice = "all" | NonNullable<SecretsRequest["agent"]>;
 
-const SECTIONS: { value: Section; label: string; title: string }[] = [
-  { value: "secrets", label: "Secrets", title: "Credentials found in transcripts, tool output, edit snapshots, and config files" },
-  { value: "risks", label: "Risks", title: "Risky actions across every agent and session" },
-  { value: "audit", label: "Audit", title: "What one session ran, wrote, read, and fetched" },
-];
-
-const AGENTS: { value: AgentChoice; label: string }[] = [
-  { value: "all", label: "All" },
+const AGENT_CHOICES: { value: AgentChoice; label: string }[] = [
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
   { value: "gemini-cli", label: "Gemini CLI" },
@@ -54,13 +48,23 @@ export function HygieneView({ sessions, onOpenHistory }: { sessions: SessionsSta
   const [section, setSection] = useState<Section>("secrets");
   const [agent, setAgent] = useState<AgentChoice>("all");
   const [target, setTarget] = useState<{ key: string; index: number } | null>(null);
+  const { t } = useT();
+  const sections: { value: Section; label: string; title: string }[] = [
+    { value: "secrets", label: t("hygiene.section.secrets"), title: t("hygiene.section.secretsTitle") },
+    { value: "risks", label: t("hygiene.section.risks"), title: t("hygiene.section.risksTitle") },
+    { value: "audit", label: t("hygiene.section.audit"), title: t("hygiene.section.auditTitle") },
+  ];
+  const agents: { value: AgentChoice; label: string }[] = [
+    { value: "all", label: t("hygiene.all") },
+    ...AGENT_CHOICES,
+  ];
 
   return (
     <div className="flex h-full flex-col">
-      <ViewHeader title="Hygiene" subtitle="What your agents leaked and what they did. Nothing is edited; a chat can be moved to the archive." />
+      <ViewHeader title={t("hygiene.title")} subtitle={t("hygiene.subtitle")} />
       <div className="flex flex-wrap items-center gap-2 px-5 pb-2">
-        <Segmented label="Section" value={section} options={SECTIONS} onChange={setSection} />
-        {section === "secrets" && <Segmented label="Agent" value={agent} options={AGENTS} onChange={setAgent} />}
+        <Segmented label={t("hygiene.section.label")} value={section} options={sections} onChange={setSection} />
+        {section === "secrets" && <Segmented label={t("hygiene.agent")} value={agent} options={agents} onChange={setAgent} />}
       </div>
       <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
         {section === "secrets" ? (
@@ -96,6 +100,7 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
   const [failure, setFailure] = useState<string | null>(null);
   const [status, setStatus] = useState<ScanStatus | null>(null);
   const [finished, setFinished] = useState(false);
+  const { t } = useT();
 
   useEffect(() => {
     let cancelled = false;
@@ -166,13 +171,13 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
         <span className="mb-1 grid h-10 w-10 place-items-center rounded-full bg-wash text-ink-3" aria-hidden>
           <Icon.Shield />
         </span>
-        <p className="text-title font-medium text-ink">Look for credentials</p>
+        <p className="text-title font-medium text-ink">{t("hygiene.scan.title")}</p>
         <p className="text-meta leading-snug text-ink-3 [text-wrap:balance]">
-          Reads every transcript and config file on this machine, about a second.
+          {t("hygiene.scan.hint")}
         </p>
         {status && (
           <div className="text-fine text-ink-3">
-            {status.running && <p>A scheduled scan is running…</p>}
+            {status.running && <p>{t("hygiene.scan.running")}</p>}
             {status.last && <p>{status.last}</p>}
             <p>{status.schedule}</p>
           </div>
@@ -182,7 +187,7 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
         )}
         <div className="mt-1">
           <Button variant="accent" onClick={scan}>
-            Scan now
+            {t("hygiene.scan.now")}
           </Button>
         </div>
       </div>
@@ -205,33 +210,33 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
             size="sm"
             disabled={busy || preview !== null}
             onClick={() => review(chats.ids)}
-            title="Dry run first; nothing moves until you confirm"
+            title={t("hygiene.archive.allTitle")}
           >
-            Archive all {chats.ids.length} chats with findings
+            {t("hygiene.archive.all", { count: chats.ids.length })}
           </Button>
         )}
-        <Button size="sm" onClick={() => scan()} title={stale ? "Scan again for the selected agent" : "Scan again"}>
-          {stale ? "Scan again for this agent" : "Scan again"}
+        <Button size="sm" onClick={() => scan()} title={stale ? t("hygiene.scan.againAgentTitle") : t("hygiene.scan.again")}>
+          {stale ? t("hygiene.scan.againAgent") : t("hygiene.scan.again")}
         </Button>
       </div>
       {finished && status && !status.running && status.last !== payload.status.last && (
-        <p className="px-2.5 text-fine text-ink-2">A scheduled scan finished. Scan again to see it.</p>
+        <p className="px-2.5 text-fine text-ink-2">{t("hygiene.scan.finished")}</p>
       )}
       {chats.skipped > 0 && chats.ids.length > 0 && (
         <p className="px-2.5 text-fine text-ink-3">
-          {count(chats.skipped, "place")} in config files or outside a chat stay as they are; only whole chats can be archived.
+          {t("hygiene.archive.skipped", { count: chats.skipped })}
         </p>
       )}
       {preview && <ArchiveReview preview={preview} busy={busy} onCancel={() => setPreview(null)} onMove={move} />}
       {result && (
         <p className="rise mx-1 mt-1 rounded-control bg-wash px-2 py-1.5 text-meta text-ink [text-wrap:pretty]">
           {result.message}
-          {result.result !== "nothing" && " The archive still holds the chat until you empty it in Reclaim, under Archive."}
+          {result.result !== "nothing" && ` ${t("hygiene.archive.stillHeld")}`}
         </p>
       )}
       {failure && <p className="mx-1 mt-1 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{failure}</p>}
       {payload.groups.length === 0 ? (
-        <p className="px-2.5 pt-4 text-meta text-ink-3">Nothing that looks like a credential was found.</p>
+        <p className="px-2.5 pt-4 text-meta text-ink-3">{t("hygiene.empty.none")}</p>
       ) : (
         <ul className="flex flex-col gap-px pt-1">
           {payload.groups.map((g) => (
@@ -240,7 +245,7 @@ function Secrets({ agent, onOpenHistory }: { agent: AgentChoice; onOpenHistory: 
         </ul>
       )}
       <div className="px-2.5 pt-4 text-fine text-ink-3">
-        <p>Previews mask the credential; the app never shows the value.</p>
+        <p>{t("hygiene.masked")}</p>
         {payload.notes.map((n) => (
           <p key={n} className="mt-0.5">
             {n}
@@ -289,6 +294,7 @@ function ArchiveReview({
   onCancel: () => void;
   onMove: (preview: PrunePreview) => void;
 }) {
+  const { t } = useT();
   const empty = preview.count === 0;
   return (
     <div className="rise mx-1 mt-1 rounded-control bg-wash px-2 py-2 text-meta">
@@ -307,24 +313,23 @@ function ArchiveReview({
               <span className="tnum text-right font-mono text-fine text-ink-2">{item.size}</span>
             </li>
           ))}
-          {preview.more > 0 && <li className="px-1.5 py-1 text-fine text-ink-3">and {preview.more} more</li>}
+          {preview.more > 0 && <li className="px-1.5 py-1 text-fine text-ink-3">{t("hygiene.archive.more", { count: preview.more })}</li>}
         </ul>
       )}
       {!empty && (
         <p className="mt-2 px-0.5 text-fine text-ink-3 [text-wrap:pretty]">
-          The chat moves whole into the archive; the credential inside stays there until you empty the archive in Reclaim.
-          Restore any time from the same place.
+          {t("hygiene.archive.note")}
         </p>
       )}
       <div className="mt-2 flex items-center justify-end gap-1.5">
         {busy ? (
-          <span className="text-ink-2">Working…</span>
+          <span className="text-ink-2">{t("hygiene.archive.working")}</span>
         ) : (
           <>
-            <Button onClick={onCancel}>{empty ? "OK" : "Cancel"}</Button>
+            <Button onClick={onCancel}>{empty ? t("hygiene.ok") : t("hygiene.cancel")}</Button>
             {!empty && (
               <Button variant="accent" onClick={() => onMove(preview)} autoFocus>
-                Move {preview.size} to the archive
+                {t("hygiene.archive.move", { size: preview.size })}
               </Button>
             )}
           </>
@@ -332,11 +337,6 @@ function ArchiveReview({
       </div>
     </div>
   );
-}
-
-/** `1 place`, `3 places`. */
-function count(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 function GroupRow({
@@ -351,6 +351,7 @@ function GroupRow({
   onArchive: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { t } = useT();
   return (
     <li className="rounded-row hover:bg-wash">
       <button
@@ -369,9 +370,9 @@ function GroupRow({
             {group.is_new && (
               <span
                 className="text-fine font-medium text-accent-ink"
-                title="First seen since the scan before the last scheduled one"
+                title={t("hygiene.group.newTitle")}
               >
-                New
+                {t("hygiene.group.new")}
               </span>
             )}
             <span className={`text-fine font-medium ${group.confidence === "high" ? "text-accent-ink" : "text-ink-3"}`}>
@@ -380,7 +381,8 @@ function GroupRow({
           </div>
         </div>
         <span className="tnum shrink-0 font-mono text-meta text-ink-3">
-          {count(group.places, "place")} · {count(group.sessions, "session")} · {count(group.files, "file")}
+          {t("hygiene.group.places", { count: group.places })} · {t("hygiene.group.sessions", { count: group.sessions })} ·{" "}
+          {t("hygiene.group.files", { count: group.files })}
         </span>
       </button>
       {open && (
@@ -399,13 +401,13 @@ function GroupRow({
                         size="sm"
                         disabled={busy}
                         onClick={() => onArchive(sessionId(h.session_key) ?? "")}
-                        title="Dry run first; the whole chat moves to the archive"
+                        title={t("hygiene.group.archiveTitle")}
                       >
-                        Archive this chat
+                        {t("hygiene.group.archive")}
                       </Button>
                     )}
-                    <Button size="sm" onClick={() => onOpenHistory(h.session_key ?? "")} title={h.session_label ?? "Open the session list"}>
-                      Open in History
+                    <Button size="sm" onClick={() => onOpenHistory(h.session_key ?? "")} title={h.session_label ?? t("hygiene.group.openListTitle")}>
+                      {t("hygiene.group.openHistory")}
                     </Button>
                   </span>
                 )}
@@ -414,7 +416,7 @@ function GroupRow({
               <div className="break-all font-mono text-meta text-ink-2">{h.preview}</div>
             </li>
           ))}
-          {group.more > 0 && <li className="pl-2.5 text-fine text-ink-3">and {group.more} more places</li>}
+          {group.more > 0 && <li className="pl-2.5 text-fine text-ink-3">{t("hygiene.group.more", { count: group.more })}</li>}
         </ul>
       )}
     </li>
@@ -422,12 +424,6 @@ function GroupRow({
 }
 
 /* --- risks --------------------------------------------------------------------------- */
-
-const RISK_DAYS: { value: string; label: string }[] = [
-  { value: "1", label: "1 day" },
-  { value: "7", label: "7 days" },
-  { value: "30", label: "30 days" },
-];
 
 const ALL_CHOICE = "";
 
@@ -442,6 +438,12 @@ function Risks({ onOpen }: { onOpen: (key: string, index: number) => void }) {
   const [agent, setAgent] = useState(ALL_CHOICE);
   const [project, setProject] = useState(ALL_CHOICE);
   const [state, setState] = useState<RisksState>({ status: "loading", payload: null });
+  const { t } = useT();
+  const riskDays: { value: string; label: string }[] = [
+    { value: "1", label: t("hygiene.risks.days", { count: 1 }) },
+    { value: "7", label: t("hygiene.risks.days", { count: 7 }) },
+    { value: "30", label: t("hygiene.risks.days", { count: 30 }) },
+  ];
 
   useEffect(() => {
     let cancelled = false;
@@ -464,7 +466,7 @@ function Risks({ onOpen }: { onOpen: (key: string, index: number) => void }) {
 
   const { payload } = state;
   const riskOptions = [
-    { value: ALL_CHOICE, label: "All" },
+    { value: ALL_CHOICE, label: t("hygiene.all") },
     ...(payload?.risks ?? []).map((f) => ({ value: f.value, label: `${f.label} ${f.count}` })),
   ];
   const listed = (value: string, facets: RiskFacet[] | undefined) =>
@@ -474,10 +476,10 @@ function Risks({ onOpen }: { onOpen: (key: string, index: number) => void }) {
   return (
     <div>
       <div className="flex flex-wrap items-center gap-1.5 px-1 pt-1 pb-2">
-        <Segmented<string> label="Window" value={days} onChange={(v) => setDays(v as "1" | "7" | "30")} options={RISK_DAYS} />
-        <Segmented<string> label="Risk" value={risk} onChange={setRisk} options={riskOptions} />
-        <FacetPicker label="Agent" value={agent} onChange={setAgent} all="All agents" facets={payload?.agents} />
-        <FacetPicker label="Project" value={project} onChange={setProject} all="All projects" facets={payload?.projects} />
+        <Segmented<string> label={t("hygiene.risks.window")} value={days} onChange={(v) => setDays(v as "1" | "7" | "30")} options={riskDays} />
+        <Segmented<string> label={t("hygiene.risks.risk")} value={risk} onChange={setRisk} options={riskOptions} />
+        <FacetPicker label={t("hygiene.agent")} value={agent} onChange={setAgent} all={t("hygiene.risks.allAgents")} facets={payload?.agents} />
+        <FacetPicker label={t("hygiene.risks.project")} value={project} onChange={setProject} all={t("hygiene.risks.allProjects")} facets={payload?.projects} />
       </div>
       {state.status === "error" && (
         <p className="mx-1 mb-2 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{state.message}</p>
@@ -491,7 +493,7 @@ function Risks({ onOpen }: { onOpen: (key: string, index: number) => void }) {
             <div className="tnum text-meta text-ink-3">{payload.detail}</div>
           </div>
           {payload.rows.length === 0 ? (
-            <p className="px-2.5 pt-3 text-meta text-ink-3">Nothing in this window was flagged.</p>
+            <p className="px-2.5 pt-3 text-meta text-ink-3">{t("hygiene.risks.none")}</p>
           ) : (
             <ul className="flex flex-col gap-px pt-1">
               {payload.rows.map((r) => (
@@ -500,7 +502,7 @@ function Risks({ onOpen }: { onOpen: (key: string, index: number) => void }) {
             </ul>
           )}
           {payload.more > 0 && (
-            <p className="px-2.5 pt-2 text-fine text-ink-3">and {payload.more} more; narrow the filters</p>
+            <p className="px-2.5 pt-2 text-fine text-ink-3">{t("hygiene.risks.more", { count: payload.more })}</p>
           )}
           <div className="px-2.5 pt-4 text-fine text-ink-3">
             {payload.notes.map((n) => (
@@ -550,12 +552,13 @@ function FacetPicker({
 }
 
 function RiskItem({ row, onOpen }: { row: RiskRowView; onOpen: (key: string, index: number) => void }) {
+  const { t } = useT();
   return (
     <li>
       <button
         type="button"
         onClick={() => onOpen(row.session_key, row.index)}
-        title={`${row.session_label}\nOpen this action in the session's audit`}
+        title={`${row.session_label}\n${t("hygiene.risks.openAudit")}`}
         className="flex w-full flex-col gap-0.5 rounded-row px-2.5 py-1.5 text-left transition-colors duration-150 hover:bg-wash"
       >
         <span className="text-fine text-accent-ink">{row.risks.join(" · ")}</span>
@@ -600,6 +603,7 @@ function Audit({
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string | null>(target?.key ?? null);
   const [audit, setAudit] = useState<AuditState>({ status: "idle" });
+  const { t } = useT();
 
   const rows = useMemo(() => data?.rows ?? [], [data]);
   const visible = useMemo(() => {
@@ -635,12 +639,12 @@ function Audit({
     <>
       <div className="pb-1">
         <label className="block">
-          <span className="sr-only">Find a session</span>
+          <span className="sr-only">{t("hygiene.audit.find")}</span>
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Pick a session: search titles, prompts, and folders"
+            placeholder={t("hygiene.audit.placeholder")}
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
@@ -648,7 +652,7 @@ function Audit({
           />
         </label>
       </div>
-      <ul className="flex max-h-56 flex-col gap-px overflow-y-auto" aria-label="Sessions">
+      <ul className="flex max-h-56 flex-col gap-px overflow-y-auto" aria-label={t("hygiene.audit.sessions")}>
         {visible.slice(0, PICKER_ROWS).map((r) => {
           const active = r.key === picked;
           return (
@@ -672,10 +676,10 @@ function Audit({
             </li>
           );
         })}
-        {visible.length === 0 && <li className="px-2.5 py-2 text-meta text-ink-3">No session matches.</li>}
+        {visible.length === 0 && <li className="px-2.5 py-2 text-meta text-ink-3">{t("hygiene.audit.noMatch")}</li>}
       </ul>
       {visible.length > PICKER_ROWS && (
-        <p className="px-2.5 pt-1 text-fine text-ink-3">Showing {PICKER_ROWS} of {visible.length}; narrow the search.</p>
+        <p className="px-2.5 pt-1 text-fine text-ink-3">{t("hygiene.audit.showing", { shown: PICKER_ROWS, total: visible.length })}</p>
       )}
 
       {audit.status === "loading" && <SkeletonRows count={3} />}
@@ -683,12 +687,13 @@ function Audit({
         <p className="mx-1 mt-3 rounded-control bg-danger/10 px-2.5 py-1.5 text-meta text-danger">{audit.message}</p>
       )}
       {audit.status === "done" && <AuditDetail audit={audit.payload} highlight={target?.key === picked ? target.index : undefined} />}
-      {audit.status === "idle" && <p className="px-2.5 pt-4 text-meta text-ink-3">Pick a session to see what it did.</p>}
+      {audit.status === "idle" && <p className="px-2.5 pt-4 text-meta text-ink-3">{t("hygiene.audit.pick")}</p>}
     </>
   );
 }
 
 function AuditDetail({ audit, highlight }: { audit: AuditPayload; highlight?: number | undefined }) {
+  const { t } = useT();
   const marked = useRef<HTMLLIElement>(null);
   useEffect(() => {
     marked.current?.scrollIntoView({ block: "center" });
@@ -714,7 +719,7 @@ function AuditDetail({ audit, highlight }: { audit: AuditPayload; highlight?: nu
 
       {audit.risky.length > 0 && (
         <>
-          <SectionLabel>Worth a look</SectionLabel>
+          <SectionLabel>{t("hygiene.audit.worth")}</SectionLabel>
           <ul className="flex flex-col gap-px">
             {audit.risky.map((a) => (
               <ActionLine
@@ -729,7 +734,7 @@ function AuditDetail({ audit, highlight }: { audit: AuditPayload; highlight?: nu
         </>
       )}
 
-      <List title="Commands" empty="No commands ran.">
+      <List title={t("hygiene.audit.commands")} empty={t("hygiene.audit.noCommands")}>
         {audit.commands.map((c) => (
           <li key={c.text} className="flex items-baseline gap-3 rounded-row px-2.5 py-1 hover:bg-wash">
             <span className="tnum w-8 shrink-0 text-right font-mono text-meta text-ink-3">{c.count}×</span>
@@ -737,13 +742,13 @@ function AuditDetail({ audit, highlight }: { audit: AuditPayload; highlight?: nu
           </li>
         ))}
       </List>
-      <Paths title="Files written" items={audit.files_written} />
-      <Paths title="Files read" items={audit.files_read} />
-      <Paths title="URLs" items={audit.urls} />
+      <Paths title={t("hygiene.audit.filesWritten")} items={audit.files_written} />
+      <Paths title={t("hygiene.audit.filesRead")} items={audit.files_read} />
+      <Paths title={t("hygiene.audit.urls")} items={audit.urls} />
 
       <details className="group pt-3">
         <summary className="flex cursor-pointer list-none items-baseline justify-between px-2.5 pb-1">
-          <span className="text-ui font-semibold text-ink-2">All actions</span>
+          <span className="text-ui font-semibold text-ink-2">{t("hygiene.audit.allActions")}</span>
           <span className="tnum font-mono text-fine text-ink-3">{audit.actions.length}</span>
         </summary>
         <ul className="flex flex-col gap-px">
@@ -766,8 +771,9 @@ function List({ title, empty, children }: { title: string; empty: string; childr
 }
 
 function Paths({ title, items }: { title: string; items: string[] }) {
+  const { t } = useT();
   return (
-    <List title={title} empty="None.">
+    <List title={title} empty={t("hygiene.audit.none")}>
       {items.map((p) => (
         <li key={p} className="break-all rounded-row px-2.5 py-1 font-mono text-meta text-ink-2 hover:bg-wash">
           {p}

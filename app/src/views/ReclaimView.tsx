@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
 import { useReclaimEvents } from "../hooks/useSpace";
+import { useT } from "../i18n";
 import { spaceOverview } from "../lib/ipc";
 import type { ReclaimFocus, SpacePayload } from "../types";
 import { ReclaimAgents } from "./ReclaimAgents";
@@ -26,6 +27,7 @@ export type ReclaimPage =
  * `reload` to the pages; every size and sentence comes from Rust.
  */
 export function ReclaimView({ sessions, focus = null }: { sessions: SessionsState; focus?: ReclaimFocus | null }) {
+  const { t } = useT();
   const [space, setSpace] = useState<SpacePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,11 +80,11 @@ export function ReclaimView({ sessions, focus = null }: { sessions: SessionsStat
           {error ? (
             <div className="flex items-center gap-2">
               <p className="text-meta text-danger">{error}</p>
-              <Button onClick={() => reload(false)}>Retry</Button>
+              <Button onClick={() => reload(false)}>{t("reclaim.view.retry")}</Button>
             </div>
           ) : (
             <>
-              <p className="text-meta text-ink-3">Measuring dev data on this disk…</p>
+              <p className="text-meta text-ink-3">{t("reclaim.view.measuring")}</p>
               <SkeletonRows count={6} />
             </>
           )}
@@ -99,7 +101,7 @@ export function ReclaimView({ sessions, focus = null }: { sessions: SessionsStat
         {error && (
           <div className="flex items-center gap-2 px-5 pt-3">
             <p className="text-meta text-danger">{error}</p>
-            <Button onClick={() => reload(false)}>Retry</Button>
+            <Button onClick={() => reload(false)}>{t("reclaim.view.retry")}</Button>
           </div>
         )}
         {page.kind === "overview" && (

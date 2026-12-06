@@ -3,6 +3,7 @@ import { EmptyState } from "../components/EmptyState";
 import { AgentTile, Icon } from "../components/icons";
 import { Button, IconButton, SectionLabel, Segmented, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
+import { useT } from "../i18n";
 import {
   agentDataMap,
   emptyArchive,
@@ -41,6 +42,7 @@ import { ViewHeader } from "./ViewHeader";
  * same filter.
  */
 export function ReclaimAgents({ sessions }: { sessions: SessionsState }) {
+  const { t } = useT();
   const { data, loading, error, refresh } = sessions;
   const storage = data?.storage;
   const [archive, setArchive] = useState<ArchivePayload | null>(null);
@@ -86,14 +88,14 @@ export function ReclaimAgents({ sessions }: { sessions: SessionsState }) {
   return (
     <div className="flex h-full flex-col">
       <ViewHeader
-        title="AI agent data"
+        title={t("reclaim.agents.title")}
         subtitle={
           storage
-            ? `${storage.total} of agent transcripts in ${storage.sessions} session${storage.sessions === 1 ? "" : "s"}. Clean up moves old sessions, leftovers, and worktrees to the Trash.`
-            : "Disk used by agent transcripts on this machine."
+            ? t("reclaim.agents.subtitle", { size: storage.total, count: storage.sessions })
+            : t("reclaim.agents.subtitleEmpty")
         }
       >
-        <IconButton label="Scan again" onClick={scanAgain}>
+        <IconButton label={t("reclaim.agents.scanAgain")} onClick={scanAgain}>
           <span className={loading ? "shimmer" : ""}>
             <Icon.Refresh />
           </span>
@@ -112,8 +114,8 @@ export function ReclaimAgents({ sessions }: { sessions: SessionsState }) {
       ) : !hasRows ? (
         <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
           <EmptyState
-            title="No agent sessions found"
-            hint="Yardmaster reads the folders each agent keeps on disk (~/.claude, ~/.codex, …). Nothing is there yet."
+            title={t("reclaim.agents.noneTitle")}
+            hint={t("reclaim.agents.noneHint")}
           />
           {archiveError && <Notice>{archiveError}</Notice>}
           {archive && <Archive archive={archive} vendor={vendor} onChanged={changed} />}
@@ -176,6 +178,7 @@ function Swatch({ category }: { category: AgentDataCategory["key"] }) {
 }
 
 function LockMark() {
+  const { t } = useT();
   return (
     <svg
       width="10"
@@ -187,7 +190,7 @@ function LockMark() {
       strokeLinecap="round"
       strokeLinejoin="round"
       role="img"
-      aria-label="Locked"
+      aria-label={t("reclaim.agents.locked")}
     >
       <rect x="3" y="7" width="10" height="7" rx="1.5" />
       <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
@@ -203,6 +206,7 @@ function LockMark() {
  * measured again after `reclaim://changed` or when `reloadKey` changes.
  */
 function AgentDataMap({ reloadKey }: { reloadKey: number }) {
+  const { t } = useT();
   const [map, setMap] = useState<AgentDataMapPayload | null>(null);
   const [failed, setFailed] = useState(false);
   const seq = useRef(0);
@@ -234,13 +238,13 @@ function AgentDataMap({ reloadKey }: { reloadKey: number }) {
   if (failed && !map) return null;
   return (
     <section>
-      <SectionLabel trailing={<Readout>read-only</Readout>}>What each agent keeps</SectionLabel>
+      <SectionLabel trailing={<Readout>{t("reclaim.agents.readOnly")}</Readout>}>{t("reclaim.agents.keeps")}</SectionLabel>
       {!map ? (
         <div className="px-2.5 pb-1" aria-hidden>
           <span className="shimmer block h-2.5 w-full rounded-full bg-wash-2" />
         </div>
       ) : map.vendors.length === 0 ? (
-        <Quiet>No agent folders found.</Quiet>
+        <Quiet>{t("reclaim.agents.noFolders")}</Quiet>
       ) : (
         <ul className="flex flex-col gap-3 px-2.5 pb-1">
           {map.vendors.map((v) => (
@@ -304,21 +308,6 @@ type What = NonNullable<PruneRequest["what"]>;
 type Age = "7" | "30" | "90" | "180" | "365";
 type CleanAgent = NonNullable<PruneRequest["agent"]>;
 type AgentChoice = "all" | CleanAgent;
-
-const WHATS: { value: What; label: string; title: string }[] = [
-  { value: "sessions", label: "Sessions", title: "Session transcripts and their files" },
-  { value: "caches", label: "Leftovers", title: "Debug logs, shell snapshots, MCP logs, and temporary files" },
-  { value: "worktrees", label: "Worktrees", title: "Git worktrees agents created; only ones with nothing uncommitted" },
-  { value: "all", label: "All", title: "Sessions, leftovers, and worktrees" },
-];
-
-const AGES: { value: Age; label: string; title: string }[] = [
-  { value: "7", label: "1 w", title: "Not used for a week" },
-  { value: "30", label: "30 d", title: "Not used for 30 days" },
-  { value: "90", label: "90 d", title: "Not used for 90 days" },
-  { value: "180", label: "6 mo", title: "Not used for six months" },
-  { value: "365", label: "1 y", title: "Not used for a year" },
-];
 
 /** The agents Yardmaster can clean up, in the order the filter lists them. */
 const CLEANABLE: CleanAgent[] = ["claude-code", "codex", "gemini-cli", "cursor", "pi", "qwen-code"];
@@ -404,6 +393,20 @@ function CleanUp({
   above: React.ReactNode;
   below: React.ReactNode;
 }) {
+  const { t, lang } = useT();
+  const whats: { value: What; label: string; title: string }[] = [
+    { value: "sessions", label: t("reclaim.agents.whatSessions"), title: t("reclaim.agents.whatSessionsTitle") },
+    { value: "caches", label: t("reclaim.agents.whatLeftovers"), title: t("reclaim.agents.whatLeftoversTitle") },
+    { value: "worktrees", label: t("reclaim.agents.whatWorktrees"), title: t("reclaim.agents.whatWorktreesTitle") },
+    { value: "all", label: t("reclaim.agents.whatAll"), title: t("reclaim.agents.whatAllTitle") },
+  ];
+  const ages: { value: Age; label: string; title: string }[] = [
+    { value: "7", label: t("reclaim.agents.age7"), title: t("reclaim.agents.age7Title") },
+    { value: "30", label: t("reclaim.agents.age30"), title: t("reclaim.agents.age30Title") },
+    { value: "90", label: t("reclaim.agents.age90"), title: t("reclaim.agents.age90Title") },
+    { value: "180", label: t("reclaim.agents.age180"), title: t("reclaim.agents.age180Title") },
+    { value: "365", label: t("reclaim.agents.age365"), title: t("reclaim.agents.age365Title") },
+  ];
   const [what, setWhat] = useState<What>("sessions");
   const [age, setAge] = useState<Age>("30");
   const [agentPick, setAgentPick] = useState<AgentChoice>("all");
@@ -418,10 +421,10 @@ function CleanUp({
       if (a && !seen.has(a)) seen.set(a, r.display.agent);
     }
     return [
-      { value: "all" as AgentChoice, label: "All agents" },
+      { value: "all" as AgentChoice, label: t("reclaim.agents.allAgents") },
       ...CLEANABLE.filter((a) => seen.has(a)).map((a) => ({ value: a as AgentChoice, label: seen.get(a) ?? a })),
     ];
-  }, [rows]);
+  }, [rows, lang]);
   const agent: AgentChoice = agentOptions.some((o) => o.value === agentPick) ? agentPick : "all";
   const agentLabel = agentOptions.find((o) => o.value === agent)?.label ?? "";
 
@@ -470,7 +473,7 @@ function CleanUp({
     setAgentPick(a);
     setProject(null);
   };
-  const scopeLabel = pickedProject ? pickedProject.label : agent === "all" ? "all" : agentLabel;
+  const scopeLabel = pickedProject ? pickedProject.label : agent === "all" ? null : agentLabel;
   const preview = dry.state === "ready" ? dry.preview : null;
   const busy = flow.phase === "moving";
 
@@ -478,40 +481,40 @@ function CleanUp({
     <>
       <main className="scroll flex-1 overflow-y-auto px-4 pb-4">
         {above}
-        <SectionLabel>Clean up</SectionLabel>
+        <SectionLabel>{t("reclaim.agents.cleanUp")}</SectionLabel>
         <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 px-2.5 pb-1">
-          <span className="text-meta text-ink-3">Clean up</span>
+          <span className="text-meta text-ink-3">{t("reclaim.agents.cleanUp")}</span>
           <div>
-            <Segmented label="What" value={what} options={WHATS} onChange={(v) => setWhat(v)} />
+            <Segmented label={t("reclaim.agents.what")} value={what} options={whats} onChange={(v) => setWhat(v)} />
           </div>
-          <span className="text-meta text-ink-3">Not used for</span>
+          <span className="text-meta text-ink-3">{t("reclaim.agents.notUsedFor")}</span>
           <div>
-            <Segmented label="Not used for" value={age} options={AGES} onChange={(v) => setAge(v)} />
+            <Segmented label={t("reclaim.agents.notUsedFor")} value={age} options={ages} onChange={(v) => setAge(v)} />
           </div>
-          <span className="text-meta text-ink-3">Agent</span>
+          <span className="text-meta text-ink-3">{t("reclaim.agents.agent")}</span>
           <div>
-            <Segmented label="Agent" value={agent} options={agentOptions} onChange={pickAgent} />
+            <Segmented label={t("reclaim.agents.agent")} value={agent} options={agentOptions} onChange={pickAgent} />
           </div>
         </div>
 
         {includesSessions ? (
           <>
-            <SectionLabel trailing={<Readout>{Number(age) >= 365 ? "a year" : `${age} days`} or older</Readout>}>By agent</SectionLabel>
+            <SectionLabel trailing={<Readout>{Number(age) >= 365 ? t("reclaim.agents.olderYear") : t("reclaim.agents.olderDays", { count: Number(age) })}</Readout>}>{t("reclaim.agents.byAgent")}</SectionLabel>
             {byAgent.length === 0 ? (
-              <Quiet>No sessions are that old.</Quiet>
+              <Quiet>{t("reclaim.agents.noOld")}</Quiet>
             ) : (
               <GroupList
                 groups={byAgent}
                 selected={agent === "all" ? null : agent}
                 isSelected={(g) => g.agent !== null && g.agent === agent}
                 onPick={(g) => pickAgent(g.agent === agent ? "all" : (g.agent ?? "all"))}
-                locked="Yardmaster cannot clean up this agent's files."
+                locked={t("reclaim.agents.lockedAgent")}
                 withTile
               />
             )}
-            <SectionLabel>Largest projects</SectionLabel>
+            <SectionLabel>{t("reclaim.agents.largest")}</SectionLabel>
             {byProject.length === 0 ? (
-              <Quiet>No projects match.</Quiet>
+              <Quiet>{t("reclaim.agents.noProjects")}</Quiet>
             ) : (
               <GroupList
                 groups={byProject.slice(0, PROJECTS_SHOWN)}
@@ -522,20 +525,20 @@ function CleanUp({
               />
             )}
             {what === "all" && (
-              <Quiet>Leftovers and worktrees are counted in the footer but not listed here.</Quiet>
+              <Quiet>{t("reclaim.agents.footerCounted")}</Quiet>
             )}
           </>
         ) : (
           <>
             <SectionLabel trailing={preview ? <Readout>{preview.size}</Readout> : undefined}>
-              {what === "caches" ? "Leftovers that would move" : "Worktrees that would move"}
+              {what === "caches" ? t("reclaim.agents.leftoversMove") : t("reclaim.agents.worktreesMove")}
             </SectionLabel>
             {dry.state === "loading" && !preview ? (
               <SkeletonRows count={3} />
             ) : preview && preview.count > 0 ? (
               <ItemList preview={preview} />
             ) : (
-              <Quiet>Nothing matches.</Quiet>
+              <Quiet>{t("reclaim.agents.nothingMatches")}</Quiet>
             )}
           </>
         )}
@@ -553,19 +556,19 @@ function CleanUp({
             onMove={() => move(preview)}
           />
         )}
-        {flow.phase === "moving" && <p className="px-0.5 pb-1.5 text-meta text-ink-2">Moving…</p>}
+        {flow.phase === "moving" && <p className="px-0.5 pb-1.5 text-meta text-ink-2">{t("reclaim.clean.moving")}</p>}
         {flow.phase === "done" && <ResultLine result={flow.result} onDismiss={reset} />}
         {flow.phase === "failed" && (
           <div className="rise mb-1.5 flex items-center gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
             <span className="mr-auto text-danger">{flow.message}</span>
-            <Button onClick={reset}>OK</Button>
+            <Button onClick={reset}>{t("reclaim.agents.ok")}</Button>
           </div>
         )}
         <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
             <p className="tnum truncate text-ui text-ink" title={preview?.summary}>
               {dry.state === "loading" ? (
-                <span className="text-ink-3">Checking what would move…</span>
+                <span className="text-ink-3">{t("reclaim.agents.checking")}</span>
               ) : dry.state === "failed" ? (
                 <span className="text-danger">{dry.message}</span>
               ) : (
@@ -583,9 +586,9 @@ function CleanUp({
             icon={<Icon.Disk />}
             onClick={() => setFlow({ phase: "confirming" })}
             disabled={busy || flow.phase === "confirming" || !preview || preview.count === 0}
-            title="Shows exactly what moves before anything does"
+            title={t("reclaim.agents.reclaimTitle")}
           >
-            {scopeLabel === "all" ? "Reclaim all" : `Reclaim ${scopeLabel}`}
+            {scopeLabel === null ? t("reclaim.agents.reclaimAll") : t("reclaim.agents.reclaimScope", { scope: scopeLabel })}
           </Button>
         </div>
       </footer>
@@ -645,6 +648,7 @@ function GroupList({
   withTile?: boolean;
   more?: number;
 }) {
+  const { t } = useT();
   const max = Math.max(1, ...groups.map((g) => g.bytes));
   return (
     <ul className="flex flex-col gap-px">
@@ -657,7 +661,7 @@ function GroupList({
               type="button"
               disabled={disabled}
               aria-pressed={on}
-              title={disabled ? locked : on ? "Click again to clear" : "Reclaim only this"}
+              title={disabled ? locked : on ? t("reclaim.agents.clickClear") : t("reclaim.agents.onlyThis")}
               onClick={() => onPick(g)}
               className={`grid w-full grid-cols-[minmax(0,1fr)_120px_76px_64px] items-center gap-3 rounded-row px-2.5 py-1.5 text-left transition-colors duration-150 ${
                 on ? "bg-accent/12" : disabled ? "opacity-60" : "hover:bg-wash"
@@ -681,18 +685,19 @@ function GroupList({
               </div>
               <span className="tnum text-right font-mono text-meta text-ink-2">{sizeLabel(g.bytes)}</span>
               <span className="tnum text-right text-meta text-ink-3">
-                {g.sessions} {g.sessions === 1 ? "session" : "sessions"}
+                {t("reclaim.agents.sessions", { count: g.sessions })}
               </span>
             </button>
           </li>
         );
       })}
-      {more > 0 && <li className="px-2.5 py-1 text-fine text-ink-3">and {more} more</li>}
+      {more > 0 && <li className="px-2.5 py-1 text-fine text-ink-3">{t("reclaim.clean.andMore", { count: more })}</li>}
     </ul>
   );
 }
 
 function ItemList({ preview }: { preview: PrunePreview }) {
+  const { t } = useT();
   return (
     <ul className="scroll flex max-h-56 flex-col gap-px overflow-y-auto">
       {preview.items.map((item) => (
@@ -709,7 +714,7 @@ function ItemList({ preview }: { preview: PrunePreview }) {
           <span className="tnum text-right font-mono text-fine text-ink-2">{item.size}</span>
         </li>
       ))}
-      {preview.more > 0 && <li className="px-1.5 py-1 text-fine text-ink-3">and {preview.more} more</li>}
+      {preview.more > 0 && <li className="px-1.5 py-1 text-fine text-ink-3">{t("reclaim.clean.andMore", { count: preview.more })}</li>}
     </ul>
   );
 }
@@ -728,20 +733,21 @@ function Confirmation({
   onCancel: () => void;
   onMove: () => void;
 }) {
+  const { t } = useT();
   return (
     <div className="rise mb-1.5 rounded-control bg-wash px-2 py-2 text-meta">
       {showItems && <ItemList preview={preview} />}
       <div className={`flex items-center justify-end gap-1.5 ${showItems ? "mt-2" : ""}`}>
         <span className="mr-auto truncate px-0.5 text-fine text-ink-3" title={preview.trash_dir || undefined}>
-          Moved to the Trash, not deleted. Emptying the Trash frees the space.
+          {t("reclaim.agents.trashNote")}
         </span>
         {moving ? (
-          <span className="text-ink-2">Moving…</span>
+          <span className="text-ink-2">{t("reclaim.clean.moving")}</span>
         ) : (
           <>
-            <Button onClick={onCancel}>Cancel</Button>
+            <Button onClick={onCancel}>{t("reclaim.clean.cancel")}</Button>
             <Button variant="accent" icon={<Icon.Disk />} onClick={onMove} autoFocus>
-              Move {preview.size} to the Trash
+              {t("reclaim.clean.move", { size: preview.size })}
             </Button>
           </>
         )}
@@ -751,6 +757,7 @@ function Confirmation({
 }
 
 function ResultLine({ result, onDismiss }: { result: ReclaimResult; onDismiss: () => void }) {
+  const { t } = useT();
   return (
     <div className="rise mx-1 mb-1.5 flex items-center gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
       {result.result === "done" ? (
@@ -763,7 +770,7 @@ function ResultLine({ result, onDismiss }: { result: ReclaimResult; onDismiss: (
           {result.message}
         </span>
       )}
-      <Button onClick={onDismiss}>OK</Button>
+      <Button onClick={onDismiss}>{t("reclaim.agents.ok")}</Button>
     </div>
   );
 }
@@ -787,6 +794,7 @@ function Archive({
   vendor: VendorArchiveGroup[];
   onChanged: () => void;
 }) {
+  const { t } = useT();
   const [flow, setFlow] = useState<ArchiveFlow>({ phase: "idle" });
   const reset = () => setFlow({ phase: "idle" });
   const run = (target: string | null, verb: string, action: () => Promise<ReclaimResult>) => {
@@ -798,8 +806,8 @@ function Archive({
       })
       .catch((err: unknown) => setFlow({ phase: "failed", message: String(err) }));
   };
-  const restore = (row: BatchRow) => run(row.id, "Restoring…", () => restoreArchive(row.id));
-  const purge = (target: string | null) => run(target, "Deleting…", () => emptyArchive(target === null ? null : [target]));
+  const restore = (row: BatchRow) => run(row.id, t("reclaim.agents.restoring"), () => restoreArchive(row.id));
+  const purge = (target: string | null) => run(target, t("reclaim.agents.deleting"), () => emptyArchive(target === null ? null : [target]));
 
   const count = archive.batches.length;
   const confirmAll = flow.phase === "confirm" && flow.target === null;
@@ -813,19 +821,19 @@ function Archive({
               <Readout>{archive.total}</Readout>
               {flow.phase !== "confirm" && flow.phase !== "working" && (
                 <Button variant="danger" size="sm" onClick={() => setFlow({ phase: "confirm", target: null })}>
-                  Empty archive
+                  {t("reclaim.agents.emptyArchive")}
                 </Button>
               )}
             </span>
           ) : undefined
         }
       >
-        Archive
+        {t("reclaim.agents.archive")}
       </SectionLabel>
 
       {count === 0 ? (
         <p className="px-2.5 py-1.5 text-meta text-ink-3 [text-wrap:pretty]">
-          {vendor.length > 0 ? "Nothing archived by Yardmaster." : "Nothing archived."} Clean up now moves to the Trash; batches archived earlier wait here until you restore them or delete them for good.
+          {vendor.length > 0 ? t("reclaim.agents.archiveEmptyVendor") : t("reclaim.agents.archiveEmpty")}
         </p>
       ) : (
         <ul className="flex flex-col gap-px">
@@ -848,7 +856,7 @@ function Archive({
                     ) : (
                       <>
                         <Button size="sm" onClick={() => restore(b)} disabled={flow.phase === "working" || confirming}>
-                          Restore
+                          {t("reclaim.agents.restore")}
                         </Button>
                         <Button
                           variant="danger"
@@ -856,7 +864,7 @@ function Archive({
                           onClick={() => setFlow({ phase: "confirm", target: b.id })}
                           disabled={flow.phase === "working" || confirming}
                         >
-                          Delete
+                          {t("reclaim.agents.delete")}
                         </Button>
                       </>
                     )}
@@ -864,8 +872,8 @@ function Archive({
                 </div>
                 {confirming && (
                   <Confirm
-                    message={`Delete these ${b.title} (${b.size}) for good? They cannot be restored afterwards.`}
-                    action="Delete"
+                    message={t("reclaim.agents.confirmBatch", { title: b.title, size: b.size })}
+                    action={t("reclaim.agents.delete")}
                     onCancel={reset}
                     onConfirm={() => purge(b.id)}
                   />
@@ -878,8 +886,8 @@ function Archive({
 
       {confirmAll && (
         <Confirm
-          message={`Delete everything in the archive (${archive.total}) for good? None of it can be restored afterwards.`}
-          action={`Delete ${archive.total}`}
+          message={t("reclaim.agents.confirmAll", { size: archive.total })}
+          action={t("reclaim.target.delete", { size: archive.total })}
           onCancel={reset}
           onConfirm={() => purge(null)}
         />
@@ -891,16 +899,16 @@ function Archive({
       {flow.phase === "failed" && (
         <div className="rise mx-1 flex items-center gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
           <span className="mr-auto text-danger">{flow.message}</span>
-          <Button onClick={reset}>OK</Button>
+          <Button onClick={reset}>{t("reclaim.agents.ok")}</Button>
         </div>
       )}
       <p className="truncate px-2.5 pt-1 text-fine text-ink-3" title={archive.dir}>
-        Kept in {archive.dir}
+        {t("reclaim.agents.keptIn", { dir: archive.dir })}
       </p>
 
       {vendor.length > 0 && (
         <>
-          <SectionLabel>Archived by the agents themselves</SectionLabel>
+          <SectionLabel>{t("reclaim.agents.vendorArchived")}</SectionLabel>
           <ul className="flex flex-col gap-px">
             {vendor.map((g) => (
               <li key={g.agent} className="grid grid-cols-[minmax(0,1fr)_76px_64px] items-center gap-3 rounded-row px-2.5 py-1.5">
@@ -915,12 +923,12 @@ function Archive({
                 </div>
                 <span className="tnum text-right font-mono text-meta text-ink-2">{g.size}</span>
                 <span className="tnum text-right text-meta text-ink-3">
-                  {g.sessions} {g.sessions === 1 ? "session" : "sessions"}
+                  {t("reclaim.agents.sessions", { count: g.sessions })}
                 </span>
               </li>
             ))}
           </ul>
-          <p className="px-2.5 pt-1 text-fine text-ink-3">These stay where the agent keeps them; Yardmaster only lists them.</p>
+          <p className="px-2.5 pt-1 text-fine text-ink-3">{t("reclaim.agents.vendorNote")}</p>
         </>
       )}
     </section>
@@ -938,11 +946,12 @@ function Confirm({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const { t } = useT();
   return (
     <div className="rise mt-1 flex flex-wrap items-center justify-end gap-1.5 rounded-control bg-wash px-2 py-1.5 text-meta">
       <span className="mr-auto text-ink-2 [text-wrap:pretty]">{message}</span>
       <Button onClick={onCancel} autoFocus>
-        Cancel
+        {t("reclaim.clean.cancel")}
       </Button>
       <Button variant="danger" onClick={onConfirm}>
         {action}
@@ -954,17 +963,18 @@ function Confirm({
 export function Footnotes({
   durationMs,
   notes,
-  lead = "Agent files are only moved when you clean up, and only deleted from the archive.",
+  lead,
 }: {
   durationMs: number;
   notes: string[];
   /** The sentence after the scan time. */
   lead?: string;
 }) {
+  const { t } = useT();
   return (
     <div className="px-2.5 pt-4 text-fine text-ink-3">
       <p className="tnum">
-        Scanned in {(durationMs / 1000).toFixed(1)} s. {lead}
+        {t("reclaim.agents.scanned", { secs: (durationMs / 1000).toFixed(1), lead: lead ?? t("reclaim.agents.footLead") })}
       </p>
       {notes.map((n) => (
         <p key={n} className="mt-0.5">

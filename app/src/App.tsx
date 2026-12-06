@@ -13,7 +13,7 @@ import { TokensPanel } from "./components/TokensPanel";
 import { PortRowItem } from "./components/PortRow";
 import { Settings } from "./components/Settings";
 import { Button, SectionLabel, SkeletonRows, TabBar } from "./components/ui";
-import { useAppearance } from "./hooks/useAppearance";
+import { useAppearance, useLanguage } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
 import { prefetchPopoverUsage } from "./hooks/usePopoverUsage";
 import { usePorts } from "./hooks/usePorts";
@@ -35,6 +35,7 @@ import {
 } from "./lib/ipc";
 import { rowId, type ConfigPayload, type Opener, type PortRow } from "./types";
 import { keys } from "./lib/keys";
+import { useT } from "./i18n";
 import type { CommandContext, PopoverTab } from "./lib/commands";
 
 /** Placeholder brand name; one place to change before launch. */
@@ -81,6 +82,7 @@ export function App() {
   const ports = usePorts();
   const config = useConfig(ports.config);
   useAppearance(config.config.app);
+  useLanguage(config.config.app.language);
   return <PortsView ports={ports} config={config} mode="popover" />;
 }
 
@@ -105,6 +107,7 @@ interface PortsViewProps {
 
 /** Port list, filter, detail, and footer. Shared by the popover and the main window. */
 export function PortsView({ ports, config, mode, onOpenSettings, layout, headerActions }: PortsViewProps) {
+  const { t, rich } = useT();
   const { rows, takenAtMs, error, ready, anchor, navigate, clearNavigate, agents, limits } = ports;
   const settings = config.config.app;
   const popover = mode === "popover";
@@ -189,8 +192,8 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
 
   useEffect(() => {
     if (!flash) return;
-    const t = setTimeout(() => setFlash(null), 2200);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setFlash(null), 2200);
+    return () => clearTimeout(timer);
   }, [flash]);
 
   const togglePinWindow = useCallback(() => {
@@ -214,22 +217,29 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
     (verb: string, port: number) => {
       const target = rows.find((r) => r.key.port === port);
       if (!target) {
-        setFlash(`Nothing on ${port}`);
+        setFlash(t("shell.flash.nothingOn", { port }));
         return;
       }
       const v = verb.toLowerCase();
       if (v === "kill" || v === "stop") {
         if (!canStop(target)) {
-          setFlash(`${target.entry.process_name} is protected`);
+          setFlash(t("shell.flash.protected", { name: target.entry.process_name }));
         } else {
           stopPort(target.key, false)
-            .then((r) => setFlash(`${target.entry.process_name}: ${r.outcome.state.replace("_", " ")}`))
+            .then((r) =>
+              setFlash(
+                t("shell.flash.outcome", {
+                  name: target.entry.process_name,
+                  state: t(`shell.state.${r.outcome.state}`),
+                }),
+              ),
+            )
             .catch((e: unknown) => setFlash(String(e)));
         }
       } else if (v === "open" && target.display.url) {
         void openInBrowser(target.display.url);
       } else if (v === "copy") {
-        void copyText(String(port)).then(() => setFlash(`Copied ${port}`));
+        void copyText(String(port)).then(() => setFlash(t("shell.flash.copied", { value: port })));
       } else if (v === "pin") {
         void togglePin(target.key);
       } else if (v === "hide") {
@@ -237,18 +247,18 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
       }
       setQuery("");
     },
-    [rows],
+    [rows, t],
   );
 
   // The palette only navigates and reads; stopping a process stays with the row actions.
   const paletteContext = useMemo<CommandContext>(
     () => ({
-      goTab: (t) => {
-        setTab(t);
+      goTab: (next) => {
+        setTab(next);
         setView("list");
         setQuery("");
       },
-      openWindow: (t) => void openDashboard(t),
+      openWindow: (next) => void openDashboard(next),
       refresh: () => void rescan(),
       measureDisk: () => {
         void spaceOverview(true).catch(() => undefined);
@@ -269,11 +279,11 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
     stopAllDev(false)
       .then((reports) => {
         const ok = reports.filter((r) => ["terminated", "forced", "already_gone"].includes(r.outcome.state)).length;
-        setFlash(`Stopped ${ok} of ${reports.length}`);
+        setFlash(t("shell.flash.stoppedOf", { ok, total: reports.length }));
       })
       .catch((e: unknown) => setFlash(String(e)))
       .finally(() => setStopAll("idle"));
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -346,7 +356,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
         void openInBrowser(current.display.url);
       } else if (mod && e.shiftKey && e.key.toLowerCase() === "c" && current) {
         e.preventDefault();
-        void copyText(String(current.key.port)).then(() => setFlash(`Copied ${current.key.port}`));
+        void copyText(String(current.key.port)).then(() => setFlash(t("shell.flash.copied", { value: current.key.port })));
       } else if (mod && e.key.toLowerCase() === "p" && current) {
         e.preventDefault();
         void togglePin(current.key);
@@ -354,29 +364,29 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, palette, stopAll, stoppable.length, popover, toggleSettings, tab, onPorts, popoverTabs]);
+  }, [query, selected, expanded, view, visible, move, command, runCommand, menu, palette, stopAll, stoppable.length, popover, toggleSettings, tab, onPorts, popoverTabs, t]);
 
   let pinnedHeaderShown = false;
   let restHeaderShown = false;
   const arrowX = popover ? anchor.arrow_x : null;
   const emptyHint = query
-    ? "Try a port number, project, branch, or agent name."
+    ? t("shell.ports.hintQuery")
     : hiddenCount > 0
-      ? `${hiddenCount} system or hidden port${hiddenCount === 1 ? " is" : "s are"} tucked away. Use the eye to show them.`
-      : "Start a dev server and it shows up here within a couple of seconds.";
+      ? t("shell.ports.hintHidden", { count: hiddenCount })
+      : t("shell.ports.hintNone");
 
   const portsList = !ready ? (
     <SkeletonRows />
   ) : visible.length === 0 && !popover ? (
     // The window's ports column sits beside the sessions: a quiet line, not a hero.
     <>
-      <SectionLabel>Listening</SectionLabel>
+      <SectionLabel>{t("shell.ports.listening")}</SectionLabel>
       <p className="px-2.5 pt-1 text-meta text-ink-3 [text-wrap:pretty]">
-        {query ? "No ports match." : `Nothing listening. ${emptyHint}`}
+        {query ? t("shell.ports.noMatch") : t("shell.ports.nothingListening", { hint: emptyHint })}
       </p>
     </>
   ) : visible.length === 0 ? (
-    <EmptyState title={query ? "No matches" : "Nothing listening"} hint={emptyHint} />
+    <EmptyState title={query ? t("shell.ports.noMatchesTitle") : t("shell.ports.emptyTitle")} hint={emptyHint} />
   ) : (
     <ul ref={listRef} className="flex flex-col gap-px pt-0.5">
       {visible.map((row) => {
@@ -384,10 +394,10 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
         let header: string | null = null;
         if (pinnedCount > 0 && row.display.pinned && !pinnedHeaderShown) {
           pinnedHeaderShown = true;
-          header = "Pinned";
+          header = t("shell.ports.pinned");
         } else if ((pinnedCount > 0 || !popover) && !row.display.pinned && !restHeaderShown) {
           restHeaderShown = true;
-          header = "Listening";
+          header = t("shell.ports.listening");
         }
         return (
           <PortRowItem
@@ -415,9 +425,9 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
     <SkeletonRows count={2} />
   ) : sessionsShown === 0 ? (
     <>
-      <SectionLabel>Agents</SectionLabel>
+      <SectionLabel>{t("shell.sessions.label")}</SectionLabel>
       <p className="px-2.5 pt-1 pb-3 text-meta text-ink-3">
-        {query ? "No sessions match." : "No agent running. Start a coding agent and it shows up here."}
+        {query ? t("shell.sessions.noMatch") : t("shell.sessions.none")}
       </p>
     </>
   ) : (
@@ -434,37 +444,44 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
       )}
       <div className={`flex h-full flex-col overflow-hidden text-ink ${popover ? "panel rounded-panel" : ""}`}>
         <Header
-          name={popover ? APP_NAME : "Now"}
+          name={popover ? APP_NAME : t("shell.nav.now")}
           brand={popover}
           count={popover ? undefined : visible.length}
           tabs={
             popover && view === "list" ? (
               <TabBar
-                label="Show"
+                label={t("shell.tabs.show")}
                 value={tab}
                 onChange={setTab}
                 trailing={tab === "now" ? <PopoverCustomize settings={settings} /> : undefined}
                 tabs={(() => {
                   const n = nowTab ? 1 : 0;
                   const tabs: { value: PopoverTab; label: string; count?: number; title: string }[] = [
-                    { value: "limits", label: "Limits", title: keys(`Plan limits per tool (⌘${n + 1})`) },
-                    { value: "sessions", label: "Sessions", count: live, title: keys(`Agent sessions (⌘${n + 2})`) },
+                    { value: "limits", label: t("shell.tabs.limits"), title: keys(t("shell.tabs.limitsTitle", { n: n + 1 })) },
+                    {
+                      value: "sessions",
+                      label: t("shell.tabs.sessions"),
+                      count: live,
+                      title: keys(t("shell.tabs.sessionsTitle", { n: n + 2 })),
+                    },
                     {
                       value: "ports",
-                      label: "Ports",
+                      label: t("shell.tabs.ports"),
                       count: rows.filter((r) => showAll || isShown(r)).length,
-                      title: keys(`Listening ports (⌘${n + 3})`),
+                      title: keys(t("shell.tabs.portsTitle", { n: n + 3 })),
                     },
-                    { value: "tokens", label: "Tokens", title: keys(`Tokens your agents used (⌘${n + 4})`) },
-                    { value: "disk", label: "Disk", title: keys(`Free space and cleanup (⌘${n + 5})`) },
+                    { value: "tokens", label: t("shell.tabs.tokens"), title: keys(t("shell.tabs.tokensTitle", { n: n + 4 })) },
+                    { value: "disk", label: t("shell.tabs.disk"), title: keys(t("shell.tabs.diskTitle", { n: n + 5 })) },
                   ];
-                  return nowTab ? [{ value: "now" as const, label: "Now", title: keys("Now: agents, limits, tokens (⌘1)") }, ...tabs] : tabs;
+                  return nowTab
+                    ? [{ value: "now" as const, label: t("shell.tabs.now"), title: keys(t("shell.tabs.nowTitle")) }, ...tabs]
+                    : tabs;
                 })()}
               />
             ) : undefined
           }
           search={!popover || !NO_SEARCH.includes(tab) || view === "settings"}
-          placeholder={popover && tab === "sessions" ? "Filter sessions, or type  kill 3000" : undefined}
+          placeholder={popover && tab === "sessions" ? t("shell.header.placeholderSessions") : undefined}
           query={query}
           onQuery={(q) => {
             setQuery(q);
@@ -489,11 +506,14 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
         ) : (
           <>
             {error && <Notice tone="danger">{error}</Notice>}
-            {config.error && <Notice tone="warn">Config not saved: {config.error}</Notice>}
+            {config.error && <Notice tone="warn">{t("shell.notice.configNotSaved", { error: config.error })}</Notice>}
             {command && onPorts && (
               <Notice tone="accent">
-                <span className="tnum font-mono">↩</span> {command[1]?.toLowerCase()} port{" "}
-                <span className="tnum font-mono">{command[2]}</span>
+                <span className="tnum font-mono">↩</span>{" "}
+                {rich(
+                  "shell.notice.command",
+                  { verb: command[1]?.toLowerCase() ?? "", port: <span className="tnum font-mono">{command[2]}</span> },
+                )}
               </Notice>
             )}
 
@@ -505,7 +525,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
                       agents={agents}
                       limits={limits}
                       settings={settings}
-                      onTab={(t) => setTab(t)}
+                      onTab={(next) => setTab(next)}
                     />
                   ) : tab === "limits" ? (
                     <LimitsPanel limits={limits} settings={settings} />
@@ -517,12 +537,8 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
                     <SkeletonRows />
                   ) : sessionsShown === 0 ? (
                     <EmptyState
-                      title={query ? "No matches" : "No agent sessions"}
-                      hint={
-                        query
-                          ? "Try a title, project, or agent name."
-                          : "Start a coding agent and it shows up here."
-                      }
+                      title={query ? t("shell.ports.noMatchesTitle") : t("shell.sessions.emptyTitle")}
+                      hint={query ? t("shell.sessions.hintQuery") : t("shell.sessions.hintNone")}
                     />
                   ) : (
                     <>
@@ -547,8 +563,11 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
               {!onPorts ? (
                 <>
                   <span className="tnum">
-                    {live} running{waiting > 0 ? ` · ${waiting} waiting` : ""}
-                    {(agents?.ended.length ?? 0) > 0 ? ` · ${agents?.ended.length ?? 0} finished` : ""}
+                    {t("shell.footer.running", { count: live })}
+                    {waiting > 0 ? ` · ${t("shell.footer.waiting", { count: waiting })}` : ""}
+                    {(agents?.ended.length ?? 0) > 0
+                      ? ` · ${t("shell.footer.finished", { count: agents?.ended.length ?? 0 })}`
+                      : ""}
                   </span>
                   {flash && (
                     <>
@@ -558,31 +577,31 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
                   )}
                   <div className="flex-1" />
                   {tab === "limits" && (
-                    <Button variant="ghost" title={keys("Read the limits again (⌘R)")} onClick={() => void rescan()}>
-                      Refresh
+                    <Button variant="ghost" title={keys(t("shell.footer.refreshTitle"))} onClick={() => void rescan()}>
+                      {t("common.refresh")}
                     </Button>
                   )}
-                  <Button onClick={() => void quitApp()} title={keys("Quit (⌘Q)")}>
-                    Quit
+                  <Button onClick={() => void quitApp()} title={keys(t("shell.footer.quitTitle"))}>
+                    {t("common.quit")}
                   </Button>
                 </>
               ) : stopAll === "idle" ? (
                 <>
                   <span className="tnum">
-                    {rows.length} listening
-                    {hiddenCount > 0 && !showAll ? ` · ${hiddenCount} hidden` : ""}
+                    {t("shell.footer.listening", { count: rows.length })}
+                    {hiddenCount > 0 && !showAll ? ` · ${t("shell.footer.hidden", { count: hiddenCount })}` : ""}
                   </span>
                   <span aria-hidden>·</span>
                   {flash ? <span className="rise text-accent-ink">{flash}</span> : <UpdatedAgo at={takenAtMs} />}
                   <div className="flex-1" />
                   {stoppable.length > 1 && (
-                    <Button variant="ghost" title={keys("Stop all dev servers (⌘⇧K)")} onClick={() => setStopAll("confirm")}>
-                      Stop all
+                    <Button variant="ghost" title={keys(t("shell.footer.stopAllTitle"))} onClick={() => setStopAll("confirm")}>
+                      {t("shell.footer.stopAll")}
                     </Button>
                   )}
                   {popover && (
-                    <Button onClick={() => void quitApp()} title={keys("Quit (⌘Q)")}>
-                      Quit
+                    <Button onClick={() => void quitApp()} title={keys(t("shell.footer.quitTitle"))}>
+                      {t("common.quit")}
                     </Button>
                   )}
                 </>
@@ -590,17 +609,17 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
                 <div className="rise flex w-full items-center gap-2">
                   <span
                     className="flex-1 truncate text-ink-2"
-                    title="Protected and hidden ports are left alone."
+                    title={t("shell.footer.protectedNote")}
                   >
                     {stopAll === "working"
-                      ? "Stopping…"
-                      : `Stop ${stoppable.length} dev server${stoppable.length === 1 ? "" : "s"}?`}
+                      ? t("shell.footer.stopping")
+                      : t("shell.footer.stopConfirm", { count: stoppable.length })}
                   </span>
                   {stopAll === "confirm" && (
                     <>
-                      <Button onClick={() => setStopAll("idle")}>Cancel</Button>
+                      <Button onClick={() => setStopAll("idle")}>{t("common.cancel")}</Button>
                       <Button variant="danger" icon={<Icon.Stop />} onClick={runStopAll} autoFocus>
-                        Stop all
+                        {t("shell.footer.stopAll")}
                       </Button>
                     </>
                   )}
@@ -623,7 +642,7 @@ export function PortsView({ ports, config, mode, onOpenSettings, layout, headerA
             "separator",
             {
               id: "stop",
-              label: canStop(menu.row) ? "Stop…" : "Protected",
+              label: canStop(menu.row) ? t("shell.menu.stop") : t("shell.menu.protected"),
               icon: <Icon.Stop />,
               danger: true,
               disabled: !canStop(menu.row),
@@ -649,17 +668,18 @@ function Notice({ tone, children }: { tone: "danger" | "warn" | "accent"; childr
 }
 
 function UpdatedAgo({ at }: { at: number }) {
+  const { t } = useT();
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
   }, []);
   if (!at) return <span />;
   const s = Math.max(0, Math.round((now - at) / 1000));
   return (
     <span className="tnum inline-flex items-center gap-1">
       <span className="h-1.5 w-1.5 rounded-full bg-live/80" aria-hidden />
-      {s < 2 ? "live" : `${s}s ago`}
+      {s < 2 ? t("common.live") : t("common.ago.seconds", { count: s })}
     </span>
   );
 }

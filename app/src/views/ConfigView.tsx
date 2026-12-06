@@ -4,6 +4,7 @@ import { Button, IconButton, Segmented, SkeletonRows } from "../components/ui";
 import { RuleEditor, type EditorState } from "../components/RuleEditor";
 import { WritePanel, type WriteFlow } from "../components/WritePreview";
 import type { SessionsState } from "../hooks/useSessions";
+import { t, useT } from "../i18n";
 import {
   applyWrite,
   checkMcpServers,
@@ -52,36 +53,33 @@ import { ViewHeader } from "./ViewHeader";
 type Section = "overview" | "budget" | "mcp" | "skills" | "rules" | "hooks" | "permissions";
 type AgentChoice = "all" | NonNullable<AgentConfigRequest["agent"]>;
 
-const SECTIONS: { value: Section; label: string; title: string }[] = [
-  { value: "overview", label: "Overview", title: "What deserves a look" },
-  { value: "budget", label: "Budget", title: "What every session starts with, per project (an estimate)" },
-  { value: "mcp", label: "MCP", title: "MCP servers, grouped across agents" },
-  { value: "skills", label: "Skills", title: "Skills each agent sees, copies that drifted, and SKILL.md files that break the spec" },
-  { value: "rules", label: "Rules", title: "CLAUDE.md, AGENTS.md, GEMINI.md and friends" },
-  { value: "hooks", label: "Hooks", title: "Commands agents run on events" },
-  { value: "permissions", label: "Permissions", title: "Approval and sandbox settings" },
-];
+/** Built while rendering so the labels follow the language. */
+function sections(): { value: Section; label: string; title: string }[] {
+  return [
+    { value: "overview", label: t("config.section.overview"), title: t("config.section.overviewTitle") },
+    { value: "budget", label: t("config.section.budget"), title: t("config.section.budgetTitle") },
+    { value: "mcp", label: "MCP", title: t("config.section.mcpTitle") },
+    { value: "skills", label: t("config.section.skills"), title: t("config.section.skillsTitle") },
+    { value: "rules", label: t("config.section.rules"), title: t("config.section.rulesTitle") },
+    { value: "hooks", label: t("config.section.hooks"), title: t("config.section.hooksTitle") },
+    { value: "permissions", label: t("config.section.permissions"), title: t("config.section.permissionsTitle") },
+  ];
+}
 
-const AGENTS: { value: AgentChoice; label: string }[] = [
-  { value: "all", label: "All agents" },
-  { value: "claude-code", label: "Claude Code" },
-  { value: "codex", label: "Codex" },
-  { value: "cursor", label: "Cursor" },
-  { value: "gemini-cli", label: "Gemini CLI" },
-  { value: "opencode", label: "OpenCode" },
-  { value: "antigravity", label: "Antigravity" },
-  { value: "pi", label: "Pi" },
-  { value: "qwen-code", label: "Qwen Code" },
-  { value: "kimi-code", label: "Kimi Code" },
-];
-
-const MCP_NOTE = "Yardmaster runs each agent's own command";
-const SKILL_NOTE = "Skills are shared as links into ~/.agents/skills; nothing is copied";
-const INSTALL_NOTE = "Nothing from the skill runs; its files are written as they are, then read back";
-const UPDATE_NOTE = "Replaces the folder only if it has not changed since this preview; the old one is kept as a backup";
-const UPDATE_ALL_NOTE = "Replaces each folder only if it has not changed since this preview; every old version is kept as a backup";
-const RULE_NOTE = "Replaces the file only if it has not changed since this preview";
-const PERMISSION_NOTE = "Changes only this setting, and only if the file has not changed since this preview";
+function agentChoices(): { value: AgentChoice; label: string }[] {
+  return [
+    { value: "all", label: t("config.agents.all") },
+    { value: "claude-code", label: "Claude Code" },
+    { value: "codex", label: "Codex" },
+    { value: "cursor", label: "Cursor" },
+    { value: "gemini-cli", label: "Gemini CLI" },
+    { value: "opencode", label: "OpenCode" },
+    { value: "antigravity", label: "Antigravity" },
+    { value: "pi", label: "Pi" },
+    { value: "qwen-code", label: "Qwen Code" },
+    { value: "kimi-code", label: "Kimi Code" },
+  ];
+}
 
 /**
  * What each agent loads from disk: MCP servers, skills, rule files, hooks, permissions.
@@ -101,6 +99,14 @@ const PERMISSION_NOTE = "Changes only this setting, and only if the file has not
  */
 export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; onWarnings?: (count: number) => void }) {
   const { data, loading, error, refresh } = sessions;
+  const { t } = useT();
+  const MCP_NOTE = t("config.notes.mcp");
+  const SKILL_NOTE = t("config.notes.skill");
+  const INSTALL_NOTE = t("config.notes.install");
+  const UPDATE_NOTE = t("config.notes.update");
+  const UPDATE_ALL_NOTE = t("config.notes.updateAll");
+  const RULE_NOTE = t("config.notes.rule");
+  const PERMISSION_NOTE = t("config.notes.permission");
   const [section, setSection] = useState<Section>("overview");
   const [agent, setAgent] = useState<AgentChoice>("all");
   const [config, setConfig] = useState<AgentConfigPayload | null>(null);
@@ -147,16 +153,16 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
   const disconnectSelf = (to: Agent[]) => plan(MCP_NOTE, () => planMcpDisconnect(to));
   const linkSkills = (request: SkillLinkRequest) => plan(SKILL_NOTE, () => planSkillLinks(request));
   const installSkill = (spec: string) =>
-    plan(INSTALL_NOTE, () => planSkillInstall({ spec }), "Fetching the skill from GitHub…");
+    plan(INSTALL_NOTE, () => planSkillInstall({ spec }), t("config.fetch.skill"));
   const updateSkill = (name: string) =>
-    plan(UPDATE_NOTE, () => planSkillUpdate({ spec: name }), "Fetching the new version from GitHub…");
+    plan(UPDATE_NOTE, () => planSkillUpdate({ spec: name }), t("config.fetch.newVersion"));
   const updateAllSkills = (names: string[]) => {
     if (names.length === 0) return;
     if (names.length === 1 && names[0]) {
       updateSkill(names[0]);
       return;
     }
-    plan(UPDATE_ALL_NOTE, () => planSkillUpdates({ names }), `Fetching ${names.length} skills from GitHub…`);
+    plan(UPDATE_ALL_NOTE, () => planSkillUpdates({ names }), t("config.fetch.skills", { count: names.length }));
   };
   const fixDrift = (path: string) => plan(RULE_NOTE, () => planDriftFix({ path }));
   const editPermission = (edit: PermissionEdit) => plan(PERMISSION_NOTE, () => planPermissionEdit(edit));
@@ -184,7 +190,7 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
         if (worked && extra?.type === "rule_edit") setEditor(null);
         if (worked && extra?.type === "skill_update") {
           const { name } = extra;
-          setUpdates((prev) => ({ ...prev, [name]: { name, state: "current", label: "Up to date", note: null } }));
+          setUpdates((prev) => ({ ...prev, [name]: { name, state: "current", label: t("config.skills.upToDate"), note: null } }));
         }
         if (extra?.type === "skill_updates") {
           const updated = result.rows.filter((r) => r.outcome === "done" || r.outcome === "skipped").map((r) => r.item);
@@ -192,7 +198,7 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
             setUpdates((prev) => {
               const next = { ...prev };
               for (const name of updated) {
-                next[name] = { name, state: "current", label: "Up to date", note: null };
+                next[name] = { name, state: "current", label: t("config.skills.upToDate"), note: null };
               }
               return next;
             });
@@ -201,8 +207,8 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
         const next =
           extra?.type === "skill_install"
             ? {
-                label: "Share with agents…",
-                title: `Preview linking ${extra.name} into the agents that lack it`,
+                label: t("config.share.label"),
+                title: t("config.share.title", { name: extra.name }),
                 run: () => linkSkills({ names: [extra.name], agents: skillAgents, unlink: false }),
               }
             : undefined;
@@ -304,10 +310,10 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
   return (
     <div className="flex h-full flex-col">
       <ViewHeader
-        title="Config"
-        subtitle="What each agent loads: MCP servers, skills, rules, hooks, permissions. Read from their files; changed only after a preview."
+        title={t("config.title")}
+        subtitle={t("config.subtitle")}
       >
-        <IconButton label="Scan again" onClick={refresh}>
+        <IconButton label={t("config.scanAgain")} onClick={refresh}>
           <span className={loading ? "shimmer" : ""}>
             <Icon.Refresh />
           </span>
@@ -315,8 +321,8 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
       </ViewHeader>
 
       <div className="flex flex-wrap items-center gap-2 px-5 pb-2">
-        <Segmented label="Section" value={section} options={SECTIONS} onChange={setSection} />
-        <Segmented label="Agent" value={agent} options={AGENTS} onChange={setAgent} />
+        <Segmented label={t("config.sectionLabel")} value={section} options={sections()} onChange={setSection} />
+        <Segmented label={t("config.agentLabel")} value={agent} options={agentChoices()} onChange={setAgent} />
       </div>
 
       <WritePanel flow={flow} onApply={apply} onClose={close} />
@@ -398,7 +404,7 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
             )}
             <Footnotes
               durationMs={data.duration_ms}
-              lead="Config files are read here, and changed only through an agent's own command, a link, a skill you install, or a rule file or permission you save after a diff; secret values are never copied out."
+              lead={t("config.footnote")}
               notes={data.notes}
             />
           </div>
@@ -416,17 +422,18 @@ export function ConfigView({ sessions, onWarnings }: { sessions: SessionsState; 
  * never the only carrier. A finding that names a section opens it, scrolled to the row.
  */
 function Overview({ config, onGo }: { config: AgentConfigPayload; onGo: (f: ConfigFinding) => void }) {
+  const { t } = useT();
   const fix = config.findings.filter((f) => f.severity === "warn");
   const know = config.findings.filter((f) => f.severity !== "warn");
   return (
     <div className="flex flex-col gap-3 pt-2">
       <p className="px-2.5 text-meta text-ink-3">{config.summary}</p>
       {config.findings.length === 0 ? (
-        <Empty title="Nothing stands out" hint="No risky settings, drifted copies, or unreadable files were found." />
+        <Empty title={t("config.overview.emptyTitle")} hint={t("config.overview.emptyHint")} />
       ) : (
         <>
-          <FindingBox warn title="Worth fixing" hint="Removes a safety net, or could not be read" items={fix} onGo={onGo} />
-          <FindingBox warn={false} title="Worth knowing" hint="Differences and notes; nothing is broken" items={know} onGo={onGo} />
+          <FindingBox warn title={t("config.overview.fixTitle")} hint={t("config.overview.fixHint")} items={fix} onGo={onGo} />
+          <FindingBox warn={false} title={t("config.overview.knowTitle")} hint={t("config.overview.knowHint")} items={know} onGo={onGo} />
         </>
       )}
     </div>
@@ -473,6 +480,7 @@ function FindingBox({
 }
 
 function FindingItem({ finding: f, onGo }: { finding: ConfigFinding; onGo: (f: ConfigFinding) => void }) {
+  const { t } = useT();
   const [copied, setCopied] = useState(false);
   const copyLine = () => {
     if (!f.copy_line) return;
@@ -481,7 +489,7 @@ function FindingItem({ finding: f, onGo }: { finding: ConfigFinding; onGo: (f: C
       window.setTimeout(() => setCopied(false), 1500);
     });
   };
-  const goLabel = SECTIONS.find((s) => s.value === f.section)?.label;
+  const goLabel = sections().find((s) => s.value === f.section)?.label;
   const body = (
     <>
       <div className="text-title font-title text-ink [text-wrap:pretty]">{f.message}</div>
@@ -489,7 +497,7 @@ function FindingItem({ finding: f, onGo }: { finding: ConfigFinding; onGo: (f: C
         {[f.agent, f.file, f.project].filter(Boolean).join(" · ")}
       </div>
       {f.copy_line && (
-        <div className="truncate font-mono text-meta text-ink-2" title={`Remove this from ${f.file}`}>
+        <div className="truncate font-mono text-meta text-ink-2" title={t("config.finding.removeFrom", { file: f.file })}>
           {f.copy_line}
         </div>
       )}
@@ -504,7 +512,7 @@ function FindingItem({ finding: f, onGo }: { finding: ConfigFinding; onGo: (f: C
         <button
           type="button"
           onClick={() => onGo(f)}
-          title={`Open ${goLabel}${f.target ? " at this item" : ""}`}
+          title={f.target ? t("config.finding.openAt", { section: goLabel }) : t("config.finding.open", { section: goLabel })}
           className="min-w-0 flex-1 text-left outline-none focus-visible:underline"
         >
           {body}
@@ -514,8 +522,8 @@ function FindingItem({ finding: f, onGo }: { finding: ConfigFinding; onGo: (f: C
       )}
       {f.copy_line && (
         <RowActions>
-          <Button size="sm" title={`Copy the exact text to remove from ${f.file}; nothing is changed for you`} onClick={copyLine}>
-            {copied ? "Copied" : "Copy line"}
+          <Button size="sm" title={t("config.finding.copyTitle", { file: f.file })} onClick={copyLine}>
+            {copied ? t("config.finding.copied") : t("config.finding.copyLine")}
           </Button>
         </RowActions>
       )}
@@ -552,6 +560,7 @@ function Permissions({
   busy: boolean;
   onPreview: (edit: PermissionEdit) => void;
 }) {
+  const { t } = useT();
   const [toggled, toggle] = useOpenSet();
   /** The file whose permissions are open in the editor, by section key. */
   const [editing, setEditing] = useState<string | null>(null);
@@ -561,7 +570,7 @@ function Permissions({
     if (g && !g.risky && !toggled.has(g.key)) toggle(g.key);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusKey]);
-  if (groups.length === 0) return <Empty title="No permission settings" hint="No agent sets an approval or sandbox mode in the files read." />;
+  if (groups.length === 0) return <Empty title={t("config.permissions.emptyTitle")} hint={t("config.permissions.emptyHint")} />;
   return (
     <div className="flex flex-col gap-3 pt-2">
       {groups.map((g) => (
@@ -597,6 +606,7 @@ function PermissionBox({
   busy: boolean;
   onPreview: (edit: PermissionEdit) => void;
 }) {
+  const { t } = useT();
   const [flipped, flip] = useOpenSet();
   return (
     <section
@@ -619,7 +629,7 @@ function PermissionBox({
         {g.risky && (
           <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-meta text-accent-ink">
             <WarnMark />
-            {g.warnings.length === 1 ? "1 warning" : `${g.warnings.length} warnings`}
+            {t("config.permissions.warnings", { count: g.warnings.length })}
           </span>
         )}
       </button>
@@ -673,6 +683,7 @@ function PermissionPart({
   busy: boolean;
   onPreview: (edit: PermissionEdit) => void;
 }) {
+  const { t } = useT();
   const [all, toggleAll] = useOpenSet();
   const canEdit = editableKind(agent, s.path) !== null;
   /* Remounts after a save, so the editor starts from what the file now says. */
@@ -695,8 +706,8 @@ function PermissionPart({
         </button>
         {canEdit && !editing && (
           <span className="mr-2 shrink-0">
-            <Button size="sm" onClick={() => onEdit(true)} title={`Edit the permissions in ${s.file}`}>
-              Edit
+            <Button size="sm" onClick={() => onEdit(true)} title={t("config.permissions.editTitle", { file: s.file })}>
+              {t("config.permissions.edit")}
             </Button>
           </span>
         )}
@@ -722,7 +733,7 @@ function PermissionPart({
                 </ul>
                 {more > 0 && (
                   <button type="button" onClick={() => toggleAll(p.key)} className="self-start text-meta text-ink-3 underline-offset-2 hover:text-ink hover:underline">
-                    {all.has(p.key) ? "Show fewer" : `Show all ${p.values.length}`}
+                    {all.has(p.key) ? t("config.permissions.showFewer") : t("config.permissions.showAll", { count: p.values.length })}
                   </button>
                 )}
               </li>
@@ -736,6 +747,7 @@ function PermissionPart({
 
 /** The per-project folder-trust records, folded into one line. */
 function TrustPart({ group: g }: { group: ConfigPermissionGroup }) {
+  const { t } = useT();
   const [open, toggle] = useOpenSet();
   const isOpen = open.has(g.key);
   return (
@@ -747,7 +759,7 @@ function TrustPart({ group: g }: { group: ConfigPermissionGroup }) {
         className="flex w-full min-w-0 items-baseline gap-2 px-3 py-1.5 text-left outline-none hover:bg-wash focus-visible:bg-wash"
       >
         <Chevron open={isOpen} />
-        <span className="shrink-0 text-title font-title text-ink">Folder trust</span>
+        <span className="shrink-0 text-title font-title text-ink">{t("config.permissions.trust")}</span>
         <span className="min-w-0 truncate text-meta text-ink-3">{g.trust_summary}</span>
       </button>
       {isOpen && (

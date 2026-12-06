@@ -4,6 +4,7 @@ import { TokensReport, usageRequest, type AgentChoice, type Period } from "../co
 import { UsageLimits } from "../components/UsageLimits";
 import { IconButton, SkeletonRows } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
+import { useT } from "../i18n";
 import { getUsage } from "../lib/ipc";
 import type { AppSettings, UsagePayload } from "../types";
 import { ViewHeader } from "./ViewHeader";
@@ -16,6 +17,7 @@ import { Footnotes } from "./ReclaimAgents";
  * the window's one scan, so a rescan refreshes it. Token counts only: no prices.
  */
 export function UsageView({ sessions, settings }: { sessions: SessionsState; settings: AppSettings }) {
+  const { t } = useT();
   const { data, loading, error, refresh } = sessions;
   const [period, setPeriod] = useState<Period>("7");
   const [agent, setAgent] = useState<AgentChoice>("all");
@@ -56,8 +58,8 @@ export function UsageView({ sessions, settings }: { sessions: SessionsState; set
 
   return (
     <div className="flex h-full flex-col">
-      <ViewHeader title="Usage" subtitle="Plan limits and the tokens your agents used, read from the files they keep on this machine.">
-        <IconButton label="Scan again" onClick={refresh}>
+      <ViewHeader title={t("usage.view.title")} subtitle={t("usage.view.subtitle")}>
+        <IconButton label={t("usage.view.scanAgain")} onClick={refresh}>
           <span className={loading ? "shimmer" : ""}>
             <Icon.Refresh />
           </span>
@@ -83,7 +85,7 @@ export function UsageView({ sessions, settings }: { sessions: SessionsState; set
             />
             <Footnotes
               durationMs={data.duration_ms}
-              lead="Token counts as the agents recorded them, kept by Yardmaster after a transcript is deleted; no prices."
+              lead={t("usage.view.footnote")}
               notes={data.notes}
             />
           </>

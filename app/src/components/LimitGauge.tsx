@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useT } from "../i18n";
 import { LevelNote, Meter, PaceLine, Ring } from "./ui";
 import type { LimitStyle, UsageMeter } from "../types";
 
@@ -24,12 +25,13 @@ export function LimitGauge({
   /** Hover controls for this window. */
   actions?: ReactNode;
 }) {
-  const label = `${tool} ${w.label} limit`;
+  const { t } = useT();
+  const label = t("usage.gauge.toolLimit", { tool, label: w.label });
   const marker = w.pace?.marker;
   if (style === "bar") {
     return (
       <Meter
-        label={`${w.label} limit`}
+        label={t("usage.gauge.windowLimit", { label: w.label })}
         value={w.used}
         percent={w.fill}
         note={w.reset}

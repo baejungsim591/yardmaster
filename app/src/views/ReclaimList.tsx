@@ -3,6 +3,7 @@ import { GroupIcon } from "../components/groups";
 import { Icon } from "../components/icons";
 import { SectionLabel } from "../components/ui";
 import type { SessionsState } from "../hooks/useSessions";
+import { useT } from "../i18n";
 import type { GroupView, SpacePayload } from "../types";
 import type { ReclaimPage } from "./ReclaimView";
 
@@ -22,6 +23,7 @@ export function ReclaimList({
   page: ReclaimPage;
   onPage: (page: ReclaimPage) => void;
 }) {
+  const { t } = useT();
   const agentSize = sessions.data?.storage.total;
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const fold = (id: string) =>
@@ -32,11 +34,11 @@ export function ReclaimList({
       return next;
     });
   return (
-    <nav aria-label="Reclaim" className="scroll flex h-full w-[248px] shrink-0 flex-col overflow-y-auto border-r border-line px-2 pt-3 pb-3">
+    <nav aria-label={t("reclaim.list.nav")} className="scroll flex h-full w-[248px] shrink-0 flex-col overflow-y-auto border-r border-line px-2 pt-3 pb-3">
       <Entry
         selected={page.kind === "overview"}
         icon={<Icon.Disk />}
-        label="All"
+        label={t("reclaim.list.all")}
         size={space.total_label}
         onClick={() => onPage({ kind: "overview" })}
       />
@@ -54,14 +56,14 @@ export function ReclaimList({
             />
             {open && (
               <ul className="flex flex-col gap-px">
-                {g.targets.map((t) => (
-                  <li key={t.id}>
+                {g.targets.map((row) => (
+                  <li key={row.id}>
                     <Entry
-                      selected={page.kind === "target" && page.id === t.id}
-                      label={t.name}
-                      size={t.size}
+                      selected={page.kind === "target" && page.id === row.id}
+                      label={row.name}
+                      size={row.size}
                       indent
-                      onClick={() => onPage({ kind: "target", id: t.id })}
+                      onClick={() => onPage({ kind: "target", id: row.id })}
                     />
                   </li>
                 ))}
@@ -70,18 +72,18 @@ export function ReclaimList({
           </section>
         );
       })}
-      <SectionLabel>Other</SectionLabel>
+      <SectionLabel>{t("reclaim.list.other")}</SectionLabel>
       <Entry
         selected={page.kind === "agents"}
         icon={<GroupIcon id="agent_data" />}
-        label="AI agent data"
+        label={t("reclaim.list.agentData")}
         size={agentSize}
         onClick={() => onPage({ kind: "agents" })}
       />
       <Entry
         selected={page.kind === "trash"}
         icon={<Icon.Trash />}
-        label="Moved to the Trash"
+        label={t("reclaim.list.trash")}
         size={space.trash > 0 ? space.trash_label : undefined}
         onClick={() => onPage({ kind: "trash" })}
       />
@@ -109,6 +111,7 @@ function GroupHeader({
   onOpen: () => void;
   onClean: () => void;
 }) {
+  const { t } = useT();
   const cleanable = g.safe > 0;
   return (
     <div
@@ -119,7 +122,7 @@ function GroupHeader({
       <button
         type="button"
         aria-expanded={open}
-        aria-label={`${open ? "Fold" : "Unfold"} ${g.label}`}
+        aria-label={t(open ? "reclaim.list.fold" : "reclaim.list.unfold", { name: g.label })}
         onClick={onFold}
         className="grid h-7 w-5 shrink-0 place-items-center text-ink-3 hover:text-ink"
       >
@@ -149,11 +152,11 @@ function GroupHeader({
       {cleanable && (
         <button
           type="button"
-          title={`Clean ${g.label}: preview ${g.safe_label} of safe items first`}
+          title={t("reclaim.list.cleanTitle", { name: g.label, size: g.safe_label })}
           onClick={onClean}
           className="mr-1 hidden shrink-0 rounded-control bg-accent/15 px-1.5 py-0.5 text-fine font-medium text-accent-ink transition-colors duration-150 ease-out-quick group-focus-within/hd:inline-flex group-hover/hd:inline-flex hover:bg-accent/25"
         >
-          Clean {g.safe_label}
+          {t("reclaim.list.clean", { size: g.safe_label })}
         </button>
       )}
     </div>

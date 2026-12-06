@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ClassTag, CleanSheet } from "../views/ReclaimClean";
+import { useT } from "../i18n";
 import { useSpace } from "../hooks/useSpace";
 import { openDashboard, popoverDiskNote, restoreTrash, spaceGrowth, trashList } from "../lib/ipc";
 import type { CleanSelection, GrowthPayload, ReclaimResult, TargetRow } from "../types";
@@ -21,6 +22,7 @@ const QUICK: CleanSelection = { kind: "safe", targets: null };
  * `space_growth`, `trash_list`); the first measure can take several seconds.
  */
 export function DiskTab() {
+  const { t, rich } = useT();
   const { data, error, reload } = useSpace();
   const [sheet, setSheet] = useState<CleanSelection | null>(null);
   const [done, setDone] = useState<CleanDone | null>(null);
@@ -55,11 +57,11 @@ export function DiskTab() {
     };
   }, [measured]);
 
-  if (error && !data) return <EmptyState title="Disk unavailable" hint={error} />;
+  if (error && !data) return <EmptyState title={t("now.diskTab.unavailable")} hint={error} />;
   if (!data) {
     return (
       <div className="px-2.5 pt-3">
-        <p className="text-meta text-ink-3">Measuring…</p>
+        <p className="text-meta text-ink-3">{t("now.diskTab.measuring")}</p>
         <SkeletonRows count={3} />
       </div>
     );
@@ -76,8 +78,8 @@ export function DiskTab() {
   const begin = (selection: CleanSelection) => {
     setDone(null);
     trashList()
-      .then((t) => {
-        before.current = new Set(t.batches.map((b) => b.id));
+      .then((list) => {
+        before.current = new Set(list.batches.map((b) => b.id));
       })
       .catch(() => undefined);
     setSheet(selection);
@@ -89,10 +91,10 @@ export function DiskTab() {
     void reload(true);
     if (r.result === "nothing") return;
     trashList()
-      .then((t) => {
-        const batch = t.batches.find((b) => !before.current.has(b.id) && b.restorable) ?? null;
+      .then((list) => {
+        const batch = list.batches.find((b) => !before.current.has(b.id) && b.restorable) ?? null;
         if (batch) {
-          setDone({ text: `${batchSize(batch.title)} moved to the Trash`, batch, plain: false });
+          setDone({ text: t("now.diskTab.movedToTrash", { size: batchSize(batch.title) }), batch, plain: false });
         }
       })
       .catch(() => undefined);
@@ -116,16 +118,16 @@ export function DiskTab() {
       {data.disk && (
         <div className="flex flex-col gap-1 px-1.5 pt-3">
           <Meter
-            label={`Free on ${data.disk.name}`}
+            label={t("now.diskTab.free", { name: data.disk.name })}
             value={data.disk.free}
             percent={data.disk.used_share * 100}
-            note={`of ${data.disk.total_label}`}
+            note={t("now.diskTab.of", { total: data.disk.total_label })}
             level={data.disk.low ? "near" : "ok"}
-            levelLabel={data.disk.low ? "Running low" : null}
+            levelLabel={data.disk.low ? t("now.diskTab.low") : null}
             marker={(1 - LOW_FREE_SHARE) * 100}
           />
           <p className="text-fine leading-snug text-ink-3">
-            The tick is 15% free, which macOS wants to install updates.
+            {t("now.diskTab.tick")}
             {after && <span className="block text-ink-2">{after}</span>}
           </p>
         </div>
@@ -135,12 +137,12 @@ export function DiskTab() {
 
       <div className="flex items-center gap-2 px-1.5">
         <span className="min-w-0 flex-1 text-meta text-ink-2">
-          Safe to clean <span className="tnum font-mono text-ink">{data.safe_label}</span>
-          {data.scanning && <span className="text-ink-3"> · measuring…</span>}
+          {rich("now.diskTab.safe", { size: data.safe_label }, { v: (s) => <span className="tnum font-mono text-ink">{s}</span> })}
+          {data.scanning && <span className="text-ink-3"> · {t("now.diskTab.measuringNote")}</span>}
         </span>
         {data.quick_clean && !sheet && (
           <Button variant="accent" onClick={() => begin(QUICK)} title={data.quick_clean}>
-            Quick clean
+            {t("now.diskTab.quickClean")}
           </Button>
         )}
       </div>
@@ -165,19 +167,19 @@ export function DiskTab() {
 
       {top.length > 0 && (
         <section>
-          <SectionLabel>Biggest</SectionLabel>
+          <SectionLabel>{t("now.diskTab.biggest")}</SectionLabel>
           <ul className="flex flex-col">
-            {top.map((t) => (
-              <li key={t.id}>
+            {top.map((row) => (
+              <li key={row.id}>
                 <button
                   type="button"
                   onClick={open}
-                  title={t.meta}
+                  title={row.meta}
                   className="flex w-full items-center gap-2 rounded-control px-1.5 py-1 text-left hover:bg-wash focus-visible:bg-wash"
                 >
-                  <span className="min-w-0 flex-1 truncate text-ui text-ink">{t.name}</span>
-                  <ClassTag cls={t.class} label={t.class_label} />
-                  <span className="tnum w-16 shrink-0 text-right font-mono text-meta text-ink">{t.size}</span>
+                  <span className="min-w-0 flex-1 truncate text-ui text-ink">{row.name}</span>
+                  <ClassTag cls={row.class} label={row.class_label} />
+                  <span className="tnum w-16 shrink-0 text-right font-mono text-meta text-ink">{row.size}</span>
                 </button>
               </li>
             ))}
@@ -187,7 +189,7 @@ export function DiskTab() {
 
       <div className="px-1.5">
         <Button size="sm" onClick={open}>
-          Open Reclaim
+          {t("now.diskTab.openReclaim")}
         </Button>
       </div>
     </div>

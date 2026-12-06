@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import { Icon } from "./icons";
 import { Frame } from "./WritePreview";
 import { Button } from "./ui";
@@ -25,11 +26,12 @@ export function RuleEditor({
   onPreview: () => void;
   onClose: () => void;
 }) {
+  const { t } = useT();
   if (editor.phase === "loading") {
     return (
-      <Frame label={`Opening ${editor.file}`}>
+      <Frame label={t("config.ruleEditor.opening", { file: editor.file })}>
         <p className="shimmer px-0.5 text-ink-2" role="status">
-          Opening {editor.file}…
+          {t("config.ruleEditor.opening", { file: editor.file })}
         </p>
       </Frame>
     );
@@ -37,13 +39,13 @@ export function RuleEditor({
   const { doc, text } = editor;
   const changed = text !== doc.text;
   return (
-    <Frame label={`Edit ${doc.file}`}>
-      <p className="px-0.5 text-ui font-medium text-ink">Edit {doc.kind}</p>
+    <Frame label={t("config.ruleEditor.editLabel", { file: doc.file })}>
+      <p className="px-0.5 text-ui font-medium text-ink">{t("config.ruleEditor.edit", { kind: doc.kind })}</p>
       <p className="truncate px-0.5 text-meta text-ink-3" title={doc.path}>
         <span className="font-mono text-ink-2">{doc.file}</span> · {doc.readers}
       </p>
       <textarea
-        aria-label={`Text of ${doc.file}`}
+        aria-label={t("config.ruleEditor.textOf", { file: doc.file })}
         value={text}
         spellCheck={false}
         autoCapitalize="off"
@@ -53,10 +55,10 @@ export function RuleEditor({
         className="scroll mt-1.5 h-[36vh] w-full resize-y rounded-row bg-field p-2 font-mono text-fine leading-relaxed whitespace-pre text-ink outline-none transition-[background-color,box-shadow] duration-150 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
       />
       <div className="mt-2 flex items-center justify-end gap-1.5">
-        <span className="mr-auto truncate px-0.5 text-fine text-ink-3">Nothing is written until you review the changes and save.</span>
-        <Button onClick={onClose}>Cancel</Button>
+        <span className="mr-auto truncate px-0.5 text-fine text-ink-3">{t("config.ruleEditor.note")}</span>
+        <Button onClick={onClose}>{t("config.ruleEditor.cancel")}</Button>
         <Button variant="accent" icon={<Icon.Check />} disabled={!changed || busy} onClick={onPreview}>
-          Preview changes
+          {t("config.ruleEditor.preview")}
         </Button>
       </div>
     </Frame>

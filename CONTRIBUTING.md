@@ -34,6 +34,14 @@ cd app && pnpm tauri dev                # tray app with hot reload
 cd app && pnpm dev                      # UI only, in a browser, with fixture data
 ```
 
+## Translations
+
+Yardmaster's app can be translated, and most languages are waiting for someone. Each
+language has a tracking issue labelled
+[translation](https://github.com/bartan34/yardmaster/labels/translation); the guide is
+[docs/translating.md](docs/translating.md). No Rust or build setup is needed to
+translate: the files are plain JSON.
+
 ## Where things live
 
 `docs/architecture.md` is the map: one core crate that owns every fact and side effect,
@@ -47,6 +55,9 @@ section before touching discovery, attribution, or kill code.
 - No `unwrap`/`expect` outside tests; `unsafe` is forbidden workspace-wide.
 - Public items in `yardmaster-core` carry doc comments.
 - Strict TypeScript, no `any`; the frontend never computes port facts itself.
+- App text lives in `app/src/locales/`: add the English string and the Turkish one,
+  run `pnpm i18n:sync`, and `pnpm i18n:check` must pass. See
+  [docs/translating.md](docs/translating.md).
 
 ## Rules that reviewers enforce
 
@@ -97,6 +108,7 @@ Maintainers set labels when they triage. You do not need to add any.
 | `area: app`, `area: cli`, `area: mcp`, `area: core`, `area: agents`, `area: reclaim`, `area: site`, `area: release` | Which part of the repository it touches. |
 | `os: macos`, `os: windows`, `os: linux` | Specific to one operating system. |
 | `accessibility` | Keyboard, screen reader, contrast, or motion problems. |
+| `translation`, `lang: <code>` | A language's translation, or a wrong string in one. |
 
 ## Reporting a port that is misattributed
 

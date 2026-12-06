@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useT, t } from "../i18n";
 import { Icon } from "./icons";
 import { ExtraBody } from "./WriteExtras";
 import { Button } from "./ui";
@@ -23,11 +24,9 @@ export interface FollowUp {
   run: () => void;
 }
 
-const STEP_WORD: Record<WriteStepRow["kind"], string> = {
-  write: "will change",
-  refuse: "refused",
-  skip: "already done",
-};
+function stepWord(kind: WriteStepRow["kind"]): string {
+  return t(`config.write.step.${kind}`);
+}
 
 const STEP_TONE: Record<WriteStepRow["kind"], string> = {
   write: "text-ink-2",
@@ -35,12 +34,9 @@ const STEP_TONE: Record<WriteStepRow["kind"], string> = {
   skip: "text-ink-3",
 };
 
-const OUTCOME_WORD: Record<WriteResultRow["outcome"], string> = {
-  done: "done",
-  failed: "failed",
-  refused: "refused",
-  skipped: "already done",
-};
+function outcomeWord(outcome: WriteResultRow["outcome"]): string {
+  return t(`config.write.outcome.${outcome}`);
+}
 
 const OUTCOME_TONE: Record<WriteResultRow["outcome"], string> = {
   done: "text-live",
@@ -59,11 +55,12 @@ export function WritePanel({
   onApply: (preview: WritePreview, note: string) => void;
   onClose: () => void;
 }) {
+  const { t } = useT();
   switch (flow.phase) {
     case "idle":
       return null;
     case "planning": {
-      const label = flow.label ?? "Checking what would change…";
+      const label = flow.label ?? t("config.write.planning");
       return (
         <Frame label={label}>
           <p className="shimmer px-0.5 text-ink-2" role="status">
@@ -88,7 +85,7 @@ export function WritePanel({
                 key: s.key,
                 agent: s.agent,
                 item: s.item,
-                word: STEP_WORD[s.kind],
+                word: stepWord(s.kind),
                 tone: STEP_TONE[s.kind],
                 detail: s.detail,
                 literal: s.kind === "write",
@@ -101,11 +98,11 @@ export function WritePanel({
             </span>
             {applying ? (
               <span className="shimmer text-ink-2" role="status">
-                Applying…
+                {t("config.write.applying")}
               </span>
             ) : (
               <>
-                <Button onClick={onClose}>Cancel</Button>
+                <Button onClick={onClose}>{t("config.write.cancel")}</Button>
                 <Button
                   variant="accent"
                   icon={<Icon.Check />}
@@ -114,8 +111,8 @@ export function WritePanel({
                   autoFocus={!nothing}
                 >
                   {nothing
-                    ? "Nothing to do"
-                    : (preview.extra?.apply ?? `Apply ${preview.writes} ${preview.writes === 1 ? "change" : "changes"}`)}
+                    ? t("config.write.nothing")
+                    : (preview.extra?.apply ?? t("config.write.apply", { count: preview.writes }))}
                 </Button>
               </>
             )}
@@ -130,14 +127,14 @@ export function WritePanel({
         <Frame label={title}>
           <p className={`inline-flex items-center gap-1 px-0.5 text-ui font-medium ${tone}`} role="status">
             {result.failed === 0 && result.done > 0 && <Icon.Check />}
-            {title}: {result.summary}
+            {t("config.write.result", { title, summary: result.summary })}
           </p>
           <Rows
             rows={result.rows.map((r) => ({
               key: r.key,
               agent: r.agent,
               item: r.item,
-              word: OUTCOME_WORD[r.outcome],
+              word: outcomeWord(r.outcome),
               tone: OUTCOME_TONE[r.outcome],
               detail: r.detail,
               literal: r.outcome === "done",
@@ -150,7 +147,7 @@ export function WritePanel({
               </Button>
             )}
             <Button onClick={onClose} autoFocus>
-              OK
+              {t("config.write.ok")}
             </Button>
           </div>
         </Frame>
@@ -158,13 +155,13 @@ export function WritePanel({
     }
     case "failed":
       return (
-        <Frame label="Could not prepare the change">
+        <Frame label={t("config.write.failed")}>
           <div className="flex items-center gap-1.5">
             <span className="mr-auto px-0.5 text-danger [text-wrap:pretty]" role="alert">
               {flow.message}
             </span>
             <Button onClick={onClose} autoFocus>
-              OK
+              {t("config.write.ok")}
             </Button>
           </div>
         </Frame>

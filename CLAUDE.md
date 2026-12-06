@@ -369,6 +369,9 @@ TypeScript / React (app)
   changes. `app/src/lib/ipc.ts` is the only module that talks to Tauri.
 - Anything the WebView may do is listed in `app/src-tauri/capabilities/default.json`;
   prefer a Rust command over widening a capability.
+- No user-visible English literal in a component: strings live in
+  `app/src/locales/en/<area>.json` with the Turkish in `tr/`, read with `useT()`
+  (`docs/translating.md`); `pnpm i18n:sync` then `pnpm i18n:check`. Turkish stays complete.
 - Visual changes follow `docs/design.md`: tokens in `styles.css`, primitives in
   `components/ui.tsx`, one accent, no pills, no new colours without a reason. Sizes
   are tokens (`text-title`, `text-meta`, …), never `text-[13px]`, so the text-size

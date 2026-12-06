@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useT } from "../i18n";
 import { Switch } from "./ui";
 
 const SVG = {
@@ -37,6 +38,7 @@ export function OrderList({
   /** Spoken name of the list, e.g. "Tiles". */
   label: string;
 }) {
+  const { t: tr } = useT();
   const [drag, setDrag] = useState<{ from: number; over: number } | null>(null);
   const dragRef = useRef<{ from: number; over: number } | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -91,8 +93,8 @@ export function OrderList({
         >
           <button
             type="button"
-            title="Drag to reorder"
-            aria-label={`Drag ${t.title} to reorder`}
+            title={tr("shell.orderList.drag")}
+            aria-label={tr("shell.orderList.dragItem", { title: t.title })}
             onPointerDown={startDrag(i)}
             className={`${BTN} touch-none ${drag?.from === i ? "cursor-grabbing" : "cursor-grab"}`}
           >
@@ -102,8 +104,8 @@ export function OrderList({
           </button>
           <button
             type="button"
-            title="Move up"
-            aria-label={`Move ${t.title} up`}
+            title={tr("shell.orderList.moveUp")}
+            aria-label={tr("shell.orderList.moveUpItem", { title: t.title })}
             disabled={i === 0}
             onClick={() => moveTo(i, i - 1)}
             className={BTN}
@@ -114,8 +116,8 @@ export function OrderList({
           </button>
           <button
             type="button"
-            title="Move down"
-            aria-label={`Move ${t.title} down`}
+            title={tr("shell.orderList.moveDown")}
+            aria-label={tr("shell.orderList.moveDownItem", { title: t.title })}
             disabled={i === ids.length - 1}
             onClick={() => moveTo(i, i + 1)}
             className={BTN}

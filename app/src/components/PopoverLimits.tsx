@@ -1,3 +1,4 @@
+import { t, useT } from "../i18n";
 import { updateSettings } from "../lib/ipc";
 import type { AppSettings, LimitStyle, LimitWindows, UsageLimits, UsageMeter } from "../types";
 import { Icon } from "./icons";
@@ -6,15 +7,15 @@ import { limitKey } from "./LimitsOrder";
 import { AnchoredMenu } from "./NowMenu";
 import { Meter, Segmented, Switch, VendorDot } from "./ui";
 
-const STYLES: { value: LimitStyle; label: string }[] = [
-  { value: "ring", label: "Rings" },
-  { value: "bar", label: "Bars" },
-  { value: "number", label: "Numbers" },
+const styles = (): { value: LimitStyle; label: string }[] => [
+  { value: "ring", label: t("usage.style.rings") },
+  { value: "bar", label: t("usage.style.bars") },
+  { value: "number", label: t("usage.style.numbers") },
 ];
 
-const MODES: { value: LimitWindows; label: string }[] = [
-  { value: "closest", label: "Closest per tool" },
-  { value: "all", label: "Every window" },
+const modes = (): { value: LimitWindows; label: string }[] => [
+  { value: "closest", label: t("usage.popover.modeClosest") },
+  { value: "all", label: t("usage.popover.modeAll") },
 ];
 
 const windowId = (l: UsageLimits, key: string) => `${limitKey(l)}/${key}`;
@@ -48,7 +49,8 @@ export function limitsSummary(limits: UsageLimits[] | null, settings: AppSetting
 
 /** The section body (no title row; NowPopover draws the title row and puts the menu in it). */
 export function PopoverLimits({ limits, settings }: { limits: UsageLimits[] | null; settings: AppSettings }) {
-  if (!limits) return <span className="text-meta text-ink-3">Reading…</span>;
+  useT();
+  if (!limits) return <span className="text-meta text-ink-3">{t("usage.popover.reading")}</span>;
   const style = settings.popover_limit_style;
   const shown = popoverLimits(limits, settings);
   // A tool whose every window was hidden here has nothing to draw, but is not "no data".
@@ -57,7 +59,7 @@ export function PopoverLimits({ limits, settings }: { limits: UsageLimits[] | nu
   if (shown.length === 0) {
     return (
       <span className="text-meta text-ink-3">
-        {limits.length === 0 ? "No tool has limit data yet." : "Every tool is hidden here. The gear brings them back."}
+        {limits.length === 0 ? t("usage.popover.noData") : t("usage.popover.allHidden")}
       </span>
     );
   }
@@ -123,7 +125,7 @@ export function PopoverLimits({ limits, settings }: { limits: UsageLimits[] | nu
         ))}
       {unread.length > 0 && (
         <p className="truncate text-fine text-ink-3" title={unread.map((l) => l.missing ?? l.title).join("\n")}>
-          {unread.map((l) => l.title).join(", ")}: no local data
+          {t("usage.popover.noLocalData", { tools: unread.map((l) => l.title).join(", ") })}
         </p>
       )}
     </div>
@@ -132,42 +134,41 @@ export function PopoverLimits({ limits, settings }: { limits: UsageLimits[] | nu
 
 /** The gear menu for the section's title row. */
 export function PopoverLimitsMenu({ limits, settings }: { limits: UsageLimits[] | null; settings: AppSettings }) {
+  useT();
   // Tools hidden everywhere stay out of this list: Usage is where they come back.
   const tools = (limits ?? []).filter((l) => !settings.limits_hidden.includes(limitKey(l)));
   const save = (patch: Partial<AppSettings>) => void updateSettings({ ...settings, ...patch }).catch(() => undefined);
   const toggle = (list: string[], id: string, on: boolean) => (on ? list.filter((x) => x !== id) : [...list.filter((x) => x !== id), id]);
-  const paceHint =
-    "A tick where an even spread would be, and how much is left in reserve." +
-    (settings.show_pace ? "" : " Turned off in Settings → Limits.");
+  const paceHint = settings.show_pace ? t("usage.popover.paceHint") : t("usage.popover.paceHintOff");
 
   return (
-    <AnchoredMenu label="Limits in the popover" icon={<Icon.Gear />} width={288}>
+    <AnchoredMenu label={t("usage.popover.menuLabel")} icon={<Icon.Gear />} width={288}>
       {() => (
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-meta text-ink-2">Show</span>
+            <span className="text-meta text-ink-2">{t("usage.popover.show")}</span>
             <Segmented
               size="sm"
-              label="Windows shown"
+              label={t("usage.popover.windowsShown")}
               value={settings.popover_limit_windows}
-              options={MODES}
+              options={modes()}
               onChange={(v) => save({ popover_limit_windows: v })}
             />
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-meta text-ink-2">Style</span>
+            <span className="text-meta text-ink-2">{t("usage.popover.style")}</span>
             <Segmented
               size="sm"
-              label="Limit style"
+              label={t("usage.style.label")}
               value={settings.popover_limit_style}
-              options={STYLES}
+              options={styles()}
               onChange={(v) => save({ popover_limit_style: v })}
             />
           </div>
-          <Switch label="Pace and reserve" hint={paceHint} checked={settings.popover_pace} onChange={(v) => save({ popover_pace: v })} />
+          <Switch label={t("usage.popover.pace")} hint={paceHint} checked={settings.popover_pace} onChange={(v) => save({ popover_pace: v })} />
           <div className="flex flex-col gap-1.5 border-t border-line pt-2">
-            <span className="text-fine text-ink-3">Show here</span>
-            {tools.length === 0 && <span className="text-meta text-ink-3">No tools yet.</span>}
+            <span className="text-fine text-ink-3">{t("usage.popover.showHere")}</span>
+            {tools.length === 0 && <span className="text-meta text-ink-3">{t("usage.popover.noTools")}</span>}
             {tools.map((l) => {
               const key = limitKey(l);
               const on = !settings.popover_limits_hidden.includes(key);

@@ -4,6 +4,8 @@ import type { ReactNode } from "react";
 export interface MenuEntry {
   id: string;
   label: string;
+  /** A shorter label where the context already says the verb (`Cursor` for "Open in Cursor"). */
+  short?: string;
   icon?: ReactNode;
   shortcut?: string;
   danger?: boolean;

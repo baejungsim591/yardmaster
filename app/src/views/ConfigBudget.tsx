@@ -1,8 +1,6 @@
+import { useT } from "../i18n";
 import type { ConfigBudget, ConfigBudgetComponent, ConfigBudgetGroup } from "../types";
 import { AgentMarks, Chevron, Empty, useOpenSet } from "./ConfigParts";
-
-const BUDGET_NOTE =
-  "What a new session reads before you type anything: the rule files an agent loads plus its skills index, estimated at four characters per token. MCP servers are counted, not sized, since their tool lists are not on disk.";
 
 /** Rule files first, then the skills index: series-1, series-2. */
 const SERIES: Record<ConfigBudgetComponent["key"], string> = {
@@ -35,15 +33,16 @@ function Swatch({ kind }: { kind: ConfigBudgetComponent["key"] }) {
  * and on expand what adds up to each part, largest first. Sizes and words are Rust's.
  */
 export function Budget({ rows }: { rows: ConfigBudget[] }) {
+  const { t } = useT();
   const [open, toggle] = useOpenSet();
-  if (rows.length === 0) return <Empty title="Nothing loaded" hint="No project has rule files, skills, or MCP servers that agents start with." />;
+  if (rows.length === 0) return <Empty title={t("config.budget.emptyTitle")} hint={t("config.budget.emptyHint")} />;
   const groups = rows.flatMap((b) => b.groups);
   const max = Math.max(0, ...groups.map((g) => g.total_tokens));
   const legend = new Map<ConfigBudgetComponent["key"], string>();
   for (const g of groups) for (const c of g.components) if (!legend.has(c.key)) legend.set(c.key, c.label);
   return (
     <div className="pt-2">
-      <p className="px-2.5 pb-1 text-meta text-ink-2 [text-wrap:pretty]">{BUDGET_NOTE}</p>
+      <p className="px-2.5 pb-1 text-meta text-ink-2 [text-wrap:pretty]">{t("config.budget.note")}</p>
       {legend.size > 1 && (
         <div className="flex items-center gap-3 px-2.5 pb-1 text-fine text-ink-2">
           {[...legend].map(([key, label]) => (
@@ -68,7 +67,7 @@ export function Budget({ rows }: { rows: ConfigBudget[] }) {
                   <button
                     type="button"
                     aria-expanded={expanded}
-                    title={expanded ? "Hide what adds up to this" : "Show what adds up to this"}
+                    title={expanded ? t("config.budget.hide") : t("config.budget.show")}
                     onClick={() => toggle(id)}
                     className="flex w-full flex-col gap-1 text-left"
                   >
@@ -96,6 +95,7 @@ export function Budget({ rows }: { rows: ConfigBudget[] }) {
 }
 
 function GroupDetail({ group }: { group: ConfigBudgetGroup }) {
+  const { t } = useT();
   return (
     <div className="rise flex flex-col gap-2 pt-1.5 pb-0.5 pl-5 text-meta">
       {group.components.map((c) => (
@@ -120,7 +120,7 @@ function GroupDetail({ group }: { group: ConfigBudgetGroup }) {
       ))}
       {group.servers.length > 0 && (
         <div className="flex min-w-0 items-baseline gap-1.5">
-          <span className="shrink-0 text-ink-3">MCP servers, not sized:</span>
+          <span className="shrink-0 text-ink-3">{t("config.budget.mcpNotSized")}</span>
           <span className="min-w-0 truncate font-mono text-ink-2" title={group.servers.join("\n")}>
             {group.servers.join(", ")}
           </span>

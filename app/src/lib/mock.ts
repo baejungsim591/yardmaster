@@ -363,6 +363,7 @@ const config: Config = {
   sidebar_pinned: false,
   skills_hidden_agents: [],
   claude_config_dir: null,
+  language: "system",
   },
   mcp: { disabled_tools: [] },
 };

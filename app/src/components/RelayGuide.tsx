@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { t, useT } from "../i18n";
 import { copyText } from "../lib/ipc";
 import type { RelayStatus } from "../types";
 import { Icon } from "./icons";
@@ -14,9 +15,10 @@ type Path = "new" | "script";
 /** True in a Windows WebView (no platform command exists; the user agent names it). */
 export const IS_WINDOWS = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
 
-/** Windows runs the statusLine command through Git Bash. */
-export const GIT_BASH_NOTE =
-  "On Windows, Claude Code runs the status line command through Git Bash, so Git for Windows must be installed for the relay to work.";
+/** Windows runs the statusLine command through Git Bash. Call while rendering. */
+export function gitBashNote(): string {
+  return t("settings.relay.gitBashNote");
+}
 
 /** Small "?" button that opens and closes the guide. */
 export function HelpButton({ open, onClick, label }: { open: boolean; onClick: () => void; label: string }) {
@@ -60,7 +62,7 @@ function FileMock({ name, lines }: { name: string; lines: MockLine[] }) {
           return (
             <div key={i} className={`flex items-baseline ${look.bg}`}>
               <span
-                aria-label={l.kind === "add" ? "added line" : undefined}
+                aria-label={l.kind === "add" ? t("settings.relay.addedLine") : undefined}
                 className={`w-4 shrink-0 select-none text-center ${l.kind === "add" ? "text-live" : "text-ink-3"}`}
               >
                 {look.sign}
@@ -96,6 +98,8 @@ function Mono({ children }: { children: ReactNode }) {
 }
 
 export function RelayGuide({ relay, onClose }: { relay: RelayStatus; onClose: () => void }) {
+  const { t, rich } = useT();
+  const mono = { m: (s: ReactNode) => <Mono>{s}</Mono> };
   const [path, setPath] = useState<Path>("new");
   const [copied, setCopied] = useState(false);
 
@@ -119,7 +123,7 @@ export function RelayGuide({ relay, onClose }: { relay: RelayStatus; onClose: ()
   const copyButton = (text: string, label: string) => (
     <div>
       <Button variant="tint" size="sm" icon={copied ? <Icon.Check /> : <Icon.Copy />} onClick={() => copy(text)}>
-        {copied ? "Copied" : label}
+        {copied ? t("settings.relay.copied") : label}
       </Button>
     </div>
   );
@@ -142,13 +146,13 @@ export function RelayGuide({ relay, onClose }: { relay: RelayStatus; onClose: ()
   ];
 
   return (
-    <section aria-label="Set up the Claude Code limits by hand" className="flex flex-col gap-2.5 rounded-control bg-wash px-2.5 py-2">
+    <section aria-label={t("settings.relay.sectionLabel")} className="flex flex-col gap-2.5 rounded-control bg-wash px-2.5 py-2">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-ui font-medium text-ink">Set it up by hand</h3>
+        <h3 className="text-ui font-medium text-ink">{t("settings.relay.title")}</h3>
         <button
           type="button"
-          title="Close the guide"
-          aria-label="Close the guide"
+          title={t("settings.relay.close")}
+          aria-label={t("settings.relay.close")}
           onClick={onClose}
           className="grid h-6 w-6 place-items-center rounded-control text-ink-2 transition-[background-color,color] duration-150 ease-out-quick hover:bg-wash-2 hover:text-ink"
         >
@@ -157,19 +161,18 @@ export function RelayGuide({ relay, onClose }: { relay: RelayStatus; onClose: ()
       </div>
 
       <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">
-        Claude Code shows the 5-hour and weekly limits only to its status line command. Passing that input through
-        Yardmaster&rsquo;s relay lets Yardmaster read them.
+        {t("settings.relay.intro")}
       </p>
 
-      {IS_WINDOWS && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{GIT_BASH_NOTE}</p>}
+      {IS_WINDOWS && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{gitBashNote()}</p>}
 
       <Segmented<Path>
         value={path}
         onChange={choose}
-        label="Your status line"
+        label={t("settings.relay.statusLine")}
         options={[
-          { value: "new", label: "No status line yet" },
-          { value: "script", label: "I have a script" },
+          { value: "new", label: t("settings.relay.pathNew") },
+          { value: "script", label: t("settings.relay.pathScript") },
         ]}
       />
 
@@ -177,40 +180,38 @@ export function RelayGuide({ relay, onClose }: { relay: RelayStatus; onClose: ()
         <ol className="flex flex-col">
           <Step n={1}>
             <StepText>
-              Open <Mono>~/.claude/settings.json</Mono>. Create it if it is missing.
+              {rich("settings.relay.new.step1", {}, mono)}
             </StepText>
           </Step>
           <Step n={2}>
             <StepText>
-              Add the <Mono>statusLine</Mono> entry. If the file already has other keys, put it inside the outer braces and
-              add a comma after the line before it.
+              {rich("settings.relay.new.step2", {}, mono)}
             </StepText>
             <FileMock name="~/.claude/settings.json" lines={commandLines} />
-            {copyButton(relay.command, "Copy command")}
+            {copyButton(relay.command, t("settings.relay.copyCommand"))}
           </Step>
           <Step n={3} last>
-            <StepText>Send a message in Claude Code in a terminal (the desktop app has no status line). After its first reply the limits show up here.</StepText>
-            <p className="text-fine text-ink-3">Only Pro and Max plans have limits.</p>
+            <StepText>{t("settings.relay.step3")}</StepText>
+            <p className="text-fine text-ink-3">{t("settings.relay.plansNote")}</p>
           </Step>
         </ol>
       ) : (
         <ol className="flex flex-col">
           <Step n={1}>
             <StepText>
-              Open the script named in <Mono>statusLine.command</Mono> inside <Mono>~/.claude/settings.json</Mono>.
+              {rich("settings.relay.script.step1", {}, mono)}
             </StepText>
           </Step>
           <Step n={2}>
             <StepText>
-              Paste the line right after <Mono>input=$(cat)</Mono>. If your script has no such line, add it as the first
-              line and read from <Mono>$input</Mono>.
+              {rich("settings.relay.script.step2", {}, mono)}
             </StepText>
             <FileMock name="statusline.sh" lines={scriptLines} />
-            {copyButton(relay.script_line, "Copy line")}
+            {copyButton(relay.script_line, t("settings.relay.copyLine"))}
           </Step>
           <Step n={3} last>
-            <StepText>Send a message in Claude Code in a terminal (the desktop app has no status line). After its first reply the limits show up here.</StepText>
-            <p className="text-fine text-ink-3">Only Pro and Max plans have limits.</p>
+            <StepText>{t("settings.relay.step3")}</StepText>
+            <p className="text-fine text-ink-3">{t("settings.relay.plansNote")}</p>
           </Step>
         </ol>
       )}

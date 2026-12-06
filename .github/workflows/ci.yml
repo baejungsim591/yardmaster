@@ -42,6 +42,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
+      - name: Translations in step with English (Turkish complete)
+        working-directory: app
+        run: pnpm i18n:check
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 

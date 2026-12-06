@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { commandsFor, recentCommands, rememberCommand, type Command, type CommandContext } from "../lib/commands";
 import { Icon } from "./icons";
 import { Kbd } from "./ui";
@@ -9,13 +10,14 @@ import { Kbd } from "./ui";
  * corners) so it always fits the popover width; closing returns focus to whatever had it.
  */
 export function CommandPalette({ context, onClose }: { context: CommandContext; onClose: () => void }) {
+  const { t, lang } = useT();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const opener = useRef<Element | null>(document.activeElement);
   const recent = useMemo(() => recentCommands(), []);
-  const items = useMemo(() => commandsFor(query, recent), [query, recent]);
+  const items = useMemo(() => commandsFor(query, recent), [query, recent, lang]);
   const active = Math.min(index, Math.max(0, items.length - 1));
 
   useEffect(() => {
@@ -59,7 +61,7 @@ export function CommandPalette({ context, onClose }: { context: CommandContext; 
     <div
       className="rise absolute inset-0 z-30 flex flex-col overflow-hidden rounded-panel bg-surface pt-2 text-ink"
       role="dialog"
-      aria-label="Command palette"
+      aria-label={t("shell.palette.label")}
     >
       <div className="relative px-3 pt-3.5 pb-2">
         <span className="pointer-events-none absolute top-1/2 left-5.5 -translate-y-1/2 text-ink-3">
@@ -78,7 +80,7 @@ export function CommandPalette({ context, onClose }: { context: CommandContext; 
             setIndex(0);
           }}
           onKeyDown={onKeyDown}
-          placeholder="Type a command, or  port 3000"
+          placeholder={t("shell.palette.placeholder")}
           spellCheck={false}
           autoCorrect="off"
           autoCapitalize="off"
@@ -89,7 +91,7 @@ export function CommandPalette({ context, onClose }: { context: CommandContext; 
         </span>
       </div>
       <ul ref={list} id="palette-list" role="listbox" className="scroll flex-1 overflow-y-auto px-1.5 pb-1.5">
-        {items.length === 0 && <li className="px-2.5 py-3 text-meta text-ink-3">No command matches.</li>}
+        {items.length === 0 && <li className="px-2.5 py-3 text-meta text-ink-3">{t("shell.palette.none")}</li>}
         {items.map((c, i) => (
           <li
             key={c.id}

@@ -2,27 +2,28 @@ import { useEffect, useMemo, useState } from "react";
 import { BarChart, SectionLabel, Segmented, type ChartBar, type ChartSeries } from "../components/ui";
 import { GroupSwatch, groupColor } from "../components/groups";
 import { Treemap, type TreemapItem } from "../components/Treemap";
+import { useT } from "../i18n";
 import { spaceGrowth } from "../lib/ipc";
 import type { GroupView, GrowthPayload, GrowthRow, GrowthSpan } from "../types";
 import { ClassTag } from "./ReclaimClean";
 
-const SERIES: ChartSeries[] = [
-  { key: "safe", label: "Safe to clean", color: "var(--live)" },
-  { key: "review", label: "Review first", color: "var(--accent)" },
-  { key: "elsewhere", label: "Clean up elsewhere", color: "var(--level-ok)" },
-];
-
-const SPANS: { value: GrowthSpan; label: string }[] = [
-  { value: "30d", label: "30 d" },
-  { value: "90d", label: "90 d" },
-  { value: "1y", label: "1 y" },
-];
+const SPAN_VALUES: GrowthSpan[] = ["30d", "90d", "1y"];
 
 /**
  * Growth: dev data over time, stacked by class, with what grew fastest. `version`
  * changes when the overview reloads, so the chart follows a new scan or a clean.
  */
 export function ReclaimGrowth({ version, onOpen }: { version: number; onOpen: (id: string) => void }) {
+  const { t } = useT();
+  const series: ChartSeries[] = [
+    { key: "safe", label: t("reclaim.growth.safe"), color: "var(--live)" },
+    { key: "review", label: t("reclaim.growth.review"), color: "var(--accent)" },
+    { key: "elsewhere", label: t("reclaim.growth.elsewhere"), color: "var(--level-ok)" },
+  ];
+  const spans: { value: GrowthSpan; label: string }[] = SPAN_VALUES.map((value) => ({
+    value,
+    label: t(value === "30d" ? "reclaim.growth.span30d" : value === "90d" ? "reclaim.growth.span90d" : "reclaim.growth.span1y"),
+  }));
   const [span, setSpan] = useState<GrowthSpan>("30d");
   const [growth, setGrowth] = useState<GrowthPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -62,10 +63,10 @@ export function ReclaimGrowth({ version, onOpen }: { version: number; onOpen: (i
     <section>
       <SectionLabel
         trailing={
-          <Segmented label="Span" value={span} options={SPANS} onChange={(v) => setSpan(v)} />
+          <Segmented label={t("reclaim.growth.span")} value={span} options={spans} onChange={(v) => setSpan(v)} />
         }
       >
-        Growth
+        {t("reclaim.growth.title")}
       </SectionLabel>
       {error ? (
         <p className="px-2.5 text-meta text-ink-3">{error}</p>
@@ -73,14 +74,14 @@ export function ReclaimGrowth({ version, onOpen }: { version: number; onOpen: (i
         <div className="mx-2.5 h-[132px] rounded-row bg-wash" aria-hidden />
       ) : (
         <>
-          <BarChart bars={bars} series={SERIES} label="Dev data over time" slots={growth.slots} lead={growth.starts} />
+          <BarChart bars={bars} series={series} label={t("reclaim.growth.chart")} slots={growth.slots} lead={growth.starts} />
           {growth.summary ? (
             <p className="px-2.5 pt-2 text-meta text-ink-2 [text-wrap:pretty]">{growth.summary}</p>
           ) : null}
           {growth.note ? <p className="px-2.5 pt-1 text-fine text-ink-3 [text-wrap:pretty]">{growth.note}</p> : null}
           {growth.fastest.length > 0 && (
             <div className="pt-2">
-              <h4 className="px-2.5 pb-0.5 text-fine font-medium text-ink-3">Growing fastest</h4>
+              <h4 className="px-2.5 pb-0.5 text-fine font-medium text-ink-3">{t("reclaim.growth.fastest")}</h4>
               <ul className="flex flex-col">
                 {growth.fastest.map((r) => (
                   <FastRow key={r.id} row={r} onOpen={onOpen} />
@@ -95,6 +96,7 @@ export function ReclaimGrowth({ version, onOpen }: { version: number; onOpen: (i
 }
 
 function FastRow({ row, onOpen }: { row: GrowthRow; onOpen: (id: string) => void }) {
+  const { t } = useT();
   const body = (
     <>
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
@@ -104,7 +106,7 @@ function FastRow({ row, onOpen }: { row: GrowthRow; onOpen: (id: string) => void
         <ClassTag cls={row.class} label={row.class_label} />
       </span>
       <span className={`tnum shrink-0 font-mono text-meta ${row.grew ? "text-ink" : "text-live"}`}>{row.delta}</span>
-      <span className="tnum w-20 shrink-0 text-right font-mono text-fine text-ink-3">now {row.size}</span>
+      <span className="tnum w-20 shrink-0 text-right font-mono text-fine text-ink-3">{t("reclaim.growth.now", { size: row.size })}</span>
     </>
   );
   return (
@@ -134,18 +136,19 @@ export function ReclaimMap({
   onOpen: (id: string) => void;
   onGroup: (id: string) => void;
 }) {
+  const { t } = useT();
   const items = useMemo<TreemapItem[]>(
     () =>
       groups.flatMap((g) =>
         g.targets
-          .filter((t) => t.bytes > 0)
-          .map((t) => ({
-            id: t.id,
-            weight: t.bytes,
+          .filter((row) => row.bytes > 0)
+          .map((row) => ({
+            id: row.id,
+            weight: row.bytes,
             fill: groupColor(g.id),
-            name: t.name,
-            size: t.size,
-            title: `${t.name} · ${t.size} · ${g.label} · ${t.class_label}`,
+            name: row.name,
+            size: row.size,
+            title: `${row.name} · ${row.size} · ${g.label} · ${row.class_label}`,
           })),
       ),
     [groups],
@@ -153,9 +156,9 @@ export function ReclaimMap({
   if (items.length === 0) return null;
   return (
     <section>
-      <SectionLabel>Map</SectionLabel>
+      <SectionLabel>{t("reclaim.growth.map")}</SectionLabel>
       <div className="px-2.5">
-        <Treemap items={items} onOpen={onOpen} label="Dev data by size and group" />
+        <Treemap items={items} onOpen={onOpen} label={t("reclaim.growth.mapLabel")} />
         <ul className="flex flex-wrap gap-x-3 gap-y-0.5 pt-1.5">
           {groups.map((g) => (
             <li key={g.id}>

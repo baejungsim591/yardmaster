@@ -6,17 +6,12 @@ import type { SessionsState } from "../hooks/useSessions";
 import { copyText, exportSession, searchSessions } from "../lib/ipc";
 import type { SearchPayload, SearchRow, SessionRow, SnippetLine } from "../types";
 import { ActivityPanel, type ActivityKind } from "./HistoryActivity";
+import { useT } from "../i18n";
 import { Footnotes } from "./ReclaimAgents";
 import { ViewHeader } from "./ViewHeader";
 
 const ALL = "all";
 type Show = "sessions" | ActivityKind;
-const SHOW_OPTIONS: { value: Show; label: string; title: string }[] = [
-  { value: "sessions", label: "Sessions", title: "Every session, newest first" },
-  { value: "prompts", label: "Prompts", title: "What you typed, newest first" },
-  { value: "commands", label: "Commands", title: "Shell commands agents ran, with risk flags" },
-  { value: "files", label: "Files", title: "Files agents wrote or edited, per project" },
-];
 /** Content search starts at this many characters, after the user pauses typing. */
 const SEARCH_MIN = 3;
 const SEARCH_DELAY_MS = 300;
@@ -77,7 +72,14 @@ export function HistoryView({
   focusKey?: string | null;
   onFocused?: () => void;
 }) {
+  const { t } = useT();
   const { data, loading, error, refresh } = sessions;
+  const showOptions: { value: Show; label: string; title: string }[] = [
+    { value: "sessions", label: t("history.show.sessions"), title: t("history.show.sessionsTitle") },
+    { value: "prompts", label: t("history.show.prompts"), title: t("history.show.promptsTitle") },
+    { value: "commands", label: t("history.show.commands"), title: t("history.show.commandsTitle") },
+    { value: "files", label: t("history.show.files"), title: t("history.show.filesTitle") },
+  ];
   const [query, setQuery] = useState("");
   const [agent, setAgent] = useState<string>(ALL);
   const [open, setOpen] = useState<string | null>(null);
@@ -109,16 +111,19 @@ export function HistoryView({
       .map(({ row }) => row);
   }, [indexed, query, agent, hits]);
 
-  const counted = `${visible.length === rows.length ? rows.length : `${visible.length} of ${rows.length}`} sessions`;
+  const counted =
+    visible.length === rows.length
+      ? t("history.count.all", { count: rows.length })
+      : t("history.count.filtered", { count: visible.length, total: rows.length });
   const subtitle = !data
-    ? "Sessions from every agent on this machine."
+    ? t("history.subtitle.loading")
     : content.status === "searching"
-      ? `${counted} · searching conversations…`
+      ? t("history.subtitle.searching", { counted })
       : content.status === "error"
-        ? `${counted} · ${content.message}`
+        ? t("history.subtitle.error", { counted, message: content.message })
         : hits && content.status === "done"
-          ? `${counted} · ${content.summary}`
-          : `${counted}, newest first.`;
+          ? t("history.subtitle.summary", { counted, summary: content.summary })
+          : t("history.subtitle.newest", { counted });
 
   useEffect(() => {
     if (!active || show !== "sessions") return;
@@ -147,48 +152,48 @@ export function HistoryView({
         document.querySelector(`[data-session-key="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "center" });
       });
     } else {
-      setFlash("That session is no longer on disk");
+      setFlash(t("history.flash.gone"));
     }
     setInnerFocus(null);
     if (focusKey) onFocused?.();
-  }, [target, focusKey, data, rows, onFocused]);
+  }, [target, focusKey, data, rows, onFocused, t]);
 
   useEffect(() => {
     if (!flash) return;
-    const t = setTimeout(() => setFlash(null), 2200);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setFlash(null), 2200);
+    return () => clearTimeout(timer);
   }, [flash]);
 
-  const copy = (text: string, what: string) => {
+  const copy = (text: string, message: string) => {
     void copyText(text)
-      .then(() => setFlash(`Copied ${what}`))
+      .then(() => setFlash(message))
       .catch((e: unknown) => setFlash(String(e)));
   };
 
   return (
     <div className="flex h-full flex-col">
       <ViewHeader
-        title="History"
+        title={t("history.title")}
         subtitle={
           flash ? (
             <span className="rise text-accent-ink">{flash}</span>
           ) : show === "sessions" ? (
             subtitle
           ) : (
-            (activitySummary ?? "Reading transcripts…")
+            (activitySummary ?? t("history.reading"))
           )
         }
       >
-        <Segmented<Show> label="Show" value={show} onChange={changeShow} options={SHOW_OPTIONS} />
+        <Segmented<Show> label={t("history.show.label")} value={show} onChange={changeShow} options={showOptions} />
         {show === "sessions" && agents.length > 1 && (
           <Segmented<string>
-            label="Agent"
+            label={t("history.agent")}
             value={agent}
             onChange={setAgent}
-            options={[{ value: ALL, label: "All" }, ...agents.map((a) => ({ value: a, label: a }))]}
+            options={[{ value: ALL, label: t("history.all") }, ...agents.map((a) => ({ value: a, label: a }))]}
           />
         )}
-        <IconButton label="Scan again" onClick={refresh}>
+        <IconButton label={t("history.scanAgain")} onClick={refresh}>
           <span className={loading ? "shimmer" : ""}>
             <Icon.Refresh />
           </span>
@@ -215,7 +220,7 @@ export function HistoryView({
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search titles, folders, and what was said in each conversation"
+                placeholder={t("history.search.placeholder")}
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
@@ -229,12 +234,12 @@ export function HistoryView({
 
           {data && visible.length > 0 && (
             <div className="grid grid-cols-[minmax(0,1fr)_96px_112px_52px_64px_72px] gap-3 border-b border-line px-[26px] pb-1.5 text-fine text-ink-3">
-              <span>Session</span>
-              <span>Agent</span>
-              <span>Active</span>
-              <span className="text-right">Turns</span>
-              <span className="text-right">Tokens</span>
-              <span className="text-right">Size</span>
+              <span>{t("history.col.session")}</span>
+              <span>{t("history.col.agent")}</span>
+              <span>{t("history.col.active")}</span>
+              <span className="text-right">{t("history.col.turns")}</span>
+              <span className="text-right">{t("history.col.tokens")}</span>
+              <span className="text-right">{t("history.col.size")}</span>
             </div>
           )}
 
@@ -244,15 +249,15 @@ export function HistoryView({
               <SkeletonRows count={6} />
             ) : visible.length === 0 ? (
               <EmptyState
-                title={rows.length === 0 ? "No agent sessions found" : "No matches"}
+                title={rows.length === 0 ? t("history.empty.noneTitle") : t("history.empty.noMatchTitle")}
                 hint={
                   rows.length === 0
-                    ? "Yardmaster reads the folders each agent keeps on disk (~/.claude, ~/.codex, …). Nothing is there yet."
+                    ? t("history.empty.noneHint")
                     : query.trim().length < SEARCH_MIN
-                      ? "Try a project name, a model, or part of a session id."
+                      ? t("history.empty.tryHint")
                       : content.status === "searching"
-                        ? "Still searching what was said in each conversation…"
-                        : "Nothing in titles, folders, prompts, or replies matches. Tool output is not searched."
+                        ? t("history.empty.stillSearching")
+                        : t("history.empty.nothingMatches")
                 }
               />
             ) : (
@@ -292,9 +297,10 @@ function SessionItem({
   hit: SearchRow | null;
   open: boolean;
   onToggle: () => void;
-  onCopy: (text: string, what: string) => void;
+  onCopy: (text: string, message: string) => void;
   onFlash: (message: string) => void;
 }) {
+  const { t } = useT();
   const d = row.display;
   const s = row.session;
   const [exporting, setExporting] = useState(false);
@@ -323,9 +329,9 @@ function SessionItem({
             >
               {d.title}
             </span>
-            {d.tags.map((t) => (
-              <Badge key={t} tone="neutral">
-                {t}
+            {d.tags.map((tag) => (
+              <Badge key={tag} tone="neutral">
+                {tag}
               </Badge>
             ))}
           </span>
@@ -346,35 +352,35 @@ function SessionItem({
         <div className="rise grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1 px-2.5 pt-1 pb-3 text-meta">
           {d.prompt && (
             <>
-              <Term>asked</Term>
+              <Term>{t("history.row.asked")}</Term>
               <span className="line-clamp-3 text-ink-2">{d.prompt}</span>
             </>
           )}
-          <Term>id</Term>
+          <Term>{t("history.row.id")}</Term>
           <span className="flex min-w-0 items-center gap-2">
             <span className="tnum truncate font-mono text-ink-2">{s.id}</span>
-            <Button size="sm" icon={<Icon.Copy />} onClick={() => onCopy(s.id, "session id")}>
-              Copy
+            <Button size="sm" icon={<Icon.Copy />} onClick={() => onCopy(s.id, t("history.copied.sessionId"))}>
+              {t("history.copy")}
             </Button>
           </span>
           {d.resume && (
             <>
-              <Term>resume</Term>
+              <Term>{t("history.row.resume")}</Term>
               <span className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-mono text-ink-2">{d.resume}</span>
-                <Button size="sm" icon={<Icon.Copy />} onClick={() => onCopy(d.resume ?? "", "resume command")}>
-                  Copy
+                <Button size="sm" icon={<Icon.Copy />} onClick={() => onCopy(d.resume ?? "", t("history.copied.resume"))}>
+                  {t("history.copy")}
                 </Button>
               </span>
             </>
           )}
-          <Term>folder</Term>
+          <Term>{t("history.row.folder")}</Term>
           <span className="truncate font-mono text-ink-2" title={s.cwd ?? undefined}>
-            {d.folder ?? "not recorded"}
+            {d.folder ?? t("history.row.notRecorded")}
           </span>
           {s.agent_version && (
             <>
-              <Term>version</Term>
+              <Term>{t("history.row.version")}</Term>
               <span className="text-ink-2">
                 {d.agent} {s.agent_version}
               </span>
@@ -382,30 +388,30 @@ function SessionItem({
           )}
           {s.last_activity_at && (
             <>
-              <Term>activity</Term>
+              <Term>{t("history.row.activity")}</Term>
               <span className="tnum font-mono text-ink-2">
                 {s.started_at ? `${s.started_at} → ` : ""}
                 {s.last_activity_at}
               </span>
             </>
           )}
-          <Term>on disk</Term>
+          <Term>{t("history.row.onDisk")}</Term>
           <span className="text-ink-2">
             {s.store
-              ? `${d.size} in ${s.store.split(/[\\/]/).pop() ?? s.store}`
-              : `${d.size} in ${s.paths.length} ${s.paths.length === 1 ? "path" : "paths"}`}
-            {s.skipped_lines > 0 ? ` · ${s.skipped_lines} unreadable line${s.skipped_lines === 1 ? "" : "s"}` : ""}
+              ? t("history.disk.inStore", { size: d.size, store: s.store.split(/[\\/]/).pop() ?? s.store })
+              : t("history.disk.inPaths", { size: d.size, count: s.paths.length })}
+            {s.skipped_lines > 0 ? ` · ${t("history.disk.unreadable", { count: s.skipped_lines })}` : ""}
           </span>
           {!s.subagent && (
             <>
-              <Term>export</Term>
+              <Term>{t("history.row.export")}</Term>
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <Button size="sm" variant="tint" icon={<Icon.Download />} disabled={exporting} onClick={() => save(true)}>
-                  {exporting ? "Saving…" : "Save as Markdown"}
+                  {exporting ? t("history.export.saving") : t("history.export.markdown")}
                 </Button>
-                <span className="text-ink-3">to Downloads, secrets masked.</span>
-                <Button size="sm" disabled={exporting} onClick={() => save(false)} title="Keeps API keys, tokens, and passwords exactly as written">
-                  Save unmasked
+                <span className="text-ink-3">{t("history.export.note")}</span>
+                <Button size="sm" disabled={exporting} onClick={() => save(false)} title={t("history.export.unmaskedTitle")}>
+                  {t("history.export.unmasked")}
                 </Button>
               </span>
             </>

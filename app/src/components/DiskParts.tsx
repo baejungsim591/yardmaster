@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ClassTag } from "../views/ReclaimClean";
+import { useT } from "../i18n";
 import { openReclaimTarget, revealTrash } from "../lib/ipc";
 import type { GrowthPayload, StartHere, TrashBatchRow } from "../types";
 import { fastestGrowing, stripBars } from "./diskMath";
@@ -25,16 +26,17 @@ export function CleanDoneLine({
   onUndo: () => void;
   onDismiss: () => void;
 }) {
+  const { t } = useT();
   return (
     <div className="rise flex items-center gap-1 rounded-control bg-wash py-0.5 pr-0.5 pl-2 text-meta">
       <span className={`mr-auto min-w-0 [text-wrap:pretty] ${done.plain ? "text-ink-2" : "text-live"}`}>{done.text}</span>
       {done.batch?.restorable && !done.plain && (
-        <Button size="sm" onClick={onUndo} disabled={busy} title="Put everything from this clean back where it was">
-          Undo
+        <Button size="sm" onClick={onUndo} disabled={busy} title={t("now.diskParts.undoTitle")}>
+          {t("now.diskParts.undo")}
         </Button>
       )}
       <Button size="sm" onClick={onDismiss}>
-        Dismiss
+        {t("now.diskParts.dismiss")}
       </Button>
     </div>
   );
@@ -42,18 +44,19 @@ export function CleanDoneLine({
 
 /** The last 7 days of dev data as thin bars, and the one or two targets that grew most. Nothing without history. */
 export function GrowthStrip({ growth }: { growth: GrowthPayload | null }) {
+  const { t } = useT();
   if (!growth) return null;
   const bars = stripBars(growth.bars);
   if (bars.length === 0) return null;
   const rows = fastestGrowing(growth.fastest);
   return (
-    <section aria-label="What grew" className="flex flex-col gap-1 px-1.5">
+    <section aria-label={t("now.diskParts.whatGrew")} className="flex flex-col gap-1 px-1.5">
       {/* No span label here: the bars cover 7 days, the deltas the payload's span, which the summary line names. */}
-      <h3 className="text-meta font-semibold text-ink">What grew</h3>
+      <h3 className="text-meta font-semibold text-ink">{t("now.diskParts.whatGrew")}</h3>
       <div className="flex items-stretch gap-3">
         <div
           role="img"
-          aria-label={growth.summary ?? "Dev data size over the last 7 days"}
+          aria-label={growth.summary ?? t("now.diskParts.growthAria")}
           className="flex h-7 w-24 shrink-0 items-end gap-[3px]"
         >
           {bars.map((b) => (
@@ -85,22 +88,23 @@ export function GrowthStrip({ growth }: { growth: GrowthPayload | null }) {
 
 /** `18.0 GB in the Trash · frees when emptied`, with a button that shows the Trash in the file manager. Yardmaster never empties it. */
 export function TrashLine({ label }: { label: string }) {
+  const { t, rich } = useT();
   const [error, setError] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-0.5 px-1.5">
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 text-meta text-ink-2">
-          <span className="tnum font-mono text-ink">{label}</span> in the Trash · frees when emptied
+          {rich("now.diskParts.trashLine", { label }, { v: (s) => <span className="tnum font-mono text-ink">{s}</span> })}
         </span>
         <Button
           size="sm"
-          title="Show the Trash in the file manager; Yardmaster never empties it"
+          title={t("now.diskParts.showTrashTitle")}
           onClick={() => {
             setError(null);
             revealTrash().catch((e: unknown) => setError(String(e)));
           }}
         >
-          Show Trash
+          {t("now.diskParts.showTrash")}
         </Button>
       </div>
       {error && <span className="text-fine text-ink-3">{error}</span>}
@@ -110,24 +114,25 @@ export function TrashLine({ label }: { label: string }) {
 
 /** The biggest safe win in one card: what it is, how big, why it is safe, and two ways on. Moving goes through the preview sheet. */
 export function StartHereCard({ start, onMove }: { start: StartHere; onMove: () => void }) {
-  const t = start.target;
+  const { t } = useT();
+  const target = start.target;
   return (
-    <section aria-label="Start here" className="mx-1.5 flex flex-col gap-1 rounded-row bg-wash px-2 py-1.5">
+    <section aria-label={t("now.diskParts.startHere")} className="mx-1.5 flex flex-col gap-1 rounded-row bg-wash px-2 py-1.5">
       <div className="flex items-baseline gap-2">
-        <span className="shrink-0 text-fine text-ink-3">Start here</span>
-        <span className="min-w-0 flex-1 truncate text-ui font-medium text-ink" title={t.name}>
-          {t.name}
+        <span className="shrink-0 text-fine text-ink-3">{t("now.diskParts.startHere")}</span>
+        <span className="min-w-0 flex-1 truncate text-ui font-medium text-ink" title={target.name}>
+          {target.name}
         </span>
-        <ClassTag cls={t.class} label={t.class_label} />
-        <span className="tnum shrink-0 font-mono text-meta text-ink">{t.size}</span>
+        <ClassTag cls={target.class} label={target.class_label} />
+        <span className="tnum shrink-0 font-mono text-meta text-ink">{target.size}</span>
       </div>
       {start.why && <p className="text-fine leading-snug text-ink-3 [text-wrap:pretty]">{start.why}</p>}
       <div className="flex items-center gap-1">
-        <Button size="sm" onClick={() => void openReclaimTarget(t.id)} title="Open this target in the main window">
-          Show
+        <Button size="sm" onClick={() => void openReclaimTarget(target.id)} title={t("now.diskParts.showTitle")}>
+          {t("now.diskParts.show")}
         </Button>
-        <Button size="sm" variant="accent" onClick={onMove} title="Preview first; nothing moves until you confirm">
-          Move to Trash…
+        <Button size="sm" variant="accent" onClick={onMove} title={t("now.diskParts.moveTitle")}>
+          {t("now.diskParts.move")}
         </Button>
       </div>
     </section>

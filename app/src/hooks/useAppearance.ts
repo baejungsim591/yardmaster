@@ -1,4 +1,5 @@
 import { useLayoutEffect } from "react";
+import { resolveLanguage, setLanguage } from "../i18n";
 import type { AppSettings } from "../types";
 
 /**
@@ -23,4 +24,21 @@ export function useAppearance(s: AppSettings) {
     root.style.setProperty("--panel-alpha", String(s.panel_opacity / 100));
     return () => media.removeEventListener("change", applyTheme);
   }, [s.theme, s.accent, s.text_size, s.text_weight, s.panel_opacity, s.colored_agent_icons]);
+}
+
+/**
+ * Apply the interface language: the setting, or the OS language under "system" (followed
+ * live when the OS language changes). Sets `<html lang>` for hyphenation and screen readers.
+ */
+export function useLanguage(setting: string) {
+  useLayoutEffect(() => {
+    const apply = () => {
+      const lang = resolveLanguage(setting);
+      setLanguage(lang);
+      document.documentElement.lang = lang;
+    };
+    apply();
+    window.addEventListener("languagechange", apply);
+    return () => window.removeEventListener("languagechange", apply);
+  }, [setting]);
 }

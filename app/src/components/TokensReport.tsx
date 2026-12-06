@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { t, useT } from "../i18n";
 import { EmptyState } from "./EmptyState";
 import { BarChart, SectionLabel, Segmented, VendorDot, vendorColor } from "./ui";
 import type { Agent, UsagePart, UsagePayload, UsageRequest, UsageShare } from "../types";
@@ -7,22 +8,24 @@ export type Period = "1" | "7" | "30" | "0";
 export type AgentChoice = "all" | NonNullable<UsageRequest["agent"]>;
 type Split = "agent" | "kind";
 
-const SPLITS: { value: Split; label: string; title: string }[] = [
-  { value: "agent", label: "Agent", title: "Colour each bar by the agent that used the tokens" },
-  { value: "kind", label: "Kind", title: "Input and output apart from cache reads and writes" },
+const splits = (): { value: Split; label: string; title: string }[] => [
+  { value: "agent", label: t("usage.tokens.splitAgent"), title: t("usage.tokens.splitAgentTitle") },
+  { value: "kind", label: t("usage.tokens.splitKind"), title: t("usage.tokens.splitKindTitle") },
 ];
 
 const KIND_COLOR: Record<string, string> = { fresh: "var(--series-1)", cache: "var(--series-2)" };
 
-export const PERIODS: { value: Period; label: string; title: string }[] = [
-  { value: "1", label: "Today", title: "Since midnight" },
-  { value: "7", label: "7 d", title: "Today and the six days before" },
-  { value: "30", label: "30 d", title: "Today and the 29 days before" },
-  { value: "0", label: "All", title: "Everything the agents still keep on disk" },
+/** The period choices, worded in the current language; call while rendering. */
+export const periodOptions = (): { value: Period; label: string; title: string }[] => [
+  { value: "1", label: t("usage.tokens.period.today"), title: t("usage.tokens.period.todayTitle") },
+  { value: "7", label: t("usage.tokens.period.7d"), title: t("usage.tokens.period.7dTitle") },
+  { value: "30", label: t("usage.tokens.period.30d"), title: t("usage.tokens.period.30dTitle") },
+  { value: "0", label: t("usage.tokens.period.all"), title: t("usage.tokens.period.allTitle") },
 ];
 
-export const AGENTS: { value: AgentChoice; label: string }[] = [
-  { value: "all", label: "All agents" },
+/** The agent choices; call while rendering. */
+export const agentOptions = (): { value: AgentChoice; label: string }[] => [
+  { value: "all", label: t("usage.tokens.allAgents") },
   { value: "claude-code", label: "Claude Code" },
   { value: "codex", label: "Codex" },
   { value: "gemini-cli", label: "Gemini CLI" },
@@ -59,26 +62,27 @@ export function TokensReport({
   /** True while a newer request loads: the numbers dim. */
   stale: boolean;
 }) {
+  const { t } = useT();
   const [split, setSplit] = useState<Split>("agent");
   return (
-    <section aria-label="Tokens" className="mx-1">
+    <section aria-label={t("usage.tokens.title")} className="mx-1">
       <SectionLabel
         trailing={
           <span className="flex items-center gap-2">
-            <Segmented size="sm" label="Period" value={period} options={PERIODS} onChange={onPeriod} />
-            <Segmented size="sm" label="Agent" value={agent} options={AGENTS} onChange={onAgent} />
+            <Segmented size="sm" label={t("usage.tokens.period")} value={period} options={periodOptions()} onChange={onPeriod} />
+            <Segmented size="sm" label={t("usage.tokens.agent")} value={agent} options={agentOptions()} onChange={onAgent} />
           </span>
         }
       >
-        Tokens
+        {t("usage.tokens.title")}
       </SectionLabel>
       <div className={`transition-opacity duration-150 ${stale ? "opacity-60" : ""}`}>
         <Totals usage={usage} />
         {usage.agents.length === 0 ? (
           <div className="h-48">
             <EmptyState
-              title="No token use in this period"
-              hint="Agents record tokens in their session files; pick a longer period or another agent."
+              title={t("usage.tokens.emptyTitle")}
+              hint={t("usage.tokens.emptyHint")}
             />
           </div>
         ) : (
@@ -89,26 +93,26 @@ export function TokensReport({
             <div className="grid gap-x-4 lg:grid-cols-2">
               {usage.agents.length > 1 && (
                 <div>
-                  <SectionLabel>By agent</SectionLabel>
+                  <SectionLabel>{t("usage.tokens.byAgent")}</SectionLabel>
                   <Shares rows={usage.agents} />
                 </div>
               )}
               <div>
-                <SectionLabel>Projects</SectionLabel>
+                <SectionLabel>{t("usage.tokens.projects")}</SectionLabel>
                 <Shares rows={usage.projects} />
               </div>
               <div>
-                <SectionLabel>Models</SectionLabel>
+                <SectionLabel>{t("usage.tokens.models")}</SectionLabel>
                 <Shares rows={usage.models} />
               </div>
               {usage.providers.length > 0 && (
                 <div>
-                  <SectionLabel>Providers</SectionLabel>
+                  <SectionLabel>{t("usage.tokens.providers")}</SectionLabel>
                   <Shares rows={usage.providers} />
                 </div>
               )}
               <div>
-                <SectionLabel>Largest sessions</SectionLabel>
+                <SectionLabel>{t("usage.tokens.largestSessions")}</SectionLabel>
                 <Shares rows={usage.sessions} />
               </div>
             </div>
@@ -170,6 +174,7 @@ export function Chart({
   /** The popover's form: no section label, the split switch on its own right-aligned line. */
   compact?: boolean;
 }) {
+  const { t } = useT();
   const legend = split === "agent" ? usage.chart_agents : usage.chart_kinds;
   const series = legend.map((p) => ({
     key: p.key,
@@ -177,7 +182,7 @@ export function Chart({
     color: split === "agent" ? vendorColor(agentKey(p.agent)) : (KIND_COLOR[p.key] ?? "var(--ink-3)"),
   }));
   const switcher = usage.chart_agents.length > 1 && (
-    <Segmented size={compact ? "sm" : "md"} label="Split bars by" value={split} options={SPLITS} onChange={onSplit} />
+    <Segmented size={compact ? "sm" : "md"} label={t("usage.tokens.splitBy")} value={split} options={splits()} onChange={onSplit} />
   );
   return (
     <>
@@ -191,7 +196,9 @@ export function Chart({
       )}
       <BarChart
         {...(height === undefined ? {} : { height })}
-        label={`Tokens ${usage.chart_title.toLowerCase()}, by ${split}`}
+        label={t(split === "agent" ? "usage.tokens.chartLabelAgent" : "usage.tokens.chartLabelKind", {
+          title: usage.chart_title.toLowerCase(),
+        })}
         series={series}
         bars={usage.bars.map((b) => {
           const parts = split === "agent" ? b.agents : b.kinds;
@@ -244,9 +251,14 @@ function Shares({ rows }: { rows: UsageShare[] }) {
 
 /** The row's share of the period on a track, split by agent in vendor colours. */
 export function ShareBar({ row }: { row: UsageShare }) {
-  const split = row.parts.length > 1 ? ` (${row.parts.map((p) => `${p.label} ${p.value}`).join(", ")})` : "";
+  const { t } = useT();
+  const parts = row.parts.map((p) => `${p.label} ${p.value}`).join(", ");
+  const title =
+    row.parts.length > 1
+      ? t("usage.tokens.shareTitleSplit", { percent: row.percent, parts })
+      : t("usage.tokens.shareTitle", { percent: row.percent });
   return (
-    <div className="h-1.5 overflow-hidden rounded-full bg-track" title={`${row.percent}% of the period${split}`}>
+    <div className="h-1.5 overflow-hidden rounded-full bg-track" title={title}>
       <div className="flex h-full gap-[2px]" style={{ width: `${Math.max(row.percent, 1)}%` }}>
         {row.parts.length === 0 ? (
           <div className="h-full flex-1 bg-series-1" />

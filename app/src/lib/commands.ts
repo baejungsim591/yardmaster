@@ -1,3 +1,4 @@
+import { SOURCE_LOCALE, language, t, withLanguage } from "../i18n";
 import type { DashboardTab } from "../types";
 
 /** The popover's tabs (kept here so the command list and `App.tsx` agree on the names). */
@@ -29,24 +30,63 @@ export interface Command {
   run: (ctx: CommandContext) => void;
 }
 
-/** Every static command. Data, not branches: add a line to add a command. */
-export const COMMANDS: Command[] = [
-  { id: "now", title: "Show Now", hint: "Popover", keywords: ["overview", "summary", "agents"], run: (c) => c.goTab("now") },
-  { id: "ports", title: "Show open ports", hint: "Popover", keywords: ["listening", "port", "servers", "kill", "free"], run: (c) => c.goTab("ports") },
-  { id: "sessions", title: "Show agents", hint: "Popover", keywords: ["sessions", "claude", "codex", "running", "waiting"], run: (c) => c.goTab("sessions") },
-  { id: "limits", title: "Show limits", hint: "Popover", keywords: ["plan", "quota", "5-hour", "weekly", "left"], run: (c) => c.goTab("limits") },
-  { id: "tokens", title: "Show tokens today", hint: "Popover", keywords: ["usage", "used"], run: (c) => c.goTab("tokens") },
-  { id: "disk", title: "Show disk", hint: "Popover", keywords: ["space", "free", "storage", "cleanup"], run: (c) => c.goTab("disk") },
-  { id: "measure", title: "Measure disk now", hint: "Reclaim", keywords: ["scan", "rescan", "size", "space", "reclaim"], run: (c) => c.measureDisk() },
-  { id: "reclaim", title: "Open Reclaim", hint: "Window", keywords: ["clean", "cleanup", "caches", "trash", "disk", "free space"], run: (c) => c.openWindow("reclaim") },
-  { id: "history", title: "Open History", hint: "Window", keywords: ["sessions", "transcripts", "search", "past"], run: (c) => c.openWindow("history") },
-  { id: "usage", title: "Open Usage", hint: "Window", keywords: ["tokens", "limits", "models", "projects"], run: (c) => c.openWindow("usage") },
-  { id: "config", title: "Open Config", hint: "Window", keywords: ["mcp", "skills", "rules", "hooks", "permissions"], run: (c) => c.openWindow("config") },
-  { id: "hygiene", title: "Check secrets", hint: "Window", keywords: ["hygiene", "credentials", "keys", "audit", "risks"], run: (c) => c.openWindow("hygiene") },
-  { id: "window", title: "Open window", hint: "Window", keywords: ["dashboard", "main"], run: (c) => c.openWindow("now") },
-  { id: "refresh", title: "Refresh", hint: "⌘R", keywords: ["rescan", "reload", "update"], run: (c) => c.refresh() },
-  { id: "settings", title: "Open Settings", hint: "⌘,", keywords: ["preferences", "options", "appearance", "shortcut"], run: (c) => c.openSettings() },
+/** What each static command runs; its words come from `shell.palette.<id>.*`. */
+const RUN: { id: CommandId; hint: () => string; run: (c: CommandContext) => void }[] = [
+  { id: "now", hint: () => t("shell.palette.hintPopover"), run: (c) => c.goTab("now") },
+  { id: "ports", hint: () => t("shell.palette.hintPopover"), run: (c) => c.goTab("ports") },
+  { id: "sessions", hint: () => t("shell.palette.hintPopover"), run: (c) => c.goTab("sessions") },
+  { id: "limits", hint: () => t("shell.palette.hintPopover"), run: (c) => c.goTab("limits") },
+  { id: "tokens", hint: () => t("shell.palette.hintPopover"), run: (c) => c.goTab("tokens") },
+  { id: "disk", hint: () => t("shell.palette.hintPopover"), run: (c) => c.goTab("disk") },
+  { id: "measure", hint: () => t("shell.nav.reclaim"), run: (c) => c.measureDisk() },
+  { id: "reclaim", hint: () => t("shell.palette.hintWindow"), run: (c) => c.openWindow("reclaim") },
+  { id: "history", hint: () => t("shell.palette.hintWindow"), run: (c) => c.openWindow("history") },
+  { id: "usage", hint: () => t("shell.palette.hintWindow"), run: (c) => c.openWindow("usage") },
+  { id: "config", hint: () => t("shell.palette.hintWindow"), run: (c) => c.openWindow("config") },
+  { id: "hygiene", hint: () => t("shell.palette.hintWindow"), run: (c) => c.openWindow("hygiene") },
+  { id: "window", hint: () => t("shell.palette.hintWindow"), run: (c) => c.openWindow("now") },
+  { id: "refresh", hint: () => "⌘R", run: (c) => c.refresh() },
+  { id: "settings", hint: () => "⌘,", run: (c) => c.openSettings() },
 ];
+
+type CommandId =
+  | "now"
+  | "ports"
+  | "sessions"
+  | "limits"
+  | "tokens"
+  | "disk"
+  | "measure"
+  | "reclaim"
+  | "history"
+  | "usage"
+  | "config"
+  | "hygiene"
+  | "window"
+  | "refresh"
+  | "settings";
+
+/** The comma-separated words that also find a command, as `shell.palette.<id>.keywords` lists them. */
+function keywordsOf(id: CommandId): string[] {
+  // English words always find a command too: people type them in any language.
+  const own = t(`shell.palette.${id}.keywords`);
+  const english = language() === SOURCE_LOCALE ? "" : withLanguage(SOURCE_LOCALE, () => `${t(`shell.palette.${id}.title`)},${t(`shell.palette.${id}.keywords`)}`);
+  return `${own},${english}`.split(",").map((k) => k.trim()).filter(Boolean);
+}
+
+/**
+ * Every static command, in the current language. A function, not a constant: the titles
+ * must follow the language, so call it while rendering.
+ */
+export function commands(): Command[] {
+  return RUN.map((r) => ({
+    id: r.id,
+    title: t(`shell.palette.${r.id}.title`),
+    hint: r.hint(),
+    keywords: keywordsOf(r.id),
+    run: r.run,
+  }));
+}
 
 /** `port 3000`, `kill 3000`, `:3000`, or a bare 2 to 5 digit number. */
 const PORT_QUERY = /^(?:(?:kill|stop|port|free|who|whois|find|open)\s+|:)?(\d{2,5})$/i;
@@ -66,9 +106,9 @@ export function score(command: Command, query: string): number {
   for (const w of words) {
     let s: number;
     if (title.startsWith(w)) s = 100;
-    else if (titleWords.some((t) => t.startsWith(w))) s = 60;
+    else if (titleWords.some((tw) => tw.startsWith(w))) s = 60;
     else if (title.includes(w)) s = 40;
-    else if (keys.some((k) => k.split(/\s+/).some((t) => t.startsWith(w)))) s = 25;
+    else if (keys.some((k) => k.split(/\s+/).some((kw) => kw.startsWith(w)))) s = 25;
     else if (keys.some((k) => k.includes(w))) s = 10;
     else return 0;
     total += s;
@@ -111,18 +151,19 @@ export function commandsFor(query: string, recent: string[]): Command[] {
     const n = Number(port);
     out.push({
       id: `find-port-${n}`,
-      title: `Find who owns port ${n}`,
-      hint: "Ports",
+      title: t("shell.palette.findPort", { port: n }),
+      hint: t("shell.tabs.ports"),
       keywords: [],
       run: (c) => c.findPort(n),
     });
   }
+  const all = commands();
   if (!q) {
-    const byId = new Map(COMMANDS.map((c) => [c.id, c]));
+    const byId = new Map(all.map((c) => [c.id, c]));
     const first = recent.flatMap((id) => byId.get(id) ?? []);
-    return [...out, ...first, ...COMMANDS.filter((c) => !first.includes(c))];
+    return [...out, ...first, ...all.filter((c) => !first.includes(c))];
   }
-  const ranked = COMMANDS.map((c, i) => ({ c, s: score(c, q), i }))
+  const ranked = all.map((c, i) => ({ c, s: score(c, q), i }))
     .filter((x) => x.s > 0)
     .sort((a, b) => b.s - a.s || a.i - b.i)
     .map((x) => x.c);

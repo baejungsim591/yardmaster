@@ -72,6 +72,7 @@ export const defaultSettings: AppSettings = {
   sidebar_pinned: false,
   skills_hidden_agents: [],
   claude_config_dir: null,
+  language: "system",
 };
 
 const empty: ConfigPayload = {

@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from "react";
+import { useT } from "../i18n";
 import { Icon, Mark } from "./icons";
 import { IconButton, Kbd } from "./ui";
 
@@ -36,6 +37,7 @@ interface Props {
 }
 
 export function Header(p: Props) {
+  const { t } = useT();
   const input = useRef<HTMLInputElement>(null);
 
   return (
@@ -52,7 +54,7 @@ export function Header(p: Props) {
         {p.count !== undefined && (
           <span
             className="tnum rounded-badge bg-wash px-1.5 py-px font-mono text-fine font-medium text-ink-2"
-            title={`${p.count} listening`}
+            title={t("shell.header.listening", { count: p.count })}
           >
             {p.count}
           </span>
@@ -60,34 +62,34 @@ export function Header(p: Props) {
         <div className="flex-1" />
         {p.actions}
         {p.onOpenPalette && (
-          <IconButton label="Commands (⌘K)" onClick={p.onOpenPalette}>
+          <IconButton label={t("shell.header.commands")} onClick={p.onOpenPalette}>
             <Icon.Search />
           </IconButton>
         )}
         {p.onToggleShowAll && (
           <IconButton
-            label={p.showAll ? "Hide system and editor ports" : `Show ${p.hiddenCount} hidden`}
+            label={p.showAll ? t("shell.header.hideSystem") : t("shell.header.showHidden", { count: p.hiddenCount })}
             active={p.showAll}
             onClick={p.onToggleShowAll}
           >
             <Icon.Eye off={!p.showAll} />
           </IconButton>
         )}
-        <IconButton label="Rescan now (⌘R)" onClick={p.onRescan}>
+        <IconButton label={t("shell.header.rescan")} onClick={p.onRescan}>
           <Icon.Refresh />
         </IconButton>
         {p.onTogglePin && (
-          <IconButton label={p.pinned ? "Let it close on blur" : "Keep open"} active={p.pinned} onClick={p.onTogglePin}>
+          <IconButton label={p.pinned ? t("shell.header.closeOnBlur") : t("shell.header.keepOpen")} active={p.pinned} onClick={p.onTogglePin}>
             <Icon.Pin />
           </IconButton>
         )}
         {p.onOpenWindow && (
-          <IconButton label="Open window: sessions and disk use" onClick={p.onOpenWindow}>
+          <IconButton label={t("shell.header.openWindow")} onClick={p.onOpenWindow}>
             <Icon.Window />
           </IconButton>
         )}
         {p.onToggleSettings && (
-          <IconButton label="Settings (⌘,)" active={p.settingsOpen} onClick={p.onToggleSettings}>
+          <IconButton label={t("shell.header.settings")} active={p.settingsOpen} onClick={p.onToggleSettings}>
             <Icon.Gear />
           </IconButton>
         )}
@@ -105,7 +107,7 @@ export function Header(p: Props) {
             type="search"
             value={p.query}
             onChange={(e) => p.onQuery(e.target.value)}
-            placeholder={p.placeholder ?? "Filter, or type  kill 3000 · open 5173"}
+            placeholder={p.placeholder ?? t("shell.header.placeholder")}
             autoFocus
             spellCheck={false}
             autoCorrect="off"

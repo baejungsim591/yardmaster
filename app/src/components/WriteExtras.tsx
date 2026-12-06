@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { t, useT } from "../i18n";
 import { Icon } from "./icons";
 import type {
   DiffRowView,
@@ -34,11 +35,11 @@ export function ExtraBody({ extra, step }: { extra: PreviewExtra; step: WriteSte
 
 /** The sentence under the title when the plan will not write: why, in the warning tone. */
 function StepStatus({ step }: { step: WriteStepRow | undefined }) {
+  const { t } = useT();
   if (!step || step.kind === "write") return null;
   return (
     <p className={`px-0.5 pt-1 text-meta [text-wrap:pretty] ${step.kind === "refuse" ? "text-accent-ink" : "text-ink-3"}`} role="status">
-      {step.kind === "refuse" ? "Refused: " : ""}
-      {step.detail}
+      {step.kind === "refuse" ? t("config.extra.refused", { detail: step.detail }) : step.detail}
     </p>
   );
 }
@@ -46,6 +47,7 @@ function StepStatus({ step }: { step: WriteStepRow | undefined }) {
 /* --- skill install ---------------------------------------------------------------------- */
 
 function SkillInstallBody({ view, step }: { view: SkillInstallView; step: WriteStepRow | undefined }) {
+  const { t, rich } = useT();
   return (
     <div className="flex flex-col gap-1.5 pt-1">
       <div className="px-0.5">
@@ -54,37 +56,37 @@ function SkillInstallBody({ view, step }: { view: SkillInstallView; step: WriteS
         </div>
         {view.description && <div className="text-meta text-ink-2 [text-wrap:pretty]">{view.description}</div>}
         <div className="text-meta text-ink-3">
-          Installs to <span className="font-mono text-ink-2">{view.target}</span> · {view.size}
+          {rich("config.extra.installsTo", { target: view.target }, { target: (s) => <span className="font-mono text-ink-2">{s}</span> })} · {view.size}
         </div>
       </div>
       {view.problems.length > 0 && (
         <ul className="px-0.5 text-meta text-accent-ink">
           {view.problems.map((p) => (
             <li key={p} className="[text-wrap:pretty]">
-              Warning: {p}
+              {t("config.extra.warning", { problem: p })}
             </li>
           ))}
         </ul>
       )}
       {view.others.length > 0 && (
         <p className="px-0.5 text-meta text-ink-3 [text-wrap:pretty]">
-          Other skills in this repository: <span className="font-mono">{view.others.join(", ")}</span>. Write owner/repo/skill to install one of those.
+          {rich("config.extra.others", { skills: view.others.join(", ") }, { skills: (s) => <span className="font-mono">{s}</span> })}
         </p>
       )}
-      <ul className="scroll flex max-h-[16vh] flex-col gap-px overflow-y-auto" aria-label="Files">
+      <ul className="scroll flex max-h-[16vh] flex-col gap-px overflow-y-auto" aria-label={t("config.extra.files")}>
         {view.files.map((f) => (
           <li key={f.path} className="flex items-baseline gap-2 rounded-row px-1.5 py-0.5 text-fine">
             <span className="min-w-0 flex-1 truncate font-mono text-ink-2" title={f.path}>
               {f.path}
             </span>
-            {f.executable && <span className="shrink-0 text-ink-3">executable</span>}
+            {f.executable && <span className="shrink-0 text-ink-3">{t("config.extra.executable")}</span>}
             <span className="tnum w-16 shrink-0 text-right font-mono text-ink-3">{f.size}</span>
           </li>
         ))}
       </ul>
       <div>
         <div className="px-0.5 pb-0.5 text-fine text-ink-3">
-          SKILL.md{view.skill_md_truncated ? " (the start of it)" : ""}
+          {view.skill_md_truncated ? t("config.extra.skillMdStart") : "SKILL.md"}
         </div>
         <pre
           tabIndex={0}
@@ -108,8 +110,9 @@ const CHANGE_LOOK: Record<SkillUpdateView["files"][number]["change"], { sign: st
 };
 
 function SkillUpdateFiles({ files }: { files: SkillChangeView[] }) {
+  const { t } = useT();
   return (
-    <ul className="scroll flex max-h-[16vh] flex-col gap-px overflow-y-auto" aria-label="Files that change">
+    <ul className="scroll flex max-h-[16vh] flex-col gap-px overflow-y-auto" aria-label={t("config.extra.filesChange")}>
       {files.map((f) => (
         <li key={f.path} className="flex items-baseline gap-2 rounded-row px-1.5 py-0.5 text-fine">
           <span className={`w-3 shrink-0 text-center font-mono ${CHANGE_LOOK[f.change].tone}`} aria-hidden>
@@ -118,7 +121,7 @@ function SkillUpdateFiles({ files }: { files: SkillChangeView[] }) {
           <span className="min-w-0 flex-1 truncate font-mono text-ink-2" title={f.path}>
             {f.path}
           </span>
-          <span className="shrink-0 text-ink-3">{f.change}</span>
+          <span className="shrink-0 text-ink-3">{t(`config.extra.change.${f.change}`)}</span>
           <span className="tnum w-16 shrink-0 text-right font-mono text-ink-3">{f.size}</span>
         </li>
       ))}
@@ -127,6 +130,7 @@ function SkillUpdateFiles({ files }: { files: SkillChangeView[] }) {
 }
 
 function SkillUpdateBody({ view, step }: { view: SkillUpdateView; step: WriteStepRow | undefined }) {
+  const { rich } = useT();
   return (
     <div className="flex flex-col gap-1.5 pt-1">
       <div className="px-0.5">
@@ -145,7 +149,7 @@ function SkillUpdateBody({ view, step }: { view: SkillUpdateView; step: WriteSte
         <ul className="px-0.5 text-meta text-accent-ink">
           {view.problems.map((p) => (
             <li key={p} className="[text-wrap:pretty]">
-              Warning: {p}
+              {t("config.extra.warning", { problem: p })}
             </li>
           ))}
         </ul>
@@ -158,18 +162,16 @@ function SkillUpdateBody({ view, step }: { view: SkillUpdateView; step: WriteSte
         </div>
       )}
       <p className="px-0.5 text-fine text-ink-3 [text-wrap:pretty]">
-        The installed folder moves to <span className="font-mono">{view.backup}</span> (nothing is deleted), the new one is read back after it is written, and nothing from the skill runs.
+        {rich("config.extra.updateBackup", { backup: view.backup }, { backup: (s) => <span className="font-mono">{s}</span> })}
       </p>
       <StepStatus step={step} />
     </div>
   );
 }
 
-const ITEM_WORD: Record<SkillUpdateItemView["kind"], string> = {
-  write: "will change",
-  refuse: "refused",
-  skip: "already done",
-};
+function itemWord(kind: SkillUpdateItemView["kind"]): string {
+  return t(`config.write.step.${kind}`);
+}
 
 const ITEM_TONE: Record<SkillUpdateItemView["kind"], string> = {
   write: "text-ink-2",
@@ -178,6 +180,7 @@ const ITEM_TONE: Record<SkillUpdateItemView["kind"], string> = {
 };
 
 function SkillUpdatesBody({ view }: { view: SkillUpdatesView }) {
+  const { t, rich } = useT();
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const toggle = (key: string) =>
     setOpen((prev) => {
@@ -188,7 +191,7 @@ function SkillUpdatesBody({ view }: { view: SkillUpdatesView }) {
 
   return (
     <div className="flex flex-col gap-1.5 pt-1">
-      <ul className="flex flex-col gap-1" aria-label="Skills to update">
+      <ul className="flex flex-col gap-1" aria-label={t("config.extra.skillsToUpdate")}>
         {view.items.map((item) => {
           const v = item.view;
           const canExpand = v.files.length > 0 || v.diff.length > 0 || v.problems.length > 0;
@@ -222,12 +225,12 @@ function SkillUpdatesBody({ view }: { view: SkillUpdatesView }) {
                 )}
                 {!expanded && v.problems.length > 0 && (
                   <div className="text-fine text-accent-ink [text-wrap:pretty]">
-                    Warning: {v.problems[0]}
-                    {v.problems.length > 1 ? ` · and ${v.problems.length - 1} more` : ""}
+                    {t("config.extra.warning", { problem: v.problems[0] ?? "" })}
+                    {v.problems.length > 1 ? ` · ${t("config.extra.andMore", { count: v.problems.length - 1 })}` : ""}
                   </div>
                 )}
               </div>
-              <span className={`shrink-0 pt-0.5 text-right text-fine ${ITEM_TONE[item.kind]}`}>{ITEM_WORD[item.kind]}</span>
+              <span className={`shrink-0 pt-0.5 text-right text-fine ${ITEM_TONE[item.kind]}`}>{itemWord(item.kind)}</span>
             </>
           );
           return (
@@ -251,7 +254,7 @@ function SkillUpdatesBody({ view }: { view: SkillUpdatesView }) {
                     <ul className="px-0.5 text-fine text-accent-ink">
                       {v.problems.map((p) => (
                         <li key={p} className="[text-wrap:pretty]">
-                          Warning: {p}
+                          {t("config.extra.warning", { problem: p })}
                         </li>
                       ))}
                     </ul>
@@ -270,7 +273,7 @@ function SkillUpdatesBody({ view }: { view: SkillUpdatesView }) {
         })}
       </ul>
       <p className="px-0.5 text-fine text-ink-3 [text-wrap:pretty]">
-        Each installed folder moves to <span className="font-mono">{view.backup}</span> (nothing is deleted), each new one is read back after it is written, and nothing from a skill runs.
+        {rich("config.extra.updatesBackup", { backup: view.backup }, { backup: (s) => <span className="font-mono">{s}</span> })}
       </p>
     </div>
   );
@@ -279,6 +282,7 @@ function SkillUpdatesBody({ view }: { view: SkillUpdatesView }) {
 /* --- rule edit and drift fix ------------------------------------------------------------ */
 
 function RuleEditBody({ view, step }: { view: RuleEditView; step: WriteStepRow | undefined }) {
+  const { rich } = useT();
   return (
     <div className="flex flex-col gap-1.5 pt-1">
       <div className="px-0.5">
@@ -295,7 +299,7 @@ function RuleEditBody({ view, step }: { view: RuleEditView; step: WriteStepRow |
       )}
       {view.diff.length > 0 && <Diff rows={view.diff} />}
       <p className="px-0.5 text-fine text-ink-3 [text-wrap:pretty]">
-        The current file is copied to <span className="font-mono">{view.backup}</span> first, and the new text is read back after it is written.
+        {rich("config.extra.ruleBackup", { backup: view.backup }, { backup: (s) => <span className="font-mono">{s}</span> })}
       </p>
       <StepStatus step={step} />
     </div>
@@ -310,17 +314,18 @@ const DIFF_ROW: Record<Exclude<DiffRowView["tag"], "gap">, { bg: string; sign: s
 
 /** A line diff: old and new line numbers in a gutter, added lines on `live`, removed on `danger`. */
 function Diff({ rows }: { rows: DiffRowView[] }) {
+  const { t } = useT();
   return (
     <div
       tabIndex={0}
       role="table"
-      aria-label="Changes"
+      aria-label={t("config.extra.changes")}
       className="scroll max-h-[40vh] overflow-auto rounded-row bg-field py-1 font-mono text-fine"
     >
       {rows.map((r, i) => {
         if (r.tag === "gap") {
           return (
-            <div key={i} role="row" className="px-2 py-px text-center text-ink-3" aria-label="Unchanged lines left out">
+            <div key={i} role="row" className="px-2 py-px text-center text-ink-3" aria-label={t("config.extra.gap")}>
               …
             </div>
           );
@@ -334,7 +339,7 @@ function Diff({ rows }: { rows: DiffRowView[] }) {
             <span role="cell" className="tnum w-9 shrink-0 select-none pr-1 text-right text-ink-3">
               {r.new ?? ""}
             </span>
-            <span role="cell" aria-label={r.tag} className={`w-4 shrink-0 select-none text-center ${r.tag === "context" ? "text-ink-3" : "text-ink"}`}>
+            <span role="cell" aria-label={t(`config.extra.tag.${r.tag}`)} className={`w-4 shrink-0 select-none text-center ${r.tag === "context" ? "text-ink-3" : "text-ink"}`}>
               {look.sign}
             </span>
             <span role="cell" className="whitespace-pre pr-3 text-ink">

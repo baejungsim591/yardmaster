@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/icons";
 import { Button } from "../components/ui";
+import { useT } from "../i18n";
 import { previewClean, runClean } from "../lib/ipc";
 import type { CleanPreview, CleanSelection, ReclaimResult, RecentConfirm, SpaceClass, SpacePick } from "../types";
 
@@ -31,6 +32,7 @@ export function CleanSheet({
   onClose: () => void;
   onDone: (result: ReclaimResult) => void;
 }) {
+  const { t } = useT();
   const [state, setState] = useState<
     { phase: "loading" } | { phase: "ready"; preview: CleanPreview } | { phase: "moving"; preview: CleanPreview } | { phase: "failed"; message: string }
   >({ phase: "loading" });
@@ -71,7 +73,7 @@ export function CleanSheet({
 
   if (state.phase === "loading") {
     return <Sheet>
-      <p className="px-0.5 text-ink-3">Checking what can move…</p>
+      <p className="px-0.5 text-ink-3">{t("reclaim.clean.checking")}</p>
     </Sheet>;
   }
   if (state.phase === "failed") {
@@ -79,7 +81,7 @@ export function CleanSheet({
       <Sheet>
         <div className="flex items-center gap-1.5">
           <p className="mr-auto px-0.5 text-danger [text-wrap:pretty]">{state.message}</p>
-          <Button onClick={onClose}>Close</Button>
+          <Button onClick={onClose}>{t("reclaim.clean.close")}</Button>
         </div>
       </Sheet>
     );
@@ -103,13 +105,13 @@ export function CleanSheet({
                 </div>
                 <div className="truncate text-fine text-ink-3" title={item.detail}>
                   {item.detail}
-                  {item.recent_ok && <span className="text-accent-ink"> · written in the last 10 minutes</span>}
+                  {item.recent_ok && <span className="text-accent-ink"> · {t("reclaim.clean.recent")}</span>}
                 </div>
               </div>
               <span className="tnum text-right font-mono text-fine text-ink-2">{item.size}</span>
             </li>
           ))}
-          {preview.more > 0 && <li className="px-1.5 py-1 text-fine text-ink-3">and {preview.more} more</li>}
+          {preview.more > 0 && <li className="px-1.5 py-1 text-fine text-ink-3">{t("reclaim.clean.andMore", { count: preview.more })}</li>}
         </ul>
       )}
       {preview.refused.length > 0 && (
@@ -118,7 +120,7 @@ export function CleanSheet({
           className={`px-0.5 text-fine text-ink-3 ${compact ? "" : "mt-1.5"}`}
         >
           <summary className="cursor-default select-none">
-            {preview.refused.length + preview.refused_more} stay where they are
+            {t("reclaim.clean.stay", { count: preview.refused.length + preview.refused_more })}
           </summary>
           <ul className="mt-1 flex flex-col gap-0.5">
             {preview.refused.map((r, i) => (
@@ -129,50 +131,50 @@ export function CleanSheet({
                 <span className="ml-auto shrink-0 text-ink-2">{r.reason}</span>
                 {r.confirm && !moving && (
                   <Button size="sm" onClick={() => r.confirm && setAsking({ label: r.label, confirm: r.confirm })}>
-                    Move anyway…
+                    {t("reclaim.clean.moveAnywayAsk")}
                   </Button>
                 )}
               </li>
             ))}
-            {preview.refused_more > 0 && <li>and {preview.refused_more} more</li>}
+            {preview.refused_more > 0 && <li>{t("reclaim.clean.andMore", { count: preview.refused_more })}</li>}
           </ul>
         </details>
       )}
       {asking && !moving && (
         <div className="rise mt-1.5 flex flex-col gap-1.5 rounded-control bg-wash-2 px-2 py-1.5">
-          <p className="text-ui text-ink [text-wrap:pretty]">Move {asking.label} anyway?</p>
+          <p className="text-ui text-ink [text-wrap:pretty]">{t("reclaim.clean.askTitle", { label: asking.label })}</p>
           <p className="text-fine text-ink-2 [text-wrap:pretty]">
-            {asking.confirm.warning} It goes to the Trash, so you can put it back.
+            {t("reclaim.clean.askBody", { warning: asking.confirm.warning })}
           </p>
           <div className="flex justify-end gap-1.5">
             <Button size="sm" onClick={() => setAsking(null)} autoFocus>
-              Keep it
+              {t("reclaim.clean.keep")}
             </Button>
             <Button size="sm" variant="danger" onClick={() => confirmRecent(asking.confirm)}>
-              Move anyway
+              {t("reclaim.clean.moveAnyway")}
             </Button>
           </div>
         </div>
       )}
       {compact && (
         <p className="mt-1 px-0.5 text-fine text-ink-3 [text-wrap:pretty]" title={preview.trash_dir || undefined}>
-          {preview.count === 0 ? "Nothing here can move right now." : preview.note}
+          {preview.count === 0 ? t("reclaim.clean.nothingMoves") : preview.note}
         </p>
       )}
       <div className="mt-2 flex items-center justify-end gap-1.5">
         {!compact && (
           <span className="mr-auto truncate px-0.5 text-fine text-ink-3" title={preview.trash_dir || undefined}>
-            {preview.count === 0 ? "Nothing here can move right now." : preview.note}
+            {preview.count === 0 ? t("reclaim.clean.nothingMoves") : preview.note}
           </span>
         )}
         {moving ? (
-          <span className="text-ink-2">Moving…</span>
+          <span className="text-ink-2">{t("reclaim.clean.moving")}</span>
         ) : (
           <>
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={onClose}>{t("reclaim.clean.cancel")}</Button>
             {preview.count > 0 && (
               <Button variant="accent" icon={<Icon.Disk />} onClick={() => move(preview)} autoFocus>
-                Move {preview.size} to the Trash
+                {t("reclaim.clean.move", { size: preview.size })}
               </Button>
             )}
           </>
@@ -188,6 +190,7 @@ function Sheet({ children }: { children: React.ReactNode }) {
 
 /** The result of a clean or restore, until dismissed. */
 export function ResultNote({ result, onDismiss }: { result: ReclaimResult; onDismiss: () => void }) {
+  const { t } = useT();
   const tone =
     result.result === "done" ? "text-live" : result.result === "partial" ? "text-accent-ink" : "text-ink-2";
   return (
@@ -200,7 +203,7 @@ export function ResultNote({ result, onDismiss }: { result: ReclaimResult; onDis
         {result.accounting && <span className="tnum text-fine text-ink-3">{result.accounting}</span>}
       </span>
       <Button size="sm" onClick={onDismiss}>
-        Dismiss
+        {t("reclaim.clean.dismiss")}
       </Button>
     </div>
   );

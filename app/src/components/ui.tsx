@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { useT } from "../i18n";
 import type { Level, Pace } from "../types";
 import { useSlidingIndicator } from "./Segmented";
 
@@ -365,13 +366,14 @@ export function Stepper({
   onChange: (next: number) => void;
   label: string;
 }) {
+  const { t } = useT();
   const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v)));
   const bump = (delta: number) => onChange(clamp(value + delta));
   const side =
     "grid h-6 w-6 place-items-center text-ink-2 transition-colors hover:bg-wash-2 hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent";
   return (
     <span className="inline-flex h-6 items-stretch overflow-hidden rounded-control bg-wash">
-      <button type="button" className={side} aria-label={`${label}: smaller`} disabled={value <= min} onClick={() => bump(-step)}>
+      <button type="button" className={side} aria-label={t("shell.stepper.smaller", { label })} disabled={value <= min} onClick={() => bump(-step)}>
         −
       </button>
       <input
@@ -394,7 +396,7 @@ export function Stepper({
         }}
       />
       {unit && <span className="self-center pr-1.5 text-badge text-ink-3">{unit}</span>}
-      <button type="button" className={side} aria-label={`${label}: larger`} disabled={value >= max} onClick={() => bump(step)}>
+      <button type="button" className={side} aria-label={t("shell.stepper.larger", { label })} disabled={value >= max} onClick={() => bump(step)}>
         +
       </button>
     </span>

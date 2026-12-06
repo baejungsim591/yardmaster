@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { Agent, AgentsPayload, LiveStatus, SpacePayload, UsagePart, UsagePayload } from "../types";
+import { useT } from "../i18n";
 import { classFill } from "../views/ReclaimClean";
 import { BarChart, VendorDot, vendorColor } from "./ui";
 
@@ -51,6 +52,12 @@ export function NowCard({
   );
 }
 
+const STATE_KEY = {
+  working: "now.agentsTile.state.working",
+  waiting: "now.agentsTile.state.waiting",
+  idle: "now.agentsTile.state.idle",
+} as const;
+
 const STATE_COLOR: Record<"working" | "waiting" | "idle", string> = {
   working: "var(--series-2)",
   waiting: "var(--accent)",
@@ -63,6 +70,7 @@ function stateOf(s: LiveStatus): "working" | "waiting" | "idle" {
 
 /** Agents running now: the figure, who waits, what finished, a state bar, and the count per tool. */
 export function AgentsTile({ agents }: { agents: AgentsPayload | null }) {
+  const { t } = useT();
   const rows = agents?.rows ?? [];
   const running = rows.length;
   const waiting = agents?.waiting ?? 0;
@@ -79,17 +87,17 @@ export function AgentsTile({ agents }: { agents: AgentsPayload | null }) {
   }
   return (
     <NowCard
-      label="Agents running"
+      label={t("now.tile.agents")}
       value={agents ? String(running) : "—"}
       detail={
         agents && (
           <>
             {waiting > 0 ? (
-              <span className="text-accent-ink">{waiting} waiting for you</span>
+              <span className="text-accent-ink">{t("now.agentsTile.waiting", { n: waiting })}</span>
             ) : (
-              <span>{running > 0 ? "None waiting" : "Nothing running"}</span>
+              <span>{running > 0 ? t("now.agentsTile.noneWaiting") : t("now.agentsTile.nothingRunning")}</span>
             )}
-            {finished > 0 && <span className="tnum">{finished} finished today</span>}
+            {finished > 0 && <span className="tnum">{t("now.agentsTile.finishedToday", { n: finished })}</span>}
             {agents.leftover_summary && (
               <span className="truncate" title={agents.leftover_summary}>
                 {agents.leftover_summary}
@@ -104,7 +112,7 @@ export function AgentsTile({ agents }: { agents: AgentsPayload | null }) {
             <div
               className="flex h-1.5 gap-[2px] overflow-hidden rounded-full bg-track"
               role="img"
-              aria-label={counts.map((c) => `${c.n} ${c.state}`).join(", ")}
+              aria-label={counts.map((c) => t("now.agentsTile.stateAria", { n: c.n, state: t(STATE_KEY[c.state]) })).join(", ")}
             >
               {counts
                 .filter((c) => c.n > 0)
@@ -122,18 +130,18 @@ export function AgentsTile({ agents }: { agents: AgentsPayload | null }) {
                 .map((c) => (
                   <span key={c.state} className="inline-flex items-center gap-1.5">
                     <span aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: STATE_COLOR[c.state] }} />
-                    <span className="tnum font-mono text-ink-2">{c.n}</span> {c.state}
+                    <span className="tnum font-mono text-ink-2">{c.n}</span> {t(STATE_KEY[c.state])}
                   </span>
                 ))}
-              {running === 0 && <span>No sessions</span>}
+              {running === 0 && <span>{t("now.agentsTile.noSessions")}</span>}
             </div>
             {perTool.size > 0 && (
               <ul className="flex flex-col gap-0.5">
-                {[...perTool.entries()].slice(0, 3).map(([id, t]) => (
+                {[...perTool.entries()].slice(0, 3).map(([id, tool]) => (
                   <li key={id} className="flex items-center gap-1.5 text-fine">
                     <VendorDot agent={id} />
-                    <span className="min-w-0 flex-1 truncate text-ink-3">{t.label}</span>
-                    <span className="tnum shrink-0 font-mono text-ink-2">{t.n}</span>
+                    <span className="min-w-0 flex-1 truncate text-ink-3">{tool.label}</span>
+                    <span className="tnum shrink-0 font-mono text-ink-2">{tool.n}</span>
                   </li>
                 ))}
               </ul>
@@ -147,8 +155,9 @@ export function AgentsTile({ agents }: { agents: AgentsPayload | null }) {
 
 /** Today's tokens per agent: a thin bar in vendor colours and the largest three by name. */
 export function TokenSplit({ parts }: { parts: UsagePart[] }) {
+  const { t } = useT();
   const total = parts.reduce((a, p) => a + p.tokens, 0);
-  if (total === 0) return <span className="text-fine text-ink-3">None yet today</span>;
+  if (total === 0) return <span className="text-fine text-ink-3">{t("now.tokenSplit.none")}</span>;
   const named = [...parts].sort((a, b) => b.tokens - a.tokens).slice(0, 3);
   return (
     <div className="flex flex-col gap-1.5">
@@ -187,11 +196,12 @@ export function TokenSplit({ parts }: { parts: UsagePart[] }) {
  * names the agents in the same colours, and a narrow card has no room for both.
  */
 export function MiniTokenChart({ usage, height = 56 }: { usage: UsagePayload; height?: number }) {
+  const { t } = useT();
   return (
     <BarChart
       height={height}
       legend={false}
-      label={`Tokens ${usage.chart_title.toLowerCase()}, by agent`}
+      label={t("now.miniChart.label", { title: usage.chart_title.toLowerCase() })}
       series={usage.chart_agents.map((p) => ({
         key: p.key,
         label: p.label,
@@ -223,19 +233,20 @@ export function todayParts(usage: UsagePayload | null): UsagePart[] {
 }
 
 export function TokensTile({ usage, onOpen }: { usage: UsagePayload | null; onOpen: () => void }) {
+  const { t } = useT();
   return (
     <NowCard
-      label="Tokens today"
+      label={t("now.tile.tokens")}
       value={todayValue(usage)}
       detail={
         usage && (
           <span className="truncate" title={usage.untracked.join("\n") || undefined}>
-            {usage.total} in 7 days
+            {t("now.tokensTile.total", { total: usage.total })}
           </span>
         )
       }
       onOpen={onOpen}
-      openTitle="Open Usage (⌘4)"
+      openTitle={t("now.tokensTile.open")}
       graphic={
         usage && (
           <div className="flex flex-col gap-1.5">
@@ -258,6 +269,7 @@ export function TokensTile({ usage, onOpen }: { usage: UsagePayload | null; onOp
  * style). Every number and label comes from Rust (`space_overview`).
  */
 export function DiskTile({ space, onOpen }: { space: SpacePayload | null; onOpen: () => void }) {
+  const { t, rich } = useT();
   const disk = space?.disk ?? null;
   const top = space
     ? space.groups
@@ -268,21 +280,21 @@ export function DiskTile({ space, onOpen }: { space: SpacePayload | null; onOpen
   const largest = top[0]?.bytes ?? 0;
   return (
     <NowCard
-      label={disk ? `Free on ${disk.name}` : "Disk"}
+      label={disk ? t("now.diskTile.free", { name: disk.name }) : t("now.tile.disk")}
       value={disk ? disk.free : (space?.total_label ?? "—")}
       detail={
         space && (
           <>
             <span className="tnum">
-              Safe to clean <span className="font-mono text-ink-2">{space.safe_label}</span>
-              {space.scanning && " · measuring…"}
+              {rich("now.diskTile.safe", { size: space.safe_label }, { v: (s) => <span className="font-mono text-ink-2">{s}</span> })}
+              {space.scanning && ` · ${t("now.diskTile.measuring")}`}
             </span>
-            {disk?.low && <span className="text-accent-ink">Running low</span>}
+            {disk?.low && <span className="text-accent-ink">{t("now.diskTile.low")}</span>}
           </>
         )
       }
       onOpen={onOpen}
-      openTitle="Open Reclaim (⌘2)"
+      openTitle={t("now.diskTile.open")}
       graphic={
         space && (
           <div className="flex flex-col gap-2">
@@ -291,30 +303,30 @@ export function DiskTile({ space, onOpen }: { space: SpacePayload | null; onOpen
                 <span
                   className="block h-1.5 overflow-hidden rounded-full bg-track"
                   role="img"
-                  aria-label={`${Math.round(disk.used_share * 100)}% of ${disk.total_label} used`}
+                  aria-label={t("now.diskTile.usedShare", { pct: Math.round(disk.used_share * 100), total: disk.total_label })}
                 >
                   <span
                     className={`block h-full rounded-full ${disk.low ? "bg-accent" : "bg-ink-3"}`}
                     style={{ width: `${Math.max(2, Math.min(100, disk.used_share * 100))}%` }}
                   />
                 </span>
-                <span className="tnum text-fine text-ink-3">{`${Math.round(disk.used_share * 100)}% of ${disk.total_label} used`}</span>
+                <span className="tnum text-fine text-ink-3">{t("now.diskTile.usedShare", { pct: Math.round(disk.used_share * 100), total: disk.total_label })}</span>
               </div>
             )}
             {top.length > 0 && (
-              <ul className="flex flex-col gap-1.5" aria-label="Biggest">
-                {top.map((t) => (
-                  <li key={t.id} className="flex flex-col gap-0.5">
+              <ul className="flex flex-col gap-1.5" aria-label={t("now.diskTile.biggest")}>
+                {top.map((tg) => (
+                  <li key={tg.id} className="flex flex-col gap-0.5">
                     <span className="flex items-baseline gap-2 text-fine">
-                      <span className="min-w-0 flex-1 truncate text-ink-3" title={`${t.name} · ${t.class_label}`}>
-                        {t.name}
+                      <span className="min-w-0 flex-1 truncate text-ink-3" title={`${tg.name} · ${tg.class_label}`}>
+                        {tg.name}
                       </span>
-                      <span className="tnum shrink-0 font-mono text-ink-2">{t.size}</span>
+                      <span className="tnum shrink-0 font-mono text-ink-2">{tg.size}</span>
                     </span>
                     <span className="block h-1 rounded-[2px] bg-wash-2" aria-hidden>
                       <span
-                        className={`block h-full rounded-[2px] ${classFill(t.class)}`}
-                        style={{ width: `${largest > 0 ? Math.max(2, (t.bytes / largest) * 100) : 0}%` }}
+                        className={`block h-full rounded-[2px] ${classFill(tg.class)}`}
+                        style={{ width: `${largest > 0 ? Math.max(2, (tg.bytes / largest) * 100) : 0}%` }}
                       />
                     </span>
                   </li>

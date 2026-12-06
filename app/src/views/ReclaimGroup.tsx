@@ -2,6 +2,7 @@ import { useState } from "react";
 import { GroupIcon } from "../components/groups";
 import { Icon } from "../components/icons";
 import { Button } from "../components/ui";
+import { useT } from "../i18n";
 import type { ReclaimResult, SpacePayload } from "../types";
 import { CleanSheet, ResultNote } from "./ReclaimClean";
 import { TargetLine } from "./ReclaimRows";
@@ -27,20 +28,21 @@ export function ReclaimGroup({
   onOpen: (target: string) => void;
   onChanged: () => void;
 }) {
+  const { t } = useT();
   const [sheet, setSheet] = useState(clean);
   const [result, setResult] = useState<ReclaimResult | null>(null);
   const g = space.groups.find((x) => x.id === id);
 
   const back = (
     <Button size="sm" icon={<span className="inline-flex rotate-180"><Icon.Chevron open={false} /></span>} onClick={onBack}>
-      All
+      {t("reclaim.group.all")}
     </Button>
   );
   if (!g) {
     return (
       <div className="flex flex-col items-start gap-2 px-5 py-3">
         {back}
-        <p className="text-meta text-ink-3">Nothing of this group is on the disk any more.</p>
+        <p className="text-meta text-ink-3">{t("reclaim.group.gone")}</p>
       </div>
     );
   }
@@ -57,8 +59,10 @@ export function ReclaimGroup({
           <span className="tnum ml-auto shrink-0 font-mono text-ui text-ink">{g.size}</span>
         </div>
         <p className="text-meta text-ink-3">
-          {g.targets.length} {g.targets.length === 1 ? "place" : "places"}
-          {g.safe > 0 ? ` · ${g.safe_label} safe to remove in ${safeCount} of them` : " · nothing here is safe to remove without a look"}
+          {t("reclaim.group.places", { count: g.targets.length })}
+          {g.safe > 0
+            ? ` · ${t("reclaim.group.safeIn", { size: g.safe_label, count: safeCount })}`
+            : ` · ${t("reclaim.group.nothingSafe")}`}
         </p>
       </div>
 
@@ -78,14 +82,14 @@ export function ReclaimGroup({
         ) : (
           <div>
             <Button variant="tint" onClick={() => setSheet(true)}>
-              Clean this group · {g.safe_label}
+              {t("reclaim.group.clean", { size: g.safe_label })}
             </Button>
           </div>
         ))}
 
       <ul className="-mx-2.5 flex flex-col">
-        {g.targets.map((t) => (
-          <TargetLine key={t.id} t={t} version={space.measured_at_ms} onOpen={onOpen} />
+        {g.targets.map((row) => (
+          <TargetLine key={row.id} t={row} version={space.measured_at_ms} onOpen={onOpen} />
         ))}
       </ul>
     </div>

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { GrowthBar, GrowthRow, SpacePayload } from "../types";
 
 /** macOS wants this share of the volume free to install updates; the disk bar marks it. */
@@ -28,7 +29,7 @@ export function afterQuickClean(space: SpacePayload): string | null {
   const disk = space.disk;
   if (!disk || space.safe <= 0 || !space.quick_clean || disk.total <= 0) return null;
   const free = Math.min(disk.total, disk.available + space.safe + space.trash);
-  return `After Quick clean and an empty Trash: ${sizeText(free)} free (${Math.round((free / disk.total) * 100)}%)`;
+  return t("now.diskMath.after", { size: sizeText(free), pct: Math.round((free / disk.total) * 100) });
 }
 
 /** The size inside a Trash batch title (`12 items · 3.4 GB`), or the whole title when it has no separator. */

@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
 import { ConfigBox, ConfigSection } from "../components/ConfigBox";
 import { Button, Switch, VendorDot } from "../components/ui";
+import { useT } from "../i18n";
 import { copyText, getMcpOverview, setMcpToolEnabled, testMcpServer } from "../lib/ipc";
 import type { Agent, HealthOutcome, McpAgentRow, McpOverview, McpTestResult } from "../types";
 import { Chevron, agentKey, messageOf } from "./ConfigParts";
-
-export const SELF_NOTE = "Yardmaster runs each agent's own command";
 
 /** The dot of an agent's state; its words sit beside it in ink. */
 const STATE_DOT: Record<McpAgentRow["state"], string> = {
@@ -40,6 +39,7 @@ export function YardmasterMcp({
   onConnect: (to: Agent[]) => void;
   onDisconnect: (to: Agent[]) => void;
 }) {
+  const { t } = useT();
   const [overview, setOverview] = useState<McpOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
@@ -89,13 +89,14 @@ export function YardmasterMcp({
       .catch((err: unknown) => setError(messageOf(err)));
   };
 
-  const INTRO = "Lets your agents check ports, stop their own servers safely, and check secrets, rules, skills, and limits through Yardmaster.";
+  const intro = t("config.self.intro");
+  const selfNote = t("config.self.note");
 
   if (!overview) {
     return (
-      <ConfigSection title="Yardmaster" hint="Its own MCP server" >
+      <ConfigSection title="Yardmaster" hint={t("config.self.hintShort")}>
         <ConfigBox>
-          {error ? <p className="text-meta text-danger">{error}</p> : <p className="shimmer text-meta text-ink-3">Reading the agents…</p>}
+          {error ? <p className="text-meta text-danger">{error}</p> : <p className="shimmer text-meta text-ink-3">{t("config.self.reading")}</p>}
         </ConfigBox>
       </ConfigSection>
     );
@@ -103,33 +104,33 @@ export function YardmasterMcp({
 
   const blocked = overview.problem !== null;
   const connectable = overview.agents.filter((a) => a.can_add && a.state !== "connected" && a.state !== "taken");
-  const off = overview.tools.filter((t) => !t.enabled).length;
+  const off = overview.tools.filter((tool) => !tool.enabled).length;
   const on = overview.tools.length - off;
 
   return (
     <ConfigSection
       title="Yardmaster"
-      hint="Its own MCP server, for your agents"
+      hint={t("config.self.hint")}
       trailing={
         <>
           <Button
             size="sm"
             variant="tint"
             disabled={busy || blocked || connectable.length === 0}
-            title={blocked ? "Fix the problem above first" : connectable.length === 0 ? "Every agent that can be set up already has it" : `Preview adding Yardmaster to ${connectable.map((a) => a.agent).join(", ")}`}
+            title={blocked ? t("config.self.fixFirst") : connectable.length === 0 ? t("config.self.allHave") : t("config.self.previewAddAll", { agents: connectable.map((a) => a.agent).join(", ") })}
             onClick={() => onConnect([])}
           >
-            Connect all
+            {t("config.self.connectAll")}
           </Button>
-          <Button size="sm" disabled={testing} title="Starts the server once with the command below, asks for its tools, then stops it" onClick={runTest}>
-            {testing ? "Testing…" : "Test"}
+          <Button size="sm" disabled={testing} title={t("config.self.testTitle")} onClick={runTest}>
+            {testing ? t("config.self.testing") : t("config.self.test")}
           </Button>
         </>
       }
     >
       <ConfigBox className="gap-2" >
-        <div className="flex min-w-0 items-baseline gap-2 text-meta" title={INTRO}>
-          <span className="shrink-0 text-ink-3">Agents run</span>
+        <div className="flex min-w-0 items-baseline gap-2 text-meta" title={intro}>
+          <span className="shrink-0 text-ink-3">{t("config.self.agentsRun")}</span>
           <span className="min-w-0 truncate font-mono text-ink-2" title={overview.command}>
             {overview.command}
           </span>
@@ -139,7 +140,7 @@ export function YardmasterMcp({
           <div className="flex min-w-0 flex-col gap-0.5">
             {testing ? (
               <span className="shimmer text-meta text-ink-2" role="status">
-                Starting the server… up to 10 s
+                {t("config.self.starting")}
               </span>
             ) : (
               test && (
@@ -168,31 +169,31 @@ export function YardmasterMcp({
                 </span>
                 <span className="ml-auto flex shrink-0 items-center gap-0.5">
                   {a.can_remove && a.state === "connected" && (
-                    <Button size="sm" disabled={busy} title={`Preview removing Yardmaster from ${a.agent}. ${SELF_NOTE}.`} onClick={() => onDisconnect([a.agent_id])}>
-                      Disconnect
+                    <Button size="sm" disabled={busy} title={t("config.self.previewRemove", { agent: a.agent, note: selfNote })} onClick={() => onDisconnect([a.agent_id])}>
+                      {t("config.self.disconnect")}
                     </Button>
                   )}
                   {a.can_remove && a.state === "broken" && (
-                    <Button size="sm" disabled={busy} title="Remove the entry that points at a program that is gone; then connect again" onClick={() => onDisconnect([a.agent_id])}>
-                      Disconnect
+                    <Button size="sm" disabled={busy} title={t("config.self.removeBroken")} onClick={() => onDisconnect([a.agent_id])}>
+                      {t("config.self.disconnect")}
                     </Button>
                   )}
                   {a.can_add && (a.state === "missing" || a.state === "broken") && (
-                    <Button size="sm" variant="tint" disabled={busy || blocked || a.state === "broken"} title={blocked ? "Fix the problem above first" : `Preview adding Yardmaster to ${a.agent}. ${SELF_NOTE}.`} onClick={() => onConnect([a.agent_id])}>
-                      Connect
+                    <Button size="sm" variant="tint" disabled={busy || blocked || a.state === "broken"} title={blocked ? t("config.self.fixFirst") : t("config.self.previewAdd", { agent: a.agent, note: selfNote })} onClick={() => onConnect([a.agent_id])}>
+                      {t("config.self.connect")}
                     </Button>
                   )}
                 </span>
               </div>
               {a.file && <div className="truncate pl-4 font-mono text-meta text-ink-3" title={a.command ?? a.file}>{a.file}</div>}
               {!a.can_remove && (a.state === "connected" || a.state === "broken") && (
-                <p className="pl-4 text-meta text-ink-3">No remove command. Remove it by hand in {a.manual ?? "its settings"}.</p>
+                <p className="pl-4 text-meta text-ink-3">{t("config.self.noRemove", { where: a.manual ?? t("config.self.itsSettings") })}</p>
               )}
               {!a.can_add && a.state !== "connected" && (
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-meta text-ink-3">
-                  <span>No add command. Add it by hand in {a.manual ?? "its settings"}.</span>
-                  <Button size="sm" title="Copy the JSON to paste" onClick={() => copy(a.agent, overview.snippet)}>
-                    {copied === a.agent ? "Copied" : "Copy JSON"}
+                  <span>{t("config.self.noAdd", { where: a.manual ?? t("config.self.itsSettings") })}</span>
+                  <Button size="sm" title={t("config.self.copyJsonTitle")} onClick={() => copy(a.agent, overview.snippet)}>
+                    {copied === a.agent ? t("config.self.copied") : t("config.self.copyJson")}
                   </Button>
                 </div>
               )}
@@ -204,24 +205,24 @@ export function YardmasterMcp({
           <button
             type="button"
             aria-expanded={toolsOpen}
-            title="Which tools agents may call. Changes apply the next time an agent starts the server."
+            title={t("config.self.toolsTitle")}
             onClick={() => setToolsOpen((o) => !o)}
             className="flex items-center gap-1.5 rounded-control text-left text-ui font-medium text-ink-2 hover:text-ink"
           >
             <Chevron open={toolsOpen} />
             <span>
-              Tools · {on} on{off > 0 ? ` · ${off} off` : ""}
+              {off > 0 ? t("config.self.toolsOnOff", { on, off }) : t("config.self.toolsOn", { on })}
             </span>
           </button>
           {toolsOpen && (
             <div className="rise flex flex-col pt-1">
-              {overview.tools.map((t) => (
+              {overview.tools.map((tool) => (
                 <Switch
-                  key={t.name}
-                  label={t.name}
-                  hint={t.destructive ? `Can stop a process. ${t.summary}` : t.summary}
-                  checked={t.enabled}
-                  onChange={(next) => toggle(t.name, next)}
+                  key={tool.name}
+                  label={tool.name}
+                  hint={tool.destructive ? t("config.self.canStop", { summary: tool.summary }) : tool.summary}
+                  checked={tool.enabled}
+                  onChange={(next) => toggle(tool.name, next)}
                 />
               ))}
             </div>

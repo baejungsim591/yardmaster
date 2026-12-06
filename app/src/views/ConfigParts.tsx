@@ -2,11 +2,14 @@ import { useState, type ReactNode } from "react";
 import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/icons";
 import { Button, VendorDot } from "../components/ui";
+import { t, useT } from "../i18n";
 import type { Agent, ConfigUsage } from "../types";
 
 /* Pieces the Config sections share (`ConfigView`, `ConfigMcp`, `ConfigBudget`, `ConfigRules`, `ConfigHooks`). */
 
-export const USAGE_NOTE = "Reads the last 30 days of transcripts on this Mac and keeps counts only; no text leaves them.";
+export function usageNote(): string {
+  return t("config.usage.note");
+}
 
 export function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -64,17 +67,18 @@ export function UsageBar({
   counting: boolean;
   onCount: () => void;
 }) {
+  const { t } = useT();
   return (
     <>
-      <Button size="sm" disabled={counting} title={USAGE_NOTE} onClick={onCount}>
-        {counting ? "Counting…" : usage ? "Count again" : "Count usage"}
+      <Button size="sm" disabled={counting} title={usageNote()} onClick={onCount}>
+        {counting ? t("config.usage.counting") : usage ? t("config.usage.countAgain") : t("config.usage.count")}
       </Button>
       <span className="text-fine text-ink-3">
         {counting
-          ? "Reading transcripts… this can take a while on a long history"
+          ? t("config.usage.reading")
           : usage
-            ? `Last ${usage.days} days · ${usage.note}`
-            : USAGE_NOTE}
+            ? t("config.usage.last", { days: usage.days, note: usage.note })
+            : usageNote()}
       </span>
     </>
   );

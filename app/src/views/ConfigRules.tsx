@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, SectionLabel } from "../components/ui";
+import { useT } from "../i18n";
 import { listRuleBackups } from "../lib/ipc";
 import type { ConfigDrift, ConfigRule, ConfigRuleDrift, RuleBackupsPayload } from "../types";
 import { AgentMarks, Empty, Row, RowActions, messageOf, useOpenSet } from "./ConfigParts";
@@ -38,12 +39,13 @@ export function Rules({
   onFixDrift: (path: string) => void;
   onRestore: (path: string, backup: string) => void;
 }) {
+  const { t } = useT();
   const [open, toggle] = useOpenSet();
-  if (rules.length === 0) return <Empty title="No rule files" hint="No CLAUDE.md, AGENTS.md, GEMINI.md, or Cursor rules were found." />;
+  if (rules.length === 0) return <Empty title={t("config.rules.emptyTitle")} hint={t("config.rules.emptyHint")} />;
   const fix = (path: string) => drift.find((d) => d.fixable && d.path === path);
   return (
     <>
-      <SectionLabel>Rule files</SectionLabel>
+      <SectionLabel>{t("config.rules.title")}</SectionLabel>
       <ul className="flex flex-col gap-px">
         {rules.map((r) => {
           const fixable = fix(r.path);
@@ -63,22 +65,22 @@ export function Rules({
                         disabled={busy}
                         title={
                           fixable.state === "different"
-                            ? `Preview making ${fixable.left} import ${fixable.right}, so one file is loaded by both`
-                            : `Preview making ${fixable.left} import ${fixable.right}, so they cannot drift apart`
+                            ? t("config.rules.fixDifferent", { left: fixable.left, right: fixable.right })
+                            : t("config.rules.fixSame", { left: fixable.left, right: fixable.right })
                         }
                         onClick={() => onFixDrift(r.path)}
                       >
-                        Fix drift…
+                        {t("config.rules.fixDrift")}
                       </Button>
                     )}
                     {r.editable && (
-                      <Button size="sm" title="Backups Yardmaster took before saving this file" onClick={() => toggle(r.key)}>
-                        {showBackups ? "Hide backups" : "Backups"}
+                      <Button size="sm" title={t("config.rules.backupsTitle")} onClick={() => toggle(r.key)}>
+                        {showBackups ? t("config.rules.hideBackups") : t("config.rules.backups")}
                       </Button>
                     )}
                     {r.editable && (
-                      <Button size="sm" disabled={busy} title={`Edit ${r.file}; you review a diff before anything is saved`} onClick={() => onEdit(r.path, r.file)}>
-                        Edit…
+                      <Button size="sm" disabled={busy} title={t("config.rules.editTitle", { file: r.file })} onClick={() => onEdit(r.path, r.file)}>
+                        {t("config.rules.edit")}
                       </Button>
                     )}
                   </RowActions>
@@ -87,11 +89,11 @@ export function Rules({
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-meta text-ink-3">
                 <AgentMarks ids={r.reader_ids} labels={r.readers} className="text-ink-2" />
                 <span className="truncate">{r.scope_label}</span>
-                <span className="tnum" title={`${r.adds}. An estimate: characters divided by four, not a tokenizer's count.`}>
+                <span className="tnum" title={t("config.rules.estimate", { adds: r.adds })}>
                   {r.tokens_label}
                 </span>
                 <span className="tnum">
-                  {[`${r.lines} lines`, r.size, r.modified, r.link_to ? `link to ${r.link_to}` : ""].filter(Boolean).join(" · ")}
+                  {[t("config.rules.lines", { count: r.lines }), r.size, r.modified, r.link_to ? t("config.rules.linkTo", { target: r.link_to }) : ""].filter(Boolean).join(" · ")}
                 </span>
               </div>
               {showBackups && <Backups path={r.path} busy={busy} reload={reload} onRestore={(name) => onRestore(r.path, name)} />}
@@ -105,6 +107,7 @@ export function Rules({
 
 /** The backups of one rule file, newest first, each with how restoring it would change the file. */
 function Backups({ path, busy, reload, onRestore }: { path: string; busy: boolean; reload: number; onRestore: (name: string) => void }) {
+  const { t } = useT();
   const [list, setList] = useState<RuleBackupsPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -125,7 +128,7 @@ function Backups({ path, busy, reload, onRestore }: { path: string; busy: boolea
   if (!list)
     return (
       <p className="shimmer pl-3 text-meta text-ink-3" role="status">
-        Reading backups…
+        {t("config.rules.reading")}
       </p>
     );
   return (
@@ -144,10 +147,10 @@ function Backups({ path, busy, reload, onRestore }: { path: string; busy: boolea
                 <Button
                   size="sm"
                   disabled={busy || b.same}
-                  title={b.same ? "This backup has the same text as the file now" : "Preview the diff of putting this text back; the text it replaces is backed up too"}
+                  title={b.same ? t("config.rules.sameTitle") : t("config.rules.restoreTitle")}
                   onClick={() => onRestore(b.name)}
                 >
-                  Compare and restore…
+                  {t("config.rules.restore")}
                 </Button>
               </span>
             </li>

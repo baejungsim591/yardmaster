@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import { updateSettings } from "../lib/ipc";
 import type { AppSettings, LimitStyle, UsageLimits } from "../types";
 import { Icon } from "./icons";
@@ -5,12 +6,6 @@ import { LimitGauge } from "./LimitGauge";
 import { limitKey } from "./LimitsOrder";
 import { AnchoredMenu } from "./NowMenu";
 import { Segmented, VendorDot } from "./ui";
-
-const STYLES: { value: LimitStyle; label: string }[] = [
-  { value: "ring", label: "Rings" },
-  { value: "bar", label: "Bars" },
-  { value: "number", label: "Numbers" },
-];
 
 const windowId = (l: UsageLimits, key: string) => `${limitKey(l)}/${key}`;
 
@@ -39,30 +34,31 @@ export function LimitsTile({
   settings: AppSettings;
   onOpenUsage: () => void;
 }) {
+  const { t } = useT();
   const style = settings.now_limit_style;
   const shown = nowLimits(limits, settings);
   // A tool whose every window was hidden here has nothing to draw, but is not "no data".
   const read = shown.filter((l) => l.windows.length > 0);
   const unread = shown.filter((l) => (limits ?? []).find((o) => limitKey(o) === limitKey(l))?.windows.length === 0);
   return (
-    <section aria-label="Limits" className="flex flex-col gap-2 rounded-row bg-wash px-3 py-2.5">
+    <section aria-label={t("now.tile.limits")} className="flex flex-col gap-2 rounded-row bg-wash px-3 py-2.5">
       <div className="flex items-center gap-2">
         <button
           type="button"
-          title="Open Usage (⌘4)"
+          title={t("now.limits.openUsage")}
           onClick={onOpenUsage}
           className="rounded-control text-meta text-ink-3 transition-colors hover:text-ink"
         >
-          Limits
+          {t("now.tile.limits")}
         </button>
         <div className="flex-1" />
         <LimitsMenu limits={limits} settings={settings} onOpenUsage={onOpenUsage} />
       </div>
       {!limits ? (
-        <span className="text-meta text-ink-3">Reading…</span>
+        <span className="text-meta text-ink-3">{t("now.limits.reading")}</span>
       ) : read.length === 0 && unread.length === 0 ? (
         <span className="text-meta text-ink-3">
-          {limits.length === 0 ? "No tool has limit data on disk yet." : "Every tool is hidden here. The gear brings them back."}
+          {limits.length === 0 ? t("now.limits.noData") : t("now.limits.allHidden")}
         </span>
       ) : (
         <>
@@ -91,7 +87,7 @@ export function LimitsTile({
           )}
           {unread.length > 0 && (
             <p className="truncate text-fine text-ink-3" title={unread.map((l) => l.missing ?? l.title).join("\n")}>
-              {unread.map((l) => l.title).join(", ")}: no local data
+              {t("now.limits.noLocalData", { tools: unread.map((l) => l.title).join(", ") })}
             </p>
           )}
         </>
@@ -110,28 +106,34 @@ function LimitsMenu({
   settings: AppSettings;
   onOpenUsage: () => void;
 }) {
+  const { t } = useT();
+  const styles: { value: LimitStyle; label: string }[] = [
+    { value: "ring", label: t("now.limits.style.ring") },
+    { value: "bar", label: t("now.limits.style.bar") },
+    { value: "number", label: t("now.limits.style.number") },
+  ];
   // Tools hidden everywhere stay out of this list: Usage is where they come back.
   const tools = (limits ?? []).filter((l) => !settings.limits_hidden.includes(limitKey(l)));
   const save = (patch: Partial<AppSettings>) => void updateSettings({ ...settings, ...patch }).catch(() => undefined);
   const toggle = (list: string[], id: string, on: boolean) => (on ? list.filter((x) => x !== id) : [...list.filter((x) => x !== id), id]);
 
   return (
-    <AnchoredMenu label="Limits on Now" icon={<Icon.Gear />}>
+    <AnchoredMenu label={t("now.limits.menu.label")} icon={<Icon.Gear />}>
       {(close) => (
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-meta text-ink-2">Style</span>
+            <span className="text-meta text-ink-2">{t("now.limits.menu.style")}</span>
             <Segmented
               size="sm"
-              label="Limit style"
+              label={t("now.limits.menu.styleLabel")}
               value={settings.now_limit_style}
-              options={STYLES}
+              options={styles}
               onChange={(v) => save({ now_limit_style: v })}
             />
           </div>
           <div className="flex flex-col gap-1.5 border-t border-line pt-2">
-            <span className="text-fine text-ink-3">Show on Now</span>
-            {tools.length === 0 && <span className="text-meta text-ink-3">No tools yet.</span>}
+            <span className="text-fine text-ink-3">{t("now.limits.menu.show")}</span>
+            {tools.length === 0 && <span className="text-meta text-ink-3">{t("now.limits.menu.noTools")}</span>}
             {tools.map((l) => {
               const key = limitKey(l);
               const on = !settings.now_limits_hidden.includes(key);
@@ -177,7 +179,7 @@ function LimitsMenu({
             }}
             className="self-start rounded-control text-fine text-ink-3 underline-offset-2 hover:text-ink hover:underline"
           >
-            Order and hide everywhere in Usage
+            {t("now.limits.menu.order")}
           </button>
         </div>
       )}

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { Icon, OpenerIcon } from "../components/icons";
 import type { MenuItem } from "../components/ContextMenu";
 import {
@@ -30,33 +31,33 @@ export function rowActions(
     const url = d.url;
     items.push({
       id: "open",
-      label: "Open in browser",
+      label: t("shell.actions.openBrowser"),
       icon: <Icon.External />,
       shortcut: "⌘O",
       onSelect: () => void openInBrowser(url),
     });
     items.push({
       id: "copy-url",
-      label: "Copy URL",
+      label: t("shell.actions.copyUrl"),
       icon: <Icon.Copy />,
-      onSelect: () => void copyText(url).then(() => onFlash("Copied URL")),
+      onSelect: () => void copyText(url).then(() => onFlash(t("shell.actions.copiedUrl"))),
     });
   }
   if (d.lan_url) {
     const lan = d.lan_url;
     items.push({
       id: "copy-lan",
-      label: "Copy LAN URL",
+      label: t("shell.actions.copyLan"),
       icon: <Icon.Globe />,
-      onSelect: () => void copyText(lan).then(() => onFlash(`Copied ${lan}`)),
+      onSelect: () => void copyText(lan).then(() => onFlash(t("shell.flash.copied", { value: lan }))),
     });
   }
   items.push({
     id: "copy-port",
-    label: "Copy port",
+    label: t("shell.actions.copyPort"),
     icon: <Icon.Copy />,
     shortcut: "⌘⇧C",
-    onSelect: () => void copyText(String(key.port)).then(() => onFlash(`Copied ${key.port}`)),
+    onSelect: () => void copyText(String(key.port)).then(() => onFlash(t("shell.flash.copied", { value: key.port }))),
   });
 
   const hasFolder = Boolean(e.cwd) && e.cwd_exists;
@@ -64,14 +65,15 @@ export function rowActions(
     items.push("separator");
     items.push({
       id: "reveal",
-      label: "Reveal folder",
+      label: t("shell.actions.reveal"),
       icon: <Icon.Folder />,
       onSelect: () => void revealCwd(key).catch((err: unknown) => onFlash(String(err))),
     });
     for (const o of openers) {
       items.push({
         id: `open-${o.id}`,
-        label: `Open in ${o.name}`,
+        label: t("shell.actions.openIn", { name: o.name }),
+        short: o.name,
         icon: <OpenerIcon {...o} />,
         onSelect: () => void openIn(key, o.id).catch((err: unknown) => onFlash(String(err))),
       });
@@ -82,23 +84,23 @@ export function rowActions(
   items.push("separator");
   items.push({
     id: "explain-copy",
-    label: "Copy a prompt about this",
+    label: t("shell.actions.copyPrompt"),
     icon: <Icon.Sparkle />,
     onSelect: () =>
       void explainPrompt(key)
         .then((text) => copyText(text))
-        .then(() => onFlash("Prompt copied"))
+        .then(() => onFlash(t("shell.actions.promptCopied")))
         .catch((err: unknown) => onFlash(String(err))),
   });
   items.push({
     id: "explain-ask",
-    label: `Ask ${ASSISTANT_NAMES[settings.assistant]}`,
+    label: t("shell.actions.ask", { name: ASSISTANT_NAMES[settings.assistant] }),
     icon: <Icon.Chat />,
     onSelect: () => void explainOpen(key, "assistant").catch((err: unknown) => onFlash(String(err))),
   });
   items.push({
     id: "explain-search",
-    label: `Search with ${SEARCH_ENGINE_NAMES[settings.search_engine]}`,
+    label: t("shell.actions.search", { name: SEARCH_ENGINE_NAMES[settings.search_engine] }),
     icon: <Icon.Search />,
     onSelect: () => void explainOpen(key, "search").catch((err: unknown) => onFlash(String(err))),
   });
@@ -106,14 +108,14 @@ export function rowActions(
   items.push("separator");
   items.push({
     id: "pin",
-    label: d.pinned ? "Unpin" : "Pin to top",
+    label: d.pinned ? t("shell.actions.unpin") : t("shell.actions.pin"),
     icon: <Icon.Star filled={d.pinned} />,
     shortcut: "⌘P",
     onSelect: () => void togglePin(key),
   });
   items.push({
     id: "hide",
-    label: d.user_hidden ? "Unhide" : "Hide this port",
+    label: d.user_hidden ? t("shell.actions.unhide") : t("shell.actions.hide"),
     icon: <Icon.Eye off={!d.user_hidden} />,
     onSelect: () => void toggleHidden(key),
   });

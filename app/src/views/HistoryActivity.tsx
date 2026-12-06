@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/icons";
 import { Badge, IconButton, Kbd, Segmented, SectionLabel, SkeletonRows, VendorDot } from "../components/ui";
+import { useT } from "../i18n";
 import { copyText, listCommands, listFiles, listPrompts } from "../lib/ipc";
 import type {
   ActivityRequest,
@@ -22,12 +23,6 @@ export type ActivityKind = "prompts" | "commands" | "files";
 
 const ALL = "";
 const QUERY_DELAY_MS = 250;
-const DAY_OPTIONS = [
-  { value: "7", label: "7 d" },
-  { value: "30", label: "30 d" },
-  { value: "90", label: "90 d" },
-  { value: "0", label: "All", title: "Everything still on disk" },
-];
 
 function agentKey(agent: Agent): string {
   return typeof agent === "string" ? agent : agent.other;
@@ -98,6 +93,7 @@ export function ActivityPanel({
   /** The header line for this list (`798 prompts in the last 30 days`). */
   onSummary: (summary: string | null) => void;
 }) {
+  const { t } = useT();
   const [filters, setFilters] = useState<Filters>(START);
   const [flash, setFlash] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -119,18 +115,22 @@ export function ActivityPanel({
 
   useEffect(() => {
     if (!flash) return;
-    const t = setTimeout(() => setFlash(null), 2200);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setFlash(null), 2200);
+    return () => clearTimeout(timer);
   }, [flash]);
 
-  const copy = (text: string, what: string) => {
+  const copy = (text: string, message: string) => {
     void copyText(text)
-      .then(() => setFlash(`Copied ${what}`))
+      .then(() => setFlash(message))
       .catch((e: unknown) => setFlash(String(e)));
   };
 
   const placeholder =
-    kind === "prompts" ? "Search what you asked" : kind === "commands" ? "Search commands" : "Search file paths";
+    kind === "prompts"
+      ? t("history.activity.searchPrompts")
+      : kind === "commands"
+        ? t("history.activity.searchCommands")
+        : t("history.activity.searchFiles");
   const common = { filters, set, scannedAt, onOpenSession, onSummary, flash };
 
   return (
@@ -190,19 +190,32 @@ function FilterBar({
   projects: Facet[];
   children?: ReactNode;
 }) {
+  const { t } = useT();
+  const dayOptions = [
+    { value: "7", label: t("history.activity.days", { count: 7 }) },
+    { value: "30", label: t("history.activity.days", { count: 30 }) },
+    { value: "90", label: t("history.activity.days", { count: 90 }) },
+    { value: "0", label: t("history.all"), title: t("history.activity.allTime") },
+  ];
   return (
     <div className="flex flex-wrap items-center gap-1.5 px-5 pb-2">
-      <Picker label="Agent" value={filters.agent} onChange={(agent) => set({ agent })} all="All agents" facets={agents} />
       <Picker
-        label="Project"
+        label={t("history.agent")}
+        value={filters.agent}
+        onChange={(agent) => set({ agent })}
+        all={t("history.activity.allAgents")}
+        facets={agents}
+      />
+      <Picker
+        label={t("history.activity.project")}
         value={filters.project}
         onChange={(project) => set({ project })}
-        all="All projects"
+        all={t("history.activity.allProjects")}
         facets={projects}
       />
       {children}
       <span className="flex-1" />
-      <Segmented<string> label="Days" value={filters.days} onChange={(days) => set({ days })} options={DAY_OPTIONS} />
+      <Segmented<string> label={t("history.activity.window")} value={filters.days} onChange={(days) => set({ days })} options={dayOptions} />
     </div>
   );
 }
@@ -263,9 +276,10 @@ function Status({ error, flash }: { error: string | null; flash: string | null }
 }
 
 function useSummary(onSummary: (s: string | null) => void, summary: string | undefined, loading: boolean) {
+  const { t } = useT();
   useEffect(() => {
-    onSummary(summary === undefined ? null : loading ? `${summary} · reading…` : summary);
-  }, [onSummary, summary, loading]);
+    onSummary(summary === undefined ? null : loading ? t("history.activity.reading", { summary }) : summary);
+  }, [onSummary, summary, loading, t]);
 }
 
 /** Agent dot and name, then the rest of a row's facts, separated by dots. */
@@ -282,8 +296,9 @@ function Meta({ agent, label, parts, title }: { agent: Agent; label: string; par
 /* --- prompts ------------------------------------------------------------------------------ */
 
 function PromptsList({ filters, set, scannedAt, onOpenSession, onSummary, flash, onCopy }: ListProps & {
-  onCopy: (text: string, what: string) => void;
+  onCopy: (text: string, message: string) => void;
 }) {
+  const { t } = useT();
   const { data, loading, error } = useActivity<PromptsPayload>(listPrompts, filters, scannedAt);
   useSummary(onSummary, data?.summary, loading);
   return (
@@ -295,8 +310,8 @@ function PromptsList({ filters, set, scannedAt, onOpenSession, onSummary, flash,
           <SkeletonRows count={6} />
         ) : data.rows.length === 0 ? (
           <EmptyState
-            title="No prompts"
-            hint="Nothing you typed matches these filters. Try a longer time range or All agents."
+            title={t("history.activity.noPrompts")}
+            hint={t("history.activity.noPromptsHint")}
           />
         ) : (
           <>
@@ -320,8 +335,9 @@ function PromptItem({
 }: {
   row: PromptRow;
   onOpen: (key: string) => void;
-  onCopy: (text: string, what: string) => void;
+  onCopy: (text: string, message: string) => void;
 }) {
+  const { t } = useT();
   const key = row.session_key;
   const body = (
     <>
@@ -329,7 +345,11 @@ function PromptItem({
       <Meta
         agent={row.agent}
         label={row.agent_label}
-        parts={[row.project, row.age || "time not recorded", row.first_only ? "first prompt of its session" : ""]}
+        parts={[
+          row.project,
+          row.age || t("history.activity.noTime"),
+          row.first_only ? t("history.activity.firstPrompt") : "",
+        ]}
         title={[row.when, row.folder].filter(Boolean).join(" · ") || undefined}
       />
     </>
@@ -340,18 +360,18 @@ function PromptItem({
         <button
           type="button"
           onClick={() => onOpen(key)}
-          title="Open its session"
+          title={t("history.activity.openSession")}
           className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-row px-2.5 py-1.5 text-left"
         >
           {body}
         </button>
       ) : (
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-2.5 py-1.5" title="Its session is no longer on disk">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-2.5 py-1.5" title={t("history.activity.sessionGone")}>
           {body}
         </div>
       )}
       <span className="shrink-0 pt-1 pr-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-        <IconButton label="Copy prompt" onClick={() => onCopy(row.text, "prompt")}>
+        <IconButton label={t("history.activity.copyPrompt")} onClick={() => onCopy(row.text, t("history.copied.prompt"))}>
           <Icon.Copy />
         </IconButton>
       </span>
@@ -364,18 +384,19 @@ function PromptItem({
 function CommandsList({ filters, set, scannedAt, onOpenSession, onSummary, flash, onCopy }: ListProps & {
   onCopy: (text: string, what: string) => void;
 }) {
+  const { t } = useT();
   const { data, loading, error } = useActivity<CommandsPayload>(listCommands, filters, scannedAt);
   useSummary(onSummary, data?.summary, loading);
   return (
     <>
       <FilterBar filters={filters} set={set} agents={data?.agents ?? []} projects={data?.projects ?? []}>
         <Segmented<string>
-          label="Risk"
+          label={t("history.activity.risk")}
           value={filters.risky ? "risky" : "all"}
           onChange={(v) => set({ risky: v === "risky" })}
           options={[
-            { value: "all", label: "All" },
-            { value: "risky", label: "Risky only", title: "Deletes, force pushes, root, pipes to a shell, …" },
+            { value: "all", label: t("history.all") },
+            { value: "risky", label: t("history.activity.riskyOnly"), title: t("history.activity.riskyTitle") },
           ]}
         />
       </FilterBar>
@@ -385,8 +406,8 @@ function CommandsList({ filters, set, scannedAt, onOpenSession, onSummary, flash
           <SkeletonRows count={6} />
         ) : data.rows.length === 0 ? (
           <EmptyState
-            title={filters.risky ? "No risky commands" : "No commands"}
-            hint="No shell command an agent ran matches these filters."
+            title={filters.risky ? t("history.activity.noRisky") : t("history.activity.noCommands")}
+            hint={t("history.activity.noCommandsHint")}
           />
         ) : (
           <>
@@ -410,14 +431,15 @@ function CommandItem({
 }: {
   row: CommandRunRow;
   onOpen: (key: string) => void;
-  onCopy: (text: string, what: string) => void;
+  onCopy: (text: string, message: string) => void;
 }) {
+  const { t } = useT();
   return (
     <li className="group flex items-start gap-1 rounded-row transition-colors duration-150 hover:bg-wash">
       <button
         type="button"
         onClick={() => onOpen(row.session_key)}
-        title="Open its session"
+        title={t("history.activity.openSession")}
         className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-row px-2.5 py-1.5 text-left"
       >
         <span className="flex min-w-0 items-start gap-1.5">
@@ -431,16 +453,20 @@ function CommandItem({
         <Meta
           agent={row.agent}
           label={row.agent_label}
-          parts={[row.project, row.tool, row.timed ? row.age : `${row.when} (session time)`]}
+          parts={[
+            row.project,
+            row.tool,
+            row.timed ? row.age : t("history.activity.sessionTime", { when: row.when }),
+          ]}
           title={
             row.timed
               ? [row.when, row.folder].filter(Boolean).join(" · ") || undefined
-              : "This agent does not record when each command ran; the session's last activity is shown."
+              : t("history.activity.untimedTitle")
           }
         />
       </button>
       <span className="shrink-0 pt-1 pr-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-        <IconButton label="Copy command" onClick={() => onCopy(row.text, "command")}>
+        <IconButton label={t("history.activity.copyCommand")} onClick={() => onCopy(row.text, t("history.copied.command"))}>
           <Icon.Copy />
         </IconButton>
       </span>
@@ -451,6 +477,7 @@ function CommandItem({
 /* --- files -------------------------------------------------------------------------------- */
 
 function FilesList({ filters, set, scannedAt, onOpenSession, onSummary, flash }: ListProps) {
+  const { t } = useT();
   const { data, loading, error } = useActivity<FilesPayload>(listFiles, filters, scannedAt);
   useSummary(onSummary, data?.summary, loading);
   return (
@@ -461,7 +488,7 @@ function FilesList({ filters, set, scannedAt, onOpenSession, onSummary, flash }:
         {!data ? (
           <SkeletonRows count={6} />
         ) : data.projects.length === 0 ? (
-          <EmptyState title="No file changes" hint="No agent wrote or edited a file that matches these filters." />
+          <EmptyState title={t("history.activity.noFiles")} hint={t("history.activity.noFilesHint")} />
         ) : (
           <>
             {data.projects.map((p) => (
@@ -485,12 +512,13 @@ function FilesList({ filters, set, scannedAt, onOpenSession, onSummary, flash }:
 }
 
 function FileItem({ row, onOpen }: { row: FileRow; onOpen: (key: string) => void }) {
+  const { t } = useT();
   return (
     <li>
       <button
         type="button"
         onClick={() => onOpen(row.session_key)}
-        title={`${row.full}\nOpen the session of the latest change`}
+        title={`${row.full}\n${t("history.activity.openLatest")}`}
         className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3 rounded-row px-2.5 py-1 text-left transition-colors duration-150 hover:bg-wash"
       >
         <span className="min-w-0">

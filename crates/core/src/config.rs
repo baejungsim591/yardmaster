@@ -449,6 +449,25 @@ pub const DEFAULT_WINDOW_HEIGHT: u16 = 520;
 /// Default panel opacity in percent.
 pub const DEFAULT_PANEL_OPACITY: u8 = 95;
 
+/// [`AppSettings::language`] value that follows the OS language.
+pub const SYSTEM_LANGUAGE: &str = "system";
+
+/// A BCP 47-shaped tag (`en`, `pt-BR`, `zh-Hant-TW`): ASCII letters and digits in
+/// hyphen-separated parts of 1 to 8, starting with 2 or 3 letters. Anything else in the
+/// file is reset to [`SYSTEM_LANGUAGE`] by [`AppSettings::clamped`].
+fn is_language_tag(tag: &str) -> bool {
+    if tag == SYSTEM_LANGUAGE {
+        return true;
+    }
+    let mut parts = tag.split('-');
+    let first_ok = parts
+        .next()
+        .is_some_and(|p| (2..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphabetic()));
+    first_ok
+        && tag.len() <= 35
+        && parts.all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// Tray-app preferences. Stored in the shared file so a future CLI `config` command can
 /// edit them too. Unknown values in the file fall back to defaults field by field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -635,6 +654,10 @@ pub struct AppSettings {
     /// desktop launcher gets no shell profile). `None` (the default) follows
     /// `CLAUDE_CONFIG_DIR`, else `~/.claude`. A `CLAUDE_CONFIG_DIR` the app inherits wins.
     pub claude_config_dir: Option<String>,
+    /// Interface language: a BCP 47 tag the app ships (`en`, `tr`, `pt-BR`), or
+    /// `system` (the default) for the OS language. The app falls back to English for a
+    /// language it does not offer; only the app's own text is translated.
+    pub language: String,
 }
 
 impl Default for AppSettings {
@@ -709,6 +732,7 @@ impl Default for AppSettings {
             sidebar_pinned: false,
             skills_hidden_agents: Vec::new(),
             claude_config_dir: None,
+            language: SYSTEM_LANGUAGE.to_owned(),
         }
     }
 }
@@ -767,6 +791,9 @@ impl AppSettings {
         );
         self.reclaim_worth_gb = self.reclaim_worth_gb.clamp(notice.0, notice.1);
         self.reclaim_growth_gb = self.reclaim_growth_gb.clamp(notice.0, notice.1);
+        if !is_language_tag(&self.language) {
+            SYSTEM_LANGUAGE.clone_into(&mut self.language);
+        }
         self
     }
 }
@@ -1018,6 +1045,32 @@ fn toggle(set: &mut BTreeSet<String>, key: String) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn language_keeps_tags_and_resets_anything_else() {
+        for ok in ["system", "en", "tr", "pt-BR", "zh-CN", "zh-Hant-TW"] {
+            let s = AppSettings {
+                language: ok.to_owned(),
+                ..AppSettings::default()
+            };
+            assert_eq!(s.clamped().language, ok);
+        }
+        for bad in [
+            "",
+            "e",
+            "english",
+            "../etc",
+            "tr_TR",
+            "en-",
+            "x-toolongpart",
+        ] {
+            let s = AppSettings {
+                language: bad.to_owned(),
+                ..AppSettings::default()
+            };
+            assert_eq!(s.clamped().language, SYSTEM_LANGUAGE, "{bad}");
+        }
+    }
     use super::*;
 
     #[test]

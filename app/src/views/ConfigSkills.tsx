@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ConfigBox, ConfigSection } from "../components/ConfigBox";
 import { AgentTile, Icon } from "../components/icons";
 import { Button, SectionLabel } from "../components/ui";
+import { useT } from "../i18n";
 import { getConfig, getSkillDetail, searchSkillRepos, skillSources, updateSettings } from "../lib/ipc";
 import type {
   Agent,
@@ -18,7 +19,7 @@ import type {
   SkillSourceView,
   SkillUpdateRow,
 } from "../types";
-import { Chevron, Empty, RowActions, USAGE_NOTE, UsageBar, agentKey, messageOf } from "./ConfigParts";
+import { Chevron, Empty, RowActions, usageNote, UsageBar, agentKey, messageOf } from "./ConfigParts";
 
 /** Wait this long after the last keystroke before asking GitHub. */
 const SEARCH_DELAY_MS = 450;
@@ -27,9 +28,6 @@ const SEARCH_MIN_CHARS = 2;
 const SOURCE_SHAPE = /^[\w.-]+\/[\w.-]+(\/[^\s@]*)?(@\S+)?$/;
 
 /* --- updates ------------------------------------------------------------------------ */
-
-const UPDATE_NOTE =
-  "Asks github.com for the newest version of each skill whose source Yardmaster or the skills CLI recorded (one shallow fetch per repository); nothing is changed";
 
 /** The "Check for updates" line: how many skills have a known source, what the check found, and an "Update all" button when updates exist. */
 function UpdateBar({
@@ -49,6 +47,7 @@ function UpdateBar({
   onCheck: () => void;
   onUpdateAll: (names: string[]) => void;
 }) {
+  const { t } = useT();
   if (sources.length === 0) return null;
   const rows = Object.values(updates);
   const sourceNames = new Set(sources.map((s) => s.name));
@@ -58,22 +57,22 @@ function UpdateBar({
     .sort((a, b) => a.localeCompare(b));
   const count = (state: SkillUpdateRow["state"]) => rows.filter((r) => r.state === state).length;
   const found = [
-    available.length > 0 && `${available.length} ${available.length === 1 ? "update" : "updates"} available`,
-    count("current") > 0 && `${count("current")} up to date`,
-    count("unknown") > 0 && `${count("unknown")} could not be checked`,
+    available.length > 0 && t("config.updates.available", { count: available.length }),
+    count("current") > 0 && t("config.updates.current", { count: count("current") }),
+    count("unknown") > 0 && t("config.updates.unknown", { count: count("unknown") }),
   ].filter(Boolean);
   return (
     <>
-      <Button size="sm" disabled={checking || busy} title={UPDATE_NOTE} onClick={onCheck}>
-        {checking ? "Checking…" : rows.length > 0 ? "Check again" : "Check for updates"}
+      <Button size="sm" disabled={checking || busy} title={t("config.updates.note")} onClick={onCheck}>
+        {checking ? t("config.updates.checking") : rows.length > 0 ? t("config.updates.checkAgain") : t("config.updates.check")}
       </Button>
       <span className={`text-fine ${error ? "text-danger" : available.length > 0 && !checking ? "text-accent-ink" : "text-ink-3"}`}>
         {error ??
           (checking
-            ? "Asking github.com…"
+            ? t("config.updates.asking")
             : found.length > 0
               ? found.join(" · ")
-              : `${sources.length} ${sources.length === 1 ? "skill has" : "skills have"} a recorded GitHub source`)}
+              : t("config.updates.sources", { count: sources.length }))}
       </span>
       {available.length > 0 && !checking && (
         <span className="ml-auto shrink-0">
@@ -83,12 +82,12 @@ function UpdateBar({
             disabled={busy}
             title={
               available.length === 1
-                ? `Preview updating ${available[0]}: every changed file and the SKILL.md diff`
-                : `Preview updating all ${available.length} skills with updates: every changed file and each SKILL.md diff`
+                ? t("config.updates.previewOne", { name: available[0] ?? "" })
+                : t("config.updates.previewAll", { count: available.length })
             }
             onClick={() => onUpdateAll(available)}
           >
-            {available.length === 1 ? "Update 1 skill…" : `Update all ${available.length}…`}
+            {available.length === 1 ? t("config.updates.updateOne") : t("config.updates.updateAll", { count: available.length })}
           </Button>
         </span>
       )}
@@ -108,6 +107,7 @@ function UpdateMark({
   busy: boolean;
   onUpdate: (name: string) => void;
 }) {
+  const { t } = useT();
   if (!row) return null;
   if (row.state === "available")
     return (
@@ -115,8 +115,8 @@ function UpdateMark({
         <span className="text-fine font-medium text-accent-ink" title={row.note ?? undefined}>
           {row.label}
         </span>
-        <Button size="sm" variant="tint" disabled={busy} title={`Preview updating ${name}: every changed file and the SKILL.md diff`} onClick={() => onUpdate(name)}>
-          Update…
+        <Button size="sm" variant="tint" disabled={busy} title={t("config.updates.previewOne", { name })} onClick={() => onUpdate(name)}>
+          {t("config.updates.update")}
         </Button>
       </span>
     );
@@ -216,6 +216,7 @@ function AddSkill({
   onSpec: (spec: string) => void;
   onInstall: (spec: string) => void;
 }) {
+  const { t } = useT();
   const ready = spec.trim() !== "" && !busy;
   const [repos, setRepos] = useState<SkillRepo[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -276,7 +277,7 @@ function AddSkill({
   };
 
   return (
-    <ConfigSection title="Add a skill" hint="Fetched with git from github.com, shown in full first. Nothing from the skill runs.">
+    <ConfigSection title={t("config.add.title")} hint={t("config.add.hint")}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <div ref={wrap} className="relative w-80 max-w-full">
           <input
@@ -285,8 +286,8 @@ function AddSkill({
             aria-expanded={show}
             aria-controls="skill-search-results"
             aria-autocomplete="list"
-            aria-label="Skill source on GitHub, or words to search for"
-            placeholder="owner/repo, owner/repo/skill, or search GitHub"
+            aria-label={t("config.add.sourceLabel")}
+            placeholder={t("config.add.placeholder")}
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
@@ -320,29 +321,29 @@ function AddSkill({
           {show && (
             <div className="rise absolute top-full left-0 z-30 mt-1 w-[min(34rem,calc(100vw-3rem))] overflow-hidden rounded-row border border-line bg-surface shadow-[0_8px_24px_oklch(0%_0_0/0.22)]">
               <div className="scroll max-h-64 overflow-y-auto p-1">
-                {searching && <div className="px-2 py-1 text-fine text-ink-3">Searching github.com…</div>}
+                {searching && <div className="px-2 py-1 text-fine text-ink-3">{t("config.add.searching")}</div>}
                 {searchError && <div className="px-2 py-1 text-fine text-danger">{searchError}</div>}
                 {!searching && repos && repos.length === 0 && (
-                  <div className="px-2 py-1 text-fine text-ink-3">No repository on GitHub matches that.</div>
+                  <div className="px-2 py-1 text-fine text-ink-3">{t("config.add.noMatch")}</div>
                 )}
                 {!searching && found.length > 0 && (
-                  <ul id="skill-search-results" role="listbox" aria-label="GitHub repositories" className="flex flex-col gap-px">
+                  <ul id="skill-search-results" role="listbox" aria-label={t("config.add.repos")} className="flex flex-col gap-px">
                     {found.map((r, i) => (
                       <li key={r.name} role="option" aria-selected={i === active}>
                         <button
                           type="button"
                           tabIndex={-1}
-                          title={`Use ${r.name} as the source`}
+                          title={t("config.add.use", { name: r.name })}
                           onMouseEnter={() => setActive(i)}
                           onClick={() => pick(r.name)}
                           className={`flex w-full items-baseline gap-2 rounded-row px-2 py-1 text-left ${i === active ? "bg-wash-2" : "hover:bg-wash"}`}
                         >
                           <span className="shrink-0 font-mono text-ui text-ink">{r.name}</span>
                           <span className="min-w-0 flex-1 truncate text-meta text-ink-3" title={r.description ?? undefined}>
-                            {r.description ?? "No description"}
+                            {r.description ?? t("config.add.noDescription")}
                           </span>
                           <span className="shrink-0 text-fine text-ink-3">
-                            {r.stars_label} stars{r.updated ? ` · ${r.updated}` : ""}
+                            {t("config.add.stars", { stars: r.stars_label })}{r.updated ? ` · ${r.updated}` : ""}
                           </span>
                         </button>
                       </li>
@@ -350,12 +351,12 @@ function AddSkill({
                   </ul>
                 )}
               </div>
-              <div className="border-t border-line px-3 py-1 text-fine text-ink-3">Results come from api.github.com, only for what you type here.</div>
+              <div className="border-t border-line px-3 py-1 text-fine text-ink-3">{t("config.add.results")}</div>
             </div>
           )}
         </div>
-        <Button variant="tint" disabled={!ready} title="Fetch it from GitHub and show every file before anything is written" onClick={() => onInstall(spec.trim())}>
-          Preview
+        <Button variant="tint" disabled={!ready} title={t("config.add.previewTitle")} onClick={() => onInstall(spec.trim())}>
+          {t("config.add.preview")}
         </Button>
       </div>
     </ConfigSection>
@@ -399,6 +400,7 @@ export function Skills({
   onUpdate: (name: string) => void;
   onUpdateAll: (names: string[]) => void;
 }) {
+  const { t } = useT();
   /** Skills with a recorded GitHub source; read from disk again whenever the config is. */
   const [sources, setSources] = useState<SkillSourceView[]>([]);
   const [hidden, setHidden] = useState<Agent[]>([]);
@@ -458,7 +460,7 @@ export function Skills({
     return (
       <>
         {add}
-        <Empty title="No skills" hint="No agent has a skills folder with skills in it." />
+        <Empty title={t("config.skills.emptyTitle")} hint={t("config.skills.emptyHint")} />
       </>
     );
 
@@ -478,9 +480,9 @@ export function Skills({
   return (
     <div className="pb-3">
       {add}
-      <ConfigSection title="Skills" count={config.skills.length}>
+      <ConfigSection title={t("config.section.skills")} count={config.skills.length}>
         <ConfigBox className="gap-2.5">
-          <div className="flex min-w-0 items-center gap-2 [&>span]:min-w-0 [&>span]:truncate" title={USAGE_NOTE}>
+          <div className="flex min-w-0 items-center gap-2 [&>span]:min-w-0 [&>span]:truncate" title={usageNote()}>
             <UsageBar usage={usage} counting={counting} onCount={onCount} />
           </div>
           {sources.length > 0 && (
@@ -497,7 +499,7 @@ export function Skills({
             </div>
           )}
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-t border-line pt-2">
-            <span className="pr-1 text-fine text-ink-3">Columns</span>
+            <span className="pr-1 text-fine text-ink-3">{t("config.skills.columns")}</span>
             {config.skill_columns.map((c) => {
               const off = isHidden(c);
               return (
@@ -510,7 +512,7 @@ export function Skills({
                       <AgentTile agent={agentKey(c.agent_id)} label={c.agent} muted={off} />
                     </span>
                   }
-                  title={off ? `Show the ${c.agent} column` : `Hide the ${c.agent} column`}
+                  title={off ? t("config.skills.showColumn", { agent: c.agent }) : t("config.skills.hideColumn", { agent: c.agent })}
                   onClick={() => toggleColumn(c.agent_id)}
                 >
                   <span className={off ? "line-through decoration-ink-3/60" : ""}>{c.agent}</span>
@@ -523,22 +525,22 @@ export function Skills({
         <div className="rounded-row border border-line">
           <div className="grid items-end gap-3 border-b border-line px-3 py-1.5" style={grid}>
             <span className="flex items-center gap-2">
-              <span className="text-ui font-semibold text-ink-2">Skill</span>
+              <span className="text-ui font-semibold text-ink-2">{t("config.skills.skill")}</span>
               {missing > 0 && (
                 <Button
                   size="sm"
                   disabled={busy}
-                  title="Preview linking every shared skill into every shown agent that lacks it; copies and real folders are never replaced"
+                  title={t("config.skills.linkAllTitle")}
                   onClick={() =>
                     onLink({ names: [], agents: syncTargets.map((c) => c.agent_id), unlink: false })
                   }
                 >
-                  Link missing everywhere…
+                  {t("config.skills.linkAll")}
                 </Button>
               )}
             </span>
             {columns.map((c) => (
-              <span key={agentKey(c.agent_id)} className="truncate text-right text-fine text-ink-3" title={c.reads_shared ? `${c.agent} reads ~/.agents/skills itself` : c.agent}>
+              <span key={agentKey(c.agent_id)} className="truncate text-right text-fine text-ink-3" title={c.reads_shared ? t("config.skills.readsShared", { agent: c.agent }) : c.agent}>
                 {c.agent}
               </span>
             ))}
@@ -550,7 +552,7 @@ export function Skills({
               <div className="flex items-baseline gap-2">
                 <button
                   type="button"
-                  title={sourceOf(s.name) ? `Open ${s.name}\n${sourceOf(s.name)?.source} · ${sourceOf(s.name)?.recorded_by}` : `Open ${s.name}`}
+                  title={sourceOf(s.name) ? `${t("config.skills.open", { name: s.name })}\n${sourceOf(s.name)?.source} · ${sourceOf(s.name)?.recorded_by}` : t("config.skills.open", { name: s.name })}
                   onClick={() => setOpen(s.name)}
                   className="min-w-0 truncate text-left text-title font-title text-ink hover:underline"
                 >
@@ -563,20 +565,20 @@ export function Skills({
                       <Button
                         size="sm"
                         disabled={busy}
-                        title={`Preview linking ${s.name} into the agents that lack it`}
+                        title={t("config.share.title", { name: s.name })}
                         onClick={() => onLink({ names: [s.name], agents, unlink: false })}
                       >
-                        Link to agents…
+                        {t("config.skills.link")}
                       </Button>
                     )}
                     {s.cells.some((c) => c.state === "link") && (
                       <Button
                         size="sm"
                         disabled={busy}
-                        title={`Preview removing the links to ${s.name}; the shared skill stays`}
+                        title={t("config.skills.unlinkTitle", { name: s.name })}
                         onClick={() => onLink({ names: [s.name], agents, unlink: true })}
                       >
-                        Remove links…
+                        {t("config.skills.unlink")}
                       </Button>
                     )}
                   </RowActions>
@@ -614,6 +616,7 @@ export function Skills({
 }
 
 function Legend({ legend }: { legend: AgentConfigPayload["skill_legend"] }) {
+  const { t } = useT();
   const [open, setOpen] = useState(false);
   return (
     <div className="px-2.5 pt-3">
@@ -624,7 +627,7 @@ function Legend({ legend }: { legend: AgentConfigPayload["skill_legend"] }) {
         className="flex items-center gap-1.5 rounded-control text-fine font-medium text-ink-2 hover:text-ink"
       >
         <Chevron open={open} />
-        What the cells mean
+        {t("config.skills.legend")}
       </button>
       {open && (
         <div className="rise mt-1.5 flex flex-col gap-0.5 rounded-row border border-line px-3 py-2">
@@ -642,10 +645,11 @@ function Legend({ legend }: { legend: AgentConfigPayload["skill_legend"] }) {
 
 /** The first thing wrong with a SKILL.md and how many other kinds there are; every file in the tooltip. */
 function SkillProblems({ problems }: { problems: ConfigSkillProblem[] }) {
+  const { t } = useT();
   if (problems.length === 0) return null;
   const details = [...new Set(problems.map((p) => p.detail))];
   const breaksSpec = problems.some((p) => p.code !== "long_body");
-  const more = details.length > 1 ? ` · and ${details.length - 1} more` : "";
+  const more = details.length > 1 ? ` · ${t("config.extra.andMore", { count: details.length - 1 })}` : "";
   return (
     <div
       className={`truncate text-meta ${breaksSpec ? "text-accent-ink" : "text-ink-3"}`}
@@ -660,6 +664,7 @@ function SkillProblems({ problems }: { problems: ConfigSkillProblem[] }) {
 /* --- detail -------------------------------------------------------------------------- */
 
 function SkillDetailPanel({ name, usage, onBack }: { name: string; usage: ConfigUsage | null; onBack: () => void }) {
+  const { t } = useT();
   const [detail, setDetail] = useState<SkillDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -683,24 +688,24 @@ function SkillDetailPanel({ name, usage, onBack }: { name: string; usage: Config
   return (
     <div>
       <div className="flex items-center gap-2 px-2.5 pt-2">
-        <Button size="sm" onClick={onBack} title="Back to the skills list">
-          Back
+        <Button size="sm" onClick={onBack} title={t("config.detail.backTitle")}>
+          {t("config.detail.back")}
         </Button>
         <span className="min-w-0 truncate text-title font-title text-ink">{name}</span>
       </div>
       {error && <p className="px-2.5 pt-3 text-meta text-danger">{error}</p>}
-      {!detail && !error && <p className="px-2.5 pt-3 text-meta text-ink-3">Reading the skill…</p>}
+      {!detail && !error && <p className="px-2.5 pt-3 text-meta text-ink-3">{t("config.detail.reading")}</p>}
       {detail && (
         <>
           {detail.description && <p className="px-2.5 pt-2 text-ui text-ink-2">{detail.description}</p>}
           <p className="px-2.5 pt-1 text-meta text-ink-3">
-            {detail.folder} · {detail.tokens} when loaded · {detail.index_tokens} for its listing in every session (an estimate)
+            {t("config.detail.tokens", { folder: detail.folder, tokens: detail.tokens, index: detail.index_tokens })}
             {count ? ` · ${count.label}` : ""}
           </p>
 
-          <SectionLabel>Loaded by</SectionLabel>
+          <SectionLabel>{t("config.detail.loadedBy")}</SectionLabel>
           {detail.loaded_by.length === 0 ? (
-            <p className="px-2.5 text-meta text-ink-3">No agent loads it yet.</p>
+            <p className="px-2.5 text-meta text-ink-3">{t("config.detail.noneLoad")}</p>
           ) : (
             <ul className="flex flex-col gap-px">
               {detail.loaded_by.map((l) => (
@@ -717,7 +722,7 @@ function SkillDetailPanel({ name, usage, onBack }: { name: string; usage: Config
 
           {detail.problems.length > 0 && (
             <>
-              <SectionLabel>Spec problems</SectionLabel>
+              <SectionLabel>{t("config.detail.problems")}</SectionLabel>
               <ul className="flex flex-col gap-px px-2.5">
                 {detail.problems.map((p) => (
                   <li key={`${p.code}:${p.path}`} className="text-meta text-accent-ink" title={p.file}>
@@ -730,7 +735,7 @@ function SkillDetailPanel({ name, usage, onBack }: { name: string; usage: Config
 
           {detail.front_matter.length > 0 && (
             <>
-              <SectionLabel>Front matter</SectionLabel>
+              <SectionLabel>{t("config.detail.frontMatter")}</SectionLabel>
               <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-0.5 px-2.5 text-meta">
                 {detail.front_matter.map((f) => (
                   <div key={f.key} className="contents">
@@ -742,7 +747,7 @@ function SkillDetailPanel({ name, usage, onBack }: { name: string; usage: Config
             </>
           )}
 
-          <SectionLabel>{`Files · ${detail.total}`}</SectionLabel>
+          <SectionLabel>{t("config.detail.files", { total: detail.total })}</SectionLabel>
           <ul className="flex flex-col gap-px px-2.5">
             {detail.files.map((f) => (
               <li key={f.path} className="flex items-baseline justify-between gap-3 text-meta">
@@ -757,7 +762,7 @@ function SkillDetailPanel({ name, usage, onBack }: { name: string; usage: Config
           <SectionLabel>SKILL.md</SectionLabel>
           <div className="flex flex-col gap-1.5 px-2.5 pb-3">
             <Markdown source={detail.markdown} />
-            {detail.truncated && <p className="text-fine text-ink-3">Shown up to its first 256 KB.</p>}
+            {detail.truncated && <p className="text-fine text-ink-3">{t("config.detail.truncated")}</p>}
           </div>
         </>
       )}
@@ -861,8 +866,9 @@ function parseBlocks(source: string): Block[] {
 
 /** A small Markdown reader: React builds every element, so nothing in the file can inject markup or load anything. */
 function Markdown({ source }: { source: string }) {
+  const { t } = useT();
   const blocks = parseBlocks(source);
-  if (blocks.length === 0) return <p className="text-meta text-ink-3">The file has no text after its front matter.</p>;
+  if (blocks.length === 0) return <p className="text-meta text-ink-3">{t("config.detail.noText")}</p>;
   return (
     <>
       {blocks.map((b, i) => {
@@ -881,7 +887,7 @@ function Markdown({ source }: { source: string }) {
               </pre>
             );
           case "list": {
-            const items = b.items.map((t, j) => <li key={`${key}-${j}`}>{inline(t, `${key}-${j}`)}</li>);
+            const items = b.items.map((item, j) => <li key={`${key}-${j}`}>{inline(item, `${key}-${j}`)}</li>);
             return b.ordered ? (
               <ol key={key} className="list-decimal pl-5 text-meta text-ink-2">
                 {items}

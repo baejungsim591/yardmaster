@@ -1,0 +1,29 @@
+name: Translation
+description: Report a wrong or awkward translation, or offer to translate Yardmaster into a language.
+labels: ["translation", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every language has a tracking issue with the `translation` label; check it first. How to translate: [docs/translating.md](https://github.com/bartan34/yardmaster/blob/main/docs/translating.md).
+  - type: input
+    id: language
+    attributes:
+      label: Language
+      placeholder: German (de)
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it about?
+      options: [A wrong or awkward translation, I want to translate this language, A new language, English text that cannot be translated yet]
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: For a wrong string, the file and key (for example `settings.json` → `theme.title`), what it says, and what it should say. A screenshot helps.
+    validations:
+      required: true

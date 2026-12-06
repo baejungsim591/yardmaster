@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { useT } from "../i18n";
 import { updateSettings } from "../lib/ipc";
 import type { AppSettings, UsageLimits } from "../types";
 
@@ -170,18 +171,19 @@ function Controls({
   className,
 }: {
   c: CardControls;
-  what: string;
+  what: "card" | "bar";
   title: string;
   hideTitle: string;
   className: string;
 }) {
+  const { t } = useT();
   const grid = c.axis === "grid";
   return (
-    <span role="group" aria-label={`${title} ${what}`} className={className}>
+    <span role="group" aria-label={what === "card" ? t("settings.order.groupCard", { title }) : t("settings.order.groupBar", { title })} className={className}>
       <button
         type="button"
-        title="Drag to reorder"
-        aria-label={`Drag ${title} to reorder`}
+        title={t("settings.order.drag")}
+        aria-label={t("settings.order.dragTitle", { title })}
         onPointerDown={c.onHandleDown}
         className={`${BTN} touch-none ${c.dragging ? "cursor-grabbing" : "cursor-grab"}`}
       >
@@ -191,8 +193,8 @@ function Controls({
       </button>
       <button
         type="button"
-        title={grid ? "Move earlier" : "Move up"}
-        aria-label={`Move ${title} ${grid ? "earlier" : "up"}`}
+        title={grid ? t("settings.order.earlier") : t("settings.order.up")}
+        aria-label={grid ? t("settings.order.earlierTitle", { title }) : t("settings.order.upTitle", { title })}
         disabled={c.index === 0}
         onClick={() => c.move(-1)}
         className={BTN}
@@ -203,8 +205,8 @@ function Controls({
       </button>
       <button
         type="button"
-        title={grid ? "Move later" : "Move down"}
-        aria-label={`Move ${title} ${grid ? "later" : "down"}`}
+        title={grid ? t("settings.order.later") : t("settings.order.down")}
+        aria-label={grid ? t("settings.order.laterTitle", { title }) : t("settings.order.downTitle", { title })}
         disabled={c.index === c.count - 1}
         onClick={() => c.move(1)}
         className={BTN}
@@ -213,7 +215,7 @@ function Controls({
           <path d={grid ? "M6 4l4 4-4 4" : "M4 6l4 4 4-4"} />
         </svg>
       </button>
-      <button type="button" title={hideTitle} aria-label={`Hide ${title}`} onClick={c.hide} className={BTN}>
+      <button type="button" title={hideTitle} aria-label={t("settings.order.hideTitle", { title })} onClick={c.hide} className={BTN}>
         <svg {...SVG}>
           <path d="M4 4l8 8M12 4l-8 8" />
         </svg>
@@ -227,6 +229,7 @@ function Controls({
  * keyboard focus; renders nothing outside a [`SortableCards`].
  */
 export function CardMenu({ title }: { title: string }) {
+  const { t } = useT();
   const c = useContext(CardContext);
   if (!c) return null;
   return (
@@ -234,7 +237,7 @@ export function CardMenu({ title }: { title: string }) {
       c={c}
       what="card"
       title={title}
-      hideTitle="Hide this tool"
+      hideTitle={t("settings.order.hideTool")}
       className="inline-flex items-center opacity-0 transition-opacity duration-150 group-hover/card:opacity-100 group-focus-within/card:opacity-100"
     />
   );
@@ -246,6 +249,7 @@ export function CardMenu({ title }: { title: string }) {
  * nothing outside a `SortableCards level="bar"`.
  */
 export function BarMenu({ title }: { title: string }) {
+  const { t } = useT();
   const c = useContext(BarContext);
   if (!c) return null;
   return (
@@ -254,7 +258,7 @@ export function BarMenu({ title }: { title: string }) {
         c={c}
         what="bar"
         title={title}
-        hideTitle="Hide this bar"
+        hideTitle={t("settings.order.hideBar")}
         className="absolute top-1/2 right-0 inline-flex -translate-y-1/2 items-center rounded-control bg-surface opacity-0 transition-opacity duration-150 group-hover/bar:opacity-100 group-focus-within/bar:opacity-100"
       />
     </span>
@@ -266,11 +270,12 @@ export function BarMenu({ title }: { title: string }) {
  * bar row to hold a `BarMenu`. Shows on hover or focus of its `LimitGauge`.
  */
 export function HideWindowButton({ title, onHide }: { title: string; onHide: () => void }) {
+  const { t } = useT();
   return (
     <button
       type="button"
-      title="Hide this bar"
-      aria-label={`Hide ${title}`}
+      title={t("settings.order.hideBar")}
+      aria-label={t("settings.order.hideTitle", { title })}
       onClick={onHide}
       className={`${BTN} bg-surface opacity-0 transition-opacity duration-150 group-hover/gauge:opacity-100 group-focus-within/gauge:opacity-100`}
     >
@@ -443,16 +448,17 @@ export function SortableCards({
 
 /** "Hidden: Cursor, Gemini CLI": one quiet line; a click on a name shows that tool again. */
 export function HiddenDrawer({ hidden, onShow }: { hidden: UsageLimits[]; onShow: (key: string) => void }) {
+  const { t } = useT();
   if (hidden.length === 0) return null;
   return (
     <p className="px-2.5 py-1.5 text-fine text-ink-3">
-      Hidden:{" "}
+      {t("settings.order.hidden")}{" "}
       {hidden.map((l, i) => (
         <span key={limitKey(l)}>
           {i > 0 && ", "}
           <button
             type="button"
-            title={`Show ${l.title}`}
+            title={t("settings.order.show", { title: l.title })}
             onClick={() => onShow(limitKey(l))}
             className="rounded-control text-ink-2 underline-offset-2 hover:text-ink hover:underline"
           >
@@ -472,16 +478,17 @@ export function HiddenBars({
   hidden: { key: string; label: string }[];
   onShow: (key: string) => void;
 }) {
+  const { t } = useT();
   if (hidden.length === 0) return null;
   return (
     <p className="text-fine text-ink-3">
-      Hidden:{" "}
+      {t("settings.order.hidden")}{" "}
       {hidden.map((h, i) => (
         <span key={h.key}>
           {i > 0 && ", "}
           <button
             type="button"
-            title={`Show ${h.label}`}
+            title={t("settings.order.show", { title: h.label })}
             onClick={() => onShow(h.key)}
             className="rounded-control text-ink-2 underline-offset-2 hover:text-ink hover:underline"
           >

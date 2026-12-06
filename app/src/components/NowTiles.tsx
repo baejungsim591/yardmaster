@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { t, useT } from "../i18n";
 import { useSpace } from "../hooks/useSpace";
 import type { AgentsPayload, AppSettings, DashboardTab, UsageLimits, UsagePayload } from "../types";
 import { LimitsTile } from "./NowLimits";
@@ -18,12 +19,48 @@ export interface NowTileDef {
 
 /** Every Now tile in default order. A new tile is one more line here and one more case in `NowBoard`. */
 export const NOW_TILES: readonly NowTileDef[] = [
-  { id: "agents", title: "Agents running", kind: "stat" },
-  { id: "tokens", title: "Tokens today", kind: "stat" },
-  { id: "disk", title: "Disk", kind: "stat" },
-  { id: "limits", title: "Limits", kind: "wide" },
-  { id: "sessions", title: "Agent sessions", kind: "list" },
-  { id: "ports", title: "Listening ports", kind: "list" },
+  {
+    id: "agents",
+    get title() {
+      return t("now.tile.agents");
+    },
+    kind: "stat",
+  },
+  {
+    id: "tokens",
+    get title() {
+      return t("now.tile.tokens");
+    },
+    kind: "stat",
+  },
+  {
+    id: "disk",
+    get title() {
+      return t("now.tile.disk");
+    },
+    kind: "stat",
+  },
+  {
+    id: "limits",
+    get title() {
+      return t("now.tile.limits");
+    },
+    kind: "wide",
+  },
+  {
+    id: "sessions",
+    get title() {
+      return t("now.tile.sessions");
+    },
+    kind: "list",
+  },
+  {
+    id: "ports",
+    get title() {
+      return t("now.tile.ports");
+    },
+    kind: "list",
+  },
 ];
 
 export interface ArrangedTile {
@@ -63,8 +100,6 @@ function LiveDiskTile({ onOpen }: { onOpen: () => void }) {
   return <DiskTile space={data} onOpen={onOpen} />;
 }
 
-const LIST_LABEL: Record<string, string> = { sessions: "Agent sessions", ports: "Listening ports" };
-
 /**
  * The main window's Now dashboard: the shown tiles in the user's order, grouped into rows
  * by kind. The two lists arrive already built by `PortsView` (filter, selection, and
@@ -86,13 +121,14 @@ export function NowBoard({
   onOpen: (tab: DashboardTab) => void;
   lists: { sessions: ReactNode; ports: ReactNode };
 }) {
+  const { t } = useT();
   const shown = arrangeTiles(settings)
     .filter((t) => !t.hidden)
     .map((t) => t.def);
   if (shown.length === 0) {
     return (
       <p className="px-2.5 pt-3 text-meta text-ink-3">
-        Every tile is hidden. Customize (the sliders in the header) brings them back.
+        {t("now.board.allHidden")}
       </p>
     );
   }
@@ -119,14 +155,14 @@ export function NowBoard({
               key={`${i}:${row.tiles.map((t) => t.id).join()}`}
               className={`lg:grid lg:h-0 lg:min-h-[22rem] lg:flex-1 lg:gap-4 ${row.tiles.length > 1 ? "lg:grid-cols-2" : "lg:grid-cols-1"}`}
             >
-              {row.tiles.map((t) => (
+              {row.tiles.map((tl) => (
                 <div
-                  key={t.id}
+                  key={tl.id}
                   className="scroll lg:min-h-0 lg:overflow-y-auto"
-                  aria-label={LIST_LABEL[t.id] ?? t.title}
+                  aria-label={tl.title}
                   role="region"
                 >
-                  {t.id === "sessions" ? lists.sessions : lists.ports}
+                  {tl.id === "sessions" ? lists.sessions : lists.ports}
                 </div>
               ))}
             </div>

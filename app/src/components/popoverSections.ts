@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { AppSettings } from "../types";
 
 /** The sections of the popover's Now tab. A new one is one more line here and one more case in `NowPopover`. */
@@ -10,10 +11,31 @@ export interface PopoverSectionDef {
 
 /** Every section in default order. */
 export const POPOVER_SECTIONS: readonly PopoverSectionDef[] = [
-  { id: "agents", title: "Agents" },
-  { id: "limits", title: "Limits" },
-  { id: "tokens", title: "Tokens today" },
-  { id: "disk", title: "Disk" },
+  // `title` is a getter so it follows the language each time a component renders it.
+  {
+    id: "agents",
+    get title() {
+      return t("settings.popoverSection.agents");
+    },
+  },
+  {
+    id: "limits",
+    get title() {
+      return t("settings.popoverSection.limits");
+    },
+  },
+  {
+    id: "tokens",
+    get title() {
+      return t("settings.popoverSection.tokens");
+    },
+  },
+  {
+    id: "disk",
+    get title() {
+      return t("settings.popoverSection.disk");
+    },
+  },
 ];
 
 export interface ArrangedSection {

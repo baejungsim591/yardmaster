@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { Badge, Button, SectionLabel } from "../components/ui";
+import { useT } from "../i18n";
 import { spaceMakeRoom } from "../lib/ipc";
 import type { MakeRoom, MakeRoomPick, ReclaimResult } from "../types";
 import { classFill, CleanSheet } from "./ReclaimClean";
@@ -18,6 +19,7 @@ const pickKey = (p: { target: string; path: string }) => `${p.target}\u0000${p.p
  * its confirmation.
  */
 export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) => void }) {
+  const { t } = useT();
   const [goalText, setGoalText] = useState("");
   const [room, setRoom] = useState<MakeRoom | null>(null);
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
@@ -63,7 +65,7 @@ export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) =>
       seq.current += 1;
       setRoom(null);
       setBusy(false);
-      setError("Type how much free space you need, in GB.");
+      setError(t("reclaim.room.typeGoal"));
       return;
     }
     plan(goal, new Set());
@@ -80,11 +82,11 @@ export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) =>
     plan(room.goal, next);
   };
 
-  const ticked: MakeRoomPick[] = room ? room.targets.flatMap((t) => t.picks).filter((p) => p.ticked) : [];
+  const ticked: MakeRoomPick[] = room ? room.targets.flatMap((row) => row.picks).filter((p) => p.ticked) : [];
 
   return (
-    <section className="pt-1" aria-label="Make room">
-      <SectionLabel>Make room</SectionLabel>
+    <section className="pt-1" aria-label={t("reclaim.room.title")}>
+      <SectionLabel>{t("reclaim.room.title")}</SectionLabel>
       <form
         className="flex items-center gap-2 pb-2"
         onSubmit={(e) => {
@@ -93,7 +95,7 @@ export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) =>
         }}
       >
         <label className="flex items-center gap-1.5 text-meta text-ink-2" htmlFor="make-room-goal">
-          I need
+          {t("reclaim.room.need")}
         </label>
         <input
           id="make-room-goal"
@@ -104,9 +106,9 @@ export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) =>
           onChange={(e) => setGoalText(e.target.value)}
           className="tnum h-7 w-20 rounded-control bg-wash px-2 text-right font-mono text-meta text-ink outline-none placeholder:text-ink-3 focus-visible:ring-1 focus-visible:ring-accent/60"
         />
-        <span className="text-meta text-ink-2">GB free</span>
+        <span className="text-meta text-ink-2">{t("reclaim.room.gbFree")}</span>
         <Button variant="tint" disabled={busy} onClick={submit}>
-          {busy && room === null ? "Planning…" : "Plan"}
+          {busy && room === null ? t("reclaim.room.planning") : t("reclaim.room.plan")}
         </Button>
       </form>
 
@@ -118,23 +120,23 @@ export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) =>
           <div className="flex items-baseline gap-2">
             <span className={`text-meta font-medium ${room.fits ? "text-live" : "text-level-warn"}`}>{room.verdict}</span>
             <span className="tnum font-mono text-fine text-ink-3">
-              {room.free_now_label} free now · {room.free_after_label} after · goal {room.goal_label}
+              {t("reclaim.room.figures", { now: room.free_now_label, after: room.free_after_label, goal: room.goal_label })}
             </span>
           </div>
           <p className="text-meta text-ink-2 [text-wrap:pretty]">{room.summary}</p>
 
           {room.targets.length > 0 && (
             <ul className="flex flex-col gap-1.5">
-              {room.targets.map((t) => (
-                <li key={t.id}>
+              {room.targets.map((row) => (
+                <li key={row.id}>
                   <div className="flex items-baseline gap-2 px-1">
-                    <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink" title={t.name}>
-                      {t.name}
+                    <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink" title={row.name}>
+                      {row.name}
                     </span>
-                    <span className="tnum shrink-0 font-mono text-fine text-ink-3">{t.size}</span>
+                    <span className="tnum shrink-0 font-mono text-fine text-ink-3">{row.size}</span>
                   </div>
                   <ul className="flex flex-col">
-                    {t.picks.map((p) => (
+                    {row.picks.map((p) => (
                       <li key={pickKey(p)}>
                         <label className="flex cursor-pointer items-center gap-2 rounded-control px-1 py-1 focus-within:bg-wash hover:bg-wash">
                           <input
@@ -150,8 +152,8 @@ export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) =>
                                 {p.label}
                               </span>
                               {p.review && (
-                                <Badge tone="ghost" title="Check this one: it may hold work you want">
-                                  Review
+                                <Badge tone="ghost" title={t("reclaim.room.reviewTitle")}>
+                                  {t("reclaim.room.review")}
                                 </Badge>
                               )}
                             </span>
@@ -190,13 +192,13 @@ export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) =>
               <div className="flex items-center gap-3">
                 <p className="min-w-0 flex-1 truncate text-fine text-ink-3">
                   <span className="tnum text-ink-2">
-                    {room.count} {room.count === 1 ? "item" : "items"} picked
+                    {t("reclaim.room.picked", { count: room.count })}
                   </span>
-                  {room.review_count > 0 && ` · ${room.review_count} to review`}
-                  {" · "}Nothing moves until you confirm
+                  {room.review_count > 0 && ` · ${t("reclaim.room.toReview", { count: room.review_count })}`}
+                  {` · ${t("reclaim.room.confirmNote")}`}
                 </p>
                 <Button variant="accent" disabled={busy || ticked.length === 0} onClick={() => setCleaning(true)}>
-                  {ticked.length === 0 ? "Move to the Trash…" : `Move ${room.picked_label} to the Trash…`}
+                  {ticked.length === 0 ? t("reclaim.room.moveNone") : t("reclaim.room.move", { size: room.picked_label })}
                 </Button>
               </div>
             ))}
@@ -208,13 +210,14 @@ export function ReclaimMakeRoom({ onDone }: { onDone: (result: ReclaimResult) =>
 
 /** Free now, what the picks add, and the goal as a marker; the shares are Rust's. */
 function RoomBar({ room }: { room: MakeRoom }) {
+  const { t } = useT();
   const pct = (share: number) => `${Math.max(0, Math.min(1, share)) * 100}%`;
   return (
     <div className="relative">
       <div
         className="flex h-2.5 overflow-hidden rounded-full bg-wash"
         role="img"
-        aria-label={`${room.free_now_label} free now, ${room.free_after_label} after, goal ${room.goal_label}`}
+        aria-label={t("reclaim.room.barLabel", { now: room.free_now_label, after: room.free_after_label, goal: room.goal_label })}
       >
         <span className="h-full bg-ink-3/40" style={{ width: pct(room.free_now_share) }} />
         <span className={`h-full ${classFill("safe")}`} style={{ width: pct(room.picked_share) }} />
@@ -223,7 +226,7 @@ function RoomBar({ room }: { room: MakeRoom }) {
         aria-hidden
         className="absolute -top-0.5 h-3.5 w-px bg-ink"
         style={{ left: pct(room.goal_share) }}
-        title={`Goal ${room.goal_label}`}
+        title={t("reclaim.room.goal", { goal: room.goal_label })}
       />
     </div>
   );

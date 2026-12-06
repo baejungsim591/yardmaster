@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { updateSettings } from "../lib/ipc";
+import { useT, type TKey } from "../i18n";
 import { usePopoverUsage } from "../hooks/usePopoverUsage";
 import { useSpace } from "../hooks/useSpace";
 import type { AgentsPayload, AppSettings, UsageLimits } from "../types";
@@ -10,11 +11,11 @@ import { arrangeSections, toggled, type PopoverSectionId } from "./popoverSectio
 
 export type NowTarget = "limits" | "sessions" | "tokens" | "disk";
 
-const OPENS: Record<PopoverSectionId, { tab: NowTarget; title: string }> = {
-  agents: { tab: "sessions", title: "Open Sessions" },
-  limits: { tab: "limits", title: "Open Limits: every window" },
-  tokens: { tab: "tokens", title: "Open Tokens" },
-  disk: { tab: "disk", title: "Open Disk: free space and cleanup" },
+const OPENS: Record<PopoverSectionId, { tab: NowTarget; title: TKey }> = {
+  agents: { tab: "sessions", title: "now.popover.open.sessions" },
+  limits: { tab: "limits", title: "now.popover.open.limits" },
+  tokens: { tab: "tokens", title: "now.popover.open.tokens" },
+  disk: { tab: "disk", title: "now.popover.open.disk" },
 };
 
 /**
@@ -41,14 +42,15 @@ function Section({
   onOpen: () => void;
   children: ReactNode;
 }) {
+  const { t } = useT();
   return (
     <section aria-label={title} className="flex flex-col">
       <div className="flex h-7 items-center gap-1 pr-1 pl-0.5">
         <button
           type="button"
           aria-expanded={!collapsed}
-          aria-label={`${collapsed ? "Expand" : "Collapse"} ${title}`}
-          title={collapsed ? "Expand" : "Collapse"}
+          aria-label={t(collapsed ? "now.popover.expandSection" : "now.popover.collapseSection", { title })}
+          title={t(collapsed ? "now.popover.expand" : "now.popover.collapse")}
           onClick={onFold}
           className="grid h-5 w-5 shrink-0 place-items-center rounded-control text-ink-3 transition-colors hover:bg-wash-2 hover:text-ink"
         >
@@ -122,6 +124,7 @@ export function NowPopover({
   settings: AppSettings;
   onTab: (tab: NowTarget) => void;
 }) {
+  const { t } = useT();
   const usage = usePopoverUsage();
   const { data: space } = useSpace();
   const save = (patch: Partial<AppSettings>) => void updateSettings({ ...settings, ...patch }).catch(() => undefined);
@@ -136,15 +139,19 @@ export function NowPopover({
     switch (id) {
       case "agents":
         return {
-          summary: agents ? `${running} running${waiting > 0 ? ` · ${waiting} waiting` : ""}` : "",
+          summary: agents
+            ? waiting > 0
+              ? t("now.popover.agentsSummaryWaiting", { running, waiting })
+              : t("now.popover.agentsSummary", { running })
+            : "",
           content: (
             <span className="flex items-baseline gap-2">
               <span className="tnum font-mono text-figure font-semibold tracking-[-0.02em] text-ink">
                 {agents ? running : "—"}
               </span>
-              <span className="text-meta text-ink-3">running</span>
-              {waiting > 0 && <span className="tnum text-meta text-accent-ink">· {waiting} waiting for you</span>}
-              {finished > 0 && <span className="tnum text-meta text-ink-3">· {finished} finished</span>}
+              <span className="text-meta text-ink-3">{t("now.popover.running")}</span>
+              {waiting > 0 && <span className="tnum text-meta text-accent-ink">{t("now.popover.waitingForYou", { n: waiting })}</span>}
+              {finished > 0 && <span className="tnum text-meta text-ink-3">{t("now.popover.finished", { n: finished })}</span>}
             </span>
           ),
         };
@@ -170,7 +177,7 @@ export function NowPopover({
               )}
             </>
           ) : (
-            <span className="text-meta text-ink-3">Reading…</span>
+            <span className="text-meta text-ink-3">{t("now.popover.reading")}</span>
           ),
         };
       case "disk":
@@ -181,7 +188,7 @@ export function NowPopover({
   return (
     <div className="flex flex-col pb-1">
       {shown.length === 0 && (
-        <p className="px-2.5 py-2 text-meta text-ink-3">Every section is hidden. Customize (the sliders beside the Now tab) brings them back.</p>
+        <p className="px-2.5 py-2 text-meta text-ink-3">{t("now.popover.allHidden")}</p>
       )}
       {shown.map(({ def, collapsed }) => {
         const b = body(def.id);
@@ -190,7 +197,7 @@ export function NowPopover({
           <Section
             key={def.id}
             title={def.title}
-            openTitle={opens.title}
+            openTitle={t(opens.title)}
             collapsed={collapsed}
             summary={b.summary}
             actions={b.actions}

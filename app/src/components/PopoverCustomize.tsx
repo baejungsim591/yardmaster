@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import { updateSettings } from "../lib/ipc";
 import type { AppSettings } from "../types";
 import { Icon } from "./icons";
@@ -8,6 +9,7 @@ import { Button } from "./ui";
 
 /** The popover Now tab's Customize menu: which sections show, in what order, and Reset. */
 export function PopoverCustomize({ settings }: { settings: AppSettings }) {
+  const { t } = useT();
   const save = (patch: Partial<AppSettings>) => void updateSettings({ ...settings, ...patch }).catch(() => undefined);
   const sections = arrangeSections(settings);
   const hidden = sections.filter((s) => s.hidden).length;
@@ -25,12 +27,12 @@ export function PopoverCustomize({ settings }: { settings: AppSettings }) {
   };
 
   return (
-    <AnchoredMenu label={hidden > 0 ? `Customize Now (${hidden} hidden)` : "Customize Now"} icon={<Icon.Sliders />} width={260}>
+    <AnchoredMenu label={hidden > 0 ? t("settings.popoverCustomize.labelHidden", { count: hidden }) : t("settings.customizeNow")} icon={<Icon.Sliders />} width={260}>
       {() => (
         <div className="flex flex-col gap-1">
-          <span className="px-1 text-fine text-ink-3">Sections</span>
+          <span className="px-1 text-fine text-ink-3">{t("settings.popoverCustomize.sections")}</span>
           <OrderList
-            label="Sections"
+            label={t("settings.popoverCustomize.sections")}
             items={sections.map((s) => ({ id: s.def.id, title: s.def.title, shown: !s.hidden }))}
             onMove={moveTo}
             onShow={(id, on) => save({ popover_sections_hidden: toggled(settings.popover_sections_hidden, id, on) })}
@@ -42,7 +44,7 @@ export function PopoverCustomize({ settings }: { settings: AppSettings }) {
               disabled={noneCollapsed}
               onClick={() => save({ popover_sections_collapsed: [] })}
             >
-              Expand all
+              {t("settings.popoverCustomize.expandAll")}
             </Button>
             <Button
               size="sm"
@@ -52,7 +54,7 @@ export function PopoverCustomize({ settings }: { settings: AppSettings }) {
                 save({ popover_sections: [], popover_sections_hidden: [], popover_sections_collapsed: [] })
               }
             >
-              Reset layout
+              {t("settings.resetLayout")}
             </Button>
           </div>
         </div>

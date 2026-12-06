@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/icons";
 import { Badge, SkeletonRows } from "../components/ui";
+import { useT } from "../i18n";
 import { spaceTarget } from "../lib/ipc";
 import type { ItemRow, TargetDetail, TargetRow } from "../types";
 import { classFill, ClassTag } from "./ReclaimClean";
@@ -23,6 +24,7 @@ export function TargetLine({
   version: number;
   onOpen: (id: string) => void;
 }) {
+  const { t: tx } = useT();
   const [open, setOpen] = useState(false);
   return (
     <li>
@@ -30,7 +32,7 @@ export function TargetLine({
         <button
           type="button"
           aria-expanded={open}
-          aria-label={`${open ? "Hide" : "Show"} items of ${t.name}`}
+          aria-label={tx(open ? "reclaim.rows.hide" : "reclaim.rows.show", { name: t.name })}
           onClick={() => setOpen(!open)}
           className="grid h-7 w-6 shrink-0 place-items-center text-ink-3 hover:text-ink"
         >
@@ -65,6 +67,7 @@ export function TargetLine({
 }
 
 function Peek({ id, version, onOpen }: { id: string; version: number; onOpen: (id: string) => void }) {
+  const { t } = useT();
   const [detail, setDetail] = useState<TargetDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -107,7 +110,7 @@ function Peek({ id, version, onOpen }: { id: string; version: number; onOpen: (i
           onClick={() => onOpen(id)}
           className="ml-2 rounded-control pt-0.5 text-fine text-accent-ink hover:underline"
         >
-          {rest} more on its page
+          {t("reclaim.rows.more", { count: rest })}
         </button>
       )}
     </div>
@@ -138,9 +141,10 @@ function ItemLine({ item }: { item: ItemRow }) {
 
 /** `via xcrun`: the owner's own command cleans this target, so Yardmaster hands it off. */
 export function ViaTag({ via }: { via: string }) {
+  const { t } = useT();
   return (
-    <Badge tone="ghost" mono title={`Cleaned with ${via}, the owner's own command`}>
-      via {via}
+    <Badge tone="ghost" mono title={t("reclaim.rows.viaTitle", { via })}>
+      {t("reclaim.rows.via", { via })}
     </Badge>
   );
 }

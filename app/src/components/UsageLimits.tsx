@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { t, useT } from "../i18n";
 import { refreshVendorLimits, updateSettings } from "../lib/ipc";
 import {
   BarMenu,
@@ -17,11 +18,13 @@ import { Icon } from "./icons";
 import { SectionLabel, Segmented, VendorDot, type SegmentOption } from "./ui";
 import type { AppSettings, LimitStyle, UsageLimits as Limits } from "../types";
 
-const STYLES: readonly SegmentOption<LimitStyle>[] = [
-  { value: "ring", label: <Icon.LimitRing />, title: "Rings" },
-  { value: "bar", label: <Icon.LimitBar />, title: "Bars" },
-  { value: "number", label: <Icon.LimitNumber />, title: "Numbers" },
-];
+function limitStyles(): readonly SegmentOption<LimitStyle>[] {
+  return [
+    { value: "ring", label: <Icon.LimitRing />, title: t("usage.style.rings") },
+    { value: "bar", label: <Icon.LimitBar />, title: t("usage.style.bars") },
+    { value: "number", label: <Icon.LimitNumber />, title: t("usage.style.numbers") },
+  ];
+}
 
 /**
  * The Usage view's Limits section: one card per tool, which the user can reorder (drag
@@ -29,6 +32,7 @@ const STYLES: readonly SegmentOption<LimitStyle>[] = [
  * Rows come from Rust (`usage_view`), already in the user's order.
  */
 export function UsageLimits({ limits, settings }: { limits: Limits[]; settings: AppSettings }) {
+  const { t } = useT();
   const layout = useLimitsLayout(limits, settings);
   const [styleError, setStyleError] = useState<string | null>(null);
   if (limits.length === 0) return null;
@@ -38,11 +42,11 @@ export function UsageLimits({ limits, settings }: { limits: Limits[]; settings: 
     updateSettings({ ...settings, usage_limit_style: next }).catch((e: unknown) => setStyleError(String(e)));
   };
   return (
-    <section aria-label="Limits" className="mx-1 mt-1 mb-2">
+    <section aria-label={t("usage.limits.title")} className="mx-1 mt-1 mb-2">
       <SectionLabel
-        trailing={<Segmented size="sm" label="Limit style" value={style} options={STYLES} onChange={setStyle} />}
+        trailing={<Segmented size="sm" label={t("usage.style.label")} value={style} options={limitStyles()} onChange={setStyle} />}
       >
-        Limits
+        {t("usage.limits.title")}
       </SectionLabel>
       <SortableCards
         axis="grid"

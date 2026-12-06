@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { t, useT } from "../i18n";
 import { canStop, rowActions } from "../lib/actions";
 import { setLabel, stopPort, togglePin } from "../lib/ipc";
 import type { AppSettings, KillReport, Opener, PortRow, RefuseReason } from "../types";
@@ -33,13 +34,13 @@ const categoryDot: Record<PortRow["entry"]["classification"]["category"], string
 export function formatUptime(startedAt: number | null, nowMs: number): string | null {
   if (!startedAt) return null;
   const s = Math.max(0, Math.floor(nowMs / 1000) - startedAt);
-  if (s < 60) return "just now";
+  if (s < 60) return t("ports.uptime.justNow");
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m`;
+  if (m < 60) return t("ports.uptime.m", { m });
   const h = Math.floor(m / 60);
-  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
+  if (h < 24) return m % 60 ? t("ports.uptime.hm", { h, m: m % 60 }) : t("ports.uptime.h", { h });
   const d = Math.floor(h / 24);
-  return h % 24 ? `${d}d ${h % 24}h` : `${d}d`;
+  return h % 24 ? t("ports.uptime.dh", { d, h: h % 24 }) : t("ports.uptime.d", { d });
 }
 
 /** Badge text: `Claude Code` → `Claude`, `Gemini CLI` → `Gemini`; the meta line keeps the full name. */
@@ -59,6 +60,7 @@ export function PortRowItem({
   onContextMenu,
   onFlash,
 }: Props) {
+  const { t } = useT();
   const { display: d, entry: e, key } = row;
   const ghost = d.orphan !== null || d.user_hidden;
   const parts = [
@@ -120,14 +122,18 @@ export function PortRowItem({
               {d.agent && (
                 <Badge
                   tone={d.agent_alive === false ? "ghost" : "neutral"}
-                  title={d.agent_alive === false ? `${d.agent} session has ended` : `Started by ${d.agent}`}
+                  title={
+                    d.agent_alive === false
+                      ? t("ports.portRow.agentEnded", { agent: d.agent })
+                      : t("ports.portRow.startedBy", { agent: d.agent })
+                  }
                 >
                   {shortAgent(d.agent)}
                 </Badge>
               )}
               {e.scope === "network" && (
-                <Badge tone="accent" title="Bound to all interfaces; reachable from your network">
-                  LAN
+                <Badge tone="accent" title={t("ports.portRow.lanTitle")}>
+                  {t("ports.portRow.lan")}
                 </Badge>
               )}
             </span>
@@ -147,8 +153,8 @@ export function PortRowItem({
           <span
             role="button"
             tabIndex={-1}
-            title={d.pinned ? "Unpin" : "Pin to top"}
-            aria-label={d.pinned ? "Unpin" : "Pin to top"}
+            title={d.pinned ? t("ports.portRow.unpin") : t("ports.portRow.pin")}
+            aria-label={d.pinned ? t("ports.portRow.unpin") : t("ports.portRow.pin")}
             onClick={(ev) => {
               ev.stopPropagation();
               void togglePin(key);
@@ -184,6 +190,7 @@ function Detail({
   settings: AppSettings;
   onFlash: (t: string) => void;
 }) {
+  const { t } = useT();
   const { display: d, entry: e, key } = row;
   const [stop, setStop] = useState<StopState>({ phase: "idle" });
   const [editing, setEditing] = useState(false);
@@ -223,13 +230,13 @@ function Detail({
     (a): a is MenuEntry => a !== undefined,
   );
   const short: Record<string, string> = {
-    open: "Open",
-    "copy-url": "URL",
-    "copy-lan": "LAN URL",
-    "copy-port": "Port",
-    reveal: cfg_reveal_label(),
-    "explain-copy": "Copy prompt",
-    "explain-search": "Search",
+    open: t("ports.detail.open"),
+    "copy-url": t("ports.detail.url"),
+    "copy-lan": t("ports.detail.lanUrl"),
+    "copy-port": t("ports.detail.port"),
+    reveal: revealLabel(),
+    "explain-copy": t("ports.detail.copyPrompt"),
+    "explain-search": t("ports.detail.search"),
   };
   const cmd = e.cmdline.join(" ");
 
@@ -237,7 +244,7 @@ function Detail({
     <div className="rise px-2.5 pt-1 pb-2.5">
       <Hairline />
       <dl className="grid grid-cols-[64px_1fr] gap-x-3 gap-y-[5px] py-2 text-meta">
-        <Dt>label</Dt>
+        <Dt>{t("ports.detail.label")}</Dt>
         <dd>
           {editing ? (
             <input
@@ -266,9 +273,9 @@ function Detail({
                 setEditing(true);
               }}
               className="-mx-1 inline-flex items-center gap-1 rounded-badge px-1 text-left text-ink hover:bg-wash"
-              title="Rename"
+              title={t("ports.detail.rename")}
             >
-              {d.label ?? <span className="text-ink-3">add a label</span>}
+              {d.label ?? <span className="text-ink-3">{t("ports.detail.addLabel")}</span>}
               <span className="text-ink-3">
                 <Icon.Tag />
               </span>
@@ -276,15 +283,15 @@ function Detail({
           )}
         </dd>
 
-        <Dt>process</Dt>
+        <Dt>{t("ports.detail.process")}</Dt>
         <Dd mono>
           {e.process_name} · pid {key.pid}
           {e.parent_pid !== null ? ` · ppid ${e.parent_pid}` : ""}
-          {e.cpu_percent > 0.5 ? ` · ${e.cpu_percent.toFixed(0)}% cpu` : ""}
+          {e.cpu_percent > 0.5 ? ` · ${t("ports.detail.cpu", { pct: e.cpu_percent.toFixed(0) })}` : ""}
         </Dd>
         {cmd && (
           <>
-            <Dt>command</Dt>
+            <Dt>{t("ports.detail.command")}</Dt>
             <Dd mono title={cmd}>
               {cmd}
             </Dd>
@@ -292,25 +299,25 @@ function Detail({
         )}
         {e.cwd && (
           <>
-            <Dt>folder</Dt>
+            <Dt>{t("ports.detail.folder")}</Dt>
             <Dd mono title={e.cwd} strike={!e.cwd_exists}>
               {e.cwd}
             </Dd>
           </>
         )}
-        <Dt>bound to</Dt>
+        <Dt>{t("ports.detail.boundTo")}</Dt>
         <Dd mono>
           {e.bind_addrs.join(", ")} · {key.protocol}
           {d.lan_url ? ` · ${d.lan_url.replace(/^https?:\/\//, "")}` : ""}
         </Dd>
         {e.agent && (
           <>
-            <Dt>agent</Dt>
+            <Dt>{t("ports.detail.agent")}</Dt>
             <Dd>
               {d.agent}
               {e.agent.session_id ? ` #${e.agent.session_id}` : ""}
-              {e.agent.session_alive === false ? " · session ended" : ""}
-              {e.agent.confidence === "editor_terminal" ? " · editor terminal" : ""}
+              {e.agent.session_alive === false ? ` · ${t("ports.detail.sessionEnded")}` : ""}
+              {e.agent.confidence === "editor_terminal" ? ` · ${t("ports.detail.editorTerminal")}` : ""}
             </Dd>
           </>
         )}
@@ -325,16 +332,16 @@ function Detail({
       </div>
       {folder.length > 0 && (
         <div className="mt-1 flex flex-wrap items-center gap-1">
-          <span className="pr-1 text-ui text-ink-3">folder</span>
+          <span className="pr-1 text-ui text-ink-3">{t("ports.detail.folder")}</span>
           {folder.map((a) => (
             <Button key={a.id} size="sm" icon={a.icon} onClick={a.onSelect} title={a.label}>
-              {short[a.id] ?? a.label.replace(/^Open in /, "")}
+              {short[a.id] ?? a.short ?? a.label}
             </Button>
           ))}
         </div>
       )}
       <div className="mt-1 flex flex-wrap items-center gap-1">
-        <span className="pr-1 text-ui text-ink-3">explain</span>
+        <span className="pr-1 text-ui text-ink-3">{t("ports.detail.explain")}</span>
         {explain.map((a) => (
           <Button key={a.id} size="sm" icon={a.icon} onClick={a.onSelect} title={a.label}>
             {short[a.id] ?? a.label}
@@ -347,10 +354,10 @@ function Detail({
         {stop.phase === "idle" &&
           (canStop(row) ? (
             <Button variant="danger" icon={<Icon.Stop />} onClick={() => setStop({ phase: "confirm" })}>
-              Stop
+              {t("ports.detail.stop")}
             </Button>
           ) : (
-            <span className="shrink-0 text-fine text-ink-3">protected</span>
+            <span className="shrink-0 text-fine text-ink-3">{t("ports.detail.protected")}</span>
           ))}
       </div>
 
@@ -364,11 +371,11 @@ function Detail({
 }
 
 /** Platform name for the file manager. */
-function cfg_reveal_label(): string {
+function revealLabel(): string {
   const ua = navigator.userAgent;
-  if (/Mac/.test(ua)) return "Finder";
-  if (/Windows/.test(ua)) return "Explorer";
-  return "Files";
+  if (/Mac/.test(ua)) return t("ports.detail.fileManager.mac");
+  if (/Windows/.test(ua)) return t("ports.detail.fileManager.windows");
+  return t("ports.detail.fileManager.other");
 }
 
 function Dt({ children }: { children: React.ReactNode }) {
@@ -407,6 +414,7 @@ function StopControls({
   onCancel: () => void;
   onRun: (force: boolean) => void;
 }) {
+  const { t, rich } = useT();
   switch (state.phase) {
     case "idle":
       return null;
@@ -414,24 +422,30 @@ function StopControls({
       return (
         <>
           <span className="mr-auto text-ink-2">
-            Stop <span className="font-medium text-ink">{row.entry.process_name}</span> on{" "}
-            <span className="tnum font-mono">{row.key.port}</span>? Sends SIGTERM and waits.
+            {rich(
+              "ports.detail.confirmStop",
+              { name: row.entry.process_name, port: row.key.port },
+              {
+                b: (s) => <span className="font-medium text-ink">{s}</span>,
+                p: (s) => <span className="tnum font-mono">{s}</span>,
+              },
+            )}
           </span>
-          <Button onClick={onCancel}>Cancel</Button>
+          <Button onClick={onCancel}>{t("ports.detail.cancel")}</Button>
           <Button variant="danger" icon={<Icon.Stop />} onClick={() => onRun(false)} autoFocus>
-            Stop
+            {t("ports.detail.stop")}
           </Button>
         </>
       );
     case "working":
-      return <span className="text-ink-2">{state.force ? "Forcing…" : "Stopping…"}</span>;
+      return <span className="text-ink-2">{state.force ? t("ports.detail.forcing") : t("ports.detail.stopping")}</span>;
     case "done":
       return <Outcome report={state.report} onForce={() => onRun(true)} onDismiss={onCancel} />;
     case "failed":
       return (
         <>
           <span className="mr-auto text-danger">{state.message}</span>
-          <Button onClick={onCancel}>OK</Button>
+          <Button onClick={onCancel}>{t("ports.detail.ok")}</Button>
         </>
       );
   }
@@ -446,16 +460,22 @@ function Outcome({
   onForce: () => void;
   onDismiss: () => void;
 }) {
+  const { t } = useT();
   const o = report.outcome;
   switch (o.state) {
     case "terminated":
     case "forced":
     case "already_gone": {
-      const verb = o.state === "forced" ? "Force-stopped" : o.state === "terminated" ? "Stopped" : "Already gone";
+      const verb =
+        o.state === "forced"
+          ? t("ports.outcome.forced", { ms: report.elapsed_ms })
+          : o.state === "terminated"
+            ? t("ports.outcome.stopped", { ms: report.elapsed_ms })
+            : t("ports.outcome.alreadyGone", { ms: report.elapsed_ms });
       return (
         <span className="inline-flex items-center gap-1 text-live">
           <Icon.Check />
-          {verb} in {report.elapsed_ms} ms
+          {verb}
           {report.supervisor_hint ? ` · ${report.supervisor_hint}` : ""}
         </span>
       );
@@ -463,25 +483,25 @@ function Outcome({
     case "still_running":
       return (
         <>
-          <span className="mr-auto text-accent-ink">Still running after SIGTERM.</span>
-          <Button onClick={onDismiss}>Leave it</Button>
+          <span className="mr-auto text-accent-ink">{t("ports.outcome.stillRunning")}</span>
+          <Button onClick={onDismiss}>{t("ports.outcome.leaveIt")}</Button>
           <Button variant="danger" icon={<Icon.Bolt />} onClick={onForce}>
-            Force stop
+            {t("ports.outcome.forceStop")}
           </Button>
         </>
       );
     case "refused":
       return (
         <>
-          <span className="mr-auto text-accent-ink">Refused: {describeRefusal(o.reason)}</span>
-          <Button onClick={onDismiss}>OK</Button>
+          <span className="mr-auto text-accent-ink">{t("ports.outcome.refused", { reason: describeRefusal(o.reason) })}</span>
+          <Button onClick={onDismiss}>{t("ports.detail.ok")}</Button>
         </>
       );
     case "permission_denied":
       return (
         <>
-          <span className="mr-auto text-danger">Permission denied.</span>
-          <Button onClick={onDismiss}>OK</Button>
+          <span className="mr-auto text-danger">{t("ports.outcome.denied")}</span>
+          <Button onClick={onDismiss}>{t("ports.detail.ok")}</Button>
         </>
       );
   }
@@ -490,14 +510,14 @@ function Outcome({
 function describeRefusal(r: RefuseReason): string {
   switch (r.kind) {
     case "protected":
-      return `protected process (${r.matched})`;
+      return t("ports.refusal.protected", { matched: r.matched });
     case "own_process":
-      return "that is this app itself";
+      return t("ports.refusal.ownProcess");
     case "system_pid":
-      return "system process";
+      return t("ports.refusal.systemPid");
     case "other_user":
-      return "owned by another user";
+      return t("ports.refusal.otherUser");
     case "identity_mismatch":
-      return `pid now belongs to ${r.actual}`;
+      return t("ports.refusal.identityMismatch", { actual: r.actual });
   }
 }

@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import { useT } from "../i18n";
 import { applyWrite, copyText, limitsRelay, planStatusline } from "../lib/ipc";
 import type { RelayStatus, WritePreview } from "../types";
-import { GIT_BASH_NOTE, HelpButton, IS_WINDOWS, RelayGuide } from "./RelayGuide";
+import { gitBashNote, HelpButton, IS_WINDOWS, RelayGuide } from "./RelayGuide";
 import { Button } from "./ui";
 import { WritePanel, type WriteFlow } from "./WritePreview";
-
-const NOTE = "Only statusLine changes.";
 
 /**
  * Claude Code hands its plan limits only to its status line. Two ways to connect it:
@@ -16,6 +15,7 @@ const NOTE = "Only statusLine changes.";
  * copy buttons) and Settings (which shows the lines itself).
  */
 export function StatusLineSetup({ withCopy }: { withCopy: boolean }) {
+  const { t, rich } = useT();
   const [relay, setRelay] = useState<RelayStatus | null>(null);
   const [copied, setCopied] = useState<"line" | "command" | null>(null);
   const [flow, setFlow] = useState<WriteFlow>({ phase: "idle" });
@@ -33,8 +33,8 @@ export function StatusLineSetup({ withCopy }: { withCopy: boolean }) {
 
   useEffect(() => {
     if (!copied) return;
-    const t = setTimeout(() => setCopied(null), 1800);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setCopied(null), 1800);
+    return () => clearTimeout(timer);
   }, [copied]);
 
   if (!relay) return null;
@@ -46,9 +46,9 @@ export function StatusLineSetup({ withCopy }: { withCopy: boolean }) {
   };
   const plan = (undo: boolean) => {
     setGuide(false);
-    setFlow({ phase: "planning", label: undo ? "Checking what undo would change…" : "Checking your status line…" });
+    setFlow({ phase: "planning", label: undo ? t("settings.statusline.checkingUndo") : t("settings.statusline.checking") });
     planStatusline(undo)
-      .then((preview) => setFlow({ phase: "preview", preview, note: NOTE }))
+      .then((preview) => setFlow({ phase: "preview", preview, note: t("settings.statusline.note") }))
       .catch((e: unknown) => setFlow({ phase: "failed", message: String(e) }));
   };
   const apply = (preview: WritePreview, note: string) => {
@@ -68,12 +68,12 @@ export function StatusLineSetup({ withCopy }: { withCopy: boolean }) {
         <div className="flex flex-col gap-2 rounded-control bg-wash px-2.5 py-2">
           <p className="text-meta leading-snug text-ink-2 [text-wrap:pretty]">
             {relay.connected
-              ? "Your status line hands Claude Code's limits to Yardmaster."
-              : "Set up. Send a message in Claude Code in a terminal; the limits show here after its first reply. The desktop app has no status line, so it never hands them over."}
+              ? t("settings.statusline.connected")
+              : t("settings.statusline.setUp")}
           </p>
           <div className="flex items-center gap-1.5">
-            <Button onClick={() => plan(true)} disabled={busy} title="Put the status line back the way it was">
-              Undo setup
+            <Button onClick={() => plan(true)} disabled={busy} title={t("settings.statusline.undoHint")}>
+              {t("settings.statusline.undo")}
             </Button>
           </div>
         </div>
@@ -81,23 +81,20 @@ export function StatusLineSetup({ withCopy }: { withCopy: boolean }) {
         <div className="flex flex-col gap-2 rounded-control bg-wash px-2.5 py-2">
           <p className="text-meta leading-snug text-ink-2 [text-wrap:pretty]">
             {withCopy ? (
-              <>
-                Paste this line into your status line script, after <span className="font-mono">input=$(cat)</span>. No
-                status line yet? Copy the command instead, or let Yardmaster set it up.
-              </>
+              rich("settings.statusline.pasteHint", {}, { m: (s) => <span className="font-mono">{s}</span> })
             ) : (
-              "Or let Yardmaster add it to your status line, with a preview, a backup, and an undo."
+              t("settings.statusline.orLet")
             )}
           </p>
-          {IS_WINDOWS && <p className="text-fine leading-snug text-ink-3">{GIT_BASH_NOTE}</p>}
+          {IS_WINDOWS && <p className="text-fine leading-snug text-ink-3">{gitBashNote()}</p>}
           <div className="flex flex-wrap items-center gap-1.5">
             {withCopy && (
               <>
-                <Button variant="accent" onClick={() => copy("line", relay.script_line)} title="Copy the line for your status line script">
-                  {copied === "line" ? "Copied" : "Copy line"}
+                <Button variant="accent" onClick={() => copy("line", relay.script_line)} title={t("settings.statusline.copyLineHint")}>
+                  {copied === "line" ? t("settings.relay.copied") : t("settings.relay.copyLine")}
                 </Button>
-                <Button variant="tint" onClick={() => copy("command", relay.command)} title="Copy a status line command to use as is">
-                  {copied === "command" ? "Copied" : "Copy command"}
+                <Button variant="tint" onClick={() => copy("command", relay.command)} title={t("settings.statusline.copyCommandHint")}>
+                  {copied === "command" ? t("settings.relay.copied") : t("settings.relay.copyCommand")}
                 </Button>
               </>
             )}
@@ -105,12 +102,12 @@ export function StatusLineSetup({ withCopy }: { withCopy: boolean }) {
               variant={withCopy ? "tint" : "accent"}
               onClick={() => plan(false)}
               disabled={busy}
-              title="Preview the change to ~/.claude/settings.json, then apply it"
+              title={t("settings.statusline.setUpHint")}
             >
-              Set up
+              {t("settings.statusline.setUpButton")}
             </Button>
             <span className="ml-auto">
-              <HelpButton open={guide} onClick={() => setGuide((g) => !g)} label="How to set it up by hand" />
+              <HelpButton open={guide} onClick={() => setGuide((g) => !g)} label={t("settings.statusline.howTo")} />
             </span>
           </div>
         </div>

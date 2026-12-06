@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useT } from "../i18n";
 import { endAgentSession, focusSession, stopLeftovers } from "../lib/ipc";
 import type { AgentRow, AgentsPayload, EndedRow, LeftoverRow, StopSummary } from "../types";
 import { AgentTile, Icon } from "./icons";
@@ -43,6 +44,7 @@ export function agentsMatching(agents: AgentsPayload | null, query: string): num
  * (`agents_view.rs`); this only filters and renders.
  */
 export function AgentsSection({ agents, query }: { agents: AgentsPayload | null; query: string }) {
+  const { t } = useT();
   const [open, setOpen] = useState<string | null>(null);
   const rows = (agents?.rows ?? []).filter((r) => matches(r, query));
   const leftovers = (agents?.leftovers ?? []).filter((r) => leftoverMatches(r, query));
@@ -53,13 +55,13 @@ export function AgentsSection({ agents, query }: { agents: AgentsPayload | null;
   return (
     <>
       {rows.length > 0 && (
-        <section aria-label="Agent sessions">
+        <section aria-label={t("now.tile.sessions")}>
           <SectionLabel
             trailing={
-              waiting > 0 ? <span className="tnum text-fine text-accent-ink">{waiting} waiting</span> : undefined
+              waiting > 0 ? <span className="tnum text-fine text-accent-ink">{t("now.agents.waiting", { n: waiting })}</span> : undefined
             }
           >
-            Agents
+            {t("now.agents.heading")}
           </SectionLabel>
           <ul className="flex flex-col gap-px">
             {rows.map((r) => (
@@ -80,11 +82,12 @@ export function AgentsSection({ agents, query }: { agents: AgentsPayload | null;
  * list in `agents_view::merge_ended`). Nothing to act on; it answers "what just finished".
  */
 export function EndedSection({ agents, query }: { agents: AgentsPayload | null; query: string }) {
+  const { t } = useT();
   const rows = (agents?.ended ?? []).filter((r) => endedMatches(r, query));
   if (rows.length === 0) return null;
   return (
-    <section aria-label="Sessions finished today">
-      <SectionLabel>Finished today</SectionLabel>
+    <section aria-label={t("now.agents.finishedAria")}>
+      <SectionLabel>{t("now.agents.finishedHeading")}</SectionLabel>
       <ul className="flex flex-col gap-px">
         {rows.map((r) => (
           <li key={r.key} className="flex items-center gap-2.5 rounded-row px-2.5 py-1.5">
@@ -109,6 +112,7 @@ export function endedMatching(agents: AgentsPayload | null, query: string): numb
 }
 
 function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onToggle: () => void }) {
+  const { t, rich } = useT();
   const d = row.display;
   const idle = d.status === "idle";
   const meta = [d.agent, d.project && d.project !== d.title ? d.project : null, d.meta]
@@ -144,8 +148,8 @@ function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onTo
       {open && (
         <div className="rise px-2.5 pt-0.5 pb-2.5 pl-[44px]">
           <dl className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1 text-meta">
-            <Term>folder</Term>
-            <dd className="truncate font-mono text-ink-2">{d.folder ?? "not recorded"}</dd>
+            <Term>{t("now.agents.term.folder")}</Term>
+            <dd className="truncate font-mono text-ink-2">{d.folder ?? t("now.agents.notRecorded")}</dd>
             {d.worktree && (
               <dd className="col-start-2 truncate text-ink-3" title={d.worktree_detail ?? undefined}>
                 {[d.worktree, d.worktree_detail].filter(Boolean).join(" · ")}
@@ -153,18 +157,18 @@ function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onTo
             )}
             {d.host && (
               <>
-                <Term>where</Term>
+                <Term>{t("now.agents.term.where")}</Term>
                 <dd className="text-ink-2">{d.host.replace(/^in /, "")}</dd>
               </>
             )}
-            <Term>process</Term>
+            <Term>{t("now.agents.term.process")}</Term>
             <dd className="tnum font-mono text-ink-2">
               pid {row.live.pid}
               {row.live.footprint.children.length > 0 ? ` · ${row.live.footprint.children.join(", ")}` : ""}
             </dd>
             {row.live.detached.length > 0 && (
               <>
-                <Term>detached</Term>
+                <Term>{t("now.agents.term.detached")}</Term>
                 <dd className="tnum truncate font-mono text-ink-2">
                   {row.live.detached.map((t) => `${t.name} ${t.pid}`).join(", ")}
                 </dd>
@@ -172,7 +176,7 @@ function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onTo
             )}
             {row.live.session_id && (
               <>
-                <Term>session</Term>
+                <Term>{t("now.agents.term.session")}</Term>
                 <dd className="tnum truncate font-mono text-ink-2">{row.live.session_id}</dd>
               </>
             )}
@@ -181,18 +185,12 @@ function AgentItem({ row, open, onToggle }: { row: AgentRow; open: boolean; onTo
             {d.can_focus && <FocusButton rowKey={row.key} waiting={d.status === "waiting"} />}
             {d.can_end ? (
               <StopFlow
-                label="End session"
-                confirm={
-                  <>
-                    End <span className="font-medium text-ink">{d.title}</span>? Stops {d.agent} and{" "}
-                    {processes === 1 ? "its process" : `all ${processes} processes`}. The transcript stays, so it can
-                    be resumed.
-                  </>
-                }
+                label={t("now.agents.endSession")}
+                confirm={rich("now.agents.confirmEnd", { title: d.title, agent: d.agent, count: processes }, { b: (s) => <span className="font-medium text-ink">{s}</span> })}
                 run={(force) => endAgentSession(row.key, force)}
               />
             ) : (
-              <p className="text-meta text-ink-3">Runs inside Claude Desktop; end it there.</p>
+              <p className="text-meta text-ink-3">{t("now.agents.runsInDesktop")}</p>
             )}
           </div>
         </div>
@@ -205,6 +203,7 @@ type FocusState = { phase: "idle" } | { phase: "working" } | { phase: "done"; te
 
 /** "Go to terminal": the confirmation fades back to the button after a few seconds. */
 function FocusButton({ rowKey, waiting }: { rowKey: string; waiting: boolean }) {
+  const { t } = useT();
   const [state, setState] = useState<FocusState>({ phase: "idle" });
   useEffect(() => {
     if (state.phase !== "done") return;
@@ -214,7 +213,7 @@ function FocusButton({ rowKey, waiting }: { rowKey: string; waiting: boolean }) 
   const go = () => {
     setState({ phase: "working" });
     focusSession(rowKey)
-      .then((f) => setState({ phase: "done", text: `Brought ${f.what} to the front` }))
+      .then((f) => setState({ phase: "done", text: t("now.agents.focus.done", { what: f.what }) }))
       .catch((err: unknown) => setState({ phase: "failed", message: String(err) }));
   };
   if (state.phase === "done") {
@@ -229,7 +228,7 @@ function FocusButton({ rowKey, waiting }: { rowKey: string; waiting: boolean }) 
     return (
       <span className="rise inline-flex items-center gap-1.5 text-meta text-danger" role="alert">
         {state.message}
-        <Button onClick={() => setState({ phase: "idle" })}>OK</Button>
+        <Button onClick={() => setState({ phase: "idle" })}>{t("now.agents.ok")}</Button>
       </span>
     );
   }
@@ -240,7 +239,7 @@ function FocusButton({ rowKey, waiting }: { rowKey: string; waiting: boolean }) 
       onClick={go}
       disabled={state.phase === "working"}
     >
-      Go to terminal
+      {t("now.agents.focus.button")}
     </Button>
   );
 }
@@ -256,10 +255,11 @@ function LeftoversSection({
   open: string | null;
   onToggle: (key: string) => void;
 }) {
+  const { t } = useT();
   return (
-    <section aria-label="Left behind by agent sessions">
+    <section aria-label={t("now.agents.leftoverAria")}>
       <SectionLabel trailing={<span className="tnum text-fine text-ink-3">{agents.leftover_summary}</span>}>
-        Left behind
+        {t("now.agents.leftoverHeading")}
       </SectionLabel>
       <ul className="flex flex-col gap-px">
         {rows.map((r) => (
@@ -269,13 +269,9 @@ function LeftoversSection({
       {agents.sweepable > 1 && (
         <div className="flex justify-end px-1 pt-1">
           <StopFlow
-            label={`Stop all ${agents.sweepable}`}
+            label={t("now.agents.stopAll", { n: agents.sweepable })}
             compact
-            confirm={
-              <>
-                Stop the {agents.sweepable} process trees whose session ended? Unclear and protected ones stay.
-              </>
-            }
+            confirm={t("now.agents.confirmStopAll", { n: agents.sweepable })}
             run={(force) => stopLeftovers(null, force)}
           />
         </div>
@@ -285,6 +281,7 @@ function LeftoversSection({
 }
 
 function LeftoverItem({ row, open, onToggle }: { row: LeftoverRow; open: boolean; onToggle: () => void }) {
+  const { t, rich } = useT();
   const d = row.display;
   const meta = [d.agent, d.project, d.meta].filter(Boolean).join(" · ");
   return (
@@ -316,26 +313,26 @@ function LeftoverItem({ row, open, onToggle }: { row: LeftoverRow; open: boolean
         <div className="rise px-2.5 pt-0.5 pb-2.5 pl-[44px]">
           <p className="text-meta leading-snug text-ink-2 [text-wrap:pretty]">{d.explain}</p>
           <dl className="mt-1.5 grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1 text-meta">
-            <Term>folder</Term>
-            <dd className="truncate font-mono text-ink-2">{d.folder ?? "not recorded"}</dd>
-            <Term>process</Term>
+            <Term>{t("now.agents.term.folder")}</Term>
+            <dd className="truncate font-mono text-ink-2">{d.folder ?? t("now.agents.notRecorded")}</dd>
+            <Term>{t("now.agents.term.process")}</Term>
             <dd className="tnum font-mono text-ink-2">
-              pid {row.leftover.process.pid}
               {row.leftover.footprint.pids.length > 1
-                ? ` + ${row.leftover.footprint.pids.length - 1} below it`
-                : ""}
+                ? t("now.agents.pidBelow", { pid: row.leftover.process.pid, n: row.leftover.footprint.pids.length - 1 })
+                : `pid ${row.leftover.process.pid}`}
             </dd>
           </dl>
           {d.stoppable && (
             <div className="mt-2 border-t border-line pt-2">
               <StopFlow
-                label="Stop"
-                confirm={
-                  <>
-                    Stop <span className="font-mono text-ink">{row.leftover.process.name}</span>
-                    {row.leftover.footprint.pids.length > 1 ? " and its children" : ""}? Sends SIGTERM and waits.
-                  </>
-                }
+                label={t("now.agents.stop")}
+                confirm={rich(
+                  row.leftover.footprint.pids.length > 1
+                    ? "now.agents.confirmStopLeftoverTree"
+                    : "now.agents.confirmStopLeftover",
+                  { name: row.leftover.process.name },
+                  { m: (s) => <span className="font-mono text-ink">{s}</span> },
+                )}
                 run={(force) => stopLeftovers([row.key], force)}
               />
             </div>
@@ -368,6 +365,7 @@ function StopFlow({
   run: (force: boolean) => Promise<StopSummary>;
   compact?: boolean;
 }) {
+  const { t } = useT();
   const [flow, setFlow] = useState<Flow>({ phase: "idle" });
   const go = (force: boolean) => {
     setFlow({ phase: "working", force });
@@ -391,14 +389,14 @@ function StopFlow({
       {flow.phase === "confirm" && (
         <>
           <span className="mr-auto text-ink-2 [text-wrap:pretty]">{confirm}</span>
-          <Button onClick={reset}>Cancel</Button>
+          <Button onClick={reset}>{t("now.agents.cancel")}</Button>
           <Button variant="danger" icon={<Icon.Stop />} onClick={() => go(false)} autoFocus>
             {label}
           </Button>
         </>
       )}
       {flow.phase === "working" && (
-        <span className="text-ink-2">{flow.force ? "Forcing…" : "Stopping…"}</span>
+        <span className="text-ink-2">{flow.force ? t("now.agents.forcing") : t("now.agents.stopping")}</span>
       )}
       {flow.phase === "done" &&
         (flow.summary.result === "done" ? (
@@ -411,10 +409,10 @@ function StopFlow({
             <span className={`mr-auto ${flow.summary.result === "denied" ? "text-danger" : "text-accent-ink"}`}>
               {flow.summary.message}
             </span>
-            <Button onClick={reset}>{flow.summary.can_force ? "Leave it" : "OK"}</Button>
+            <Button onClick={reset}>{flow.summary.can_force ? t("now.agents.leaveIt") : t("now.agents.ok")}</Button>
             {flow.summary.can_force && (
               <Button variant="danger" icon={<Icon.Bolt />} onClick={() => go(true)}>
-                Force stop
+                {t("now.agents.forceStop")}
               </Button>
             )}
           </>
@@ -422,7 +420,7 @@ function StopFlow({
       {flow.phase === "failed" && (
         <>
           <span className="mr-auto text-danger">{flow.message}</span>
-          <Button onClick={reset}>OK</Button>
+          <Button onClick={reset}>{t("now.agents.ok")}</Button>
         </>
       )}
     </div>

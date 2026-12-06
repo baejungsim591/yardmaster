@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState } from "../components/EmptyState";
 import { Button, Hairline, SkeletonRows } from "../components/ui";
+import { useT } from "../i18n";
 import { onReclaimChanged, restoreTrash, trashList } from "../lib/ipc";
 import type { ReclaimResult, SpacePayload, TrashPayload } from "../types";
 import { ResultNote } from "./ReclaimClean";
@@ -8,6 +9,7 @@ import { ViewHeader } from "./ViewHeader";
 
 /** What Yardmaster moved to the system Trash, with a way to put it back. Emptying is left to the user. */
 export function ReclaimTrash({ reload }: { space: SpacePayload; reload: (rescan: boolean) => void }) {
+  const { t } = useT();
   const [data, setData] = useState<TrashPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ReclaimResult | null>(null);
@@ -59,8 +61,8 @@ export function ReclaimTrash({ reload }: { space: SpacePayload; reload: (rescan:
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ViewHeader
-        title="Moved to the Trash"
-        subtitle={data ? `${data.total_label} in the Trash · ${data.bin}` : "What Yardmaster moved to the Trash."}
+        title={t("reclaim.trash.title")}
+        subtitle={data ? t("reclaim.trash.subtitle", { size: data.total_label, bin: data.bin }) : t("reclaim.trash.subtitleEmpty")}
       />
       <main className="scroll flex-1 overflow-y-auto px-5 pb-4">
         {result && (
@@ -73,7 +75,7 @@ export function ReclaimTrash({ reload }: { space: SpacePayload; reload: (rescan:
           error ? null : <SkeletonRows count={4} />
         ) : data.batches.length === 0 ? (
           <div className="h-64">
-            <EmptyState title="The Trash is clear" hint="Nothing Yardmaster moved is in the Trash." />
+            <EmptyState title={t("reclaim.trash.clearTitle")} hint={t("reclaim.trash.clearHint")} />
           </div>
         ) : (
           <ul className="flex flex-col">
@@ -91,10 +93,10 @@ export function ReclaimTrash({ reload }: { space: SpacePayload; reload: (rescan:
                       size="sm"
                       variant="tint"
                       disabled={working}
-                      aria-label={`Put back ${b.title}, ${b.when}`}
+                      aria-label={t("reclaim.trash.putBackBatch", { title: b.title, when: b.when })}
                       onClick={() => restore(b.id, null)}
                     >
-                      Put back
+                      {t("reclaim.trash.putBack")}
                     </Button>
                   )}
                 </div>
@@ -118,10 +120,10 @@ export function ReclaimTrash({ reload }: { space: SpacePayload; reload: (rescan:
                           <Button
                             size="sm"
                             disabled={working}
-                            aria-label={`Put back ${it.label}`}
+                            aria-label={t("reclaim.trash.putBackItem", { label: it.label })}
                             onClick={() => restore(b.id, it.index)}
                           >
-                            Put back
+                            {t("reclaim.trash.putBack")}
                           </Button>
                         )}
                       </span>

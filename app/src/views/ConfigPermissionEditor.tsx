@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Icon } from "../components/icons";
 import { Button } from "../components/ui";
 import { Segmented } from "../components/Segmented";
+import { t, useT } from "../i18n";
 import type { Agent, ConfigPermissionSection, PermissionEdit } from "../types";
 import { agentKey } from "./ConfigParts";
 
@@ -25,29 +26,34 @@ export function editableKind(agent: Agent, path: string): "claude" | "codex" | n
 const LISTS = ["allow", "ask", "deny"] as const;
 type ListKey = (typeof LISTS)[number];
 
-const LIST_HINT: Record<ListKey, string> = {
-  allow: "Runs without asking",
-  ask: "Always asks first",
-  deny: "Never runs",
-};
+function listHint(k: ListKey): string {
+  return t(`config.perm.hint.${k}`);
+}
 
-const CLAUDE_MODES = [
-  { value: "default", label: "default", title: "Asks before each tool that is not allowed" },
-  { value: "acceptEdits", label: "acceptEdits", title: "Edits files without asking" },
-  { value: "plan", label: "plan", title: "Reads and plans; changes nothing" },
-] as const;
+/** Mode names stay as the agent spells them; only the hover text is translated. */
+function claudeModes() {
+  return [
+    { value: "default", label: "default", title: t("config.perm.mode.default") },
+    { value: "acceptEdits", label: "acceptEdits", title: t("config.perm.mode.acceptEdits") },
+    { value: "plan", label: "plan", title: t("config.perm.mode.plan") },
+  ] as const;
+}
 
-const CODEX_APPROVAL = [
-  { value: "untrusted", label: "untrusted", title: "Asks before anything that is not a known safe read" },
-  { value: "on-request", label: "on-request", title: "The model asks when it needs to" },
-  { value: "on-failure", label: "on-failure", title: "Asks only when a sandboxed command fails" },
-  { value: "never", label: "never", title: "Never asks; failures go back to the model" },
-] as const;
+function codexApproval() {
+  return [
+    { value: "untrusted", label: "untrusted", title: t("config.perm.approval.untrusted") },
+    { value: "on-request", label: "on-request", title: t("config.perm.approval.onRequest") },
+    { value: "on-failure", label: "on-failure", title: t("config.perm.approval.onFailure") },
+    { value: "never", label: "never", title: t("config.perm.approval.never") },
+  ] as const;
+}
 
-const CODEX_SANDBOX = [
-  { value: "read-only", label: "read-only", title: "Reads only" },
-  { value: "workspace-write", label: "workspace-write", title: "Writes inside the workspace" },
-] as const;
+function codexSandbox() {
+  return [
+    { value: "read-only", label: "read-only", title: t("config.perm.sandbox.readOnly") },
+    { value: "workspace-write", label: "workspace-write", title: t("config.perm.sandbox.workspaceWrite") },
+  ] as const;
+}
 
 function valuesOf(section: ConfigPermissionSection, setting: string): string[] {
   return section.rows.find((r) => r.setting === setting)?.values ?? [];
@@ -77,6 +83,7 @@ export function PermissionEditor({
   onPreview: (edit: PermissionEdit) => void;
   onClose: () => void;
 }) {
+  const { t } = useT();
   const kind = editableKind(agent, section.path);
   const preview = (setting: string, values: string[]) => onPreview({ agent, path: section.path, setting, values });
   return (
@@ -84,9 +91,9 @@ export function PermissionEditor({
       {kind === "claude" && <ClaudeEditor section={section} busy={busy} onPreview={preview} />}
       {kind === "codex" && <CodexEditor section={section} busy={busy} onPreview={preview} />}
       <div className="mt-2 flex items-center gap-1.5">
-        <span className="mr-auto truncate text-fine text-ink-3">Each change is previewed as a diff and backed up before it is saved.</span>
+        <span className="mr-auto truncate text-fine text-ink-3">{t("config.perm.note")}</span>
         <Button size="sm" onClick={onClose}>
-          Done
+          {t("config.perm.done")}
         </Button>
       </div>
     </div>
@@ -102,6 +109,8 @@ function ClaudeEditor({
   busy: boolean;
   onPreview: (setting: string, values: string[]) => void;
 }) {
+  const { t, rich } = useT();
+  const CLAUDE_MODES = claudeModes();
   const [list, setList] = useState<ListKey>("allow");
   const saved = (k: ListKey) => valuesOf(section, `permissions.${k}`);
   const [drafts, setDrafts] = useState<Record<ListKey, string>>(() => ({
@@ -118,29 +127,29 @@ function ClaudeEditor({
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="w-24 shrink-0 font-mono text-meta font-semibold text-ink">defaultMode</span>
-        <Segmented size="sm" label="Default mode" value={mode} options={CLAUDE_MODES} onChange={setMode} overflow="scroll" />
+        <Segmented size="sm" label={t("config.perm.defaultMode")} value={mode} options={CLAUDE_MODES} onChange={setMode} overflow="scroll" />
         {mode !== "" && mode !== savedMode && (
           <Button size="sm" variant="accent" icon={<Icon.Check />} disabled={busy} onClick={() => onPreview("permissions.defaultMode", [mode])}>
-            Preview
+            {t("config.perm.preview")}
           </Button>
         )}
       </div>
       {!offered && savedMode !== "" && (
         <p className="text-fine text-ink-3">
-          Set to <span className="font-mono">{savedMode}</span>. Yardmaster does not set that mode; pick another to replace it.
+          {rich("config.perm.unsetMode", { value: savedMode }, { value: (s) => <span className="font-mono">{s}</span> })}
         </p>
       )}
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-2">
           <Segmented
             size="sm"
-            label="Rule list"
+            label={t("config.perm.ruleList")}
             value={list}
             onChange={setList}
             overflow="scroll"
-            options={LISTS.map((k) => ({ value: k, label: `${k} ${count(k)}${changed(k) ? " •" : ""}`, title: LIST_HINT[k] }))}
+            options={LISTS.map((k) => ({ value: k, label: `${k} ${count(k)}${changed(k) ? " •" : ""}`, title: listHint(k) }))}
           />
-          <span className="truncate text-fine text-ink-3">{LIST_HINT[list]} · one rule per line</span>
+          <span className="truncate text-fine text-ink-3">{t("config.perm.listLine", { hint: listHint(list) })}</span>
         </div>
         <textarea
           aria-label={`permissions.${list}`}
@@ -148,7 +157,7 @@ function ClaudeEditor({
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
-          placeholder="e.g. Bash(npm run test:*), Read(./src/**), mcp__github"
+          placeholder={t("config.perm.placeholder")}
           onChange={(e) => {
             const text = e.target.value;
             setDrafts((d) => ({ ...d, [list]: text }));
@@ -159,7 +168,7 @@ function ClaudeEditor({
         <div className="flex items-center justify-end gap-1.5">
           {changed(list) && (
             <Button size="sm" onClick={() => setDrafts((d) => ({ ...d, [list]: saved(list).join("\n") }))}>
-              Reset
+              {t("config.perm.reset")}
             </Button>
           )}
           <Button
@@ -169,7 +178,7 @@ function ClaudeEditor({
             disabled={busy || !changed(list)}
             onClick={() => onPreview(`permissions.${list}`, linesOf(drafts[list]))}
           >
-            Preview {list}
+            {t("config.perm.previewList", { list })}
           </Button>
         </div>
       </div>
@@ -188,8 +197,8 @@ function CodexEditor({
 }) {
   return (
     <div className="flex flex-col gap-2">
-      <Choice setting="approval_policy" options={CODEX_APPROVAL} section={section} busy={busy} onPreview={onPreview} />
-      <Choice setting="sandbox_mode" options={CODEX_SANDBOX} section={section} busy={busy} onPreview={onPreview} />
+      <Choice setting="approval_policy" options={codexApproval()} section={section} busy={busy} onPreview={onPreview} />
+      <Choice setting="sandbox_mode" options={codexSandbox()} section={section} busy={busy} onPreview={onPreview} />
     </div>
   );
 }
@@ -207,6 +216,7 @@ function Choice({
   busy: boolean;
   onPreview: (setting: string, values: string[]) => void;
 }) {
+  const { t, rich } = useT();
   const saved = valuesOf(section, setting)[0] ?? "";
   const offered = options.some((o) => o.value === saved);
   const [value, setValue] = useState<string>(offered ? saved : "");
@@ -217,13 +227,13 @@ function Choice({
         <Segmented size="sm" label={setting} value={value} options={options} onChange={setValue} overflow="scroll" />
         {value !== "" && value !== saved && (
           <Button size="sm" variant="accent" icon={<Icon.Check />} disabled={busy} onClick={() => onPreview(setting, [value])}>
-            Preview
+            {t("config.perm.preview")}
           </Button>
         )}
       </div>
       {!offered && saved !== "" && (
         <p className="text-fine text-ink-3">
-          Set to <span className="font-mono">{saved}</span>. Yardmaster does not set that value; pick another to replace it.
+          {rich("config.perm.unsetValue", { value: saved }, { value: (s) => <span className="font-mono">{s}</span> })}
         </p>
       )}
     </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { t, useT } from "../i18n";
 import { copyText, refreshClaudeLimits, refreshVendorLimits, updateSettings } from "../lib/ipc";
 import type { AppSettings, GeminiSetup, UsageLimits } from "../types";
 import { AgentTile } from "./icons";
@@ -15,15 +16,15 @@ import {
 } from "./LimitsOrder";
 import { Button, Meter, SectionLabel, SkeletonRows } from "./ui";
 
-/** `just now`, `2m ago`, `3h ago`, `39d ago`. */
+/** `just now`, `2m ago`, `3h ago`, `39d ago`, worded in the current language. */
 function ago(atMs: number, nowMs: number): string {
   const s = Math.max(0, Math.round((nowMs - atMs) / 1000));
-  if (s < 60) return "just now";
+  if (s < 60) return t("usage.limits.ago.justNow");
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
+  if (m < 60) return t("usage.limits.ago.minutes", { count: m });
   const h = Math.floor(m / 60);
-  if (h < 48) return `${h}h ago`;
-  return `${Math.floor(h / 24)}d ago`;
+  if (h < 48) return t("usage.limits.ago.hours", { count: h });
+  return t("usage.limits.ago.days", { count: Math.floor(h / 24) });
 }
 
 /** The current time, refreshed every 30 s for the "Updated …" lines. */
@@ -43,6 +44,7 @@ function useNow(): number {
  * from Rust (`usage_view::live_limits`); this only renders them.
  */
 export function LimitsPanel({ limits, settings }: { limits: UsageLimits[] | null; settings: AppSettings }) {
+  useT();
   const now = useNow();
   const layout = useLimitsLayout(limits, settings);
   if (!limits) return <SkeletonRows count={3} />;
@@ -65,6 +67,7 @@ export function LimitsPanel({ limits, settings }: { limits: UsageLimits[] | null
 
 /** One line for a tool unused for a while; a click opens its meters. */
 function ToolLimits({ limits, now, settings }: { limits: UsageLimits; now: number; settings: AppSettings }) {
+  const { t } = useT();
   const [open, setOpen] = useState(false);
   if (limits.side && !limits.side.enabled && limits.windows.length === 0) {
     return <SideOff limits={limits} settings={settings} />;
@@ -77,7 +80,7 @@ function ToolLimits({ limits, now, settings }: { limits: UsageLimits; now: numbe
           type="button"
           onClick={() => setOpen(true)}
           aria-expanded={false}
-          aria-label={`${limits.title} limits, collapsed`}
+          aria-label={t("usage.limits.collapsedLabel", { title: limits.title })}
           className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left"
         >
           <span className="inline-flex items-center gap-1.5 text-meta text-ink-2">
@@ -85,7 +88,9 @@ function ToolLimits({ limits, now, settings }: { limits: UsageLimits; now: numbe
             {limits.title}
           </span>
           <span className="tnum text-fine text-ink-3">
-            {limits.last_used_ms !== null ? `last used ${ago(limits.last_used_ms, now)}` : "not used lately"}
+            {limits.last_used_ms !== null
+              ? t("usage.limits.lastUsed", { ago: ago(limits.last_used_ms, now) })
+              : t("usage.limits.notUsedLately")}
           </span>
         </button>
         <CardMenu title={limits.title} />
@@ -102,6 +107,7 @@ function ToolLimits({ limits, now, settings }: { limits: UsageLimits; now: numbe
  * source in Settings → Limits.
  */
 function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSettings }) {
+  const { t } = useT();
   const agent = typeof limits.agent === "string" ? limits.agent : limits.agent.other;
   const [problem, setProblem] = useState<string | null>(null);
   const turnOn = () => {
@@ -126,11 +132,11 @@ function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSetti
             onClick={turnOn}
             title={
               agent === "gemini-cli"
-                ? "Ask the Gemini app while it is open, and its agy CLI while it is closed"
-                : "Ask cursor.com with Cursor's own sign-in"
+                ? t("usage.limits.turnOnGeminiHint")
+                : t("usage.limits.turnOnCursorHint")
             }
           >
-            Turn on
+            {t("usage.limits.turnOn")}
           </Button>
         </span>
       </div>
@@ -141,6 +147,7 @@ function SideOff({ limits, settings }: { limits: UsageLimits; settings: AppSetti
 }
 
 function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: number; settings: AppSettings }) {
+  const { t } = useT();
   const bars = useBarLayout(limits, settings);
   const agent = typeof limits.agent === "string" ? limits.agent : limits.agent.other;
   const noReading = limits.at_ms === null && limits.windows.length === 0;
@@ -161,35 +168,41 @@ function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: n
   // Waiting on the Keychain is not an error: opening Yardmaster or a click reads it.
   const keychainWait =
     fetch?.needs_click === true
-      ? "Claude Code\u2019s sign-in"
+      ? t("usage.limits.keychainClaude")
       : side?.needs_click === true
         ? agent === "cursor"
-          ? "Cursor\u2019s key"
-          : `${limits.title}\u2019s sign-in`
+          ? t("usage.limits.keychainCursor")
+          : t("usage.limits.keychainTool", { title: limits.title })
         : null;
   const fetchError = fetch?.error ?? side?.error ?? error;
   const via =
-    limits.source !== null && limits.at_ms !== null ? `via ${limits.source} · updated ${ago(limits.at_ms, now)}` : null;
+    limits.source !== null && limits.at_ms !== null
+      ? t("usage.limits.via", { source: limits.source, ago: ago(limits.at_ms, now) })
+      : null;
   return (
-    <section aria-label={`${limits.title} limits`}>
+    <section aria-label={t("usage.limits.toolLimits", { title: limits.title })}>
       <SectionLabel
         trailing={
           <span className="inline-flex items-center gap-1">
             <CardMenu title={limits.title} />
             {fetch ? (
             <Button size="sm" onClick={refresh} disabled={fetch.refreshing}>
-              {fetch.refreshing ? "Refreshing…" : askClick ? "Read sign-in" : "Refresh"}
+              {fetch.refreshing
+                  ? t("usage.limits.refreshing")
+                  : askClick
+                    ? t("usage.limits.readSignIn")
+                    : t("usage.limits.refresh")}
             </Button>
           ) : side?.enabled ? (
             <Button size="sm" onClick={refreshSide} disabled={side.refreshing}>
-              {side.refreshing ? "Refreshing…" : "Refresh"}
+              {side.refreshing ? t("usage.limits.refreshing") : t("usage.limits.refresh")}
             </Button>
           ) : limits.at_ms !== null ? (
             <span className="tnum text-fine text-ink-3" title={limits.as_of}>
-              Updated {ago(limits.at_ms, now)}
+              {t("usage.limits.updated", { ago: ago(limits.at_ms, now) })}
             </span>
           ) : (
-            <span className="text-fine text-ink-3">No local data</span>
+            <span className="text-fine text-ink-3">{t("usage.limits.noLocalData")}</span>
             )}
           </span>
         }
@@ -207,8 +220,7 @@ function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: n
         )}
         {keychainWait && (
           <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">
-            Yardmaster reads {keychainWait} from the Keychain when you open it or click Refresh, never in the
-            background. macOS may ask once; &ldquo;Always Allow&rdquo; keeps it quiet.
+            {keychainWait}
           </p>
         )}
         {limits.detail && <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">{limits.detail}</p>}
@@ -225,7 +237,7 @@ function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: n
             node: (
               <div className="flex flex-col gap-1">
                 <Meter
-                  label={`${w.label} limit`}
+                  label={t("usage.gauge.windowLimit", { label: w.label })}
                   value={w.used}
                   percent={w.fill}
                   note={w.reset}
@@ -261,6 +273,7 @@ function ToolLimitsOpen({ limits, now, settings }: { limits: UsageLimits; now: n
  * ships with the app. The facts (reason, command) come from Rust.
  */
 export function GeminiConnect({ setup, onCheck }: { setup: GeminiSetup; onCheck: () => void }) {
+  const { t } = useT();
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -278,12 +291,11 @@ export function GeminiConnect({ setup, onCheck }: { setup: GeminiSetup; onCheck:
   return (
     <div className="flex flex-col gap-1.5">
       <p className="text-meta leading-snug text-ink-3 [text-wrap:pretty]">
-        Gemini&rsquo;s quota updates while the Gemini app is open. Leave it open, or connect its CLI so Yardmaster
-        can read the quota while it is closed.
+        {t("usage.gemini.note")}
       </p>
       <div>
         <Button size="sm" onClick={() => setOpen((o) => !o)}>
-          Connect CLI
+          {t("usage.gemini.connectCli")}
         </Button>
       </div>
       {open && (
@@ -291,32 +303,31 @@ export function GeminiConnect({ setup, onCheck }: { setup: GeminiSetup; onCheck:
           {setup.reason === "signed_out" && command !== null ? (
             <>
               <li className="flex flex-col gap-1">
-                <span>1. Open Terminal and run this.</span>
+                <span>{t("usage.gemini.step1Terminal")}</span>
                 <span className="flex items-center justify-between gap-2">
                   <span className="min-w-0 break-all font-mono text-fine text-ink">{command}</span>
-                  <Button size="sm" variant="tint" onClick={copy} title="Copy the command">
-                    {copied ? "Copied" : "Copy"}
+                  <Button size="sm" variant="tint" onClick={copy} title={t("usage.gemini.copyCommand")}>
+                    {copied ? t("usage.gemini.copied") : t("usage.gemini.copy")}
                   </Button>
                 </span>
               </li>
-              <li>2. Sign in with your Google account when agy asks, then quit agy.</li>
+              <li>{t("usage.gemini.step2SignIn")}</li>
               <li className="flex items-center gap-2">
-                <span>3.</span>
+                <span>{t("usage.gemini.step3")}</span>
                 <Button size="sm" variant="tint" onClick={onCheck}>
-                  Check again
+                  {t("usage.gemini.checkAgain")}
                 </Button>
               </li>
             </>
           ) : (
             <>
               <li>
-                1. agy ships inside the Gemini app (Gemini.app/Contents/Helpers/agy). Install or update the Gemini
-                app.
+                {t("usage.gemini.step1Install")}
               </li>
               <li className="flex items-center gap-2">
-                <span>2.</span>
+                <span>{t("usage.gemini.step2")}</span>
                 <Button size="sm" variant="tint" onClick={onCheck}>
-                  Check again
+                  {t("usage.gemini.checkAgain")}
                 </Button>
               </li>
             </>

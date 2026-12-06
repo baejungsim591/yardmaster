@@ -1081,6 +1081,26 @@ WebView capability set did not grow. Note: macOS shows notifications
 only from a bundled `.app` with a bundle identifier; in `tauri dev` they are silently
 dropped.
 
+### Interface language (`app/src/i18n`, `app/src/locales`)
+
+The WebView's own text is translatable; Rust-made labels (`view`, `sessions`,
+`space_view`, …), the tray menu, and notifications are still English. Strings live in
+i18next JSON v4 files, one folder per language and one file per area
+(`locales/<lang>/{common,shell,settings,now,ports,usage,reclaim,config,history,hygiene}.json`,
+flat keys, `{{name}}` placeholders, `key_one` / `key_other` plural forms picked by
+`Intl.PluralRules`). `i18n/index.ts` (no dependency) bundles every file, merges a language
+over English (missing or empty strings fall back), and exposes `t`, `rich` (markup inside
+a sentence), and `useT()`, which re-renders a component on a switch. Keys are typed from
+the English files, so a missing key fails `tsc`. The setting is `AppSettings::language`
+(`system` by default, else a BCP 47 tag; anything else is reset on load) and reaches the
+DOM only through `useLanguage` in `hooks/useAppearance.ts`, which resolves `system`
+against `navigator.languages`, follows `languagechange`, and sets `<html lang>`. The
+picker offers languages at least 60 % translated. `i18n/locales.json` lists the languages;
+`scripts/i18n.mjs` (`pnpm i18n:check` in CI, `pnpm i18n:sync`) keeps every language's
+keys in English order, adds each language's own plural forms, rejects placeholders and
+tags English does not have, and fails on an empty string in a `required` language (`en`,
+`tr`). Contributor guide: `docs/translating.md`.
+
 ## Packaging and release
 
 `.github/workflows/release.yml` runs on `v*` tags: CLI + MCP archives for five targets,

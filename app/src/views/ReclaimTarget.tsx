@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/icons";
 import { Button, SectionLabel, SkeletonRows } from "../components/ui";
 import { useReclaimEvents } from "../hooks/useSpace";
+import { useT } from "../i18n";
 import { previewOwnerCommand, runOwnerCommand, spaceSizeLabel, spaceTarget } from "../lib/ipc";
 import type { ItemRow, OwnerPreview, OwnerResult, ReclaimResult, TargetDetail } from "../types";
 import { CleanSheet, ClassTag, ResultNote } from "./ReclaimClean";
@@ -22,6 +23,7 @@ export function ReclaimTarget({
   onBack: () => void;
   onChanged: () => void;
 }) {
+  const { t } = useT();
   const [detail, setDetail] = useState<TargetDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -68,8 +70,8 @@ export function ReclaimTarget({
 
   useEffect(() => {
     if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
   }, [copied]);
 
   const chosen: ItemRow[] = useMemo(
@@ -116,7 +118,7 @@ export function ReclaimTarget({
 
   const back = (
     <Button size="sm" icon={<span className="inline-flex rotate-180"><Icon.Chevron open={false} /></span>} onClick={onBack}>
-      All
+      {t("reclaim.group.all")}
     </Button>
   );
 
@@ -126,7 +128,7 @@ export function ReclaimTarget({
         {back}
         <p className="text-meta text-danger [text-wrap:pretty]">{error}</p>
         <Button size="sm" onClick={() => void load()}>
-          Retry
+          {t("reclaim.view.retry")}
         </Button>
       </div>
     );
@@ -163,7 +165,7 @@ export function ReclaimTarget({
       <div className="flex flex-col gap-2 text-meta text-ink-2 [text-wrap:pretty]">
         <p>{detail.about}</p>
         <p className="rounded-control bg-wash px-2 py-1.5">
-          <span className="font-medium text-ink">When it goes: </span>
+          <span className="font-medium text-ink">{t("reclaim.overview.whenItGoes")} </span>
           {detail.after}
         </p>
       </div>
@@ -195,7 +197,7 @@ export function ReclaimTarget({
                   if (command) void navigator.clipboard.writeText(command).then(() => setCopied(true));
                 }}
               >
-                {copied ? "Copied" : "Copy"}
+                {copied ? t("reclaim.target.copied") : t("reclaim.target.copy")}
               </Button>
               {handoff.runnable && (
                 <Button
@@ -207,12 +209,12 @@ export function ReclaimTarget({
                     setRunning(true);
                   }}
                 >
-                  Run…
+                  {t("reclaim.target.run")}
                 </Button>
               )}
             </div>
           )}
-          {handoff.app && <p className="text-fine text-ink-3">Managed by {handoff.app}</p>}
+          {handoff.app && <p className="text-fine text-ink-3">{t("reclaim.target.managedBy", { app: handoff.app })}</p>}
           {running && (
             <OwnerSheet
               target={id}
@@ -241,11 +243,11 @@ export function ReclaimTarget({
             <SectionLabel
               trailing={
                 movable.length > 0 ? (
-                  <span className="tnum font-mono text-fine text-ink-3">{chosen.length} selected</span>
+                  <span className="tnum font-mono text-fine text-ink-3">{t("reclaim.target.selected", { count: chosen.length })}</span>
                 ) : undefined
               }
             >
-              Items
+              {t("reclaim.target.items")}
             </SectionLabel>
           </div>
           {movable.length > 0 && (
@@ -253,15 +255,15 @@ export function ReclaimTarget({
               {/* A review target has no safe items: the user picks each, or all of them on purpose. */}
               {safeMovable.length > 0 ? (
                 <Button size="sm" disabled={cleaning} onClick={() => setPicked(new Set(safeMovable.map((i) => i.path)))}>
-                  Select all safe
+                  {t("reclaim.target.selectAllSafe")}
                 </Button>
               ) : (
                 <Button size="sm" disabled={cleaning} onClick={() => setPicked(new Set(movable.map((i) => i.path)))}>
-                  Select all
+                  {t("reclaim.target.selectAll")}
                 </Button>
               )}
               <Button size="sm" disabled={cleaning || picked.size === 0} onClick={() => setPicked(new Set())}>
-                Select none
+                {t("reclaim.target.selectNone")}
               </Button>
             </div>
           )}
@@ -302,7 +304,7 @@ export function ReclaimTarget({
                           onClick={() => togglePaths(item.path)}
                           className="shrink-0 rounded-control text-fine text-accent-ink hover:underline"
                         >
-                          {shown.has(item.path) ? "Hide paths" : "Show paths"}
+                          {shown.has(item.path) ? t("reclaim.target.hidePaths") : t("reclaim.target.showPaths")}
                         </button>
                       )}
                     </span>
@@ -324,14 +326,14 @@ export function ReclaimTarget({
             ))}
           </ul>
           {detail.more > 0 && (
-            <p className="px-1 pt-1 text-fine text-ink-3">and {detail.more} more not shown</p>
+            <p className="px-1 pt-1 text-fine text-ink-3">{t("reclaim.target.moreHidden", { count: detail.more })}</p>
           )}
         </section>
       )}
 
       {detail.roots.length > 0 && (
         <p className="text-fine text-ink-3 [text-wrap:pretty]">
-          In {detail.roots.join(", ")}
+          {t("reclaim.target.roots", { roots: detail.roots.join(", ") })}
         </p>
       )}
 
@@ -356,12 +358,12 @@ export function ReclaimTarget({
             <div className="flex items-center gap-3">
               <p className="min-w-0 flex-1 truncate text-fine text-ink-3">
                 <span className="tnum text-ink-2">
-                  {chosen.length} {chosen.length === 1 ? "item" : "items"} picked
+                  {t("reclaim.room.picked", { count: chosen.length })}
                 </span>
-                {" · "}Nothing moves until you confirm
+                {` · ${t("reclaim.room.confirmNote")}`}
               </p>
               <Button variant="accent" disabled={chosen.length === 0} onClick={() => setCleaning(true)}>
-                {chosen.length === 0 ? "Move to the Trash…" : `Move ${chosenSize ? `${chosenSize} ` : ""}to the Trash…`}
+                {chosen.length === 0 || !chosenSize ? t("reclaim.room.moveNone") : t("reclaim.room.move", { size: chosenSize })}
               </Button>
             </div>
           )}
@@ -385,6 +387,7 @@ function OwnerSheet({
   onClose: () => void;
   onDone: (result: OwnerResult) => void;
 }) {
+  const { t } = useT();
   const [state, setState] = useState<
     | { phase: "loading" }
     | { phase: "ready"; preview: OwnerPreview }
@@ -417,7 +420,7 @@ function OwnerSheet({
   if (state.phase === "loading") {
     return (
       <div className="rise rounded-control bg-wash px-2 py-2 text-meta">
-        <p className="px-0.5 text-ink-3">Asking what the command would remove…</p>
+        <p className="px-0.5 text-ink-3">{t("reclaim.target.asking")}</p>
       </div>
     );
   }
@@ -425,7 +428,7 @@ function OwnerSheet({
     return (
       <div className="rise flex items-center gap-1.5 rounded-control bg-wash px-2 py-2 text-meta">
         <p className="mr-auto px-0.5 text-danger [text-wrap:pretty]">{state.message}</p>
-        <Button onClick={onClose}>Close</Button>
+        <Button onClick={onClose}>{t("reclaim.clean.close")}</Button>
       </div>
     );
   }
@@ -460,21 +463,21 @@ function OwnerSheet({
       {preview.store && (
         <p className="flex items-baseline gap-2 px-0.5">
           <span className="min-w-0 truncate text-ink-2" title={preview.store}>
-            Store {preview.store}
+            {t("reclaim.target.store", { store: preview.store })}
           </span>
-          <span className="tnum ml-auto shrink-0 font-mono text-fine text-ink-2">{preview.total} now</span>
+          <span className="tnum ml-auto shrink-0 font-mono text-fine text-ink-2">{t("reclaim.growth.now", { size: preview.total })}</span>
         </p>
       )}
       <p className="px-0.5 text-fine text-ink-3 [text-wrap:pretty]">{preview.note}</p>
       <div className="flex items-center justify-end gap-1.5">
         {busy ? (
-          <span className="text-ink-2">Running…</span>
+          <span className="text-ink-2">{t("reclaim.target.running")}</span>
         ) : (
           <>
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={onClose}>{t("reclaim.clean.cancel")}</Button>
             {preview.ready && (
               <Button variant="accent" icon={<Icon.Terminal />} onClick={() => run(preview)} autoFocus>
-                {preview.items.length > 0 ? `Delete ${preview.total}` : "Run"}
+                {preview.items.length > 0 ? t("reclaim.target.delete", { size: preview.total }) : t("reclaim.target.runShort")}
               </Button>
             )}
           </>
@@ -486,6 +489,7 @@ function OwnerSheet({
 
 /** A finished owner command, with the end of its output when it printed any. */
 function OwnerNote({ result, onDismiss }: { result: OwnerResult; onDismiss: () => void }) {
+  const { t } = useT();
   const tone =
     result.result === "done"
       ? "text-live"
@@ -502,12 +506,12 @@ function OwnerNote({ result, onDismiss }: { result: OwnerResult; onDismiss: () =
           {result.message}
         </span>
         <Button size="sm" onClick={onDismiss}>
-          Dismiss
+          {t("reclaim.clean.dismiss")}
         </Button>
       </div>
       {result.output && (
         <details className="px-0.5 text-fine text-ink-3">
-          <summary className="cursor-default select-none">Output</summary>
+          <summary className="cursor-default select-none">{t("reclaim.target.output")}</summary>
           <pre className="mt-1 whitespace-pre-wrap break-all font-mono">{result.output}</pre>
         </details>
       )}

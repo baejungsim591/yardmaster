@@ -3,7 +3,7 @@ import { APP_NAME, isShown, PortsView } from "./App";
 import { Icon, Mark } from "./components/icons";
 import { IconButton } from "./components/ui";
 import { Settings } from "./components/Settings";
-import { useAppearance } from "./hooks/useAppearance";
+import { useAppearance, useLanguage } from "./hooks/useAppearance";
 import { useConfig } from "./hooks/useConfig";
 import { usePorts } from "./hooks/usePorts";
 import { useSessions } from "./hooks/useSessions";
@@ -18,6 +18,7 @@ import { HygieneView } from "./views/HygieneView";
 import { ReclaimView } from "./views/ReclaimView";
 import { UsageView } from "./views/UsageView";
 import { keys } from "./lib/keys";
+import { useT } from "./i18n";
 
 /** ⌘1 … ⌘6 in this order. */
 const PILLARS: DashboardTab[] = ["now", "reclaim", "history", "usage", "config", "hygiene"];
@@ -45,6 +46,8 @@ export function Dashboard() {
   const ports = usePorts();
   const config = useConfig(ports.config);
   useAppearance(config.config.app);
+  useLanguage(config.config.app.language);
+  const { t } = useT();
   const sessions = useSessions();
   const [tab, setTab] = useState<DashboardTab>("now");
   /** Session key (`agent:id`) History should select when it opens; cleared once done. */
@@ -61,7 +64,7 @@ export function Dashboard() {
   const [usage, setUsage] = useState<UsagePayload | null>(null);
   /** Kept views opened so far; the shown one counts from its first render. */
   const [opened, setOpened] = useState<ReadonlySet<DashboardTab>>(() => new Set());
-  const mounted = (t: KeptTab) => t === tab || opened.has(t);
+  const mounted = (k: KeptTab) => k === tab || opened.has(k);
 
   useEffect(() => {
     if (KEPT.has(tab)) setOpened((prev) => (prev.has(tab) ? prev : new Set(prev).add(tab)));
@@ -129,7 +132,7 @@ export function Dashboard() {
   // `reclaim://changed` (a clean, a prune, a restore, an owner command, an auto clean).
   const space = useSpace().data;
   const reclaimSize = space && space.safe > 0 ? space.safe_label : null;
-  const reclaimTitle = space ? `${space.safe_label} safe to clean of ${space.total_label} dev data` : undefined;
+  const reclaimTitle = space ? t("shell.nav.reclaimDetail", { safe: space.safe_label, total: space.total_label }) : undefined;
 
   const settings = config.config.app;
   const pinned = settings.sidebar_pinned;
@@ -154,7 +157,7 @@ export function Dashboard() {
           nav inside it widens over the view while the pointer or keyboard focus is on it. */}
       <aside className={`relative shrink-0 transition-[width] duration-150 ease-out-quick ${pinned ? OPEN : RAIL}`}>
         <nav
-          aria-label="Sections"
+          aria-label={t("shell.nav.label")}
           onMouseEnter={() => schedulePeek(true)}
           onMouseLeave={() => schedulePeek(false)}
           onFocus={(e) => {
@@ -180,16 +183,16 @@ export function Dashboard() {
                 {APP_NAME}
               </span>
               {open && (
-                <IconButton label={pinned ? "Let the sidebar collapse" : "Keep the sidebar open"} active={pinned} onClick={togglePin}>
+                <IconButton label={pinned ? t("shell.nav.pinOff") : t("shell.nav.pinOn")} active={pinned} onClick={togglePin}>
                   <Icon.Sidebar />
                 </IconButton>
               )}
             </div>
-            <NavItem label="Now" hint={keys("⌘1")} icon={<Icon.Bolt />} open={open} active={tab === "now"} onClick={() => setTab("now")}>
+            <NavItem label={t("shell.nav.now")} hint={keys("⌘1")} icon={<Icon.Bolt />} open={open} active={tab === "now"} onClick={() => setTab("now")}>
               {ports.ready ? String(shownPorts) : null}
             </NavItem>
             <NavItem
-              label="Reclaim"
+              label={t("shell.nav.reclaim")}
               hint={keys("⌘2")}
               icon={<Icon.Disk />}
               open={open}
@@ -200,7 +203,7 @@ export function Dashboard() {
               {reclaimSize}
             </NavItem>
             <NavItem
-              label="History"
+              label={t("shell.nav.history")}
               hint={keys("⌘3")}
               icon={<Icon.Clock />}
               open={open}
@@ -210,7 +213,7 @@ export function Dashboard() {
               {storage ? String(storage.sessions) : null}
             </NavItem>
             <NavItem
-              label="Usage"
+              label={t("shell.nav.usage")}
               hint={keys("⌘4")}
               icon={<Icon.Chart />}
               open={open}
@@ -218,7 +221,7 @@ export function Dashboard() {
               onClick={() => setTab("usage")}
             />
             <NavItem
-              label="Config"
+              label={t("shell.nav.config")}
               hint={keys("⌘5")}
               icon={<Icon.Sliders />}
               open={open}
@@ -229,7 +232,7 @@ export function Dashboard() {
               {configWarnings > 0 ? String(configWarnings) : null}
             </NavItem>
             <NavItem
-              label="Hygiene"
+              label={t("shell.nav.hygiene")}
               hint={keys("⌘6")}
               icon={<Icon.Shield />}
               open={open}
@@ -238,7 +241,7 @@ export function Dashboard() {
             />
             <div className="flex-1" />
             <NavItem
-              label="Settings"
+              label={t("shell.nav.settings")}
               hint={keys("⌘,")}
               icon={<Icon.Gear />}
               open={open}

@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
+import { useT } from "../i18n";
 import { getUsage, listSessions, openDashboard } from "../lib/ipc";
 import type { UsagePayload, UsageShare } from "../types";
 import { EmptyState } from "./EmptyState";
 import {
-  AGENTS,
   Chart,
   CompactShareRow,
-  PERIODS,
   Totals,
+  agentOptions,
+  periodOptions,
   usageRequest,
   type AgentChoice,
   type Period,
@@ -69,6 +70,7 @@ function useUsage(period: Period, agent: AgentChoice): { usage: UsagePayload | n
  * and labels come from Rust; this picks, slices, and lays them out.
  */
 export function TokensPanel() {
+  const { t } = useT();
   const [period, setPeriod] = useState<Period>("1");
   const [agent, setAgent] = useState<AgentChoice>("all");
   const [split, setSplit] = useState<"agent" | "kind">("agent");
@@ -78,12 +80,12 @@ export function TokensPanel() {
 
   const controls = (
     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 pt-1 pb-1">
-      <Segmented size="sm" label="Period" value={period} options={PERIODS} onChange={setPeriod} />
-      <Segmented size="sm" label="Agent" value={agent} options={AGENTS} onChange={setAgent} />
+      <Segmented size="sm" label={t("usage.tokens.period")} value={period} options={periodOptions()} onChange={setPeriod} />
+      <Segmented size="sm" label={t("usage.tokens.agent")} value={agent} options={agentOptions()} onChange={setAgent} />
     </div>
   );
 
-  if (error && !usage) return <EmptyState title="Usage unavailable" hint={error} />;
+  if (error && !usage) return <EmptyState title={t("usage.panel.unavailable")} hint={error} />;
   if (!usage) {
     return (
       <div className="flex flex-col gap-1">
@@ -94,11 +96,11 @@ export function TokensPanel() {
   }
 
   const tabs: { value: Dist; label: string; rows: UsageShare[] }[] = [
-    { value: "agents", label: "Agents", rows: usage.agents },
-    { value: "projects", label: "Projects", rows: usage.projects },
-    { value: "models", label: "Models", rows: usage.models },
-    ...(usage.providers.length > 0 ? [{ value: "providers" as const, label: "Providers", rows: usage.providers }] : []),
-    { value: "sessions", label: "Sessions", rows: usage.sessions },
+    { value: "agents", label: t("usage.panel.agents"), rows: usage.agents },
+    { value: "projects", label: t("usage.tokens.projects"), rows: usage.projects },
+    { value: "models", label: t("usage.tokens.models"), rows: usage.models },
+    ...(usage.providers.length > 0 ? [{ value: "providers" as const, label: t("usage.tokens.providers"), rows: usage.providers }] : []),
+    { value: "sessions", label: t("usage.panel.sessions"), rows: usage.sessions },
   ];
   const current = tabs.find((t) => t.value === dist) ?? tabs[0];
   const rows = current ? (all ? current.rows : current.rows.slice(0, TOP)) : [];
@@ -112,8 +114,8 @@ export function TokensPanel() {
         <Totals usage={usage} compact />
         {usage.agents.length === 0 ? (
           <EmptyState
-            title="No token use in this period"
-            hint="Agents record tokens in their session files; pick a longer period or another agent."
+            title={t("usage.tokens.emptyTitle")}
+            hint={t("usage.tokens.emptyHint")}
           />
         ) : (
           <>
@@ -126,12 +128,12 @@ export function TokensPanel() {
                 compact
               />
             )}
-            <section aria-label="Distribution" className="pt-1">
+            <section aria-label={t("usage.panel.distribution")} className="pt-1">
               <div className="px-2.5 pb-1">
                 <Segmented
                   variant="tabs"
                   size="sm"
-                  label="Show"
+                  label={t("usage.panel.show")}
                   value={current?.value ?? "agents"}
                   options={tabs.map(({ value, label }) => ({ value, label }))}
                   onChange={(v) => {
@@ -151,7 +153,7 @@ export function TokensPanel() {
                   onClick={() => setAll((a) => !a)}
                   className="mt-0.5 rounded-row px-2.5 py-1 text-meta text-ink-3 hover:text-ink"
                 >
-                  {all ? "Show fewer" : `Show all ${current.rows.length}`}
+                  {all ? t("usage.panel.showFewer") : t("usage.panel.showAll", { count: current.rows.length })}
                 </button>
               )}
             </section>
@@ -164,7 +166,7 @@ export function TokensPanel() {
           onClick={() => void openDashboard("usage")}
           className="rounded-row text-meta text-ink-2 hover:text-ink"
         >
-          Open Usage
+          {t("usage.panel.openUsage")}
         </button>
       </div>
     </div>

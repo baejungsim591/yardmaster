@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { LOCALES, pickerLocales, resolveLanguage, t as tt, useT } from "../i18n";
 import { IS_WINDOWS } from "./RelayGuide";
 import { StatusLineSetup } from "./StatusLineSetup";
 import {
@@ -10,6 +11,7 @@ import {
   claudeLimitsStatus,
   copyText,
   limitsRelay,
+  openInBrowser,
   menuBarPreview,
   setAutostart,
   setClaudeSessionKey,
@@ -46,19 +48,25 @@ interface Props {
   onClose?: () => void;
 }
 
+const TRANSLATING_URL = "https://github.com/bartan34/yardmaster/blob/main/docs/translating.md";
+
 type Tab = "general" | "appearance" | "menubar" | "keys";
 
-const ACCENTS: { value: Accent; color: string; title: string }[] = [
-  { value: "amber", color: "oklch(72% 0.16 65)", title: "Amber" },
-  { value: "blue", color: "oklch(66% 0.16 250)", title: "Blue" },
-  { value: "green", color: "oklch(66% 0.15 150)", title: "Green" },
-  { value: "violet", color: "oklch(66% 0.16 300)", title: "Violet" },
-  { value: "rose", color: "oklch(66% 0.17 10)", title: "Rose" },
-  { value: "teal", color: "oklch(68% 0.13 195)", title: "Teal" },
-  { value: "graphite", color: "oklch(60% 0 0)", title: "Graphite" },
-];
+/** The accent swatches; call while rendering so the names follow the language. */
+function accentOptions(): { value: Accent; color: string; title: string }[] {
+  return [
+    { value: "amber", color: "oklch(72% 0.16 65)", title: tt("settings.accent.amber") },
+    { value: "blue", color: "oklch(66% 0.16 250)", title: tt("settings.accent.blue") },
+    { value: "green", color: "oklch(66% 0.15 150)", title: tt("settings.accent.green") },
+    { value: "violet", color: "oklch(66% 0.16 300)", title: tt("settings.accent.violet") },
+    { value: "rose", color: "oklch(66% 0.17 10)", title: tt("settings.accent.rose") },
+    { value: "teal", color: "oklch(68% 0.13 195)", title: tt("settings.accent.teal") },
+    { value: "graphite", color: "oklch(60% 0 0)", title: tt("settings.accent.graphite") },
+  ];
+}
 
 export function Settings({ payload, onClose }: Props) {
+  const { t } = useT();
   const settings = payload.config.app;
   const [tab, setTab] = useState<Tab>("general");
   const [problem, setProblem] = useState<string | null>(null);
@@ -71,19 +79,19 @@ export function Settings({ payload, onClose }: Props) {
   return (
     <main className="scroll rise flex-1 overflow-y-auto px-3 pb-3">
       <div className="flex items-center justify-between pt-1 pb-2">
-        <h2 className="text-title font-semibold tracking-[-0.01em] text-ink">Settings</h2>
-        {onClose && <Button onClick={onClose}>Done</Button>}
+        <h2 className="text-title font-semibold tracking-[-0.01em] text-ink">{t("settings.title")}</h2>
+        {onClose && <Button onClick={onClose}>{t("settings.done")}</Button>}
       </div>
       <div className="flex justify-center pb-1">
         <Segmented<Tab>
-          label="Settings section"
+          label={t("settings.sectionLabel")}
           value={tab}
           onChange={setTab}
           options={[
-            { value: "general", label: "General" },
-            { value: "appearance", label: "Appearance" },
-            { value: "menubar", label: "Menu bar" },
-            { value: "keys", label: "Keys" },
+            { value: "general", label: t("settings.tab.general") },
+            { value: "appearance", label: t("settings.tab.appearance") },
+            { value: "menubar", label: t("settings.tab.menubar") },
+            { value: "keys", label: t("settings.tab.keys") },
           ]}
         />
       </div>
@@ -101,6 +109,7 @@ export function Settings({ payload, onClose }: Props) {
 type Save = (patch: Partial<AppSettings>) => Promise<void>;
 
 function General({ settings, save }: { settings: AppSettings; save: Save }) {
+  const { t } = useT();
   const [shortcut, setShortcut] = useState(settings.shortcut ?? "");
   const [autostart, setAutostartState] = useState<boolean | null>(null);
   const [autostartError, setAutostartError] = useState<string | null>(null);
@@ -136,7 +145,7 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
 
   return (
     <div className="rise">
-      <Section title="Shortcut">
+      <Section title={t("settings.shortcut.title")}>
         <div className="flex items-center gap-2">
           <input
             type="text"
@@ -147,65 +156,65 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
               e.stopPropagation();
               if (e.key === "Enter") (e.target as HTMLInputElement).blur();
             }}
-            placeholder="Disabled"
+            placeholder={t("settings.shortcut.disabled")}
             spellCheck={false}
             className="h-7 flex-1 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
           />
-          <span className="text-fine text-ink-3">toggles the popover</span>
+          <span className="text-fine text-ink-3">{t("settings.shortcut.toggles")}</span>
         </div>
         <p className="text-fine leading-snug text-ink-3">
-          Modifiers: Alt, Shift, Control, Super, CmdOrCtrl. Leave empty to disable.
+          {t("settings.shortcut.hint")}
         </p>
       </Section>
 
-      <Section title="Notifications">
+      <Section title={t("settings.notifications.title")}>
         <Switch
-          label="New dev server appears"
-          hint="Only while the popover is hidden. Bursts collapse into one notice."
+          label={t("settings.notifications.newPort")}
+          hint={t("settings.notifications.newPortHint")}
           checked={settings.notify_new_ports}
           onChange={(v) => void save({ notify_new_ports: v })}
         />
         <Switch
-          label="A server is left behind"
-          hint="Its agent session ended or its folder was deleted."
+          label={t("settings.notifications.orphan")}
+          hint={t("settings.notifications.orphanHint")}
           checked={settings.notify_orphans}
           onChange={(v) => void save({ notify_orphans: v })}
         />
         <Switch
-          label="An agent finishes or needs you"
-          hint="Terminal and editor sessions. Claude Desktop sends its own."
+          label={t("settings.notifications.agent")}
+          hint={t("settings.notifications.agentHint")}
           checked={settings.notify_agents}
           onChange={(v) => void save({ notify_agents: v })}
         />
         <Switch
-          label="Notify when plan limits pass 80 % and 90 %"
-          hint="Codex from its newest session; Claude Code once the relay below is set up."
+          label={t("settings.notifications.quota")}
+          hint={t("settings.notifications.quotaHint")}
           checked={settings.notify_quota}
           onChange={(v) => void save({ notify_quota: v })}
         />
       </Section>
 
-      <Section title="Hygiene">
+      <Section title={t("settings.hygiene.title")}>
         <Field
-          label="Scheduled secret scan"
-          hint="Reads transcripts and config files in the background, gently. Results stay on this machine; the credential is never stored."
+          label={t("settings.hygiene.scan")}
+          hint={t("settings.hygiene.scanHint")}
           stack
         >
           <Segmented
-            label="Scheduled secret scan"
+            label={t("settings.hygiene.scan")}
             value={settings.hygiene_scan}
             onChange={(v) => void save({ hygiene_scan: v })}
             options={[
-              { value: "off", label: "Off" },
-              { value: "six_hours", label: "Every 6 h" },
-              { value: "daily", label: "Daily" },
-              { value: "weekly", label: "Weekly" },
+              { value: "off", label: t("settings.off") },
+              { value: "six_hours", label: t("settings.hygiene.sixHours") },
+              { value: "daily", label: t("settings.hygiene.daily") },
+              { value: "weekly", label: t("settings.hygiene.weekly") },
             ]}
           />
         </Field>
         <Switch
-          label="Notify when a scheduled scan finds new credentials"
-          hint="High confidence only, and never the first scan. The notice never shows the credential."
+          label={t("settings.hygiene.notify")}
+          hint={t("settings.hygiene.notifyHint")}
           checked={settings.notify_hygiene}
           disabled={settings.hygiene_scan === "off"}
           onChange={(v) => void save({ notify_hygiene: v })}
@@ -218,17 +227,17 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
 
       <ClaudeLimits />
 
-      <Section title="List">
+      <Section title={t("settings.list.title")}>
         <Switch
-          label="Always show system, editor, and hidden ports"
+          label={t("settings.list.showHidden")}
           checked={settings.show_hidden}
           onChange={(v) => void save({ show_hidden: v })}
         />
       </Section>
 
-      <Section title="Startup">
+      <Section title={t("settings.startup.title")}>
         <Switch
-          label="Launch at login"
+          label={t("settings.startup.login")}
           checked={autostart ?? false}
           disabled={autostart === null}
           onChange={toggleAutostart}
@@ -236,10 +245,10 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
         {autostartError && <Problem>{autostartError}</Problem>}
       </Section>
 
-      <Section title="What is this?">
-        <Field label="Ask" hint="Opens your browser with a prompt about the port; nothing leaves this machine until you press it." stack>
+      <Section title={t("settings.whatIsThis.title")}>
+        <Field label={t("settings.whatIsThis.ask")} hint={t("settings.whatIsThis.askHint")} stack>
           <Segmented
-            label="Assistant"
+            label={t("settings.whatIsThis.assistant")}
             value={settings.assistant}
             onChange={(v) => void save({ assistant: v })}
             options={[
@@ -249,9 +258,9 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
             ]}
           />
         </Field>
-        <Field label="Search with" stack>
+        <Field label={t("settings.whatIsThis.searchWith")} stack>
           <Segmented
-            label="Search engine"
+            label={t("settings.whatIsThis.searchEngine")}
             value={settings.search_engine}
             onChange={(v) => void save({ search_engine: v })}
             options={[
@@ -265,23 +274,32 @@ function General({ settings, save }: { settings: AppSettings; save: Save }) {
 
       {build && (
         <p className="border-t border-line py-3 text-meta text-ink-3">
-          Yardmaster {build.version} · {build.build}
+          {t("settings.buildLine", { version: build.version, build: build.build })}
         </p>
       )}
     </div>
   );
 }
 
-const SOURCE_HINTS: Record<LimitsSource, string> = {
-  auto: IS_WINDOWS ? "Tries OAuth, then the web session." : "Tries OAuth, then the CLI, then the web session.",
-  oauth: "Uses Claude Code's sign-in to ask Anthropic for your usage.",
-  cli: "Runs `claude` in the background and reads /usage. Limited detail.",
-  web: "Uses a claude.ai session key you paste below.",
-  off: "Only the status line hands over limits.",
-};
+/** The hint under a limits source; call while rendering. */
+function sourceHint(source: LimitsSource): string {
+  switch (source) {
+    case "auto":
+      return IS_WINDOWS ? tt("settings.limits.hint.autoWin") : tt("settings.limits.hint.auto");
+    case "oauth":
+      return tt("settings.limits.hint.oauth");
+    case "cli":
+      return tt("settings.limits.hint.cli");
+    case "web":
+      return tt("settings.limits.hint.web");
+    case "off":
+      return tt("settings.limits.hint.off");
+  }
+}
 
 /** Where Claude Code's limits come from and how the limits are shown. Rust fetches; this only picks. */
 function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save }) {
+  const { t, rich } = useT();
   const [status, setStatus] = useState<ClaudeFetchStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
 
@@ -294,88 +312,92 @@ function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save 
 
   const source = settings.claude_limits_source;
   return (
-    <Section title="Limits">
-      <Field label="Claude Code source" hint={SOURCE_HINTS[source]} stack>
+    <Section title={t("settings.limits.title")}>
+      <Field label={t("settings.limits.claudeSource")} hint={sourceHint(source)} stack>
         <Segmented
-          label="Claude Code limits source"
+          label={t("settings.limits.claudeSourceLabel")}
           value={source}
           onChange={(v) => void save({ claude_limits_source: v }).then(load)}
           options={[
-            { value: "auto", label: "Auto", title: "Recommended" },
+            { value: "auto", label: t("settings.limits.auto"), title: t("settings.limits.recommended") },
             { value: "oauth", label: "OAuth" },
             // The CLI source needs `script` (macOS, Linux); Windows has none.
             ...(IS_WINDOWS ? [] : [{ value: "cli" as const, label: "CLI" }]),
-            { value: "web", label: "Web" },
-            { value: "off", label: "Status line only" },
+            { value: "web", label: t("settings.limits.web") },
+            { value: "off", label: t("settings.limits.statusLineOnly") },
           ]}
         />
       </Field>
       <ClaudeFolderField settings={settings} save={save} />
       {status?.keychain && <KeychainField settings={settings} save={save} />}
-      <Field label="Refresh" stack>
+      <Field label={t("settings.limits.refresh")} stack>
         <Segmented
-          label="Limits refresh"
+          label={t("settings.limits.refreshLabel")}
           value={settings.limits_refresh}
           onChange={(v) => void save({ limits_refresh: v })}
           options={[
-            { value: "manual", label: "Manual" },
-            { value: "one_minute", label: "1 min" },
-            { value: "two_minutes", label: "2 min" },
-            { value: "five_minutes", label: "5 min" },
-            { value: "fifteen_minutes", label: "15 min" },
-            { value: "thirty_minutes", label: "30 min" },
+            { value: "manual", label: t("settings.limits.manual") },
+            { value: "one_minute", label: t("settings.limits.min", { count: 1 }) },
+            { value: "two_minutes", label: t("settings.limits.min", { count: 2 }) },
+            { value: "five_minutes", label: t("settings.limits.min", { count: 5 }) },
+            { value: "fifteen_minutes", label: t("settings.limits.min", { count: 15 }) },
+            { value: "thirty_minutes", label: t("settings.limits.min", { count: 30 }) },
           ]}
         />
       </Field>
-      <Field label="Show">
+      <Field label={t("settings.limits.show")}>
         <Segmented
-          label="Show limits as"
+          label={t("settings.limits.showLabel")}
           value={settings.limits_show}
           onChange={(v) => void save({ limits_show: v })}
           options={[
-            { value: "used", label: "Used" },
-            { value: "left", label: "Left" },
+            { value: "used", label: t("settings.limits.used") },
+            { value: "left", label: t("settings.limits.left") },
           ]}
         />
       </Field>
-      <Field label="Reset time">
+      <Field label={t("settings.limits.resetTime")}>
         <Segmented
-          label="Reset time style"
+          label={t("settings.limits.resetStyle")}
           value={settings.reset_style}
           onChange={(v) => void save({ reset_style: v })}
           options={[
-            { value: "countdown", label: "Countdown" },
-            { value: "clock", label: "Clock" },
+            { value: "countdown", label: t("settings.limits.countdown") },
+            { value: "clock", label: t("settings.limits.clock") },
           ]}
         />
       </Field>
       <Switch
-        label="Pace line"
-        hint="Under each window: whether you are ahead of or behind an even pace."
+        label={t("settings.limits.pace")}
+        hint={t("settings.limits.paceHint")}
         checked={settings.show_pace}
         onChange={(v) => void save({ show_pace: v })}
       />
       {(source === "web" || source === "auto") && (
         <PastedSecret
-          label="claude.ai session key"
+          label={t("settings.limits.sessionKey")}
           placeholder="sessionKey"
           saved={status?.session_key_saved === true}
           store={setClaudeSessionKey}
           onSaved={load}
         >
-          In claude.ai, open the browser&rsquo;s developer tools &rarr; Application &rarr; Cookies &rarr; sessionKey.
-          Stored only on this computer, readable by you alone.
+          {t("settings.limits.sessionKeyHelp")}
         </PastedSecret>
       )}
       {status && (
         <p className="text-fine leading-snug text-ink-3">
-          claude command: {status.cli_found ? "found" : "not found"}
-          {" · "}Sign-in: {status.credentials_file ? "file" : status.keychain ? "Keychain" : "none found"}
+          {t("settings.limits.status", {
+            cli: status.cli_found ? t("settings.limits.found") : t("settings.limits.notFound"),
+            signin: status.credentials_file
+              ? t("settings.limits.signinFile")
+              : status.keychain
+                ? t("settings.limits.signinKeychain")
+                : t("settings.limits.signinNone"),
+          })}
           {!status.credentials_file && !status.keychain && (
             <>
-              . Run <span className="font-mono">claude</span>, then <span className="font-mono">/login</span>. On Linux
-              and Windows the sign-in is kept in <span className="font-mono">.credentials.json</span> in the Claude Code
-              folder.
+              {". "}
+              {rich("settings.limits.signinFix", {}, { m: (s) => <span className="font-mono">{s}</span> })}
             </>
           )}
         </p>
@@ -391,31 +413,38 @@ function LimitsSettings({ settings, save }: { settings: AppSettings; save: Save 
  * the key Cursor encrypts its sign-in with. Shown once, by whichever source needs it.
  */
 function KeychainField({ settings, save }: { settings: AppSettings; save: Save }) {
+  const { t } = useT();
   return (
     <Field
-      label="Keychain access"
-      hint="Whether Yardmaster may read Claude Code's sign-in, and the key Cursor encrypts its sign-in with, from the macOS Keychain. On open reads it when you open Yardmaster or click Refresh, never in the background. macOS asks first."
+      label={t("settings.keychain.title")}
+      hint={t("settings.keychain.hint")}
       stack
     >
       <Segmented
-        label="Keychain access"
+        label={t("settings.keychain.title")}
         value={settings.keychain_access}
         onChange={(v) => void save({ keychain_access: v })}
         options={[
-          { value: "never", label: "Never" },
-          { value: "on_click", label: "On open" },
-          { value: "always", label: "Always" },
+          { value: "never", label: t("settings.keychain.never") },
+          { value: "on_click", label: t("settings.keychain.onOpen") },
+          { value: "always", label: t("settings.keychain.always") },
         ]}
       />
     </Field>
   );
 }
 
-const CURSOR_HINTS: Record<CursorLimitsSource, string> = {
-  off: "Nothing is asked. Cursor keeps its usage on cursor.com, not on disk.",
-  app: "Asks cursor.com with the sign-in the Cursor app keeps on this computer. Newer Cursor versions encrypt it; Yardmaster opens it with Cursor's key from the Keychain.",
-  cookie: "Asks cursor.com with a cookie you paste below.",
-};
+/** The hint under the Cursor source; call while rendering. */
+function cursorHint(source: CursorLimitsSource): string {
+  switch (source) {
+    case "off":
+      return tt("settings.cursor.hint.off");
+    case "app":
+      return tt("settings.cursor.hint.app");
+    case "cookie":
+      return tt("settings.cursor.hint.cookie");
+  }
+}
 
 /**
  * Cursor's plan usage, Gemini's quota (the Gemini app, gemini.google.com) and Codex's
@@ -431,6 +460,7 @@ function OtherVendorLimits({
   /** The Claude Code fields already show the Keychain setting. */
   keychainShown: boolean;
 }) {
+  const { t } = useT();
   const [status, setStatus] = useState<VendorFetchStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const load = () => {
@@ -443,69 +473,66 @@ function OtherVendorLimits({
   const cursor = settings.cursor_limits_source;
   return (
     <>
-      <Field label="Cursor source" hint={CURSOR_HINTS[cursor]} stack>
+      <Field label={t("settings.cursor.source")} hint={cursorHint(cursor)} stack>
         <Segmented
-          label="Cursor limits source"
+          label={t("settings.cursor.sourceLabel")}
           value={cursor}
           onChange={(v) => void save({ cursor_limits_source: v }).then(load)}
           options={[
-            { value: "off", label: "Off" },
-            { value: "app", label: "Cursor app" },
-            { value: "cookie", label: "Cookie" },
+            { value: "off", label: t("settings.off") },
+            { value: "app", label: t("settings.cursor.app") },
+            { value: "cookie", label: t("settings.cursor.cookie") },
           ]}
         />
       </Field>
       {cursor === "app" && status && !status.cursor_app_found && (
-        <p className="text-fine leading-snug text-ink-3">Cursor&rsquo;s app data was not found on this computer.</p>
+        <p className="text-fine leading-snug text-ink-3">{t("settings.cursor.notFound")}</p>
       )}
       {cursor === "app" && status?.cursor_keychain && !keychainShown && <KeychainField settings={settings} save={save} />}
       {cursor === "cookie" && (
         <PastedSecret
-          label="cursor.com cookie"
+          label={t("settings.cursor.cookieLabel")}
           placeholder="WorkosCursorSessionToken"
           saved={status?.cursor_cookie_saved === true}
           store={setCursorCookie}
           onSaved={load}
         >
-          In cursor.com, open the browser&rsquo;s developer tools &rarr; Application &rarr; Cookies &rarr;
-          WorkosCursorSessionToken. Sent only to cursor.com, stored only on this computer, readable by you alone.
+          {t("settings.cursor.cookieHelp")}
         </PastedSecret>
       )}
       <Switch
-        label="Gemini app"
+        label={t("settings.gemini.app")}
         hint={
           status && !status.gemini_app_found
-            ? "The Gemini app was not found on this computer."
-            : "Asks the Gemini app while it is open, and its agy CLI (agy -p /usage) while it is closed, at most every 15 minutes and on Refresh. Nothing leaves this computer except what agy itself sends to Google."
+            ? t("settings.gemini.appNotFound")
+            : t("settings.gemini.appHint")
         }
         checked={settings.gemini_local_limits || settings.gemini_cli_limits}
         onChange={(v) => void save({ gemini_local_limits: v, gemini_cli_limits: v }).then(load)}
       />
       <Switch
         label="gemini.google.com"
-        hint="Asks gemini.google.com for the Gemini app's chat quota with a cookie you paste below."
+        hint={t("settings.gemini.webHint")}
         checked={settings.gemini_web_limits}
         onChange={(v) => void save({ gemini_web_limits: v }).then(load)}
       />
       {settings.gemini_web_limits && (
         <PastedSecret
-          label="gemini.google.com cookie"
+          label={t("settings.gemini.cookieLabel")}
           placeholder="SID=…; __Secure-1PSID=…"
           saved={status?.gemini_cookie_saved === true}
           store={setGeminiCookie}
           onSaved={load}
         >
-          In gemini.google.com, open the browser&rsquo;s developer tools &rarr; Network, pick any request to
-          gemini.google.com, and copy its Cookie request header. Sent only to gemini.google.com, stored only on
-          this computer, readable by you alone.
+          {t("settings.gemini.cookieHelp")}
         </PastedSecret>
       )}
       <Switch
-        label="Codex free resets"
+        label={t("settings.codex.resets")}
         hint={
           status && !status.codex_signed_in
-            ? "Codex has no ChatGPT sign-in on this computer."
-            : "Asks chatgpt.com, with Codex's own sign-in, how many free limit resets you have and when they expire."
+            ? t("settings.codex.noSignin")
+            : t("settings.codex.resetsHint")
         }
         checked={settings.codex_resets}
         onChange={(v) => void save({ codex_resets: v }).then(load)}
@@ -517,6 +544,7 @@ function OtherVendorLimits({
 
 /** The Claude Code folder, for a custom `CLAUDE_CONFIG_DIR` a Dock or Finder launch cannot see. */
 function ClaudeFolderField({ settings, save }: { settings: AppSettings; save: Save }) {
+  const { t, rich } = useT();
   const saved = settings.claude_config_dir ?? "";
   const [value, setValue] = useState(saved);
   useEffect(() => setValue(saved), [saved]);
@@ -525,7 +553,7 @@ function ClaudeFolderField({ settings, save }: { settings: AppSettings; save: Sa
     if (next !== saved) void save({ claude_config_dir: next === "" ? null : next });
   };
   return (
-    <Field label="Claude Code folder" hint="Applies after restart" stack>
+    <Field label={t("settings.folder.title")} hint={t("settings.folder.hint")} stack>
       <input
         value={value}
         onChange={(e) => setValue(e.target.value)}
@@ -537,12 +565,11 @@ function ClaudeFolderField({ settings, save }: { settings: AppSettings; save: Sa
         placeholder="~/.claude"
         autoComplete="off"
         spellCheck={false}
-        aria-label="Claude Code folder"
+        aria-label={t("settings.folder.title")}
         className="h-7 min-w-0 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
       />
       <p className="text-fine leading-snug text-ink-3">
-        Only for a custom <span className="font-mono">CLAUDE_CONFIG_DIR</span> set in your shell: an app opened from the
-        Dock or Finder does not see it. Leave empty for the default.
+        {rich("settings.folder.help", {}, { m: (s) => <span className="font-mono">{s}</span> })}
       </p>
     </Field>
   );
@@ -564,6 +591,7 @@ function PastedSecret({
   onSaved: () => void;
   children: ReactNode;
 }) {
+  const { t } = useT();
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -581,7 +609,7 @@ function PastedSecret({
   };
 
   return (
-    <Field label={label} hint={saved ? "Saved" : "Not set"} stack>
+    <Field label={label} hint={saved ? t("settings.secret.saved") : t("settings.secret.notSet")} stack>
       <div className="flex items-center gap-2">
         <input
           type="password"
@@ -598,11 +626,11 @@ function PastedSecret({
           className="h-7 min-w-0 flex-1 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
         />
         <Button variant="tint" disabled={busy || value.trim() === ""} onClick={() => submit(value.trim())}>
-          Save
+          {t("settings.save")}
         </Button>
         {saved && (
           <Button disabled={busy} onClick={() => submit(null)}>
-            Remove
+            {t("settings.remove")}
           </Button>
         )}
       </div>
@@ -617,6 +645,7 @@ function PastedSecret({
  * line to their own statusLine script, or lets "Set up" add it (`StatusLineSetup`).
  */
 function ClaudeLimits() {
+  const { t, rich } = useT();
   const [relay, setRelay] = useState<RelayStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<"line" | "command" | null>(null);
@@ -635,7 +664,7 @@ function ClaudeLimits() {
 
   return (
     <Section
-      title="Claude Code status line"
+      title={t("settings.statusLine.title")}
       trailing={
         relay && (
           <span className={`text-fine ${relay.connected ? "text-ink-2" : "text-ink-3"}`}>{relay.last}</span>
@@ -643,16 +672,13 @@ function ClaudeLimits() {
       }
     >
       <p className="text-fine leading-snug text-ink-3">
-        Claude Code shows its 5-hour and weekly limits only to your status line, on Pro and Max plans. To see them
-        here, add this line to your status line script, after <Mono>input=$(cat)</Mono>. It keeps the percentages and
-        reset times, nothing else.
+        {rich("settings.statusLine.intro", {}, { m: (s) => <Mono>{s}</Mono> })}
       </p>
       {relay && (
         <>
           <Snippet text={relay.script_line} copied={copied === "line"} onCopy={() => copy("line", relay.script_line)} />
           <p className="text-fine leading-snug text-ink-3">
-            No status line yet? Set its command in <Mono>~/.claude/settings.json</Mono> to this; it shows the limits
-            too.
+            {rich("settings.statusLine.noLine", {}, { m: (s) => <Mono>{s}</Mono> })}
           </p>
           <Snippet text={relay.command} copied={copied === "command"} onCopy={() => copy("command", relay.command)} />
         </>
@@ -664,15 +690,17 @@ function ClaudeLimits() {
 }
 
 function Snippet({ text, copied, onCopy }: { text: string; copied: boolean; onCopy: () => void }) {
+  const { t } = useT();
   return (
     <div className="flex items-start gap-2 rounded-control bg-field px-2 py-1.5">
       <code className="min-w-0 flex-1 font-mono text-fine leading-snug break-all text-ink-2 select-text">{text}</code>
-      <Button onClick={onCopy}>{copied ? "Copied" : "Copy"}</Button>
+      <Button onClick={onCopy}>{copied ? t("settings.relay.copied") : t("settings.copy")}</Button>
     </div>
   );
 }
 
 function Appearance({ settings, save }: { settings: AppSettings; save: Save }) {
+  const { t } = useT();
   const [opacity, setOpacity] = useState(settings.panel_opacity);
   useEffect(() => setOpacity(settings.panel_opacity), [settings.panel_opacity]);
 
@@ -681,27 +709,61 @@ function Appearance({ settings, save }: { settings: AppSettings; save: Save }) {
     document.documentElement.style.setProperty("--panel-alpha", String(v / 100));
   };
 
+  // The saved language may be one the picker no longer offers; keep showing it as chosen.
+  const offered = pickerLocales();
+  const saved = settings.language;
+  const languageOptions: { value: string; label: string }[] = [
+    { value: "system", label: t("settings.language.system", { name: LOCALES.find((l) => l.code === resolveLanguage("system"))?.native ?? "English" }) },
+    ...offered.map((l) => ({ value: l.code, label: l.native })),
+  ];
+  if (saved !== "system" && !offered.some((l) => l.code === saved)) {
+    languageOptions.push({ value: saved, label: LOCALES.find((l) => l.code === saved)?.native ?? saved });
+  }
+  const resolved = resolveLanguage(saved);
+
   return (
     <div className="rise">
-      <Section title="Theme">
-        <Field label="Colour scheme">
+      <Section title={t("settings.language.title")}>
+        <Field label={t("settings.language.label")}>
+          <Segmented<string>
+            label={t("settings.language.title")}
+            value={saved}
+            onChange={(v) => void save({ language: v })}
+            options={languageOptions}
+            overflow="menu"
+          />
+        </Field>
+        <p className="text-fine leading-snug text-ink-3">
+          <button
+            type="button"
+            onClick={() => void openInBrowser(TRANSLATING_URL).catch(() => undefined)}
+            className="rounded-control text-accent-ink underline-offset-2 hover:underline"
+          >
+            {t("settings.language.help")}
+          </button>
+        </p>
+        {resolved !== "en" && <p className="text-fine leading-snug text-ink-3">{t("settings.language.coreNote")}</p>}
+      </Section>
+
+      <Section title={t("settings.theme.title")}>
+        <Field label={t("settings.theme.scheme")}>
           <Segmented
-            label="Theme"
+            label={t("settings.theme.label")}
             value={settings.theme}
             onChange={(v) => void save({ theme: v })}
             options={[
-              { value: "system", label: <Labelled icon={<Icon.Monitor />}>System</Labelled> },
-              { value: "light", label: <Labelled icon={<Icon.Sun />}>Light</Labelled> },
-              { value: "dark", label: <Labelled icon={<Icon.Moon />}>Dark</Labelled> },
+              { value: "system", label: <Labelled icon={<Icon.Monitor />}>{t("settings.theme.system")}</Labelled> },
+              { value: "light", label: <Labelled icon={<Icon.Sun />}>{t("settings.theme.light")}</Labelled> },
+              { value: "dark", label: <Labelled icon={<Icon.Moon />}>{t("settings.theme.dark")}</Labelled> },
             ]}
           />
         </Field>
-        <Field label="Accent" hint="Selection, focus, pins, the LAN badge, and the brand mark.">
-          <Swatches label="Accent colour" value={settings.accent} options={ACCENTS} onChange={(v) => void save({ accent: v })} />
+        <Field label={t("settings.accent.title")} hint={t("settings.accent.hint")}>
+          <Swatches label={t("settings.accent.label")} value={settings.accent} options={accentOptions()} onChange={(v) => void save({ accent: v })} />
         </Field>
-        <Field label="Opacity" hint="How much of the desktop shows through the panel.">
+        <Field label={t("settings.opacity.title")} hint={t("settings.opacity.hint")}>
           <Slider
-            label="Panel opacity"
+            label={t("settings.opacity.label")}
             min={PANEL_OPACITY.min}
             max={PANEL_OPACITY.max}
             value={opacity}
@@ -714,58 +776,58 @@ function Appearance({ settings, save }: { settings: AppSettings; save: Save }) {
         </Field>
       </Section>
 
-      <Section title="Text">
-        <Field label="Size">
+      <Section title={t("settings.text.title")}>
+        <Field label={t("settings.text.size")}>
           <Segmented
-            label="Text size"
+            label={t("settings.text.sizeLabel")}
             value={settings.text_size}
             onChange={(v) => void save({ text_size: v })}
             options={[
-              { value: "small", label: "Small" },
-              { value: "medium", label: "Default" },
-              { value: "large", label: "Large" },
+              { value: "small", label: t("settings.text.small") },
+              { value: "medium", label: t("settings.text.default") },
+              { value: "large", label: t("settings.text.large") },
             ]}
           />
         </Field>
-        <Field label="Weight" hint="Titles and port numbers.">
+        <Field label={t("settings.text.weight")} hint={t("settings.text.weightHint")}>
           <Segmented
-            label="Text weight"
+            label={t("settings.text.weightLabel")}
             value={settings.text_weight}
             onChange={(v) => void save({ text_weight: v })}
             options={[
-              { value: "light", label: <span className="font-normal">Light</span> },
-              { value: "regular", label: <span className="font-medium">Regular</span> },
-              { value: "bold", label: <span className="font-semibold">Bold</span> },
+              { value: "light", label: <span className="font-normal">{t("settings.text.light")}</span> },
+              { value: "regular", label: <span className="font-medium">{t("settings.text.regular")}</span> },
+              { value: "bold", label: <span className="font-semibold">{t("settings.text.bold")}</span> },
             ]}
           />
         </Field>
       </Section>
 
-      <Section title="Agents">
+      <Section title={t("settings.agents.title")}>
         <Switch
-          label="Colour agent icons"
-          hint="Each agent's mark in its own colour. Off draws them in the text colour."
+          label={t("settings.agents.colour")}
+          hint={t("settings.agents.colourHint")}
           checked={settings.colored_agent_icons}
           onChange={(v) => void save({ colored_agent_icons: v })}
         />
       </Section>
 
       <Section
-        title="Window"
+        title={t("settings.window.title")}
         trailing={
           (settings.window_width !== WINDOW_WIDTH.default || settings.window_height !== WINDOW_HEIGHT.default) && (
             <Button
               size="sm"
               onClick={() => void save({ window_width: WINDOW_WIDTH.default, window_height: WINDOW_HEIGHT.default })}
             >
-              Reset
+              {t("settings.window.reset")}
             </Button>
           )
         }
       >
-        <Field label="Width">
+        <Field label={t("settings.window.width")}>
           <Stepper
-            label="Window width"
+            label={t("settings.window.widthLabel")}
             min={WINDOW_WIDTH.min}
             max={WINDOW_WIDTH.max}
             step={20}
@@ -774,9 +836,9 @@ function Appearance({ settings, save }: { settings: AppSettings; save: Save }) {
             onChange={(v) => void save({ window_width: v })}
           />
         </Field>
-        <Field label="Height">
+        <Field label={t("settings.window.height")}>
           <Stepper
-            label="Window height"
+            label={t("settings.window.heightLabel")}
             min={WINDOW_HEIGHT.min}
             max={WINDOW_HEIGHT.max}
             step={20}
@@ -786,15 +848,19 @@ function Appearance({ settings, save }: { settings: AppSettings; save: Save }) {
           />
         </Field>
         <p className="text-fine leading-snug text-ink-3">
-          {WINDOW_WIDTH.min}–{WINDOW_WIDTH.max} by {WINDOW_HEIGHT.min}–{WINDOW_HEIGHT.max} px. The popover re-anchors under the
-          icon after a change.
+          {t("settings.window.hint", {
+            wmin: WINDOW_WIDTH.min,
+            wmax: WINDOW_WIDTH.max,
+            hmin: WINDOW_HEIGHT.min,
+            hmax: WINDOW_HEIGHT.max,
+          })}
         </p>
       </Section>
 
-      <Section title="Main window">
+      <Section title={t("settings.mainWindow.title")}>
         <Switch
-          label="Keep the sidebar open"
-          hint="Off: the sidebar is a row of icons that opens while the pointer is on it."
+          label={t("settings.mainWindow.sidebar")}
+          hint={t("settings.mainWindow.sidebarHint")}
           checked={settings.sidebar_pinned}
           onChange={(v) => void save({ sidebar_pinned: v })}
         />
@@ -803,49 +869,62 @@ function Appearance({ settings, save }: { settings: AppSettings; save: Save }) {
   );
 }
 
-/** What each module is, which styles it takes, and the order "Only in the panel" lists them. */
-const MODULES: Record<MenuModule, { name: string; hint: string; styles: SlotStyle[] }> = {
-  mark: { name: "Yardmaster mark", hint: "Ring or dot; carries the attention dot and the pulse", styles: [] },
-  agents: { name: "Agents", hint: "Sessions running · waiting for you", styles: ["text", "stacked"] },
-  claude_limit: {
-    name: "Claude Code limit",
-    hint: "5-hour window over the weekly one; needs the statusLine relay",
-    styles: ["text", "stacked", "bars", "ring"],
-  },
-  codex_limit: {
-    name: "Codex limit",
-    hint: "5-hour window over the weekly one, from Codex's own files",
-    styles: ["text", "stacked", "bars", "ring"],
-  },
-  tokens: { name: "Tokens today", hint: "Every agent since midnight, recounted every 5 minutes", styles: ["text", "stacked"] },
-  ports: { name: "Ports", hint: "Everything listening", styles: ["text", "stacked"] },
-  dev_ports: { name: "Dev servers", hint: "Ports of dev servers only", styles: ["text", "stacked"] },
-  disk: { name: "Disk free", hint: "Free space on the home volume; the mark gets its dot under the low-space limit", styles: ["text", "stacked"] },
-};
+/** What each module is and which styles it takes; call while rendering so the words follow the language. */
+function moduleInfo(module: MenuModule): { name: string; hint: string; styles: SlotStyle[] } {
+  switch (module) {
+    case "mark":
+      return { name: tt("settings.module.mark.name"), hint: tt("settings.module.mark.hint"), styles: [] };
+    case "agents":
+      return { name: tt("settings.module.agents.name"), hint: tt("settings.module.agents.hint"), styles: ["text", "stacked"] };
+    case "claude_limit":
+      return {
+        name: tt("settings.module.claude_limit.name"),
+        hint: tt("settings.module.claude_limit.hint"),
+        styles: ["text", "stacked", "bars", "ring"],
+      };
+    case "codex_limit":
+      return {
+        name: tt("settings.module.codex_limit.name"),
+        hint: tt("settings.module.codex_limit.hint"),
+        styles: ["text", "stacked", "bars", "ring"],
+      };
+    case "tokens":
+      return { name: tt("settings.module.tokens.name"), hint: tt("settings.module.tokens.hint"), styles: ["text", "stacked"] };
+    case "ports":
+      return { name: tt("settings.module.ports.name"), hint: tt("settings.module.ports.hint"), styles: ["text", "stacked"] };
+    case "dev_ports":
+      return { name: tt("settings.module.dev_ports.name"), hint: tt("settings.module.dev_ports.hint"), styles: ["text", "stacked"] };
+    case "disk":
+      return { name: tt("settings.module.disk.name"), hint: tt("settings.module.disk.hint"), styles: ["text", "stacked"] };
+  }
+}
+/** The order "Only in the panel" lists the modules. */
 const MODULE_ORDER: MenuModule[] = ["mark", "agents", "claude_limit", "codex_limit", "tokens", "ports", "dev_ports", "disk"];
-const STYLE_NAMES: Record<SlotStyle, string> = { text: "Text", stacked: "Stacked", bars: "Bars", ring: "Ring" };
-const STYLE_TITLES: Record<SlotStyle, string> = {
-  text: "One line: CC 13%",
-  stacked: "A small label over the value",
-  bars: "Two thin bars: the 5-hour window over the weekly one",
-  ring: "A ring filled to the 5-hour window, with the value beside it",
-};
+const styleName = (s: SlotStyle): string => tt(`settings.style.${s}`);
+const styleTitle = (s: SlotStyle): string => tt(`settings.styleTitle.${s}`);
 
 const slot = (module: MenuModule, style: SlotStyle = "stacked"): MenuSlot => ({ module, style });
-const PRESETS: { name: string; title: string; slots: MenuSlot[] }[] = [
-  { name: "Minimal", title: "The mark alone", slots: [slot("mark", "text")] },
-  { name: "Agents", title: "The mark, agents, and dev servers", slots: [slot("mark", "text"), slot("agents"), slot("dev_ports")] },
-  {
-    name: "Limits",
-    title: "The mark and both tools' limits as bars",
-    slots: [slot("mark", "text"), slot("claude_limit", "bars"), slot("codex_limit", "bars")],
-  },
-  {
-    name: "Everything",
-    title: "As much as fits in 150 pt",
-    slots: [slot("mark", "text"), slot("agents"), slot("claude_limit", "bars"), slot("codex_limit", "bars"), slot("tokens")],
-  },
-];
+/** The menu bar presets; call while rendering. */
+function presets(): { name: string; title: string; slots: MenuSlot[] }[] {
+  return [
+    { name: tt("settings.preset.minimal"), title: tt("settings.preset.minimalTitle"), slots: [slot("mark", "text")] },
+    {
+      name: tt("settings.preset.agents"),
+      title: tt("settings.preset.agentsTitle"),
+      slots: [slot("mark", "text"), slot("agents"), slot("dev_ports")],
+    },
+    {
+      name: tt("settings.preset.limits"),
+      title: tt("settings.preset.limitsTitle"),
+      slots: [slot("mark", "text"), slot("claude_limit", "bars"), slot("codex_limit", "bars")],
+    },
+    {
+      name: tt("settings.preset.everything"),
+      title: tt("settings.preset.everythingTitle"),
+      slots: [slot("mark", "text"), slot("agents"), slot("claude_limit", "bars"), slot("codex_limit", "bars"), slot("tokens")],
+    },
+  ];
+}
 
 /** The slots the tray draws; mirrors `AppSettings::menu_bar` in `yardmaster-core`. */
 function menuSlots(settings: AppSettings): MenuSlot[] {
@@ -867,6 +946,7 @@ const sameSlots = (a: MenuSlot[], b: MenuSlot[]) =>
   a.length === b.length && a.every((s, i) => s.module === b[i]?.module && s.style === b[i]?.style);
 
 function MenuBar({ settings, save }: { settings: AppSettings; save: Save }) {
+  const { t } = useT();
   const slots = menuSlots(settings);
   const panel = MODULE_ORDER.filter((m) => !slots.some((s) => s.module === m));
   const [preview, setPreview] = useState<MenuBarPreview | null>(null);
@@ -900,72 +980,76 @@ function MenuBar({ settings, save }: { settings: AppSettings; save: Save }) {
   return (
     <div className="rise">
       <Section
-        title="Preview"
-        trailing={preview && <span className="tnum text-fine text-ink-3">{Math.round(preview.width / 2)} of 150 pt</span>}
+        title={t("settings.menubar.preview")}
+        trailing={
+          preview && (
+            <span className="tnum text-fine text-ink-3">{t("settings.menubar.width", { width: Math.round(preview.width / 2) })}</span>
+          )
+        }
       >
         <MenuBarStrip preview={preview} />
         <p className="text-fine leading-snug text-ink-3">
           {cut > 0
-            ? `${cut === 1 ? "The last slot does" : `The last ${cut} slots do`} not fit in 150 pt and ${cut === 1 ? "is" : "are"} left out.`
-            : "Each slot keeps the width of its widest value, so the item does not shift as numbers change."}{" "}
-          On Windows and Linux the icon stays the mark; the slots show beside it on Linux and in its tooltip.
+            ? t("settings.menubar.cut", { count: cut })
+            : t("settings.menubar.fits")}{" "}
+          {t("settings.menubar.platforms")}
         </p>
       </Section>
-      <Section title="Presets">
+      <Section title={t("settings.menubar.presets")}>
         <div className="flex flex-wrap gap-1.5">
-          {PRESETS.map((p) => (
+          {presets().map((p) => (
             <Button key={p.name} variant={sameSlots(p.slots, slots) ? "tint" : "ghost"} title={p.title} onClick={() => setSlots(p.slots)}>
               {p.name}
             </Button>
           ))}
         </div>
       </Section>
-      <Section title="In the menu bar">
+      <Section title={t("settings.menubar.inBar")}>
         <SlotList slots={slots} shown={shown} onChange={setSlots} />
       </Section>
       {panel.length > 0 && (
-        <Section title="Only in the panel">
+        <Section title={t("settings.menubar.panelOnly")}>
           <ul className="flex flex-col gap-px">
             {panel.map((m) => (
               <li key={m} className="flex items-center gap-2 rounded-row px-2 py-1.5 hover:bg-wash">
                 <ModuleName module={m} />
                 <Button size="sm" onClick={() => setSlots([...slots, slot(m, m === "mark" ? "text" : "stacked")])}>
-                  Add
+                  {t("settings.add")}
                 </Button>
               </li>
             ))}
           </ul>
         </Section>
       )}
-      <Section title="Mark">
-        <Field label="Shape">
+      <Section title={t("settings.mark.title")}>
+        <Field label={t("settings.mark.shape")}>
           <Segmented
-            label="Icon shape"
+            label={t("settings.mark.shapeLabel")}
             value={settings.tray_icon}
             onChange={(v) => void save({ tray_icon: v })}
             options={[
-              { value: "mark", label: <Labelled icon={<Mark size={16} />}>Mark</Labelled> },
-              { value: "dot", label: <Labelled icon={<DotGlyph />}>Dot</Labelled> },
+              { value: "mark", label: <Labelled icon={<Mark size={16} />}>{t("settings.mark.mark")}</Labelled> },
+              { value: "dot", label: <Labelled icon={<DotGlyph />}>{t("settings.mark.dot")}</Labelled> },
             ]}
           />
         </Field>
         <Switch
-          label="Pulse when the port count changes"
-          hint="A half-second fade of the mark so a new or vanished port catches the eye."
+          label={t("settings.mark.pulse")}
+          hint={t("settings.mark.pulseHint")}
           checked={settings.tray_pulse}
           onChange={(v) => void save({ tray_pulse: v })}
         />
         <Switch
-          label="Attention dot"
-          hint="While a server is left behind or reachable from your network, an agent waits, or a limit is nearly used up."
+          label={t("settings.mark.attention")}
+          hint={t("settings.mark.attentionHint")}
           checked={settings.tray_attention}
           onChange={(v) => void save({ tray_attention: v })}
         />
       </Section>
-      <Section title="Popover">
+      <Section title={t("settings.popover.title")}>
         <Switch
-          label="Show a Now tab first"
-          hint="A short summary: agents, limits, tokens today, and the disk. Its sliders button orders, hides, and folds the sections."
+          label={t("settings.popover.nowFirst")}
+          hint={t("settings.popover.nowFirstHint")}
           checked={settings.popover_now}
           onChange={(v) => void save({ popover_now: v })}
         />
@@ -975,7 +1059,8 @@ function MenuBar({ settings, save }: { settings: AppSettings; save: Save }) {
 }
 
 function ModuleName({ module }: { module: MenuModule }) {
-  const m = MODULES[module];
+  useT();
+  const m = moduleInfo(module);
   return (
     <div className="min-w-0 flex-1">
       <div className="text-ui text-ink">{m.name}</div>
@@ -990,6 +1075,7 @@ function ModuleName({ module }: { module: MenuModule }) {
  * arrow keys; rows past `shown` did not fit and are dimmed.
  */
 function SlotList({ slots, shown, onChange }: { slots: MenuSlot[]; shown: number; onChange: (next: MenuSlot[]) => void }) {
+  const { t } = useT();
   const [draft, setDraft] = useState<MenuSlot[] | null>(null);
   const [dragging, setDragging] = useState<MenuModule | null>(null);
   const rows = useRef(new Map<MenuModule, HTMLLIElement>());
@@ -1034,7 +1120,7 @@ function SlotList({ slots, shown, onChange }: { slots: MenuSlot[]; shown: number
   return (
     <ol className="flex flex-col gap-px" onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
       {list.map((s, i) => {
-        const m = MODULES[s.module];
+        const m = moduleInfo(s.module);
         const fits = i < shown;
         return (
           <li
@@ -1047,8 +1133,8 @@ function SlotList({ slots, shown, onChange }: { slots: MenuSlot[]; shown: number
           >
             <button
               type="button"
-              aria-label={`Move ${m.name}; arrow keys move it up or down`}
-              title="Drag to reorder"
+              aria-label={t("settings.slots.move", { name: m.name })}
+              title={t("settings.order.drag")}
               className="grid h-6 w-5 shrink-0 cursor-grab touch-none place-items-center rounded-control text-ink-3 hover:text-ink-2 focus-visible:shadow-[0_0_0_2px_var(--accent)] focus-visible:outline-none active:cursor-grabbing"
               onPointerDown={(e) => {
                 e.preventDefault();
@@ -1069,19 +1155,19 @@ function SlotList({ slots, shown, onChange }: { slots: MenuSlot[]; shown: number
             <div className="min-w-0 pt-0.5">
               <div className="text-ui text-ink">{m.name}</div>
               <div className="text-fine leading-snug text-ink-3 [text-wrap:pretty]">
-                {fits ? m.hint : "Does not fit in 150 pt"}
+                {fits ? m.hint : t("settings.slots.noFit")}
               </div>
             </div>
-            <IconButton label={`Move ${m.name} to the panel only`} onClick={() => onChange(slots.filter((x) => x.module !== s.module))}>
+            <IconButton label={t("settings.slots.toPanel", { name: m.name })} onClick={() => onChange(slots.filter((x) => x.module !== s.module))}>
               <Icon.Close />
             </IconButton>
             {m.styles.length > 1 && (
               <div className="col-start-2 col-end-4">
                 <Segmented<SlotStyle>
-                  label={`${m.name} style`}
+                  label={t("settings.slots.style", { name: m.name })}
                   value={m.styles.includes(s.style) ? s.style : "stacked"}
                   onChange={(style) => onChange(slots.map((x) => (x.module === s.module ? { ...x, style } : x)))}
-                  options={m.styles.map((v) => ({ value: v, label: STYLE_NAMES[v], title: STYLE_TITLES[v] }))}
+                  options={m.styles.map((v) => ({ value: v, label: styleName(v), title: styleTitle(v) }))}
                 />
               </div>
             )}
@@ -1098,6 +1184,7 @@ function SlotList({ slots, shown, onChange }: { slots: MenuSlot[]; shown: number
  * shows a 2× template image.
  */
 function MenuBarStrip({ preview }: { preview: MenuBarPreview | null }) {
+  const { t } = useT();
   const canvas = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -1125,7 +1212,7 @@ function MenuBarStrip({ preview }: { preview: MenuBarPreview | null }) {
           <canvas
             ref={canvas}
             role="img"
-            aria-label={preview.text || "Yardmaster mark"}
+            aria-label={preview.text || t("settings.menubar.markLabel")}
             style={{ width: preview.width / 2, height: preview.height / 2 }}
           />
         ) : (
@@ -1160,34 +1247,33 @@ function DotGlyph() {
 }
 
 function Keys({ payload }: { payload: ConfigPayload }) {
+  const { t, rich } = useT();
   return (
     <div className="rise">
-      <Section title="Keyboard">
+      <Section title={t("settings.keys.title")}>
         <dl className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5 text-meta text-ink-2">
-          <Key keys={["↑", "↓"]} v="select row" />
-          <Key keys={["↩"]} v="expand or collapse" />
-          <Key keys={["⌘", "O"]} v="open in browser" />
-          <Key keys={["⌘", "⇧", "C"]} v="copy port" />
-          <Key keys={["⌘", "P"]} v="pin or unpin" />
-          <Key keys={["⌘", "⇧", "K"]} v="stop all dev servers" />
-          <Key keys={["⌘", "F"]} v="focus the filter" />
-          <Key keys={["⌘", "R"]} v="rescan" />
-          <Key keys={["⌘", ","]} v="settings" />
-          <Key keys={["esc"]} v="collapse, clear filter, then hide" />
+          <Key keys={["↑", "↓"]} v={t("settings.keys.select")} />
+          <Key keys={["↩"]} v={t("settings.keys.expand")} />
+          <Key keys={["⌘", "O"]} v={t("settings.keys.open")} />
+          <Key keys={["⌘", "⇧", "C"]} v={t("settings.keys.copy")} />
+          <Key keys={["⌘", "P"]} v={t("settings.keys.pin")} />
+          <Key keys={["⌘", "⇧", "K"]} v={t("settings.keys.stopAll")} />
+          <Key keys={["⌘", "F"]} v={t("settings.keys.focus")} />
+          <Key keys={["⌘", "R"]} v={t("settings.keys.rescan")} />
+          <Key keys={["⌘", ","]} v={t("settings.keys.settings")} />
+          <Key keys={["esc"]} v={t("settings.keys.esc")} />
         </dl>
         <p className="text-fine leading-snug text-ink-3">
-          The filter also takes commands: <Mono>kill 3000</Mono>, <Mono>open 5173</Mono>, <Mono>copy 8080</Mono>,{" "}
-          <Mono>pin 3000</Mono>, <Mono>hide 5000</Mono>.
+          {rich("settings.keys.commands", {}, { m: (s) => <Mono>{s}</Mono> })}
         </p>
       </Section>
 
-      <Section title="Config file">
+      <Section title={t("settings.configFile.title")}>
         <p className="font-mono text-fine leading-snug break-all text-ink-3">
-          {payload.path ?? "no config directory known"}
+          {payload.path ?? t("settings.configFile.unknown")}
         </p>
         <p className="text-fine leading-snug text-ink-3">
-          Labels, pins, hidden ports, extra protected process names, and these settings live here and are shared
-          with the CLI.
+          {t("settings.configFile.help")}
         </p>
         {payload.error && <Problem>{payload.error}</Problem>}
       </Section>
@@ -1197,6 +1283,7 @@ function Keys({ payload }: { payload: ConfigPayload }) {
 
 /** Settings → Reclaim: auto clean mode, low-space threshold, the safe targets it may move, and the notices. */
 function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save }) {
+  const { t } = useT();
   const [status, setStatus] = useState<AutoCleanStatus | null>(null);
   const [rootText, setRootText] = useState("");
   const [rootError, setRootError] = useState<string | null>(null);
@@ -1212,7 +1299,7 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
         if (!settings.reclaim_roots.includes(path)) void save({ reclaim_roots: [...settings.reclaim_roots, path] });
         setRootText("");
       })
-      .catch((e: unknown) => setRootError(typeof e === "string" ? e : e instanceof Error ? e.message : "Could not check that folder."))
+      .catch((e: unknown) => setRootError(typeof e === "string" ? e : e instanceof Error ? e.message : t("settings.reclaim.checkFailed")))
       .finally(() => setRootBusy(false));
   };
   const off = settings.auto_clean === "off";
@@ -1228,64 +1315,63 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
 
   const setMode = (mode: AppSettings["auto_clean"]) => {
     if (settings.auto_clean === "off" && mode !== "off" && settings.auto_clean_targets.length === 0 && status) {
-      const ids = status.targets.filter((t) => t.size !== null).map((t) => t.id);
+      const ids = status.targets.filter((x) => x.size !== null).map((x) => x.id);
       return saveThen({ auto_clean: mode, auto_clean_targets: ids });
     }
     return saveThen({ auto_clean: mode });
   };
 
   const toggleTarget = (id: string, on: boolean) => {
-    const rest = settings.auto_clean_targets.filter((t) => t !== id);
+    const rest = settings.auto_clean_targets.filter((x) => x !== id);
     return saveThen({ auto_clean_targets: on ? [...rest, id] : rest });
   };
 
-  const groups = (status?.targets ?? []).reduce<{ group: string; targets: AutoCleanStatus["targets"] }[]>((acc, t) => {
+  const groups = (status?.targets ?? []).reduce<{ group: string; targets: AutoCleanStatus["targets"] }[]>((acc, x) => {
     const last = acc[acc.length - 1];
-    const hit = acc.find((g) => g.group === t.group) ?? last;
-    if (hit && hit.group === t.group) hit.targets.push(t);
-    else acc.push({ group: t.group, targets: [t] });
+    const hit = acc.find((g) => g.group === x.group) ?? last;
+    if (hit && hit.group === x.group) hit.targets.push(x);
+    else acc.push({ group: x.group, targets: [x] });
     return acc;
   }, []);
 
   return (
-    <Section title="Reclaim">
-      <Field label="Measure in the background" stack>
+    <Section title={t("settings.reclaim.title")}>
+      <Field label={t("settings.reclaim.measure")} stack>
         <Segmented
-          label="Measure in the background"
+          label={t("settings.reclaim.measure")}
           value={settings.reclaim_scan}
           onChange={(v) => void save({ reclaim_scan: v })}
           options={[
-            { value: "off", label: "Off" },
-            { value: "launch", label: "At launch" },
-            { value: "daily", label: "Daily" },
-            { value: "every_6_hours", label: "Every 6 h" },
+            { value: "off", label: t("settings.off") },
+            { value: "launch", label: t("settings.reclaim.atLaunch") },
+            { value: "daily", label: t("settings.hygiene.daily") },
+            { value: "every_6_hours", label: t("settings.hygiene.sixHours") },
           ]}
         />
         <p className="pt-1 text-fine leading-snug text-ink-3">
-          Keeps Reclaim's sizes recent so it opens without waiting. Reads only, gently; Measure again works either way.
+          {t("settings.reclaim.measureHint")}
         </p>
       </Field>
-      <Field label="Auto clean" stack>
+      <Field label={t("settings.reclaim.auto")} stack>
         <Segmented
-          label="Auto clean"
+          label={t("settings.reclaim.auto")}
           value={settings.auto_clean}
           onChange={(v) => void setMode(v)}
           options={[
-            { value: "off", label: "Off" },
-            { value: "daily", label: "Daily" },
-            { value: "weekly", label: "Weekly" },
-            { value: "monthly", label: "Monthly" },
-            { value: "low_space", label: "When space is low" },
+            { value: "off", label: t("settings.off") },
+            { value: "daily", label: t("settings.hygiene.daily") },
+            { value: "weekly", label: t("settings.hygiene.weekly") },
+            { value: "monthly", label: t("settings.reclaim.monthly") },
+            { value: "low_space", label: t("settings.reclaim.lowSpace") },
           ]}
         />
         <p className="pt-1 text-fine leading-snug text-ink-3">
-          Moves the safe caches you tick below to the Trash while Yardmaster runs. Nothing is deleted; put anything back from
-          Reclaim → Moved to the Trash. The first run only previews what it would move.
+          {t("settings.reclaim.autoHint")}
         </p>
       </Field>
-      <Field label="Low space below" hint="Used by the auto clean trigger and the notice.">
+      <Field label={t("settings.reclaim.low")} hint={t("settings.reclaim.lowHint")}>
         <Stepper
-          label="Low space threshold"
+          label={t("settings.reclaim.lowLabel")}
           value={settings.low_space_gb}
           min={1}
           max={1000}
@@ -1306,17 +1392,17 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
               aria-expanded={showPreview}
               onClick={() => setShowPreview((v) => !v)}
             >
-              {showPreview ? "Hide preview" : "Preview…"}
+              {showPreview ? t("settings.reclaim.hidePreview") : t("settings.reclaim.showPreview")}
             </button>
           </p>
           {showPreview && (
             <ul className="flex flex-col pt-1">
-              {status.preview.targets.map((t) => (
-                <li key={t.id} className="flex items-center gap-2 py-0.5 text-meta text-ink">
-                  <span className="min-w-0 flex-1 truncate" title={t.name}>
-                    {t.name}
+              {status.preview.targets.map((x) => (
+                <li key={x.id} className="flex items-center gap-2 py-0.5 text-meta text-ink">
+                  <span className="min-w-0 flex-1 truncate" title={x.name}>
+                    {x.name}
                   </span>
-                  <span className="tnum shrink-0 font-mono text-fine text-ink-3">{t.size}</span>
+                  <span className="tnum shrink-0 font-mono text-fine text-ink-3">{x.size}</span>
                 </li>
               ))}
             </ul>
@@ -1325,13 +1411,13 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
       )}
       {settings.auto_clean !== "off" && status?.skipped.map((s) => (
         <p key={s.id} className="flex items-center gap-2 px-0.5 text-fine text-ink-3">
-          <span className="min-w-0 flex-1">Skipped: you put back {s.name} from the Trash</span>
+          <span className="min-w-0 flex-1">{t("settings.reclaim.skipped", { name: s.name })}</span>
           <button
             type="button"
             className="shrink-0 text-accent-ink hover:underline"
             onClick={() => void autoCleanInclude(s.id).then(refresh)}
           >
-            Include again
+            {t("settings.reclaim.includeAgain")}
           </button>
         </p>
       ))}
@@ -1341,20 +1427,20 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
             <div key={g.group}>
               <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">{g.group}</h4>
               <ul className="flex flex-col">
-                {g.targets.map((t) => (
-                  <li key={t.id}>
+                {g.targets.map((x) => (
+                  <li key={x.id}>
                     <label className="flex items-center gap-2 rounded-control px-0.5 py-1 text-meta text-ink">
                       <input
                         type="checkbox"
                         className="size-3.5 shrink-0 accent-[var(--accent)]"
-                        checked={settings.auto_clean_targets.includes(t.id)}
+                        checked={settings.auto_clean_targets.includes(x.id)}
                         disabled={off}
-                        onChange={(e) => void toggleTarget(t.id, e.target.checked)}
+                        onChange={(e) => void toggleTarget(x.id, e.target.checked)}
                       />
-                      <span className="min-w-0 flex-1 truncate" title={t.name}>
-                        {t.name}
+                      <span className="min-w-0 flex-1 truncate" title={x.name}>
+                        {x.name}
                       </span>
-                      <span className="tnum shrink-0 font-mono text-fine text-ink-3">{t.size ?? "not found"}</span>
+                      <span className="tnum shrink-0 font-mono text-fine text-ink-3">{x.size ?? t("settings.reclaim.notFound")}</span>
                     </label>
                   </li>
                 ))}
@@ -1365,15 +1451,15 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
       )}
       <ReclaimNotices settings={settings} save={save} />
       <div className="pt-1">
-        <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">Project build output</h4>
+        <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">{t("settings.reclaim.build")}</h4>
         <div className="flex flex-col gap-1.5">
           <Switch
-            label="Folders agents worked in"
-            hint="Looks for node_modules, target, .venv, and other build output in the folders Claude Code and Codex were started in."
+            label={t("settings.reclaim.agentFolders")}
+            hint={t("settings.reclaim.agentFoldersHint")}
             checked={settings.reclaim_agent_folders}
             onChange={(v) => void save({ reclaim_agent_folders: v })}
           />
-          <p className="px-0.5 text-fine text-ink-3">Also look in</p>
+          <p className="px-0.5 text-fine text-ink-3">{t("settings.reclaim.alsoLook")}</p>
           {settings.reclaim_roots.length > 0 && (
             <div>
               <ul className="flex flex-col gap-0.5">
@@ -1383,7 +1469,7 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
                       {r}
                     </span>
                     <Button size="sm" onClick={() => void save({ reclaim_roots: settings.reclaim_roots.filter((x) => x !== r) })}>
-                      Remove
+                      {t("settings.remove")}
                     </Button>
                   </li>
                 ))}
@@ -1401,35 +1487,34 @@ function ReclaimSettings({ settings, save }: { settings: AppSettings; save: Save
                 if (e.key === "Enter") addRoot();
               }}
               placeholder="~/code"
-              aria-label="Folder to look in"
+              aria-label={t("settings.reclaim.folderLabel")}
               spellCheck={false}
               className="h-7 min-w-0 flex-1 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
             />
             <Button size="sm" disabled={rootText.trim() === "" || rootBusy} onClick={addRoot}>
-              Add
+              {t("settings.add")}
             </Button>
           </div>
           {rootError && <p className="px-0.5 text-fine text-danger">{rootError}</p>}
           <p className="px-0.5 text-fine text-ink-3">
-            Only folders git ignores are offered inside a git repository. Projects untouched for 30 days count as safe; the rest wait
-            for review.
+            {t("settings.reclaim.buildHint")}
           </p>
           <Switch
-            label="Old installers in Downloads"
-            hint="Disk images, packages, and archives older than 30 days, offered for review. macOS asks for access to Downloads the first time."
+            label={t("settings.reclaim.downloads")}
+            hint={t("settings.reclaim.downloadsHint")}
             checked={settings.reclaim_downloads}
             onChange={(v) => void save({ reclaim_downloads: v })}
           />
         </div>
       </div>
       <div className="pt-1">
-        <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">Never touch</h4>
+        <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">{t("settings.reclaim.never")}</h4>
         <FolderList
           paths={settings.reclaim_exclude}
           onChange={(paths) => void save({ reclaim_exclude: paths })}
           placeholder="~/code/keep-this"
-          ariaLabel="Folder Reclaim never touches"
-          help="Reclaim never offers anything inside these folders, or any folder that holds one."
+          ariaLabel={t("settings.reclaim.neverLabel")}
+          help={t("settings.reclaim.neverHelp")}
         />
       </div>
     </Section>
@@ -1450,6 +1535,7 @@ function FolderList({
   ariaLabel: string;
   help: string;
 }) {
+  const { t } = useT();
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1463,7 +1549,7 @@ function FolderList({
         if (!paths.includes(path)) onChange([...paths, path]);
         setText("");
       })
-      .catch((e: unknown) => setError(typeof e === "string" ? e : e instanceof Error ? e.message : "Could not check that folder."))
+      .catch((e: unknown) => setError(typeof e === "string" ? e : e instanceof Error ? e.message : t("settings.reclaim.checkFailed")))
       .finally(() => setBusy(false));
   };
 
@@ -1477,7 +1563,7 @@ function FolderList({
                 {p}
               </span>
               <Button size="sm" onClick={() => onChange(paths.filter((x) => x !== p))}>
-                Remove
+                {t("settings.remove")}
               </Button>
             </li>
           ))}
@@ -1499,7 +1585,7 @@ function FolderList({
           className="h-7 min-w-0 flex-1 rounded-control bg-field px-2 font-mono text-ui text-ink outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-wash-2 focus:shadow-[0_0_0_1px_color-mix(in_oklch,var(--accent)_45%,transparent)]"
         />
         <Button size="sm" disabled={text.trim() === "" || busy} onClick={add}>
-          Add
+          {t("settings.add")}
         </Button>
       </div>
       {error && <p className="px-0.5 text-fine text-danger">{error}</p>}
@@ -1510,25 +1596,26 @@ function FolderList({
 
 /** Settings → Reclaim → Notifications: low space, worth cleaning, fast growth. All off by default. */
 function ReclaimNotices({ settings, save }: { settings: AppSettings; save: Save }) {
+  const { t } = useT();
   return (
     <div className="pt-1">
-      <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">Notifications</h4>
+      <h4 className="px-0.5 pb-0.5 text-fine font-medium text-ink-3">{t("settings.notifications.title")}</h4>
       <div className="flex flex-col gap-1.5">
         <Switch
-          label="Disk space is low"
-          hint="Once, when free space falls under the low-space size above."
+          label={t("settings.notices.low")}
+          hint={t("settings.notices.lowHint")}
           checked={settings.notify_low_space}
           onChange={(v) => void save({ notify_low_space: v })}
         />
         <Switch
-          label="A lot is safe to clean"
-          hint="Once when safe caches pass the size below, in all or in one place alone; again only after they fell well under it."
+          label={t("settings.notices.worth")}
+          hint={t("settings.notices.worthHint")}
           checked={settings.notify_reclaim_worth}
           onChange={(v) => void save({ notify_reclaim_worth: v })}
         />
-        <Field label="Safe to clean above" disabled={!settings.notify_reclaim_worth}>
+        <Field label={t("settings.notices.worthAbove")} disabled={!settings.notify_reclaim_worth}>
           <Stepper
-            label="Safe to clean threshold"
+            label={t("settings.notices.worthLabel")}
             value={settings.reclaim_worth_gb}
             min={1}
             max={1000}
@@ -1538,14 +1625,14 @@ function ReclaimNotices({ settings, save }: { settings: AppSettings; save: Save 
           />
         </Field>
         <Switch
-          label="Dev data grows fast"
-          hint="At most once a day, from the daily growth record. Names what grew most."
+          label={t("settings.notices.growth")}
+          hint={t("settings.notices.growthHint")}
           checked={settings.notify_reclaim_growth}
           onChange={(v) => void save({ notify_reclaim_growth: v })}
         />
-        <Field label="Growth in a day above" disabled={!settings.notify_reclaim_growth}>
+        <Field label={t("settings.notices.growthAbove")} disabled={!settings.notify_reclaim_growth}>
           <Stepper
-            label="Daily growth threshold"
+            label={t("settings.notices.growthLabel")}
             value={settings.reclaim_growth_gb}
             min={1}
             max={1000}
@@ -1555,8 +1642,7 @@ function ReclaimNotices({ settings, save }: { settings: AppSettings; save: Save 
           />
         </Field>
         <p className="px-0.5 text-fine leading-snug text-ink-3">
-          Read from the last measurement; nothing scans for them. A notice shows sizes and names only
-          {IS_WINDOWS ? "." : ", and clicking it opens Reclaim on that item."}
+          {IS_WINDOWS ? t("settings.notices.footerWin") : t("settings.notices.footer")}
         </p>
       </div>
     </div>

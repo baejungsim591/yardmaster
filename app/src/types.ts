@@ -353,6 +353,8 @@ export interface AppSettings {
   skills_hidden_agents: Agent[];
   /** Claude Code's folder when the app cannot see the shell's `CLAUDE_CONFIG_DIR`; null follows it, else `~/.claude`. */
   claude_config_dir: string | null;
+  /** Interface language: a code from `src/i18n/locales.json`, or "system" for the OS language. */
+  language: string;
 }
 
 /** Mirrors `yardmaster_core::McpSettings`: what Yardmaster's own MCP server offers. */
