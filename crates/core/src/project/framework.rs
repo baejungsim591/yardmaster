@@ -3,7 +3,7 @@
 //! Order of confidence: the command actually running (basename match only, never a
 //! substring of the whole command line), then declared dependencies, then nothing.
 //! Tables adapted from portman `ProjectDetector.swift` (MIT), WhatThePort
-//! `ProjectResolver.swift` (MIT-claimed), PortNanny `PortScanner.swift` (MIT), and
+//! `ProjectResolver.swift` (MIT), PortNanny `PortScanner.swift` (MIT), and
 //! PortPilot `projectScanner.js` (MIT).
 
 use serde::{Deserialize, Serialize};

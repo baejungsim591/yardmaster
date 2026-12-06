@@ -4,7 +4,7 @@
 //! directory (so a Rust service inside a JS monorepo is not mislabelled), records the
 //! first `.git`, and keeps going to find a monorepo workspace root so packages get a
 //! `repo/package` title instead of colliding on `web` or `app`. Heuristics adapted from
-//! WhatThePort `ProjectResolver.swift` (MIT-claimed), chrisstampar/ports
+//! WhatThePort `ProjectResolver.swift` (MIT), chrisstampar/ports
 //! `ProjectResolver.swift` (MIT), portman `ProjectDetector.swift` (MIT), portless
 //! `auto.ts`/`workspace.ts` (Apache-2.0), and runhq `overview/runtime.rs` (MIT).
 

@@ -92,7 +92,8 @@ turn it on.
 
 > **Unsigned builds.** v0.1 is not yet signed by Apple or Microsoft, so your system asks
 > you to confirm the app's first launch ([how](#install)). The CLI and MCP server installed
-> with Homebrew, the release archives, or cargo are not affected.
+> with Homebrew, Scoop, the release archives, or cargo are not affected (Windows Smart
+> App Control aside).
 
 ## Features
 
@@ -132,6 +133,12 @@ brew install bartan34/tap/yardmaster                      # CLI + MCP server
 brew install --cask bartan34/tap/yardmaster-app           # tray app (macOS)
 ```
 
+**Scoop** (Windows)
+
+```powershell
+scoop install https://github.com/bartan34/yardmaster/releases/latest/download/yardmaster.json
+```
+
 **Direct downloads** (latest release)
 
 | Tray app | File |
@@ -144,8 +151,8 @@ brew install --cask bartan34/tap/yardmaster-app           # tray app (macOS)
 CLI and MCP archives for each platform are on the [Releases](https://github.com/bartan34/yardmaster/releases) page.
 Until builds are signed, open the app once on macOS, click Done, then allow it under
 System Settings > Privacy & Security (Open Anyway), once per version. On Windows, choose
-More info > Run anyway (with Smart App Control on, Windows blocks unsigned apps; use the
-CLI archive from Releases instead). On Linux, `sudo apt install ./Yardmaster-Linux-amd64.deb`, or
+More info > Run anyway (with Smart App Control on, Windows blocks unsigned programs, the
+CLI included, until builds are signed). On Linux, `sudo apt install ./Yardmaster-Linux-amd64.deb`, or
 `chmod +x` the AppImage (it needs FUSE 2: `libfuse2`, on Ubuntu 24.04 `libfuse2t64`).
 More in the [install guide](https://getyardmaster.app/docs/getting-started/install/).
 
@@ -244,8 +251,14 @@ attach real transcripts or credentials to reports.
 Yardmaster adapts ideas and tables from MIT and Apache-2.0 projects, credited in the
 code comments where they are used: [CodexBar](https://github.com/steipete/CodexBar)
 (plan limit sources), portman, PortNanny, chrisstampar/ports, WhatThePort, PortPilot,
-runhq, portiye, fkill, portless, and am-i-vibing (port discovery, project and agent
-detection, redaction, and safe stop).
+runhq, portiye, fkill, kondo, portless, and am-i-vibing (port discovery, project and agent
+detection, redaction, safe stop, and build-output cleanup). Their copyright and license
+notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Yardmaster is an independent project, not affiliated with or endorsed by Anthropic,
+OpenAI, Google, Cursor, or any other vendor named here. Product names and logos belong to
+their owners. The plan-limit readers use the same endpoints the vendors' own apps use;
+those endpoints are not documented public APIs and may change or stop working.
 
 ## License
 

@@ -2,7 +2,7 @@
 //!
 //! Lists adapted from portman `Core/Models.swift` (MIT), PortNanny
 //! `KnownEditors.swift` and `PortManager+Visibility.swift` (MIT), chrisstampar/ports
-//! `Constants.swift` (MIT), and WhatThePort `ServerMonitor.swift` (MIT-claimed).
+//! `Constants.swift` (MIT), and WhatThePort `ServerMonitor.swift` (MIT).
 
 use std::path::Path;
 

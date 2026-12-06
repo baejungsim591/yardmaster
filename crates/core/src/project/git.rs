@@ -3,7 +3,7 @@
 //! No `git` subprocess is spawned; everything is read from `.git`, `HEAD`, and
 //! `commondir`, which is cheap enough to run on every poll. Adapted from portman
 //! `Core/GitInspector.swift` (MIT) with the worktree-vs-submodule distinction from
-//! WhatThePort `ProjectResolver.swift` (MIT-claimed) and portless `auto.ts` (Apache-2.0).
+//! WhatThePort `ProjectResolver.swift` (MIT) and portless `auto.ts` (Apache-2.0).
 
 use std::path::{Component, Path, PathBuf};
 

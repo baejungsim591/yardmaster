@@ -5,7 +5,7 @@
 //! stopping at terminal multiplexers and init), and finally the ancestor process
 //! signatures. Marker *values* are never serialised. Adapted from PortNanny
 //! `AgentSignatures.swift`/`AgentAttribution.swift` (MIT), portman `ProcessAncestry.swift`
-//! (MIT), WhatThePort `ScanEngine.swift` (MIT-claimed), and am-i-vibing (MIT-claimed).
+//! (MIT), WhatThePort `ScanEngine.swift` (MIT), and am-i-vibing (MIT-claimed).
 
 use std::collections::BTreeMap;
 
