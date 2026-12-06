@@ -90,9 +90,9 @@ is reading Claude Code's plan limits with Claude Code's own sign-in (Settings â†
 Limits, "Status line only" turns it off); every other network feature is off until you
 turn it on.
 
-> **Pre-release.** No tagged release exists yet, so the install commands below start
-> working with the first one. Builds will be unsigned at first: macOS warns about an
-> unidentified developer until they are signed.
+> **Unsigned builds.** v0.1 is not yet signed by Apple or Microsoft, so your system asks
+> you to confirm the app's first launch ([how](#install)). The CLI and MCP server installed
+> with Homebrew, npm, or cargo are not affected.
 
 ## Features
 
@@ -149,8 +149,11 @@ npx -y yardmaster-mcp                                     # run the MCP server w
 | Linux (deb) | [Yardmaster-Linux-amd64.deb](https://github.com/bartan34/yardmaster/releases/latest/download/Yardmaster-Linux-amd64.deb) |
 
 CLI and MCP archives for each platform are on the [Releases](https://github.com/bartan34/yardmaster/releases) page.
-Until builds are signed, open the app once on macOS, then allow it under System Settings >
-Privacy & Security (Open Anyway). On Windows, choose More info > Run anyway.
+Until builds are signed, open the app once on macOS, click Done, then allow it under
+System Settings > Privacy & Security (Open Anyway), once per version. On Windows, choose
+More info > Run anyway (with Smart App Control on, Windows blocks unsigned apps; use the
+CLI from npm instead). On Linux, `sudo apt install ./Yardmaster-Linux-amd64.deb`, or
+`chmod +x` the AppImage (it needs FUSE 2: `libfuse2`, on Ubuntu 24.04 `libfuse2t64`).
 More in the [install guide](https://getyardmaster.app/docs/getting-started/install/).
 
 **From source with cargo**

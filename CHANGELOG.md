@@ -6,7 +6,45 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
+First public release: the tray app (macOS, Windows, Linux), the `yardmaster` CLI, and
+the `yardmaster-mcp` MCP server. Builds are not yet signed by Apple or Microsoft.
+
 ### Added
+
+- **Ports.** Socket discovery from the OS tables (no `lsof`), project detection
+  (manifest, monorepo workspace, git branch and linked worktrees), framework labels,
+  and the agent session that started each server. `yardmaster list`, `whois`, `kill`,
+  `free-port`, `clean`, labels, pins, and hidden ports; `--json` everywhere. Every stop
+  goes through one safe-kill path: refuse protected processes, re-check the process,
+  stop gracefully, wait, verify, and force only when asked.
+- **MCP server** (`yardmaster-mcp`): `list_ports`, `whois`, `get_free_port`,
+  `kill_port`, `wait_for_port`, and read-only tools for sessions, usage, limits,
+  config, credentials, disk, and history. It refuses protected processes, servers
+  another live agent session owns, and anything that is not a dev server unless an
+  agent started it.
+- **Reclaim for development data.** A catalog of what development leaves on disk
+  (package caches, Xcode, Android, toolchains, editors, local models, project build
+  output) with sizes, growth, suggestions, Quick clean, and an optional auto clean.
+  Everything moves to the system Trash and can be put back from Yardmaster; items
+  their owner tracks (simulators, the pnpm store, Docker disks) are handed off with
+  the owner's own command instead.
+- **Limits from more sources.** Claude Code plan limits from its own sign-in, its CLI,
+  or a pasted claude.ai session (Settings → Limits; "Status line only" turns them off),
+  and a one-click status line setup that can be undone. Cursor, Gemini, and Codex reset
+  credits are off until turned on.
+- **Usage ledger.** Token totals no longer drop when a transcript is deleted or
+  compacted; Yardmaster keeps counts per session (never prompts or text).
+- **Config editing.** Copy MCP servers between agents with each agent's own CLI, link
+  and install skills from GitHub (with a preview and updates), edit rule files and
+  fix drift, and edit Claude Code and Codex permissions; each change is a dry run first
+  and is checked after.
+- **Hygiene over time.** An optional scheduled credential scan, a feed of risky
+  actions, and `yardmaster hygiene --since-last` for what is new.
+- **Languages.** The app speaks English and Turkish (Settings → Appearance →
+  Language, or follow the system); files for 18 more languages are ready for
+  translators (`docs/translating.md`).
 
 - **Now at a glance.** The main window's Now tab opens with a row of cards: agents
   running and waiting (with what finished today and what was left behind), each tool's
@@ -19,7 +57,7 @@ All notable changes to this project are documented here. The format follows
   audit, Usage, and the credential scan; their configuration (MCP servers, skills,
   rule files including `QWEN.md`) in Config. `cursor-agent`, Pi, Qwen Code, and Kimi
   Code sessions show live in Now. Reclaim moves Cursor, Pi, and Qwen Code sessions to
-  the archive; Antigravity and Kimi Code sessions are left alone. `qwen mcp add` and
+  the Trash; Antigravity and Kimi Code sessions are left alone. `qwen mcp add` and
   `pi mcp add` join the copy targets; Kimi Code and Antigravity have no such command
   and are refused. Pi, Qwen Code, and Kimi Code read `~/.agents/skills` themselves, so
   they need no links. `--agent cursor|antigravity|pi|qwen|kimi` works in the CLI and
@@ -47,8 +85,8 @@ All notable changes to this project are documented here. The format follows
   weekly limits from the JSON its status line receives (add one line to your status
   line script, or use `limits relay --print` as the status line); the app binary takes
   the same arguments, and Settings shows the line with its path and the last reading.
-  Only the percentages and reset times are kept; Yardmaster never edits Claude Code's
-  settings. `yardmaster limits`, the Usage tab, the tray tooltip, the 80 %/95 %
+  Only the percentages and reset times are kept; the optional one-click setup changes
+  only Claude Code's `statusLine.command`, with a backup and Undo. `yardmaster limits`, the Usage tab, the tray tooltip, the 80 %/95 %
   notifications, and MCP `get_usage` (`claude_limits`) now cover Claude Code next to
   Codex; tools that keep no limits on disk (Gemini CLI, OpenCode) say so instead of
   showing 0 %.
@@ -84,8 +122,8 @@ All notable changes to this project are documented here. The format follows
   History, search, Markdown export with `gemini --resume <id>`, `audit`, Usage, and the
   credential scan, with subagents folded into their parent and rewound turns left out
   of the transcript (their tokens still count). A running `gemini` shows its session,
-  title, and working / waiting / idle state in Now. Reclaim archives a Gemini session
-  with its log, tool output, and plan files, and restores it. `mcp copy` now adds
+  title, and working / waiting / idle state in Now. Reclaim moves a Gemini session
+  with its log, tool output, and plan files to the Trash, and restores it. `mcp copy` now adds
   servers to Gemini CLI with `gemini mcp add --scope user`.
 - **OpenCode sessions.** Sessions OpenCode keeps in `opencode.db` (1.x and 2.x schemas)
   appear in `sessions`, History, search, Markdown export, `audit`, and Usage, with
@@ -139,21 +177,22 @@ All notable changes to this project are documented here. The format follows
   each counter so they equal the per-day sums (a difference of a few tokens per
   session).
 - **Reclaim leftovers and worktrees.** `yardmaster prune --what caches,worktrees` (and
-  a What control in the app's Clean up) also archives what agents leave behind:
+  a What control in the app's Clean up) also moves what agents leave behind to the Trash:
   Claude Code debug logs with no session, shell snapshots, per-project MCP logs; Codex
   temporary clones and interrupted writes; and git worktrees Claude Code and Codex
-  created. Same archive-first path as sessions: dry run, restore any time. Snapshots
+  created. Same path as sessions: dry run first, restore any time. Snapshots
   and MCP logs a running session may use stay, a worktree any process works in stays,
   and a worktree moves only when git has all of its work (nothing uncommitted or
   untracked, `HEAD` on a branch or tag).
 
 ### Packaging
 
-- **More ways to install.** Homebrew (`brew install bartan34/tap/yardmaster` for the
+- **Ways to install.** Homebrew (`brew install bartan34/tap/yardmaster` for the
   CLI and MCP server, `brew install --cask bartan34/tap/yardmaster-app` for the app),
   npm (`npm i -g yardmaster`; `npx -y yardmaster-mcp` starts the MCP server, with
   prebuilt binaries for macOS, Linux (glibc 2.35+), and Windows and no install script),
-  crates.io (`cargo install yardmaster-cli`), and a Scoop manifest on each release.
+  `cargo install --git`, and a Scoop manifest on each release. The Linux `deb` depends on
+  `libayatana-appindicator3-1`, so it installs on Debian 11+ and Ubuntu 22.04+.
 - **Stable download links.** Every release also carries
   `Yardmaster-macOS-universal.dmg`, `Yardmaster-Windows-x64-setup.exe`,
   `Yardmaster-Linux-x86_64.AppImage`, and `Yardmaster-Linux-amd64.deb`, so
@@ -177,15 +216,6 @@ All notable changes to this project are documented here. The format follows
 - **A limit window past its reset reads 0 %** (CLI, app, tray), with the time it reset,
   instead of the old percentage struck through as "reset since".
 
-- **`yardmaster config` is now the Config command.** Yardmaster's own config file
-  (labels, pins, protected names) moved to `yardmaster settings`.
-- **Renamed to Yardmaster.** Crates `yardmaster-core`, `-agents`, `-cli`, `-mcp`,
-  `-app`; binaries `yardmaster` and `yardmaster-mcp`; app bundle id
-  `dev.yardmaster.app`; environment variables `YARDMASTER_CONFIG_DIR`,
-  `YARDMASTER_DATA_DIR`, `YARDMASTER_OWNER`, `YARDMASTER_SESSION`. The config folder
-  is now `…/yardmaster/`; an existing `…/portkit/config.json` is carried over on first
-  load.
-
 ### Fixed
 
 - **The macOS menu-bar item no longer turns invisible after a redraw** (a new count or
@@ -205,31 +235,6 @@ All notable changes to this project are documented here. The format follows
 - **Credential scan: tokens joined to their key.** `TOKEN=ghp_…` or `session:eyJ…`
   written as one word is now reported as the token it is (high confidence, with its
   key) instead of a medium-confidence key and value.
-
-## [0.1.0] - 2026-09-26
-
-First public pre-release. `portkit` is a placeholder name.
-
-### Added
-
-- **Core** (`portkit-core`): socket discovery from OS tables (no `lsof`), project
-  detection (manifest, monorepo workspace, git branch and linked worktrees), framework
-  labels, AI-agent attribution (Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI,
-  OpenCode, Aider, Windsurf, Zed, VS Code, Conductor, Amp, Crush, Warp) with session
-  liveness, orphan hints, safe kill (`kill_safely`: refuse → identify → graceful → wait →
-  verify → optional force), command-line redaction, one shared JSON config file.
-- **CLI** (`portkit`): `list`, `whois`, `kill`, `free-port`, `clean`, `config`, `--json`
-  everywhere. `whois` bind-probes ports with no visible listener; `clean` dry-runs
-  orphaned dev servers. Graceful by default, `--force` to escalate.
-- **MCP server** (`portkit-mcp`): `list_ports`, `whois`, `get_free_port`, `kill_port`,
-  `wait_for_port`. Refuses protected processes and servers owned by another live agent
-  session.
-- **Tray app** (macOS, Windows, Linux): live list with diffs, popover under the tray
-  icon, project/framework/branch/agent badges, open/copy/reveal/stop, pins, labels,
-  hidden ports, notifications, global shortcut (`Alt+Shift+P`), launch at login,
-  keyboard navigation, dark/light.
-- Release workflow producing CLI archives for five targets, app bundles for three
-  OSes, and Homebrew formula/cask templates.
 
 [Unreleased]: https://github.com/bartan34/yardmaster/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/bartan34/yardmaster/releases/tag/v0.1.0
