@@ -31,7 +31,9 @@ Windows (Scoop), Linux, and direct downloads: [Install](#install).
 
 </div>
 
-https://github.com/user-attachments/assets/592f9378-026e-43a8-9747-2b4f6f7f2639
+<p align="center">
+  <img alt="A full disk, then Yardmaster: the agent session behind port 3000 stopped, transcripts and caches moved to the Trash, keys found in transcripts shown masked, and the same answers from the CLI" src="docs/images/demo.gif" width="900">
+</p>
 
 <details>
 <summary>Screenshots</summary>
