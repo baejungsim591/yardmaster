@@ -31,7 +31,7 @@ Windows (Scoop), Linux, and direct downloads: [Install](#install).
 
 </div>
 
-https://github.com/user-attachments/assets/ce9e4588-fbd2-4bcc-b429-980a27f94389
+https://github.com/user-attachments/assets/592f9378-026e-43a8-9747-2b4f6f7f2639
 
 <details>
 <summary>Screenshots</summary>
