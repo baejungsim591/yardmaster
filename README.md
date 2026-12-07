@@ -29,19 +29,21 @@ brew install bartan34/tap/yardmaster              # CLI + MCP server
 
 Windows (Scoop), Linux, and direct downloads: [Install](#install).
 
+</div>
+
+https://github.com/user-attachments/assets/ce9e4588-fbd2-4bcc-b429-980a27f94389
+
+<details>
+<summary>Screenshots</summary>
+<br>
+
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/now-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/now-light.webp">
   <img alt="The Now tab: live agent sessions with their project, processes, and listening ports" src="docs/images/now-light.webp" width="900">
 </picture>
-
-</div>
-
-<details>
-<summary>More screenshots</summary>
-<br>
-
-<div align="center">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/pop-now-dark.webp">
