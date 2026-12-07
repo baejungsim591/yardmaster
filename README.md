@@ -8,7 +8,8 @@
 
 **Mission control for the AI coding agents on your machine.**
 
-See which agents are running, what they hold, what they used, and what they left on disk.<br>
+See which agents are running and what they hold, then clean up what they leave behind:<br>
+dev servers nobody stopped, old worktrees, transcripts, caches, and keys in plain text.<br>
 Local-first. No telemetry, no accounts.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/bartan34/yardmaster/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/bartan34/yardmaster/actions/workflows/ci.yml)
@@ -20,6 +21,13 @@ Local-first. No telemetry, no accounts.
 [![Website](https://img.shields.io/badge/web-getyardmaster.app-blue?style=flat-square)](https://getyardmaster.app)
 
 [Website](https://getyardmaster.app) · [Docs](https://getyardmaster.app/docs) · [Install](#install) · [CLI reference](https://getyardmaster.app/docs/reference/cli/) · [MCP reference](https://getyardmaster.app/docs/reference/mcp/) · [Contributing](CONTRIBUTING.md)
+
+```bash
+brew install --cask bartan34/tap/yardmaster-app   # the app (macOS)
+brew install bartan34/tap/yardmaster              # CLI + MCP server
+```
+
+Windows (Scoop), Linux, and direct downloads: [Install](#install).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/now-dark.webp">
