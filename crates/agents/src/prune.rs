@@ -667,9 +667,13 @@ impl Guard {
             // Two different folders: the PID registry lives under Qwen's home
             // (`$QWEN_HOME`), its transcripts under the runtime root (`$QWEN_RUNTIME_DIR`,
             // which `roots.qwen` holds). Reading the registry from the runtime path made
-            // a live but idle Qwen session look prunable when the two differ.
-            .with_root(&Agent::QwenCode, paths::qwen_root())
-            .with_qwen_runtime(paths::qwen_runtime_root())
+            // a live but idle Qwen session look prunable when the two differ; the roots
+            // given (tests pass temporary ones) still decide where transcripts are.
+            .with_root(
+                &Agent::QwenCode,
+                paths::qwen_root().or_else(|| roots.qwen.clone()),
+            )
+            .with_qwen_runtime(roots.qwen.clone())
             .scan(None);
         let mut guard = Self::from_live(&live, now_ms());
         guard.roots = roots.clone();
@@ -1479,9 +1483,8 @@ fn restore_session(dir: &Path, session: &ArchivedSession) -> std::result::Result
     {
         return Err("the recorded folder is not a plain absolute path".into());
     }
-    if fs::symlink_metadata(&session.root).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err("the recorded folder is a symlink".into());
-    }
+    // The recorded folder itself may be a symlink (a dotfiles-managed `~/.claude`, which
+    // prune accepted); every component below it is checked for links and escapes.
     if session.kind == ItemKind::Worktree && !worktrees::looks_like_container(&session.root) {
         return Err("the recorded folder is not a worktree folder".into());
     }
