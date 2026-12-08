@@ -3,10 +3,22 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 /// Deepest directory level [`tree_bytes`] descends to.
 const MAX_DEPTH: usize = 8;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A temp file path next to `name` in `parent`, unique across threads and processes
+/// (`{name}.{pid}.{seq}.tmp`, prefixed with `.` when `name` does not already start
+/// with one so it never looks like a real config or data file).
+pub(crate) fn unique_temp_path(parent: &Path, name: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let prefix = if name.starts_with('.') { "" } else { "." };
+    parent.join(format!("{prefix}{name}.{}.{seq}.tmp", std::process::id()))
+}
 
 /// Size of a file, or of a directory tree (bounded depth). Unreadable entries count 0.
 pub(crate) fn tree_bytes(path: &Path) -> u64 {
@@ -35,18 +47,6 @@ fn walk_bytes(path: &Path, depth: usize, max_depth: usize) -> u64 {
         .flatten()
         .map(|e| walk_bytes(&e.path(), depth + 1, max_depth))
         .fold(0u64, u64::saturating_add)
-}
-
-/// A sibling temporary file name for `path` that no two calls in this process share:
-/// `.<name>.<pid>-<seq>.tmp`. A name built only from the pid collides when two commands
-/// run at once (the app's blocking pool does), and one write then replaces the other's.
-#[must_use]
-pub(crate) fn unique_tmp_name(path: &Path) -> std::ffi::OsString {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!(".{name}.{}-{seq}.tmp", std::process::id()).into()
 }
 
 /// Modification time in milliseconds since the Unix epoch.
@@ -129,6 +129,10 @@ mod tests {
         assert_eq!(files_with_ext(&dir, "jsonl").unwrap().len(), 1);
         assert_eq!(subdirs(&dir).unwrap(), vec![dir.join("a")]);
         assert!(modified_ms(&dir.join("x.jsonl")).is_some());
+        let a = unique_temp_path(&dir, "manifest.json");
+        let b = unique_temp_path(&dir, "manifest.json");
+        assert_ne!(a, b);
+        assert!(a.file_name().unwrap().to_string_lossy().starts_with('.'));
         fs::remove_dir_all(dir).unwrap();
     }
 }
